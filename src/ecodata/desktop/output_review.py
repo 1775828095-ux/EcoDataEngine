@@ -63,7 +63,7 @@ def searches(result):
 
 def conversion_reason(result, output, axes):
     if result.get('manifest', {}).get('task_scope') == 'wrf_station_gap':
-        return '检查记录以 JSON 保存，已生成的站点预测以 CSV 保存。'
+        return '站点估计以 NetCDF 保存，补缺表以 CSV 保存，检查记录以 JSON 保存；不是 WRF 原生输入写回或模型运行。' if result.get('grid_searches') else '检查记录以 JSON 保存，已生成的站点预测以 CSV 保存。'
     if result.get('manifest',{}).get('native_writeback_verified') and result.get('manifest',{}).get('changes'):
         return f'已将处理结果写回工程副本的{output}；原始文件保留。实际格式和模型试读分别核验。'
     mode = result.get("mode")
@@ -130,7 +130,7 @@ def format_conversion(result):
     if not targets:targets=list(dict.fromkeys(FORMATS.get(PurePosixPath(n).suffix.lower(),'编码待确认') for n in changes))
     if manifest.get('task_scope') == 'wrf_station_gap':
         suffixes = {PurePosixPath(name).suffix.lower() for name in result.get('archive_members', [])}
-        targets = [FORMATS[suffix] for suffix in ('.csv', '.json') if suffix in suffixes]
+        targets = [FORMATS[suffix] for suffix in ('.nc', '.csv', '.json') if suffix in suffixes]
     # A validated source format list is preferable to guessing from a ZIP name.
     input_formats=source
     if rows:source=list(dict.fromkeys(r['source_format'] for r in rows))
@@ -543,6 +543,8 @@ def cards(result, check):
                 parameters="",proxy=False,format_line=format_line,reason=reason))
             if report.get('recommendation_review'):items[-1]['audit']=['统一复检：'+report['recommendation_review']['status'],report['recommendation_review']['reason']]
     for row in result.get("research_records",[]):
+        if row.get("tool") == "wrf_station_gap" and row.get("outcome",{}).get('service')=='PlatformSearch':
+            continue  # Already rendered above through the common search/candidate cards.
         if row.get("tool") == "wrf_station_gap" and row.get("outcome"):
             items.append(station_gap_card(row, format_line))
             continue

@@ -685,6 +685,58 @@ def _submit_search(inputs,request,evaluation,folder,*,budget=None,mode="Portrait
         raise
 
 
+def prepare_search_options(inputs,request,folder,*,budget=None,seed=11,provider=None,progress=None):
+    """Score starting proposals with the same spatial ports and isolated folds as submit_search.
+
+    This is preparation, not a second optimizer. Selected proposals are revalidated
+    by submit_search and retain no permission to bypass its final review.
+    """
+    from contextlib import nullcontext
+    from ecodata.algorithms.registered_graph import recommendation_session
+    from ecodata.algorithms.spatial_fusion_task import SpatialTask,SpatialSearch,applies
+    folder=Path(folder);folder.mkdir(parents=True,exist_ok=False)
+    parsed,audit=parse_inputs(inputs)
+    if not applies(parsed,request):raise ValueError('Starting-proposal preparation currently supports spatial observation tasks')
+    task=SpatialTask.build(parsed,dict(request),audit)
+    limits=dict(CURRENT_INPUT_BUDGET,**(budget or {}))
+    engine=SpatialSearch(task,folder,limits,seed,progress=progress)
+    with recommendation_session(provider) if provider else nullcontext():
+        engine.apply_prepared_recommendation()
+    engine.validate_recommendations()
+    proposed={key:receipt['recommendation'] for receipt in engine.recommendation_receipts
+        if receipt['status']=='PASS' for key in receipt['keys']}
+    # These are the existing engine's comparison leaves, not an adapter recipe list.
+    for key in engine.leaves:
+        row=engine.records[key]
+        if row['operation']=='spatial.source' or (row['operation']=='spatial.idw' and row['parameters']['power']==2.):
+            if not engine.exhausted():engine.execute(key,'starting_option')
+    def proposal(key):
+        bindings={};nodes=[]
+        for node in engine.nodes(key):
+            row=engine.records[node.id];op=row['operation']
+            if op=='spatial.source':bindings[node.id]='source:'+str(row['parameters']['index'])
+            elif op=='spatial.observations':bindings[node.id]='observations'
+            else:
+                identifier='n'+str(len(nodes))
+                nodes.append(dict(id=identifier,algorithm=op,parents=[bindings[p] for p in row['parents']],parameters=row['parameters']))
+                bindings[node.id]=identifier
+        return dict(nodes=nodes,output=bindings[key])
+    options=[]
+    for row in engine.rows:
+        if row['status']!='PASS':continue
+        original=proposed.get(row['key'])
+        options.append(dict(id=row['key'],graph=proposal(row['key']),metrics=row['metrics'],
+            origin='DeepSeek' if original else 'platform_comparator',
+            reason=original.get('reason','') if original else '公共执行器的单源对照；仅作为可选择的搜索起点，不预定为赢家'))
+    result=dict(service='PlatformSearch.prepare_search_options',request=task.request,options=options,
+        recommendation_validation=engine.recommendation_receipts,counts=dict(evaluated=len(engine.rows)),
+        total_cost=engine.account.receipt(),location_protocol=engine.location_protocol,
+        reference_scope='Development locations only; final observations excluded from proposal and selection')
+    save(folder/'starting_options.json',result)
+    save(folder/'candidate_results.json',engine.rows);save(folder/'graphs.json',engine.records)
+    return result
+
+
 def submit_file_request(config,folder,*,recommendation_provider=None):
     """Toolkit JSON client. Scientific policy remains exclusively in submit_search."""
     if recommendation_provider is not None and (config.get('mode','PortraitMutation')!='PortraitMutation'

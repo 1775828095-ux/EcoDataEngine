@@ -7,6 +7,7 @@ It is for continuous spatial estimation, not categorical or conservative remappi
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from time import perf_counter
 import json
 import numpy as np
 import pandas as pd
@@ -471,7 +472,8 @@ class SpatialSearch:
         self.promotion_baseline=None;self.promotion_support=False;self.folds=[];self.executors=[];self.state_seen={}
         meta=task.observations.drop_duplicates('station_id').sort_values(['longitude','latitude','station_id'])
         explicit=task.evaluation_observations is not None and not task.evaluation_observations.empty
-        self.location_protocol=split_locations(meta,seed,explicit_test=explicit)
+        self.location_protocol=split_locations(meta,seed,explicit_test=explicit,
+            declaration=self.request.get('spatial_validation'))
         selection_ids=self.location_protocol['selection_ids']
         groups=[held for _,held in self.location_protocol['folds']]
         # Last date block is confirmation only and cannot influence search/stop.
@@ -502,7 +504,7 @@ class SpatialSearch:
         if not len(finite):raise ValueError('No finite selection labels')
         self.resolution=np.finfo(float).eps*max(1,len(finite))*max(1.,float(np.max(abs(finite))))
         for retained,held in self.location_protocol['folds']:
-            query=meta[meta.station_id.isin(held)][['longitude','latitude']].to_numpy(float)
+            query=meta.set_index('station_id').loc[held,['longitude','latitude']].to_numpy(float)
             reference=task.observations.pivot(index='time',columns='station_id',values='value').reindex(index=self.search_times,columns=held).to_numpy(float)
             cohort=task.cohort(retained,task.query_grid(query),self.search_times)
             if not np.isfinite(reference).any(): raise ValueError('Spatial holdout has no finite labels')
@@ -554,6 +556,8 @@ class SpatialSearch:
     def apply_prepared_recommendation(self):
         """Present only the real retained cohort, never held labels or raw aliases."""
         from ecodata.algorithms.registered_graph import has_recommender,apply_prepared_recommendation
+        if self.request.get('recommendations_frozen'):
+            return  # User-confirmed, contract-checked starting graphs must not be silently replaced.
         if not has_recommender():return
         from ecodata.algorithms.contracts import AlgorithmContext
         from ecodata.core.schemas import EcoDataBundle
@@ -571,8 +575,16 @@ class SpatialSearch:
         observations=pd.DataFrame(dict(time=np.repeat(self.search_times,stations),
             longitude=np.tile(cohort['sxy'][:,0],times),latitude=np.tile(cohort['sxy'][:,1],times),
             value=cohort['y'].ravel(),unit=self.request['unit'],split='train'))
+        paired=[]
+        for index in np.linspace(0,stations-1,min(stations,16),dtype=int):
+            if not np.isfinite(cohort['y'][0,index]):continue
+            paired.append(dict(observation=float(cohort['y'][0,index]),
+                source_values=[float(values[0,cohort['query_count']+index]) if np.isfinite(values[0,cohort['query_count']+index]) else None
+                               for values in cohort['sources']]))
         context=AlgorithmContext(tuple(sources),self.request['variable'],'continuous',observations=observations,
-            parameters=dict(paired_target_positions=xy.tolist()),
+            parameters=dict(paired_target_positions=xy.tolist(),allow_training=bool(self.request.get('allow_training')),
+                retained_pair_evidence=dict(samples=paired,unit=self.request['unit'],
+                    scope='First search timestamp, at most 16 evenly indexed retained locations; held references excluded')),
             model_constraints=dict(unit=self.request['unit'],nonnegative=self.request.get('nonnegative',False)))
         proposal_request=dict(self.request)
         proposal_request.setdefault('operation','spatial_estimation')
@@ -902,7 +914,13 @@ class SpatialSearch:
                     y=inputs['observations'].value if 'observations' in inputs else None
                     if op in self.registry_operations:
                         from ecodata.algorithms.spatial_registry_binding import execute
-                        result,detail=execute(self.registry.get(op),y,cohort,self.request)
+                        deadline=self.budget.get('kernel_seconds',self.request.get('kernel_seconds'))
+                        if deadline is not None:
+                            remaining=(self.account.deployment_seconds-(perf_counter()-self.account.deployment_started)
+                                if self.account.deployment_started is not None and phase in {'deploy','validation_audit'} else
+                                self.account.seconds-self.account.deployment_time_reserve-(perf_counter()-self.account.started))
+                            deadline=max(.001,min(float(deadline),remaining))
+                        result,detail=execute(self.registry.get(op),y,cohort,self.request,timeout=deadline)
                     elif op=='spatial.observations':
                         result=cohort['y'].copy();output_kind='spatial_conditioning_matrix'
                         detail.update(coordinates=sxy.tolist(),role='retained observations only')
@@ -1115,7 +1133,8 @@ class SpatialSearch:
 
     def product(self,key):
         task=self.task;xy,dims,shape=positions(task.template)
-        ids=task.observations.drop_duplicates('station_id').station_id.tolist()
+        ids=(self.location_protocol['selection_ids'] if self.request.get('spatial_validation')
+             else task.observations.drop_duplicates('station_id').station_id.tolist())
         cohort=task.cohort(ids,xy,task.times)
         self.account.begin_deployment();executor=self.executor(cohort,'deploy')
         executed=executor.run(self.nodes(key),key);trace=executed['trace'];a=executed['outputs']['field'].value[:,:len(xy)]
@@ -1175,6 +1194,7 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
         raise ValueError('Custom multiobjective preference scoring is not yet supported for the new spatial ports')
     task=SpatialTask.build(parsed,request,audit)
     request=task.request
+    if 'kernel_seconds' in budget:request['kernel_seconds']=budget['kernel_seconds']
     save(folder/'request.json',dict(request=request,inputs=audit,budget=budget,seed=seed,version=VERSION))
     if progress:progress('搜索准备：按固定评价队列比较真实候选；评分不等于独立实测精度，搜索不保证全局最优')
     search=SpatialSearch(task,folder,budget,seed,model=model,progress=progress);search.budget=budget

@@ -254,5 +254,6 @@ def proposal_request(registry, context, request):
             parents='source:N or preceding node id',output='algorithm node id or unchanged source:N'),
         resources=dict(observations=context.observations is not None,auxiliary_count=len(context.auxiliaries),
             observations_summary=observation_summary,
+            retained_pair_evidence=context.parameters.get('retained_pair_evidence'),
             fitted_state='fitted_state' in context.parameters,allow_training=context.parameters.get('allow_training',False)),
         reference_used=False)

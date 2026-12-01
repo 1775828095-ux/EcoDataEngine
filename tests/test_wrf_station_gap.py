@@ -114,78 +114,27 @@ def test_wrf_result_names_the_delivered_fusion_and_its_validation_scope():
 
 
 
-def test_recommendation_requires_a_scored_nomination_and_revises_on_development_evidence(monkeypatch, tmp_path):
-    from contextlib import nullcontext
-    import json
-
+def test_wrf_task_delegates_search_and_keeps_selected_graph(monkeypatch,tmp_path):
     import numpy as np
     import pandas as pd
-
-    from ecodata.desktop import file_tools, scan
-
-    rows = pd.DataFrame(dict(station_id=list("ABCDEFGHI"), latitude=1., longitude=2., x=1., y=2.,
-                             temperature_K=280., grid_temperature_k=282., elevation_m=100.,
-                             grid_elevation_m=90., qc_usable=[True] * 8 + [False],
-                             time_offset_seconds=0))
-    roles = np.array(["training"] * 4 + ["development"] * 2 + ["final"] * 2 + ["gap"])
-    blocks = np.array(["0", "0", "1", "1", "2", "3", "4", "5", "6"])
-    path = tmp_path / "input"
-    path.write_bytes(b"a different, synthetic input")
-    monkeypatch.setattr(file_tools, "selected", lambda *a, **k: nullcontext((path,)))
-    monkeypatch.setattr(scan, "assert_current", lambda _: None)
-    monkeypatch.setattr(gap, "align", lambda *a: (rows, {"total_reports": len(rows), "matching_window_seconds": 900}))
-    monkeypatch.setattr(gap, "partition", lambda _: (roles, blocks))
-    monkeypatch.setattr(gap, "neighbors_for", lambda *a: (
-        np.zeros((9, 4), dtype=int), np.full((9, 4), 30_000.), np.full(9, 4)))
-    bad = dict(method="wrf_residual", parameters=dict(neighbors=4, power=1, strength=.5))
-    good = dict(method="wrf_residual", parameters=dict(neighbors=4, power=1, strength=.75))
-
-    def run(mode):
-        requests, opened_final = [], []
-
-        def send(approved, *args, **kwargs):
-            assert not opened_final
-            payload = json.loads(approved.summary)
-            assert "final_scores" not in payload and "training_spatial_block_summary" in payload
-            requests.append(payload)
-            if mode == "no nomination":
-                return {"proposals": []}
-            if len(requests) == 1:
-                return {"proposals": [bad]}
-            assert any(item["nominated"] and not item["overall_ok"] and item["range_comparison"]["blocks"]
-                       for item in payload["development_scores"])
-            return {"proposals": [good]}
-
-        def predict(spec, rows, ids, distance, targets):
-            if roles[targets[0]] == "final":
-                opened_final.append(spec)
-            method, params = spec
-            if method in gap.SINGLE:
-                error = 2.
-            elif dict(params).get("strength") == .5:
-                error = 3.
-            elif dict(params).get("strength") == .75:
-                error = 3. if mode == "final failure" and roles[targets[0]] == "final" else 1.
-            else:
-                error = .5  # A stronger fixed control still cannot bypass nomination.
-            return np.full(len(targets), 280. + error)
-
-        monkeypatch.setattr(service, "send", send)
-        monkeypatch.setattr(gap, "predict", predict)
-        stage = tmp_path / mode
-        stage.mkdir()
-        report = gap.run({"path": path}, {"grid": "a", "stations": "b"}, stage, mock=True)
-        return report, requests, stage
-
-    report, requests, stage = run("revision")
-    assert len(requests) == 2 and report["status"] == "BATCH_RECOMMENDED"
-    assert report["delivered_recipe"] == good and not report["independent_acceptance"]
-    assert pd.read_csv(stage / "station_gap_predictions.csv").temperature_fill_k.tolist() == [281.]
-
-    rejected, requests, _ = run("final failure")
-    assert len(requests) == 2 and rejected["status"] == "HOLDOUT_REJECTED"
-    assert rejected["delivered_recipe"] == rejected["best_single"]
-
-    empty, _, _ = run("no nomination")
-    assert empty["status"] == "NO_FUSION_NOMINATION" and not empty["recommended"]
-    assert empty["candidate"] is None and empty["delivered_recipe"] == empty["best_single"]
+    import xarray as xr
+    from ecodata.algorithms import platform_search as api
+    rows=pd.DataFrame(dict(station_id=['a','b'],time_offset_seconds=[0,0],latitude=[30,31],longitude=[110,111],elevation_m=[10,20]))
+    inputs=object();request=dict(variable='temperature')
+    monkeypatch.setattr(gap,'public_inputs',lambda *a:(inputs,request.copy(),rows,np.array(['training','gap']),dict(input_sha256=['g','s'])))
+    seen=[]
+    product=tmp_path/'public.nc'
+    xr.Dataset(dict(temperature=(('time','point'),[[280.,281.]])),coords=dict(time=[0],point=['a','b'])).to_netcdf(product)
+    def submit(items,q,evaluation,folder,**kwargs):
+        assert items is inputs and evaluation is None
+        seen.append(q)
+        return dict(status='PASS',product=str(product))
+    monkeypatch.setattr(api,'submit_search',submit)
+    proposal=dict(id='selected',graph=dict(nodes=[],output='source:0'),scope=dict(variable='temperature'))
+    report=gap.run({},dict(recommended_graphs=[proposal],input_sha256=['g','s']),tmp_path/'run')
+    assert report['service']=='PlatformSearch'
+    assert seen[0]['recommended_graphs']==[proposal] and seen[0]['recommendations_frozen']
+    assert pd.read_csv(tmp_path/'run/station_gap_predictions.csv').filled_temperature_K.tolist()==[281.]
+    import pytest
+    with pytest.raises(ValueError,match='输入已改变'):
+        gap.run({},dict(input_sha256=['changed','s']),tmp_path/'bad')

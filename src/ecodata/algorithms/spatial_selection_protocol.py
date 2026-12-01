@@ -41,9 +41,22 @@ def split_dates(times):
         limitation='Observed date range only; seasons and future domains not covered remain UNKNOWN')
 
 
-def split_locations(meta, seed, *, explicit_test=False):
+def split_locations(meta, seed, *, explicit_test=False, declaration=None):
     """Only coordinates/identities enter splitting; never reference values."""
     ids = meta.station_id.to_numpy()
+    if declaration is not None:
+        training=declaration['training_ids']; development=declaration['development_ids']
+        if (not training or not development or len(set(training))!=len(training)
+                or len(set(development))!=len(development) or set(training)&set(development)
+                or set(training)|set(development)!=set(ids)):
+            raise ValueError('Explicit spatial training/development partition must be disjoint and cover visible locations')
+        groups=declaration['block_by_station']
+        if set(groups)!=set(ids):raise ValueError('Explicit spatial blocks must cover visible locations')
+        if {groups[i] for i in training}&{groups[i] for i in development}:
+            raise ValueError('Explicit training/development spatial blocks overlap')
+        return dict(selection_ids=list(training),test_ids=[],folds=[(list(training),list(development))],
+            reason='EXPLICIT_DEVELOPMENT_BLOCKS',backend='Declared coordinate-only frozen partition',
+            block_by_station=groups,limitation='Single frozen development partition; not cross-date validation')
     blocks = spatial_blocks(meta)
     selection = np.arange(len(ids))
     held = np.array([], dtype=int)

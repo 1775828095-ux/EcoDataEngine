@@ -1,0 +1,77 @@
+{
+  "version": "20261128-wrf-public",
+  "published_on": "2026-12-01",
+  "base_commit": "d66f6aecc9c1b334dcdfc3233078ff61469fbaa6",
+  "validation_kind": "Real desktop handlers + online DeepSeek + numerical execution + product readback",
+  "manual_gui": "NOT_VERIFIED: computer-use tool failed to initialize",
+  "native_model_executed": false,
+  "input_scope": "Existing single-time WRF surface field and same-time station observation package; data not bundled",
+  "source_unchanged": true,
+  "same_final_station_queue": true,
+  "cohorts": {
+    "training": 1279,
+    "development": 501,
+    "final": 468,
+    "missing_targets": 15
+  },
+  "search_counts": {
+    "evaluated": 29,
+    "proposals": 69
+  },
+  "actual_new_mutations": 23,
+  "candidate_options": 10,
+  "seed_operations": 2,
+  "optimizer": {
+    "backend": "random",
+    "parent_policy": "verified_recommendations_then_best",
+    "shared_driver": "composition_optimizers.random_graph_search"
+  },
+  "elapsed_seconds": 86.51551400000244,
+  "old_delivered_metrics": {
+    "RMSE": 2.7863920262843984,
+    "MAE": 1.928447881240573,
+    "Bias": 0.37654229445521653,
+    "count": 468
+  },
+  "new_search_selected_final": {
+    "RMSE": 2.710314710184368,
+    "MAE": 1.8836090648770445,
+    "Bias": 0.10445396038092349,
+    "count": 468
+  },
+  "new_baseline_final": {
+    "RMSE": 4.005372025259631,
+    "MAE": 2.8497675284595845,
+    "Bias": 1.3098486410863694,
+    "count": 468
+  },
+  "delivery_status": "BASELINE_RETAINED",
+  "review_status": "TRIAL_AVAILABLE",
+  "tests": {
+    "unique_targeted": 58,
+    "initial_pass": 57,
+    "initial_text_assertion_failure": 1,
+    "corrected_case_pass": 1,
+    "initial_batch": "final-targeted.xml",
+    "correction": "display-correction.xml"
+  },
+  "source_files": {
+    "docs/EcoData Engine项目总交付报告.md": "91ed47449dd6051e05c5e911fe38d263513de281d141dfaed4d34fbba47f8616",
+    "docs/wrf_station_gap.md": "9b83f9dccbada3b53d18478f54a6647c032142a42b071df69ea8929c9d218391",
+    "src/ecodata/algorithms/open_source_stations.py": "374b85bfd5df93f9581e54adc8a7872ad1acc3d92944ddd0c531152f7f992d4f",
+    "src/ecodata/algorithms/platform_search.py": "ce4ae4d7c8ec19930c9006790e3ae10a068f6cd0c49609d98f3796fcb9031391",
+    "src/ecodata/algorithms/plugins.py": "0cc83b19deb45ca75ef93e501455a4591dd846c9adad94fb91e083cfeb6ffbdc",
+    "src/ecodata/algorithms/registered_graph.py": "ecb8eed1617040fcd236eb6a7ff03564cfb560af97af5fcf73938a5739c80c21",
+    "src/ecodata/algorithms/spatial_fusion_task.py": "73055921e36b074811ee95fd7c5a471e54a40d6b35e6fa6ae57e2976a85d40bf",
+    "src/ecodata/algorithms/spatial_registry_binding.py": "7c83cc1167e79e55f88c259142309249dbba6745a0594a0d1927b17d853b0973",
+    "src/ecodata/algorithms/spatial_selection_protocol.py": "8eff3aad706382676724a7bed09160ab03fa9c2ed938156c10b789e0ec5519f3",
+    "src/ecodata/desktop/__main__.py": "90a7c600d962ef0acfc609242cf8afbf78820b3f0a4b796fb7942ad883e2105e",
+    "src/ecodata/desktop/output_review.py": "02c40c5987002ad5ecd0fadfc0ccd5bb8ec4951b39a212eaeee32f412f1af642",
+    "src/ecodata/desktop/research_dispatch.py": "690f24ba98ac87da7940f5246d312d0b9ad763bcea244c35ac8c389d82a48e61",
+    "src/ecodata/desktop/wrf_station_gap.py": "77d1e20cbb753e471e05f5499ec2d3cad9bae91fdef497f32e6c9d9bcd39569c",
+    "tests/test_desktop_candidate_choice.py": "7d5fc8d707011776c1fe4a9438511a562aaabfc6ab2af57c654bad0d209476ed",
+    "tests/test_wrf_station_gap.py": "b31752ccc61dfd47ea42d3c1c1698804797029a10c78b2b2092d28742a18304a",
+    "tests/test_public_starting_options.py": "a18cbc4b52dce506df22a3abe915a0afb59242a8ba25366c96bac5ad1fea748f"
+  },
+  "qualification": "Retrospective single-time integration evidence, not global optimality or general accuracy advantage. Trial candidate available; default retains baseline."
+}

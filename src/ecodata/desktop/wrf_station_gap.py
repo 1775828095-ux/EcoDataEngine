@@ -415,210 +415,81 @@ def qualified(result):
     return result.get("overall_ok") is True and result.get("local_ok") is True
 
 
-def run(scan, task, stage, progress=None, *, api_key=None, mock=False):
+def public_inputs(scan, task):
+    """Data adapter only: preserve native alignment and coordinate-only partitions."""
+    import xarray as xr
     from .file_tools import selected
     from .scan import assert_current
-    from . import service
-
+    from ecodata.algorithms.platform_search import SearchInput
     assert_current(scan)
-    policy_files = task.get("policy_files", [])
-    if len(policy_files) > 1 or (policy_files and "policy" in task):
-        raise ValueError("请提供唯一的 WRF 验收声明。")
     with ExitStack() as readers:
-        def member(locator):
-            return readers.enter_context(selected(scan["path"], locator, max_leaf_bytes=64*1024**2))[0]
-        declaration = task.get("policy")
-        if policy_files:
-            path = readers.enter_context(selected(scan["path"], policy_files[0], max_leaf_bytes=8192))[0]
-            if path.stat().st_size > 8192:
-                raise ValueError("WRF 验收声明超过 8 KiB。")
-            declaration = json.loads(path.read_text(encoding="utf-8-sig"))
-        receipts = []
-        policy = resolve_policy(declaration, api_key, mock, progress, receipts)
-        grid, stations = member(task["grid"]), member(task["stations"])
-        if any(path.stat().st_size > 64*1024**2 for path in (grid, stations)):
-            raise ValueError("单时段 WRF 输入超出每个文件 64 MiB 的读取预算。")
-        fingerprints = tuple(sha256(path.read_bytes()).hexdigest() for path in (grid, stations))
-        rows, inventory = align(grid, stations)
+        paths=[readers.enter_context(selected(scan['path'],task[name]))[0] for name in ('grid','stations')]
+        fingerprints=[sha256(path.read_bytes()).hexdigest() for path in paths]
+        rows,inventory=align(*paths)
+    roles,blocks=partition(rows)
+    clock=pd.DatetimeIndex([pd.Timestamp(inventory['analysis_time_utc']).tz_convert('UTC').tz_localize(None)])
+    variable='air_temperature'; ids=rows.station_id.astype(str).to_numpy()
+    coordinates=dict(time=clock,point=ids,lat=('point',rows.latitude.to_numpy()),lon=('point',rows.longitude.to_numpy()))
+    attrs=dict(units='K',physical_variable=variable,physical_definition='2 m air temperature',
+        temporal_semantics='instantaneous',spatial_semantics='grid_estimate',data_kind='continuous')
+    background=xr.Dataset({variable:(('time','point'),rows.grid_temperature_k.to_numpy()[None,:])},
+        coords=coordinates,attrs=dict(crs='EPSG:4326',source_id='wrf:'+fingerprints[0],
+        alignment_evidence='CF projection checked; native projected bilinear sampling; observations within 900 seconds of explicit UTC analysis'))
+    background[variable].attrs=attrs
+    terrain=xr.Dataset({'surface_altitude':(('time','point'),rows.elevation_m.to_numpy()[None,:])},
+        coords=coordinates,attrs=dict(crs='EPSG:4326',source_id='station-altitude:'+fingerprints[1]))
+    terrain.surface_altitude.attrs=dict(units='m',physical_variable='surface_altitude',temporal_semantics='instantaneous')
+    usable=roles!='gap'
+    observations=pd.DataFrame(dict(time=np.repeat(clock[0],usable.sum()),station_id=ids[usable],
+        longitude=rows.longitude.to_numpy()[usable],latitude=rows.latitude.to_numpy()[usable],
+        value=rows.temperature_K.to_numpy()[usable],unit='K',variable=variable,
+        split=np.where(roles[usable]=='final','test','train'),temporal_semantics='instantaneous',crs='EPSG:4326'))
+    visible=roles!='final'
+    block_codes={b:i for i,b in enumerate(sorted(set(blocks)))}
+    request=dict(task='multisource',variable=variable,physical_variable=variable,unit='K',semantic_type='continuous',
+        temporal_semantics='instantaneous',processing_goal='spatial_fusion',observation_crs='EPSG:4326',
+        allow_training=True,mutation_control='random',parameters=dict(target_valid_range=[180,340]),
+        spatial_validation=dict(training_ids=ids[roles=='training'].tolist(),development_ids=ids[roles=='development'].tolist(),
+            block_by_station={i:block_codes[b] for i,b in zip(ids[usable & visible],blocks[usable & visible])}))
+    inputs=[SearchInput('prepared_background.nc','primary',background.to_netcdf()),
+        SearchInput('prepared_altitude.nc','auxiliary',terrain.to_netcdf()),
+        SearchInput('prepared_observations.csv','observations',observations.to_csv(index=False).encode())]
+    inventory.update(input_sha256=fingerprints,cohorts={role:int((roles==role).sum()) for role in ('training','development','final','gap')})
+    return inputs,request,rows,roles,inventory
 
-    roles, blocks = partition(rows)
-    train, dev, final, gap = (np.flatnonzero(roles == role)
-                              for role in ("training", "development", "final", "gap"))
-    ids, distance, pool = neighbors_for(rows[["x", "y"]].to_numpy(), train)
-    available = tuple(k for k in DOMAINS["neighbors"] if pool[dev].min() >= k)
-    observed = rows.temperature_K.to_numpy()
-    inventory.update(usable_stations=int(rows.qc_usable.sum()), gap_targets=len(gap),
-        spatial_blocks=len(np.unique(blocks[rows.qc_usable])),
-        cohorts={role: dict(stations=int((roles == role).sum()),
-                            blocks=len(set(blocks[roles == role])))
-                 for role in ("training", "development", "final")},
-        development_neighbor_counts=dict(minimum=int(pool[dev].min()), median=float(np.median(pool[dev])),
-                                         maximum=int(pool[dev].max())),
-        spatial_block_m=BLOCK_M, excluded_neighbor_distance_m=MIN_DISTANCE_M)
-    inventory["development_kth_neighbor_distance_km"] = {
-        str(k): dict(median=float(np.median(distance[dev, k - 1]) / 1_000),
-                     maximum=float(distance[dev, k - 1].max() / 1_000))
-        for k in available
-    }
-    if progress:
-        progress(f"WRF 已配对 {inventory['usable_stations']} 个实测站，划分 {inventory['spatial_blocks']} 个空间块。")
 
-    (stage / "validation_plan.json").write_text(service.dump(dict(
-        input_sha256=fingerprints, policy=policy, partition_seed=SEED,
-        block_roles={block: role for role, block in zip(roles, blocks) if role != "gap"})), encoding="utf-8")
+def prepare(scan,task,stage,progress=None,*,api_key=None,mock=False):
+    """Use the public proposal service; no WRF-local preference or optimizer."""
+    from ecodata.algorithms.platform_search import prepare_search_options
+    from .service import prepared_graph_provider
+    inputs,request,rows,roles,inventory=public_inputs(scan,task)
+    provider=prepared_graph_provider(api_key,progress) if api_key and not mock else None
+    result=prepare_search_options(inputs,request,stage,budget=dict(objective_limit=12,total_call_limit=400,
+        proposal_limit=40,wall_seconds=90,kernel_seconds=10),seed=SEED,provider=provider,progress=progress)
+    result['inventory']=inventory
+    return result
 
-    scores, provenance, unsupported = {}, {}, []
-    def evaluate(spec, origin, reason=""):
-        if spec in provenance:
-            return False
-        provenance[spec] = dict(origin=origin, reason=reason)
-        estimate = predict(spec, rows, ids, distance, dev)
-        if not np.isfinite(estimate).all():
-            unsupported.append(report_spec(spec))
-            return False
-        scores[spec] = scored(estimate, observed[dev], blocks[dev])
-        return True
 
-    controls = [spec for spec in fixed_controls(available) if evaluate(spec, "fixed_control")]
-    single = select(scores, SINGLE)
-    fusion_methods = tuple(key for key in CATALOG if key not in SINGLE)
-
-    development_comparisons = {}
-    def development(spec):
-        if spec not in development_comparisons:
-            development_comparisons[spec] = compare(scores[spec], scores[single], policy)
-        return development_comparisons[spec]
-
-    catalogue = offered_catalogue(available)
-    payload = dict(stage=STAGE, target="WRF 2 米气温多站同时段补缺", benchmark="MAE on common development sites",
-        algorithm_catalogue=catalogue, acceptance_policy=policy,
-        data_profile={k: inventory[k] for k in ("total_reports", "usable_stations", "spatial_blocks",
-            "development_neighbor_counts", "development_kth_neighbor_distance_km",
-            "matching_window_seconds", "spatial_block_m", "excluded_neighbor_distance_m")},
-        fields=dict(T2="原网格两米气温 K", HGT="原网格地形高度 m",
-                    temperature_K="站点实测 K", elevation_m="站点海拔 m", temperature_K_qc="质量标记 0"),
-        paired_training_samples=sample_training(rows, roles, blocks, pool),
-        training_spatial_block_summary=training_block_evidence(rows, train, blocks))
-    nomination_input = dict(sample_count=len(payload["paired_training_samples"]),
-                            training_blocks=payload["training_spatial_block_summary"]["block_count"])
-    rounds = []
-    nominations = {}
-    latest_scored = []
-    for index in range(MAX_ROUNDS):
-        if not (api_key or mock) or not available:
-            break
-        if any(qualified(development(spec)) for spec in nominations if spec in scores):
-            break
-        leaders = [select(scores, (method,)) for method in CATALOG]
-        previous = []
-        for spec in dict.fromkeys([*leaders, *latest_scored]):
-            if spec is None:
-                continue
-            comparison = development_feedback(development(spec))
-            comparison = dict(comparison,
-                mae_gain_shortfall_k=max(0., policy["min_mae_gain_k"] - comparison["mae_gain_k"]))
-            previous.append(dict(**report_spec(spec), **comparison, metrics=scores[spec]["metrics"], nominated=spec in nominations))
-        request = service.preview(dict(payload, round=index + 1, development_scores=previous,
-            previous_round_status=rounds[-1]["status"] if rounds else None,
-            already_tested=[report_spec(spec) for spec in provenance],
-            best_single=report_spec(single)))
-        if progress:
-            source = "模拟请求" if mock else "发送给 DeepSeek"
-            progress(f"第 {index + 1} 轮 · {source} {nomination_input['sample_count']} 条训练配对小样本"
-                     f"和 {nomination_input['training_blocks']} 个训练空间块的统计，等待分析和提名。")
-        try:
-            reply = service.send(request, request.digest, mock, api_key=api_key, on_progress=progress,
-                                 on_receipt=receipts.append)
-            offered = list(proposals(reply, available))
-        except (ValueError, OSError, KeyError, TypeError, RuntimeError) as error:
-            rounds.append(dict(round=index+1, status="API_OR_RESPONSE_ERROR", reason=str(error)))
-            if progress:
-                progress(f"第 {index + 1} 轮 · DeepSeek 未返回可用提名：{error}")
-            if isinstance(error, (ValueError, KeyError, TypeError)):
-                continue
-            break
-        new, scored_nominations = [], []
-        for spec, reason in offered:
-            if evaluate(spec, "simulated" if mock else "deepseek", reason):
-                new.append(report_spec(spec))
-            if spec[0] in fusion_methods:
-                nominations.setdefault(spec, dict(round=index + 1, reason=reason))
-                if spec in scores:
-                    scored_nominations.append(spec)
-        latest_scored = sorted(set(scored_nominations), key=lambda spec: (scores[spec]["metrics"]["MAE"], spec))[:4]
-        rounds.append(dict(round=index+1, status="EVALUATED" if scored_nominations else "NO_SCORABLE_FUSION_NOMINATION",
-                           new_candidates=new, proposed_candidates=[report_spec(spec) for spec, _ in offered],
-                           request_sha256=request.digest))
-        if progress:
-            passed = sum(qualified(development(spec)) for spec in set(scored_nominations))
-            progress(f"第 {index + 1} 轮 · 收到 {len(offered)} 个目录内组合，"
-                     f"其中 {len(set(scored_nominations))} 个融合组合完成开发评分，{passed} 个达标。")
-
-    nominated_scores = {spec: scores[spec] for spec in nominations if spec in scores}
-    eligible = {spec: score for spec, score in nominated_scores.items() if qualified(development(spec))}
-    finalist = select(eligible, fusion_methods)
-    best_exploratory = select(nominated_scores, fusion_methods)
-    fixed_scores = {spec: scores[spec] for spec in controls}
-    finalists = list(dict.fromkeys(
-        [spec for method in CATALOG if (spec := select(fixed_scores, (method,))) is not None]
-        + [spec for spec in (single, finalist) if spec is not None]))
-    (stage / "selection_freeze.json").write_text(service.dump(dict(
-        best_single=report_spec(single), chosen=report_spec(finalist) if finalist else None,
-        controls=[report_spec(spec) for spec in finalists], policy=policy,
-        confirmation_used_for_selection=False)), encoding="utf-8")
-
-    if progress and finalist is not None:
-        progress(f"已冻结候选 · {CATALOG[finalist[0]][0]}。正在本地核对留出站点。")
-    # No request to DeepSeek and no selection runs after opening these labels.
-    final_scores = {}
-    for spec in finalists:
-        prediction = predict(spec, rows, ids, distance, final)
-        if np.isfinite(prediction).all():
-            final_scores[spec] = scored(prediction, observed[final], blocks[final])
-    final_review = (compare(final_scores[finalist], final_scores[single], policy, phase="confirmation")
-                    if finalist in final_scores and single in final_scores else None)
-    if not nominated_scores:
-        status = "NO_FUSION_NOMINATION"
-    elif finalist is None:
-        status = "DEVELOPMENT_REJECTED"
-    elif final_review is None:
-        status = "HOLDOUT_COVERAGE_INSUFFICIENT"
-    elif not qualified(final_review):
-        status = "HOLDOUT_REJECTED"
-    else:
-        status = "BATCH_RECOMMENDED"
-    recommended = status == "BATCH_RECOMMENDED"
-    selected_spec = finalist if recommended else single
-    if len(gap):
-        predicted = predict(selected_spec, rows, ids, distance, gap)
-        output = rows.iloc[gap][["station_id", "latitude", "longitude", "elevation_m"]].copy()
-        supported = np.isfinite(predicted)
-        output["temperature_fill_k"] = np.where(supported, predicted, rows.grid_temperature_k.iloc[gap])
-        output["status"] = np.where(supported, "FILLED", "RAW_WRF_FALLBACK")
-        output.to_csv(stage / "station_gap_predictions.csv", index=False)
-        inventory["gap_filled"] = len(gap)
-        inventory["gap_raw_wrf_fallback"] = int((~supported).sum())
-    verified = rows.iloc[final][["station_id", "latitude", "longitude", "temperature_K"]].copy()
-    verified["block"] = blocks[final]
-    verified["best_single_k"] = predict(single, rows, ids, distance, final)
-    if finalist:
-        verified["fusion_candidate_k"] = predict(finalist, rows, ids, distance, final)
-    verified.to_csv(stage / "holdout_predictions.csv", index=False)
-    report = dict(status=status, recommended=recommended,
-        independent_acceptance=False, inventory=inventory,
-        policy=policy, best_single=report_spec(single),
-        candidate=report_spec(finalist or best_exploratory) if (finalist or best_exploratory) else None,
-        delivered_recipe=report_spec(selected_spec), final_review=final_review,
-        recommendation_scope="same_time_spatial_holdout", forecast_verified=False,
-        upstream_observation_independence="UNKNOWN",
-        development=[dict(**report_spec(spec), **provenance[spec], metrics=score["metrics"],
-                          nomination=nominations.get(spec), comparison=development(spec)) for spec, score in scores.items()],
-        final_controls=[dict(**report_spec(spec), status="SCORED" if spec in final_scores else "INSUFFICIENT_SUPPORT",
-                            metrics=final_scores.get(spec, {}).get("metrics"))
-                        for spec in finalists],
-        unsupported_development=unsupported, nomination_input=nomination_input,
-        recommendation_rounds=rounds, api_receipts=receipts,
-        recommendation_status="SIMULATED" if mock else "ONLINE_ATTEMPTED" if rounds else
-                              "NO_SUPPORTED_NEIGHBORS" if not available else "NO_API_KEY")
-    (stage / "wrf_station_gap_report.json").write_text(service.dump(report), encoding="utf-8")
-    return report
+def run(scan, task, stage, progress=None, *, api_key=None, mock=False):
+    """Compatibility task name, now a client of PlatformSearch, never a local search."""
+    import xarray as xr
+    from ecodata.algorithms.platform_search import submit_search
+    from .service import dump
+    inputs,request,rows,roles,inventory=public_inputs(scan,task)
+    if task.get('input_sha256') and task['input_sha256']!=inventory['input_sha256']:
+        raise ValueError('WRF 输入已改变，请重新准备搜索起点')
+    request['recommended_graphs']=task.get('recommended_graphs',[])
+    request['recommendations_frozen']=bool(request['recommended_graphs'])
+    stage=Path(stage);stage.mkdir(parents=True,exist_ok=True)
+    search=submit_search(inputs,request,None,stage/'search',budget=task.get('budget',dict(
+        objective_limit=32,total_call_limit=1200,proposal_limit=80,wall_seconds=120,kernel_seconds=10)),seed=SEED,progress=progress)
+    with xr.open_dataset(search['product']) as product:
+        values=product[request['variable']].isel(time=0).sel(point=rows.station_id.astype(str).to_numpy()).values
+    gap=roles=='gap'
+    output=rows.loc[gap,['station_id','time_offset_seconds','latitude','longitude','elevation_m']].copy()
+    output['filled_temperature_K']=values[gap]
+    output.to_csv(stage/'station_gap_predictions.csv',index=False)
+    (stage/'input_inventory.json').write_text(dump(inventory),encoding='utf8')
+    return dict(status=search['status'],service='PlatformSearch',search=search,search_folder=str(stage/'search'),inventory=inventory,
+        forecast_verified=False,native_model_executed=False,
+        old_protocol_comparability='Native alignment and frozen spatial cohorts retained; public algorithms and RMSE objective differ from old MAE/KNN/lapse catalogue')

@@ -210,6 +210,7 @@ def run(scan, tasks, folder, progress=None, *, api_key=None, mock=False):
     assert_current(scan)
     folder.mkdir(parents=True,exist_ok=True)
     records = []
+    searches = {}
     for i,entry in enumerate(tasks,1):
         stage = folder/f"task-{i}"
         stage.mkdir()
@@ -229,6 +230,13 @@ def run(scan, tasks, folder, progress=None, *, api_key=None, mock=False):
             elif tool=="wrf_station_gap":
                 from .wrf_station_gap import run as fill_station_gap
                 outcome = fill_station_gap(scan, task, stage, progress, api_key=api_key, mock=mock)
+                if outcome.get('service')=='PlatformSearch':
+                    from .result_summary import ranked_candidates,seed_usage
+                    from .service import fusion_evidence
+                    search=outcome['search'];search_folder=Path(outcome['search_folder'])
+                    searches[record['task']]=dict(search,best=search['best'],evidence=fusion_evidence(search),
+                        rankings=ranked_candidates(search_folder,search),search_folder=str(search_folder),
+                        seed_usage=seed_usage(search_folder,search))
             elif tool=="hourly_search":
                 raise ValueError(RETIRED_MESSAGE)
             else:
@@ -260,4 +268,4 @@ def run(scan, tasks, folder, progress=None, *, api_key=None, mock=False):
     if records and all(record['tool'] == 'wrf_station_gap' for record in records):
         manifest_data['task_scope'] = 'wrf_station_gap'
     return dict(original_archive=archive,archive_members=members,source_formats=[],
-                manifest=manifest_data,research_records=records)
+                manifest=manifest_data,research_records=records,grid_searches=searches)

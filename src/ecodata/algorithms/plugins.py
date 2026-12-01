@@ -151,7 +151,11 @@ class IDWPlugin:
         train = context.observations[context.observations["split"].eq("train")].dropna(subset=["longitude", "latitude", "value"])
         if len(train) < 1:
             raise SchemaError("IDW 没有有效训练观测")
-        lon, lat = np.meshgrid(target.lon.values, target.lat.values)
+        paired=context.parameters.get('paired_target',False)
+        if paired and (target.lon.dims!=('point',) or target.lat.dims!=('point',)):
+            raise SchemaError('IDW paired target requires longitude/latitude on the same point axis')
+        lon, lat = ((target.lon.values,target.lat.values) if paired else
+                    np.meshgrid(target.lon.values, target.lat.values))
         source = train[["longitude", "latitude"]].to_numpy(float)
         points = np.column_stack([lon.ravel(), lat.ravel()])
         source_crs = context.parameters.get("observation_crs") or target.attrs.get("crs")
@@ -169,7 +173,7 @@ class IDWPlugin:
         weights = inverse_distance_weights(distance, float(context.parameters.get("power", 2.0)))
         values = weights @ train.value.to_numpy(float) / weights.sum(axis=1)
         output = target.copy(deep=True)
-        output[context.variable] = (("lat", "lon"), values.reshape(lon.shape))
+        output[context.variable] = (('point',) if paired else ("lat", "lon"), values.reshape(lon.shape))
         unit = context.parameters.get("unit") or (str(train.unit.iloc[0]) if "unit" in train and train.unit.nunique() == 1 else None)
         if not unit:
             raise SchemaError("IDW 输出需要明确单位")

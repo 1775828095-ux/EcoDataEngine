@@ -1,4 +1,10 @@
-> 当前协作基准：`main` / `platform-baseline-20261126-r8`。使用 `launch_platform.ps1` 启动 PySide 桌面平台（20261126-r8）；页面、工具包与研究客户端复用 `src/ecodata` 公共服务。详见 `PLATFORM_BASELINE.json` 与桌面验收记录。真实推荐、变异、原生写回/回读及下载清理已验收；本案例最终保留背景场，不声称融合增益，CAMx模型求解未运行。密钥与本机运行环境不入库。
+> 当前协作基准：`main` / `platform-baseline-20261201-wrf-public`。桌面窗口版本：`20261128-wrf-public`。
+>
+> 新电脑直接克隆或拉取本仓库即可取得当前代码，不需要另传补丁。Windows 首次参考 `Start_PySide.bat` 建立 Python 3.12 x64 环境；后续使用 `launch_platform.ps1` 或 `python -m ecodata.desktop`。DeepSeek 密钥、真实测试数据、模型程序/权重与 `.venv` 不入库，需要在新电脑分别配置。
+>
+> WRF 已退出独立推荐/选图循环，第二步选择起点、第三步公共变异及候选导出共用平台服务。当前空间路径实际后端为 `random_graph_search`，不冒称官方 GOLEM。真实页面处理函数与线上 API 验收见 [验收摘要](docs/acceptance/wrf_public_bridge_20261128/acceptance.json)、[WRF 当前流程](docs/wrf_station_gap.md)及唯一总交付报告最新章节；人工点击验收、WRF 模型求解尚未完成，增强候选可试用，默认保留基线。
+>
+> 下文保留早期 README；历史 Streamlit、冻结池或仅插值等说明不代表当前全部能力。`verify_handoff.py` 验证的是旧交付冻结清单，不能代替当前版本的定向行为验收。
 
 # EcoData Engine
 

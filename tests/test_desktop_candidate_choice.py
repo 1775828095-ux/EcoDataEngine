@@ -78,8 +78,9 @@ def test_explanation_toggle_and_candidate_choice_are_real_widgets(tmp_path,compl
     for i in range(window.candidate_select.count()):
         row=window.candidate_select.itemData(i)
         selected=' · 本次选中' if row['selected'] else ''
+        phase='变异候选' if row['phase']=='mutation' else '推荐起点' if row['phase']=='recommended_graph' else '已评价对照'
         assert window.candidate_select.itemText(i)==(
-            f"{recommendations.recipe_name(row['steps'])} · RMSE {row['metrics']['RMSE']:.4g}{selected}")
+            f"{phase} · {recommendations.recipe_name(row['steps'])} · RMSE {row['metrics']['RMSE']:.4g}{selected}")
     window.candidate_select.setCurrentIndex(1)
     assert 'MAE' in window.candidate_note.text() and '不替换默认工程包' in window.candidate_note.text()
     window.set_candidate_options(None);assert not window.candidate_export.isEnabled()

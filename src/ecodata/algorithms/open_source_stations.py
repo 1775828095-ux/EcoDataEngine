@@ -22,7 +22,16 @@ def installed(package):
 
 
 def station_inputs(context, minimum=3):
-    source, target, axes = grid_target(context)
+    paired=context.parameters.get('paired_target',False)
+    if paired:
+        source=context.sources[0].dataset
+        if (not source.attrs.get('crs') or not {'point','lat','lon'}<=set(source.coords)
+                or source.lat.dims!=('point',) or source.lon.dims!=('point',)
+                or context.variable not in source or source[context.variable].dims!=('point',)):
+            raise SchemaError('Explicit paired point target and CRS required')
+        target=source;axes=('point',)
+    else:
+        source, target, axes = grid_target(context)
     table = context.observations
     if table is None or not {"longitude", "latitude", "value", "split", "unit"}.issubset(table):
         raise SchemaError("INPUT_REQUIREMENT_MISSING: longitude/latitude/value/split/unit observations")
@@ -41,7 +50,8 @@ def station_inputs(context, minimum=3):
     if not observation_crs:
         raise SchemaError("INPUT_REQUIREMENT_MISSING: observation_crs")
     crs = CRS.from_user_input(source.attrs["crs"])
-    target_x, target_y = np.meshgrid(target[axes[1]].values, target[axes[0]].values)
+    target_x, target_y = ((target.lon.values,target.lat.values) if paired else
+                        np.meshgrid(target[axes[1]].values, target[axes[0]].values))
     metric = CRS.from_proj4(f"+proj=aeqd +lat_0={float(np.mean(target_y))} +lon_0={float(np.mean(target_x))} +datum=WGS84 +units=m") if crs.is_geographic else crs
     tx = Transformer.from_crs(crs, metric, always_xy=True)
     sx = Transformer.from_crs(observation_crs, metric, always_xy=True)
@@ -146,7 +156,8 @@ class PyKrigePlugin:
             z = np.asarray(context.parameters["target_z"], float)
             prediction, variance = estimator.execute("points", np.tile(query[:, 0], len(z)),
                                                      np.tile(query[:, 1], len(z)), np.repeat(z, len(query)))
-        coords = {axis: target[axis] for axis in axes}
+        coords = ({name: target[name] for name in target.coords} if axes==('point',) else
+                  {axis: target[axis] for axis in axes})
         dims = axes
         if self.method.endswith("3d"):
             coords["z"] = context.parameters["target_z"]
@@ -234,7 +245,8 @@ class MetPyStationPlugin:
         options = {key: context.parameters[key] for key in ("minimum_neighbors", "gamma", "kappa_star", "search_radius") if key in context.parameters}
         values = interpolate_to_points(points, train.value.to_numpy(float), query, interp_type=self.method, **options)
         output = xr.Dataset({context.variable: (axes, np.asarray(values).reshape(tuple(target.sizes[a] for a in axes)))},
-                            coords={axis: target[axis] for axis in axes})
+                            coords=({name:target[name] for name in target.coords} if axes==('point',) else
+                                    {axis: target[axis] for axis in axes}))
         report = {"backend": "MetPy", "version": self.spec.version, "method": self.method,
                   "training_count": len(train), "dropped_records": dropped,
                   "outside_station_hull_fraction": float(outside.mean()),

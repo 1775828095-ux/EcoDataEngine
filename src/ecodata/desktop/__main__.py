@@ -137,7 +137,7 @@ def render_local_check(record, labels):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("模拟技术引擎 | 环境数据工作台 · 20261126-r8")
+        self.setWindowTitle("模拟技术引擎 | 环境数据工作台 · 20261128-wrf-public")
         self.resize(1200,790)
         self.scanner=Scanner()
         self.decision_model=None
@@ -827,6 +827,7 @@ class Window(QMainWindow):
         for widget in self.busy_controls:
             widget.setEnabled(True)
         if error is not None:
+            self.recommendation_review_busy=False
             if self.wrf_nomination_running:
                 self.wrf_nomination_running=False
                 self.recommendation_status.setText('小样本推荐流程未完成。')
@@ -871,6 +872,7 @@ class Window(QMainWindow):
         self.recommend_json.setPlaceholderText('终审通过后显示最终推荐。')
         self.clear_recommendation_cards()
         self.wrf_nomination_running=False
+        self.wrf_starting_options=None
         self.wrf_nomination_view.clear()
         self.wrf_nomination_view.hide()
         self.search_button.setText('继续处理')
@@ -1712,7 +1714,8 @@ class Window(QMainWindow):
                 layout.addWidget(QLabel(f"{row['task']} · 对齐与融合评估方案"))
                 check=None
             else:
-                label = ("使用此方案：比较合法候选，结果仍需复核" if row.get("search_admission") else
+                label = ("以此方案为搜索起点" if row.get('starting_proposal') else
+                         "使用此方案：比较合法候选，结果仍需复核" if row.get("search_admission") else
                          "使用此方案" if allowed(row) else "未采用，具体检查结果如下")
                 check=QCheckBox(f"{row['task']} · {label}")
                 check.setEnabled(allowed(row))
@@ -2424,12 +2427,18 @@ class Window(QMainWindow):
         from .release_gate import require
         selected=[row for row,check in zip(self.recommendation_rows,self.recommendation_checks)
                   if check is not None and check.isChecked()]
+        if self.wrf_gap_only() and getattr(self,'wrf_starting_options',None) is not None:
+            if not selected:raise ValueError('请选择至少一个已评分的搜索起点')
+            require(selected,allow_search=True)
+            known={option['id']:option for option in self.wrf_starting_options['options']}
+            if any(row['id'] not in known or row['graph']!=known[row['id']]['graph'] for row in selected):
+                raise ValueError('搜索起点与当前准备记录不一致，请重新检查输入')
+            self.selected_recommendations=selected
+            self.run_wrf_public_search(selected)
+            return
         if not selected:
             if self.wrf_gap_only():
-                if self.result and self.result.get('manifest', {}).get('task_scope') == 'wrf_station_gap':
-                    self.tabs.setCurrentIndex(2)
-                else:
-                    self.execute_selected()
+                self.prepare_wrf_public_search()
                 return
             if self.original_background_ready():
                 if not self.component_confirmation_ready():self.require_engineering_checks()
@@ -2599,6 +2608,9 @@ class Window(QMainWindow):
         self.work(lambda log:s.send(approved,approved.digest,mock,api_key=key,on_progress=log),finish)
 
     def execute_now(self):
+        if self.wrf_gap_only() and not self.selected_recommendations:
+            self.prepare_wrf_public_search()
+            return
         if not self.selected_recommendations and self.scan and self.scan.get("research_tasks",{}).get(self.decision_model):
             if not self.wrf_gap_only():
                 self.tabs.setCurrentIndex(2)
@@ -2629,7 +2641,62 @@ class Window(QMainWindow):
         model=(state.get("profile") or {}).get("id")
         self.work(lambda log:s.run(state,folder,confirmed,log),lambda value:self.show_result(value,model))
 
+    def prepare_wrf_public_search(self):
+        from .wrf_station_gap import prepare
+        assert_current(self.scan)
+        self.tabs.setCurrentIndex(1)
+        self.wrf_nomination_running=False
+        self.recommendation_review_busy=True
+        self.search_button.setEnabled(False)
+        self.recommendation_status.setText('公共平台正在核验数据、隔离留出站点，并评分搜索起点…')
+        task=self.scan['research_tasks'][self.decision_model][0]['request']
+        # The workspace owner cleans this preparation with the rest of the task.
+        import uuid
+        folder=Path(self.task.name)/('wrf-options-'+uuid.uuid4().hex)
+        def finish(value):
+            self.recommendation_review_busy=False
+            self.wrf_starting_options=value
+            self.wrf_nomination_view.hide()
+            rows=[]
+            for option in value['options']:
+                steps=[node['algorithm'] for node in option['graph']['nodes']] or ['spatial.source']
+                reason=(option['reason']+f"。开发站点 RMSE {option['metrics']['RMSE']:.4g} K、MAE {option['metrics']['MAE']:.4g} K。"
+                    '这只是搜索起点；继续后由公共变异和独立留出复核，不保证收益。')
+                rows.append(dict(id=option['id'],task='wrf:search',steps=steps,graph=option['graph'],
+                    scope=dict(variable=value['request']['variable']),reason=reason,
+                    name=recommendations.recipe_name(steps),description=option['origin']+' · 已通过开发队列真实执行',
+                    execution_release=dict(status='released',members=[]),recommendation_origin='public_prepared_graph',starting_proposal=True))
+            self.render_recommendations(dict(recommendations=rows))
+            self.search_button.setText('以所选起点开始平台变异搜索')
+            self.recommendation_status.setText(f'公共平台已评分 {len(rows)} 个起点；请选择后继续。最终留出站点未用于推荐和选型。')
+        key=self.effective_api_key();mock=self.mock.isChecked();scan=self.scan
+        self.work(lambda log:prepare(scan,task,folder,log,api_key=key,mock=mock),finish)
+
+    def run_wrf_public_search(self,selected):
+        from .research_dispatch import run
+        assert_current(self.scan)
+        entry=self.scan['research_tasks'][self.decision_model][0]
+        task=dict(entry['request'],input_sha256=self.wrf_starting_options['inventory']['input_sha256'],
+            recommended_graphs=[dict(id=row['id'],graph=row['graph'],scope=row['scope'],reason=row['reason']) for row in selected])
+        if self.run_temp is not None:self.run_temp.cleanup()
+        self.run_temp=TemporaryDirectory(dir=self.task.name,prefix='wrf-public-')
+        folder=Path(self.run_temp.name)
+        self.tabs.setCurrentIndex(2)
+        self.result_cards.reset('正在执行公共变异搜索；真实评价后冻结，并复核留出站点…',processing=True)
+        self.set_candidate_options(None)
+        self.export_button.setEnabled(False)
+        self.work(lambda log:run(self.scan,[dict(entry,request=task)],folder,log),
+            lambda value:self.show_result(value,self.decision_model))
+
     def execute_selected(self):
+        if self.wrf_gap_only():
+            if getattr(self,'wrf_starting_options',None) is None:
+                self.prepare_wrf_public_search()
+            elif self.selected_recommendations:
+                self.run_wrf_public_search(self.selected_recommendations)
+            else:
+                raise ValueError('请选择已评分的搜索起点')
+            return
         from .selected_processing import run
         from .release_gate import require, require_whole_scope
         assert_current(self.scan)
@@ -2792,7 +2859,8 @@ class Window(QMainWindow):
             score=row['metrics']
             title=recommendations.recipe_name(row['steps'])
             selected=' · 本次选中' if row['selected'] else ''
-            self.candidate_select.addItem(f"{title} · RMSE {score['RMSE']:.4g}{selected}",row)
+            phase='变异候选' if row['phase']=='mutation' else '推荐起点' if row['phase']=='recommended_graph' else '已评价对照'
+            self.candidate_select.addItem(f"{phase} · {title} · RMSE {score['RMSE']:.4g}{selected}",row)
         available=self.candidate_select.count()>0
         self.candidate_select.setEnabled(available)
         self.candidate_export.setEnabled(available)
