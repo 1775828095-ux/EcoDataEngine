@@ -76,6 +76,131 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
     return result,seconds
 
 
+def graph_signature(graph):
+    """Ignore model-chosen node IDs and equivalent explicit defaults."""
+    identities = {}
+    defaults = {'spatial.idw': {'power': 2}, 'spatial.residual_idw': {'power': 2},
+                'spatial.blend': {'weight': .5}}
+    for node in graph['nodes']:
+        operation = node['algorithm']
+        params = {**defaults.get(operation, {}), **node['parameters']}
+        parents = [identities.get(parent, parent) for parent in node['parents']]
+        payload = (operation, parents, {name: float(value) for name, value in params.items()})
+        identities[node['id']] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    output = graph['output']
+    return identities.get(output, output)
+
+
+def run_evidence_agent(registry, context, request, folder, *, evidence, trial, baseline, components, resources, on_wait):
+    """Run only while development data are available. The caller owns final assessment."""
+    from ecodata.algorithms.numerical_search import save
+    from ecodata.algorithms.fusion_agent_evidence import CHECK_LIMIT
+
+    session = _recommendation_session.get()
+    if session is None or (session['variables'] is not None and context.variable not in session['variables']):
+        return None
+    started = perf_counter()
+    payload = proposal_request(registry, context, request)
+    budget = dict(model_calls=5, checks=CHECK_LIMIT, trials=4)
+    payload.update(agent_mode='development_evidence_v1', components=components,
+                   evidence_tools=evidence.spec(), retained_samples=evidence.sample(), development_baseline=baseline,
+                   development_input_summary=evidence.inventory(), budget=budget)
+    payload['target'].pop('paired_positions', None)
+    payload['resources']['named_ports'] = list(resources)
+    checks, trials, events = [], [], []
+    previous_feedback = None
+    seen = {}
+    provider_seconds = 0.
+    stop_reason = 'CALL_BUDGET_EXHAUSTED'
+    for turn in range(1, budget['model_calls'] + 1):
+        message = dict(payload, turn=turn, evidence_results=list(checks), development_trials=list(trials),
+                       previous_feedback=previous_feedback,
+                       remaining_budget=dict(model_calls_after_this=budget['model_calls']-turn,
+                                             checks=budget['checks']-len(checks), trials=budget['trials']-len(trials)))
+        digest = hashlib.sha256(json.dumps(message, sort_keys=True, default=str).encode()).hexdigest()
+        record = dict(turn=turn, request_sha256=digest)
+        events.append(record)
+        try:
+            sent = perf_counter()
+            try:
+                response = session['provider'](message)
+            finally:
+                elapsed = perf_counter() - sent
+                provider_seconds += elapsed
+                on_wait(elapsed)
+            if not isinstance(response, dict):
+                raise ValueError('Recommendation must be a JSON object')
+            action = response.get('action') or ('propose' if 'graph' in response else None)
+            record.update(action=action, reason=str(response.get('reason', ''))[:1200],
+                          api_receipts=response.get('api_receipts', []))
+            if action == 'stop':
+                stop_reason = 'MODEL_STOPPED'
+                break
+            if action == 'inspect':
+                requests = response.get('checks')
+                if not isinstance(requests, list) or not requests:
+                    raise ValueError('inspect requires a nonempty checks list')
+                inspected = evidence.inspect(requests)
+                checks = inspected['results']
+                previous_feedback = dict(status='CHECKS_PROCESSED', checks=inspected['feedback'],
+                                         remaining_checks=inspected['remaining_checks'])
+                record['feedback'] = previous_feedback
+                continue
+            if action != 'propose':
+                raise ValueError('Unknown recommendation action')
+            if len(trials) >= budget['trials']:
+                stop_reason = 'TRIAL_BUDGET_EXHAUSTED'
+                break
+            proposal = dict(id=f'prepared-ds-graph-{turn}', graph=response.get('graph'),
+                            scope=dict(variable=context.variable), reason=record['reason'])
+            record['proposed_graph'] = proposal['graph']
+            try:
+                graph = validate(proposal['graph'], registry, len(context.sources),
+                                 components=components, resources=resources)
+                for node in graph['nodes']:
+                    if node['algorithm'] not in components:
+                        raise ValueError('Algorithm has no bound execution port: '+node['algorithm'])
+                    for name, value in node['parameters'].items():
+                        domain = components[node['algorithm']]['parameter_domains'].get(name)
+                        if not isinstance(value, (float, int)) or isinstance(value, bool) or domain is None or value not in domain:
+                            raise ValueError('Parameter outside registered domain: '+name)
+                proposal['graph'] = graph
+                signature = graph_signature(graph)
+                if signature in seen:
+                    previous_feedback = dict(status='DUPLICATE_GRAPH', original_trial=seen[signature],
+                        instruction='Use the existing score; propose a materially different graph or stop.')
+                    record['feedback'] = previous_feedback
+                    if 'action' not in response:
+                        stop_reason = 'LEGACY_SINGLE_GRAPH'
+                        break
+                    continue
+                outcome = trial(proposal)
+                seen[signature] = proposal['id']
+            except (ValueError, KeyError, TypeError) as exc:
+                outcome = dict(status='REJECTED', error=str(exc))
+            trials.append(dict(id=proposal['id'], graph=proposal['graph'], **outcome))
+            record['trial'] = trials[-1]
+            previous_feedback = dict(status=outcome['status'], trial_id=proposal['id'])
+            if 'action' not in response:  # Compatibility with the original single-graph transport.
+                stop_reason = 'LEGACY_SINGLE_GRAPH'
+                break
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+            record['error'] = str(exc)
+            previous_feedback = dict(status='REQUEST_FAILED', reason=str(exc)[:400])
+            if isinstance(exc, OSError):
+                stop_reason = 'PROVIDER_UNAVAILABLE'
+                break
+    receipt = dict(protocol='development-evidence-v1', status='SEARCH_PROPOSAL' if any(
+        row['status'] == 'PASS' for row in trials) else 'RECOMMENDATION_FAILED_OPEN_SEARCH_CONTINUES',
+        task=payload['task'], variable=context.variable, sample_count=len(payload['retained_samples']),
+        baseline=baseline, available_tools=evidence.spec(), evidence_results=checks, attempts=events,
+        development_trials=trials, stop_reason=stop_reason, final_holdout_sent=False, provider_seconds=provider_seconds,
+        seconds=perf_counter()-started)
+    save(Path(folder)/'prepared_recommendation_request.json', payload)
+    save(Path(folder)/'prepared_recommendation.json', receipt)
+    return receipt
+
+
 def catalogue(registry):
     return {s.id: dict(s.as_dict(), execution='compatibility_then_actual_parent_execution',
                       candidate_role='automatic_quality_gate' if s.category=='validation' else 'processing')

@@ -716,6 +716,7 @@ def prepare_search_options(inputs,request,folder,*,budget=None,seed=11,provider=
             row=engine.records[node.id];op=row['operation']
             if op=='spatial.source':bindings[node.id]='source:'+str(row['parameters']['index'])
             elif op=='spatial.observations':bindings[node.id]='observations'
+            elif op=='spatial.auxiliary':bindings[node.id]='aux:'+str(row['parameters']['index'])
             else:
                 identifier='n'+str(len(nodes))
                 nodes.append(dict(id=identifier,algorithm=op,parents=[bindings[p] for p in row['parents']],parameters=row['parameters']))
@@ -732,6 +733,8 @@ def prepare_search_options(inputs,request,folder,*,budget=None,seed=11,provider=
         recommendation_validation=engine.recommendation_receipts,counts=dict(evaluated=len(engine.rows)),
         total_cost=engine.account.receipt(),location_protocol=engine.location_protocol,
         reference_scope='Development locations only; final observations excluded from proposal and selection')
+    if hasattr(engine, 'agent_audit'):
+        result['fusion_agent_audit'] = engine.agent_audit
     save(folder/'starting_options.json',result)
     save(folder/'candidate_results.json',engine.rows);save(folder/'graphs.json',engine.records)
     return result
