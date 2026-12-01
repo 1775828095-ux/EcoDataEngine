@@ -1,6 +1,27 @@
 from ecodata.desktop import service, wrf_station_gap as gap
 
 
+def test_discovery_uses_fields_and_deduplicates_renamed_station_tables(tmp_path):
+    from netCDF4 import Dataset
+    from zipfile import ZipFile
+
+    grid_path = tmp_path / "unfamiliar.nc"
+    with Dataset(grid_path, "w") as grid:
+        grid.analysis_time_utc = "2026-01-01T00:00:00Z"
+        for name in ("T2", "HGT", "x", "y", "latitude", "longitude"):
+            grid.createVariable(name, "f8")
+    header = ",".join(sorted(gap.COLUMNS)) + "\n"
+    package = tmp_path / "unseen.zip"
+    with ZipFile(package, "w") as archive:
+        archive.write(grid_path, arcname="other-grid.nc")
+        archive.writestr("observed.csv", header)
+        archive.writestr("observed-copy.csv", header)
+        archive.writestr("unrelated.csv", "date,source\n")
+    task = gap.discover({"path": package})
+    assert task["grid"] == "other-grid.nc"
+    assert task["stations"] in {"observed.csv", "observed-copy.csv"}
+
+
 def test_unverified_local_limit_does_not_block_improving_candidate(monkeypatch):
     def uncited(*args, **kwargs):
         return {"max_block_mae_increase_k": .1, "source_url": "https://example.gov/rule"}

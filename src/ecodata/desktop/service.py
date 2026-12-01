@@ -116,6 +116,7 @@ def fusion_evidence(search):
     return dict(post_mutation_acceptance={k:v for k,v in search.get('post_mutation_acceptance',{}).items() if k in {'version','status','recommended','frozen_graph_verified','final_review_status','probability_guarantee'}},status=assessment.get("status","NOT_ASSESSED"),
                 recommendation_review=public_summary(search.get('recommendation_review')),delivery_status=search.get('delivery_status'),
                 scope_report=search.get('scope_report'),retained_products=search.get('retained_products',[]),
+                fusion_agent_audit=search.get('fusion_agent_audit'),
                 reference_frontier=search.get('reference_frontier'),choice_scope=search.get('choice_scope'),
                 delivered_graph_key=(search.get('delivered_graph') or {}).get('key'),
                 selection_scores=families,selected_family=comparison.get("selected_family"),
@@ -133,13 +134,17 @@ def fusion_evidence(search):
                 meaning="正差值表示多源的留出 RMSE 较小；参考独立性未核实则仅报告本次对比。")
 
 def review_summary(result):
+    def online(evidence):
+        allowed = {'reference_basis', 'selection_scores', 'selection_metric', 'meaning'}
+        return {key: value for key, value in evidence.items() if key in allowed}
+
     return dict(stage="review",files=[dict(id="O1",format=result["target_format"])],
                 local_checks=dict(zip_readable=True, artifact_readable=True, native_ready=False,
                     schema_checked=bool(result["local"].get("field_schema_verified")),
                     whole_model_checked=False),
                 operation=result["mode"], source_formats=result["source_formats"],
-                fusion_evidence=fusion_evidence(result.get("search")),
-                grid_fusion_evidence={tid:row["evidence"] for tid,row in
+                fusion_evidence=online(fusion_evidence(result.get("search"))),
+                grid_fusion_evidence={tid:online(row["evidence"]) for tid,row in
                     (result.get("grid_searches") or result.get("batch_searches") or {}).items()})
 
 @dataclass(frozen=True)
@@ -223,6 +228,19 @@ def preview(summary, file=None, *, local_evidence=None):
                 "validation类别由平台自动质量门执行，不能当处理节点加入图。各算法均经过本地发现；CONDITIONAL不代表已经可执行，不得猜测未知单位或语义。"
                 "请说明输入证据、实际父边、所提供能力及限制；不声称未执行的数值收益。")
         prompt+=" components若存在，描述已有任务操作的真实端口，也可用于构图；其他Registry条目若缺此任务端口，不能假装已可执行。"
+    if stage=='registered_graph' and loaded.get('agent_mode') == 'development_evidence_v1':
+        prompt += (" 多轮协议优先于前述单图响应格式。每轮必须返回 action。根据当前任务的疑点主动请求必要统计：返回 "
+                   '{"action":"inspect","checks":[{"id":"工具ID","sources":["左ID","右ID"]}],"reason":"具体疑点"}。'
+                   "读到证据后，返回 action=propose 以及 graph 和 reason，说明用到了哪项证据及其数值、为何支持参数。"
+                   "单源对照只回答单源之间谁更好。配对、覆盖和已登记端口支持融合试跑时，先提名至少一个真正使用两类独立输入的图，"
+                   "再用开发分数判断能否改进。不要仅凭单源对照领先或总体残差相关性小就推断融合无效。"
+                   "若配对不足、没有合法融合端口或缺少必要输入，可以说明具体证据并停止。"
+                   "收到 development_trials 后，比较共同验证样本上的误差、覆盖和失败原因，修改图或返回 action=stop 与 reason。"
+                   "若总体改善但 paired_blocks 局部退化，请结合退化块样本数、覆盖、与单源的误差变化和偏差方向，"
+                   "解释是修改哪一条来源边、算法或参数来解决什么问题。若覆盖不足，优先解决缺值或配对问题。"
+                   "若 previous_feedback 显示重复图，沿用原分数，明确改变算法、来源或参数，或说明依据并停止。"
+                   "证据不足或单源占优可停止。reason 限两句，引用具体证据。"
+                   "禁止索要最终留出、任意文件、代码或额外记录。")
     if stage=="wrf_station_gap_recommendation":
         prompt=("只为 WRF 同时段多站两米气温补缺推荐。根据训练配对中实测与背景偏差、海拔差、时间差和邻站支持，"
                 "提名理由至少引用一个训练配对小样本或训练空间块汇总中的具体数值，说明它如何支持算法或参数。固定对照的成绩可用作参考，"
@@ -713,9 +731,17 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             raise ValueError("DeepSeek 未返回贝叶斯复验候选")
         return output
     if approved.stage=='registered_graph':
-        if not isinstance(output,dict) or not isinstance(output.get('graph'),dict):
-            raise ValueError('DeepSeek did not return an explicit Registry graph')
-        return output
+        if isinstance(output, dict):
+            graph_reply = isinstance(output.get('graph'), dict)
+            if json.loads(approved.summary).get('agent_mode') == 'development_evidence_v1':
+                action = output.get('action', 'propose' if graph_reply else None)
+                if action == 'stop' or (action == 'inspect' and isinstance(output.get('checks'), list)):
+                    return output
+                if action == 'propose' and graph_reply:
+                    return dict(output, action=action)
+            elif graph_reply:
+                return output
+        raise ValueError('DeepSeek did not return a supported Registry action')
     if approved.stage=="station_proposal":
         if not isinstance(output, dict):
             raise ValueError("DeepSeek 未返回有效的站点融合提案")

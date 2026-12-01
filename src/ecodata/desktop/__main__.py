@@ -2677,6 +2677,7 @@ class Window(QMainWindow):
         assert_current(self.scan)
         entry=self.scan['research_tasks'][self.decision_model][0]
         task=dict(entry['request'],input_sha256=self.wrf_starting_options['inventory']['input_sha256'],
+            development_agent_audit=self.wrf_starting_options.get('fusion_agent_audit'),
             recommended_graphs=[dict(id=row['id'],graph=row['graph'],scope=row['scope'],reason=row['reason']) for row in selected])
         if self.run_temp is not None:self.run_temp.cleanup()
         self.run_temp=TemporaryDirectory(dir=self.task.name,prefix='wrf-public-')
