@@ -81,7 +81,7 @@ def test_old_public_spatial_entry_consumes_prepared_graph_and_hides_held_labels(
         payloads.append(payload)
         assert payload['resources']['observations_summary']['positions']<5
         assert 'observations' in payload['resources']['named_ports']
-        return dict(graph=dict(nodes=[dict(id='estimate',algorithm='station.pykrige_ordinary',parents=['observations']),
+        return dict(graph=dict(nodes=[dict(id='estimate',algorithm='spatial.idw',parents=['observations']),
             dict(id='blend',algorithm='spatial.blend',parents=['estimate','source:0'])],output='blend'),reason='Functional edge test')
     with recommendation_session(provider):
         result=api.process_current_input(items,dict(request,initial_algorithms=['spatial.idw']),tmp_path/'run',budget=BUDGET)
@@ -128,6 +128,8 @@ def test_selected_workflow_owns_request_local_provider(monkeypatch,tmp_path):
     monkeypatch.setattr(selected_processing,'_run',lambda *a,**kw:seen.append(has_recommender()) or {})
     selected_processing.run({},[('C1:fusion',dict(autonomous_recommendation=True))],tmp_path)
     assert seen==[True] and not has_recommender()
+    selected_processing.run({},[('C1:fusion',dict(autonomous_recommendation=True))],tmp_path,mock=True)
+    assert seen==[True,False] and not has_recommender()
 
 
 @pytest.mark.parametrize('selection', [dict(autonomous_recommendation=True),
@@ -220,3 +222,120 @@ def test_old_static_windowed_entry_reaches_shared_numerical_search(tmp_path):
     assert not protocol['synthetic_timestamp']
     receipt=json.loads((tmp_path/'run/spatial-search/search/prepared_recommendation.json').read_text())
     assert receipt['status']=='SEARCH_PROPOSAL'
+
+def test_prepared_agent_requests_evidence_and_revises_on_development_only(tmp_path):
+    from test_spatial_relationship_fusion import fixture, BUDGET
+
+    inputs, request, _ = fixture()
+    calls = []
+
+    def provider(payload):
+        calls.append(payload)
+        assert payload["reference_used"] is False
+        assert len(payload["retained_samples"]) <= 24
+        assert "final" not in payload and "paired_positions" not in payload["target"]
+        if len(calls) == 1:
+            check = dict(id="residual_relation", sources=["source:0", "observations"])
+            return dict(action="inspect", checks=[check, check, dict(id="read_file")],
+                        reason="Check spatial variation")
+        if len(calls) == 2:
+            assert payload["evidence_results"][0]["count"] > 0
+            assert len(payload["evidence_results"]) == 1
+            assert [check["status"] for check in payload["previous_feedback"]["checks"]] == [
+                "EVIDENCE_RETURNED", "CACHED_CHECK", "INVALID_CHECK"
+            ]
+        if len(calls) == 3:
+            assert payload["development_trials"][-1]["status"] == "REJECTED"
+        if len(calls) == 4:
+            assert payload["development_trials"][-1]["status"] == "PASS"
+            assert payload["development_trials"][-1]["coverage"] == 1
+            feedback = payload["development_trials"][-1]["paired_blocks"]
+            assert feedback["count"] >= feedback["improved"] + feedback["degraded"] > 0
+            block = (feedback["largest_gains"] + feedback["largest_losses"])[0]
+            assert block["count"] > 0 and block["coverage"] == 1 and "candidate_bias" in block
+            node = dict(id="renamed", algorithm="spatial.blend", parents=["source:0", "source:1"], parameters={})
+            return dict(action="propose", graph=dict(nodes=[node], output="renamed"))
+        if len(calls) == 5:
+            assert payload["previous_feedback"]["status"] == "DUPLICATE_GRAPH"
+            assert len(payload["development_trials"]) == 2
+            return dict(action="stop", reason="Trial evaluated")
+        node = dict(id="combine", algorithm="spatial.blend", parents=["source:0", "source:1"],
+                    parameters={"weight": 3 if len(calls) == 2 else .5})
+        return dict(action="propose", graph=dict(nodes=[node], output="combine"))
+
+    with recommendation_session(provider):
+        result = api.process_current_input(inputs, request, tmp_path / "run", budget=BUDGET)
+    audit = result["fusion_agent_audit"]
+    assert len(calls) == 5 and not audit["final_holdout_sent"]
+    assert audit["attempts"][-1]["action"] == "stop"
+    assert audit["stop_reason"] == "MODEL_STOPPED"
+    assert audit["final"]["decision"]
+
+
+def test_post_holdout_result_does_not_authorize_supplement():
+    from ecodata.desktop.fallback_evidence import eligible
+
+    row = dict(execution_release=dict(status="failed", blockers=[
+        dict(field="D1.F1", reason="recipe_numeric_rejected")]))
+    assert not eligible(row)
+    row["execution_release"] = dict(status="pending", blockers=[dict(field="D1.F1", reason="insufficient_sample_coverage")])
+    assert eligible(row)
+    row["local_holdout_review"] = [dict(status="failed")]
+    assert not eligible(row)
+
+
+def test_online_output_review_omits_local_confirmation_and_agent_trace():
+    from ecodata.desktop.service import review_summary
+
+    result = dict(target_format="NetCDF", local={}, mode="fusion", source_formats=["NetCDF"],
+                  grid_searches={"C1": dict(evidence=dict(selection_scores={"single": 1},
+                      holdout_scores={"sample": "protected"}, fusion_agent_audit={"final": "protected"}))})
+    summary = review_summary(result)
+    assert summary["grid_fusion_evidence"]["C1"] == {"selection_scores": {"single": 1}}
+    assert "protected" not in json.dumps(summary)
+
+
+def test_desktop_transport_returns_scores_to_graph_only_model_reply(tmp_path, monkeypatch):
+    from ecodata.desktop import deepseek_transport, selected_processing
+    from test_spatial_relationship_fusion import fixture, BUDGET
+
+    inputs, request, _ = fixture()
+    calls = []
+
+    def fetch(http_request, opener, stage, digest, progress):
+        assert stage == "registered_graph"
+        payload = json.loads(json.loads(http_request.data)["messages"][1]["content"])
+        calls.append(payload)
+        assert "final_evidence" not in payload
+        if len(calls) == 1:
+            response = dict(action="inspect", checks=[
+                dict(id=check, sources=["source:0", "observations"])
+                for check in ("pairing", "spatial_coverage", "residual_relation")
+            ])
+        elif len(calls) < 4:
+            assert len(payload["evidence_results"]) == 3
+            if len(calls) == 3:
+                trial, = payload["development_trials"]
+                assert trial["status"] == "PASS" and trial["metrics"]["RMSE"] > 0
+                assert trial["paired_blocks"]["count"] > 0
+            weight = .25 if len(calls) == 2 else .75
+            # Older responses can contain a graph without an explicit action.
+            response = dict(graph=dict(nodes=[dict(id="blend", algorithm="spatial.blend",
+                parents=["source:0", "source:1"], parameters=dict(weight=weight))], output="blend"))
+        else:
+            first, revised = payload["development_trials"]
+            assert first["key"] != revised["key"]
+            assert first["metrics"]["RMSE"] != revised["metrics"]["RMSE"]
+            response = dict(action="stop", reason="Compared both scored candidates.")
+        return dict(choices=[dict(message=dict(content=json.dumps(response)))])
+
+    def run_backend(scan, tasks, folder, progress, **options):
+        return api.process_current_input(inputs, request, folder, budget=BUDGET)
+
+    monkeypatch.setattr(deepseek_transport, "fetch", fetch)
+    monkeypatch.setattr(selected_processing, "_run", run_backend)
+    result = selected_processing.run({}, [("C1:fusion", dict(autonomous_recommendation=True))],
+                                     tmp_path / "run", api_key="test-key")
+    audit = result["fusion_agent_audit"]
+    assert len(calls) == 4 and audit["attempts"][-1]["action"] == "stop"
+    assert len(audit["development_trials"]) == 2 and not audit["final_holdout_sent"]

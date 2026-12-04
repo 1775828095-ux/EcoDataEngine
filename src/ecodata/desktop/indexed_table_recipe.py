@@ -300,6 +300,25 @@ def review(scan, task, steps, *, independent=False):
             group = groups[index]
             left, right = rows_for(primary, group), rows_for(backup, group)
             paired = left[np.isfinite(left)].index.intersection(right[np.isfinite(right)].index)
+            if task.get('trial_graph') is not None:
+                from ecodata.algorithms.paired_station_search import predict_partition
+                joined=pd.concat([left.rename('observed'),right.rename('background')],axis=1).dropna().reset_index()
+                joined=joined.rename(columns={'station_id':'station','time':'grid_time'}).sort_values(['station','grid_time'])
+                train=[];test=[]
+                for _,station in joined.groupby('station',sort=False):
+                    if len(station)<9:continue
+                    cut=len(station)//2
+                    train.append(station.iloc[:cut]);test.append(station.iloc[cut:])
+                if not train:return group,None,'insufficient_score_support'
+                fit=pd.concat(train);target=pd.concat(test)
+                keys=['station','grid_time']
+                prediction=predict_partition(task['trial_graph'],fit,target[keys+['background']],task['quantity'],task['unit'])
+                if phase is not None:
+                    target=target.iloc[recipe_trials.reference_positions(len(target),phase,index)]
+                predicted=prediction.reindex(pd.MultiIndex.from_frame(target[keys]))
+                metrics,reason=recipe_trials.score(predicted.to_numpy(),target.background.to_numpy(),target.observed.to_numpy(),
+                    'reconstructed_primary_table_proxy',retained=fit.background.to_numpy(),request=task.get('scoring_request'))
+                return group,metrics,reason
             actual, aligned = combine([left, right], task, steps)
             if (np.isfinite(aligned).any(axis=1) & ~np.isfinite(actual)).any():
                 return group, None, "recipe_output_missing_on_reference"
@@ -345,7 +364,10 @@ def review(scan, task, steps, *, independent=False):
             failure = next((reason for reason in failures if reason not in recipe_trials.UNSCORED), None)
             return group, scores, failure or (failures[0] if failures else None)
 
-        return recipe_trials.audit(len(groups), f"withheld_{primary.category}", trial, scope=scope)
+        result=recipe_trials.audit(len(groups), f"withheld_{primary.category}", trial, scope=scope)
+        if task.get('trial_graph') is not None and result.get('sampled_scores'):
+            result['graph_execution']=True
+        return result
 
 
 def run(scan, task_id, task, folder, model_id, progress):

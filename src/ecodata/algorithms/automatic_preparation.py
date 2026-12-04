@@ -3,16 +3,16 @@ from pathlib import Path
 import json
 
 
-def prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, request_builder=None):
+def prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, request_builder=None, admission=None):
     from ecodata.core.recovery import session,attach,failed
     with session(progress=progress) as recovery:
-        try:result=_prepare_with_context(uploads,model_id,folder,progress,task=task,request_builder=request_builder)
+        try:result=_prepare_with_context(uploads,model_id,folder,progress,task=task,request_builder=request_builder,admission=admission)
         except Exception as exc:
             failed(exc,folder,recovery);raise
         return attach(result,folder,recovery)
 
 
-def _prepare_with_context(uploads, model_id, folder, progress=None, *, task=None, request_builder=None):
+def _prepare_with_context(uploads, model_id, folder, progress=None, *, task=None, request_builder=None,admission=None):
     """Shared input roles apply to page, toolkit and research callers alike."""
     from ecodata.models.source_catalog import partition_uploads
     import hashlib,zipfile
@@ -23,7 +23,8 @@ def _prepare_with_context(uploads, model_id, folder, progress=None, *, task=None
     from ecodata.models.archive_inputs import normalized_archive_scope
     keep=[]
     with normalized_archive_scope(active,folder,keep=keep,progress=progress) as (active,intake,cleanup):
-        result=_prepare_uploads(active,model_id,folder,progress,task=task,request_builder=request_builder)
+        result=_prepare_uploads(active,model_id,folder,progress,task=task,request_builder=request_builder,
+                                **({'admission':admission} if admission is not None else {}))
         if saved_context:
             result['manifest']['saved_input_context']=saved_context
             with zipfile.ZipFile(result['archive'],'a',zipfile.ZIP_DEFLATED) as archive:
@@ -50,12 +51,13 @@ def _prepare_with_context(uploads, model_id, folder, progress=None, *, task=None
     return result
 
 
-def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, request_builder=None):
+def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, request_builder=None,admission=None):
     # Lazy scientific imports keep the input screen responsive.
     import numpy as np
     from ecodata.recognition import recognise_file
     from ecodata.interface.engineering_upload import scan_model_uploads
-    from ecodata.models.scientific_schema import match_fields
+    from ecodata.models.scientific_schema import match_fields,scoped_spatial_input
+    from ecodata.core.recovery import coordinate_conflicts,coordinate_value
     from ecodata.engines.units import UnitEngine
     from ecodata.evaluation.quality_gates import RawInputQualityGate, ResultQualityGate
     from ecodata.models.conversion_bridge import finish_preparation
@@ -63,6 +65,17 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    if admission is not None:
+        # Unscoped legacy dispatchers can rediscover a rejected field. Only
+        # readers which verify the actual executing dependencies are eligible.
+        from ecodata.models.engineering.preparation import prepare_engineering_inputs
+        from ecodata.models.component_service import prepare_components
+        if task is None and admission['accepted']:
+            prepared=prepare_engineering_inputs(uploads,model_id,folder,progress,request_builder=request_builder,admission=admission)
+            if prepared is not None:return prepared
+        component=prepare_components(uploads,model_id,folder,progress=progress,task=task,admission=admission)
+        if component is not None:return component
+        raise ValueError('未找到与未通过复检的资料相互独立、且已绑定的工程端口或原生组件')
     from ecodata.models.selective_resources import current_index
     bound_schedule=False
     if task is None and model_id=='camx' and current_index(uploads) is None:
@@ -148,8 +161,16 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
     from ecodata.models.source_catalog import build_catalog, write_catalog, single_source_action
     catalog=build_catalog(scan.files,model_id,converter)
     write_catalog(folder,catalog)
-    if catalog['issues']:
-        raise ValueError('资料识别发现缺项：'+'；'.join(i['file']+'：'+i['message'] for i in catalog['issues']))
+    from ecodata.core.continuation import decision
+    from ecodata.core.exceptions import EcoDataError
+    dispositions=[]
+    critical=[i for i in catalog['issues'] if i.get('code') not in {'UNASSIGNED_RESOURCE','FIELD_GRID_MAPPING'}]
+    if critical:
+        raise ValueError('资料识别发现缺项：'+'；'.join(i['file']+'：'+i['message'] for i in critical))
+    for issue in catalog['issues']:
+        if issue.get('code')=='FIELD_GRID_MAPPING':
+            dispositions.append(decision('空间定位',issue['file']+' / '+issue['field'],issue['message']))
+        else:dispositions.append(decision('文件匹配',issue['file'],issue['message'],required=False))
     source_roles={r['file']:r['role'] for r in catalog['files']}
     if any(role=='engineering_configuration' for role in source_roles.values()):
         # Recognising a project is not permission to substitute the configured
@@ -161,16 +182,22 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
         pinned={d.get('sha256') for d in (contract or {}).get('dependencies',[]) if d.get('name')=='engineering'}-{None}
         if not supplied.intersection(pinned):
             raise ValueError('已识别用户上传的工程，但它不是当前转换器绑定的工程；该写出器尚未支持自动绑定此工程。不会换用其他流域或网格。详见source_catalog.json。')
-    groups, inventory, unmatched = {}, [], []
+    groups, inventory = {}, []
     if progress:
         progress("识别变量、单位、时间与空间关系")
     for filename, content in scan.files:
         if source_roles[filename]!='data_candidate':
             inventory.append(dict(filename=filename,role=source_roles[filename],processing='保留工程/参考资料证据，不作为独立融合来源'))
             continue
-        ds, info = recognise_file(filename, content)
+        try:
+            ds, info = recognise_file(filename, content)
+            ds = coordinate_references(ds, contract)
+        except (ValueError,EcoDataError) as exc:
+            dispositions.append(decision('读取与坐标识别',filename,str(exc)))
+            inventory.append(dict(filename=filename,source_sha256=__import__("hashlib").sha256(content).hexdigest(),
+                                  processing='该来源未用于计算',reason=str(exc)))
+            continue
         inventory.append(dict(filename=filename, source_sha256=__import__("hashlib").sha256(content).hexdigest(), descriptor=info.as_dict()))
-        ds = coordinate_references(ds, contract)
         role_mappings = []
         match_reports = []
         for role in table['roles']:
@@ -182,12 +209,13 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
         inventory[-1]['field_matching'] = match_reports
         (folder/'field_matching.json').write_text(json.dumps(inventory, ensure_ascii=False,
             indent=2, default=str), encoding='utf8')
-        invalid_units = [candidate for report in match_reports for candidate in report['rejected']]
-        if invalid_units:
-            raise ValueError(filename+' 已识别物理量但单位检查未通过：'+'；'.join(
-                c['source']+'：'+c['reason'] for c in invalid_units)+'；详见field_matching.json')
-        if any(r['status']=='AMBIGUOUS' for r in match_reports):
-            raise ValueError(filename+' 存在多个同义字段，未猜选；详见field_matching.json')
+        for report in match_reports:
+            for candidate in report['rejected']:
+                dispositions.append(decision('单位匹配',filename+' / '+candidate['source'],
+                    '单位不兼容：'+candidate['reason'],evidence=[candidate]))
+            if report['status']=='AMBIGUOUS':
+                dispositions.append(decision('字段匹配',filename+' / '+report['target'],
+                    '存在多个同义字段，未猜选',evidence=report['candidates']))
         matched = False
         for name in info.variables:
             if name not in ds.data_vars or ds[name].dtype.kind not in "iuf":
@@ -203,23 +231,34 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
             if declared:
                 choices = [(r, f) for r, f in choices if r["role"] == declared]
             if len(choices) != 1:
-                raise ValueError(f"{filename} 的 {name} 对应多个模型用途。请在数据元信息中注明 model_role，避免把观测误作边界条件。")
+                dispositions.append(decision('用途匹配',filename+' / '+name,'数据与模型用途无法唯一绑定，请注明 model_role'))
+                continue
             role, field = choices[0]
             if field.get("data_type", "continuous") != "continuous":
-                raise ValueError(f"{name} 是分类变量，当前自动重建入口不能用连续插值处理；需保留分类处理契约。")
-            if (not contract or contract.get("spatial_gate", True)) and (not info.crs or not info.x_coordinate or not info.y_coordinate):
+                dispositions.append(decision('字段准备',filename+' / '+name,'当前重建路径需要连续变量；分类字段保留原状'))
+                continue
+            spatial_gate=not contract or contract.get("spatial_gate",True)
+            conflicts=[k for k in coordinate_conflicts(ds,name) if k!='crs' or spatial_gate]
+            if conflicts:
+                dispositions.append(decision('坐标或时间定义',filename+' / '+name,'字段绑定存在冲突或无法核验：'+'、'.join(conflicts)))
+                continue
+            field_crs=coordinate_value(ds,name,'crs') if spatial_gate else None
+            selected = (scoped_spatial_input(ds,name,field_only=True) if spatial_gate else ds).copy(deep=False)
+            from ecodata.recognition import inspect_dataset
+            axes=inspect_dataset(filename,selected) if spatial_gate else info
+            if spatial_gate and (not field_crs or axes.x_coordinate not in selected or axes.y_coordinate not in selected):
                 missing = []
-                if not info.crs:
+                if not field_crs:
                     missing.append("坐标系未声明，不能仅凭经纬度猜测")
-                if not info.x_coordinate or not info.y_coordinate:
+                if axes.x_coordinate not in selected or axes.y_coordinate not in selected:
                     location = info.location_metadata or {}
                     if location.get("complete"):
                         missing.append("已读取资料属性中的经纬度，但未明确这些位置适用于哪些数据；不能自动套用到所有变量")
                     else:
                         missing.append("缺少可确定的数据坐标")
-                raise ValueError(f"{filename}：" + "；".join(missing))
+                dispositions.append(decision('空间定位',filename+' / '+name,'；'.join(missing)))
+                continue
             converted = UnitEngine().convert(ds[name], field["unit"])
-            selected = ds.copy()
             selected[name] = converted
             # Preserve time bounds and source evidence, never manufacture them.
             if name != field["name"]:
@@ -228,19 +267,18 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
             groups.setdefault(key, []).append((filename, selected, field))
             matched = True
         if not matched:
-            unmatched.append(filename)
+            dispositions.append(decision('文件匹配',filename,'未找到可用的模型字段绑定，保留来源记录',required=False))
     if not groups:
-        raise ValueError("数据中未识别到绑定转换场景的输入变量。需要：" + "、".join(f["name"] for r in table["roles"] for f in r["fields"]))
-    if unmatched:
-        raise ValueError("部分文件的物理用途尚不明确，未自动丢弃或融合：" + "、".join(unmatched))
+        raise ValueError("数据中未识别到绑定转换场景的输入变量。需要：" + "、".join(f["name"] for r in table["roles"] for f in r["fields"])
+                         +'；'+'；'.join(d['target']+' '+d['reason'] for d in dispositions))
+    conversion_blockers=[]
     if contract:
         from ecodata.models.preparation_bridge import inventory_report
         plan=inventory_report(model_id,groups)
         (folder/'automatic_plan.json').write_text(json.dumps(plan,ensure_ascii=False,indent=2,default=str),encoding='utf8')
-        if plan['missing']:
-            raise ValueError('自动检查发现缺项：'+'；'.join(i['message'] for i in plan['missing']))
+        conversion_blockers=plan['missing']
     products, tasks = [], []
-    for index, ((role, variable), sources) in enumerate(groups.items()):
+    def prepare_field(index,role,variable,sources):
         task_folder = folder / f"field-{index + 1}"
         task_folder.mkdir()
         field = sources[0][2]
@@ -297,8 +335,17 @@ def _prepare_uploads(uploads, model_id, folder, progress=None, *, task=None, req
         products.append(Path(result["product"]))
         result['source_decision']=action
         tasks.append(dict(role=role, field=variable, unit=field["unit"], result=result))
+    for index, ((role, variable), sources) in enumerate(groups.items()):
+        try:
+            prepare_field(index,role,variable,sources)
+        except (ValueError,EcoDataError) as exc:
+            dispositions.append(decision('数值处理',role+' / '+variable,str(exc)))
+            if progress:progress(variable+' 暂不能处理；继续其他字段。'+str(exc))
+    if not products:
+        raise ValueError('；'.join(d['target']+' '+d['reason'] for d in dispositions))
     receipt = dict(inventory=inventory, source_catalog=catalog, tasks=tasks, ignored=scan.ignored,
-                   duplicates=scan.duplicates, full_model_ready=False,
+                   duplicates=scan.duplicates, full_model_ready=False,step_decisions=dispositions,
+                   conversion_blockers=conversion_blockers,
                    scope="已识别字段的数据准备；完整工程依赖及原生格式由转换器校验")
     receipt['fusion_decision']=dict(
         status='PRESERVE_SINGLE_SOURCE' if all(t['result']['source_decision']['status']=='PRESERVE_SINGLE_SOURCE' for t in tasks) else 'PLATFORM_ENGINE_RETURNED',

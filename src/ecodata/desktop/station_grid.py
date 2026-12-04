@@ -205,7 +205,7 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
     if not obs_name.startswith(("TMP.","WND.","SLP.","VIS.")) and "time_utc" not in names:
         zoned=raw_time.str.contains(r"(?:Z|[+-][0-9]{2}:?[0-9]{2})$",regex=True)
         raw_time=raw_time.where(zoned)
-    observation=pd.DataFrame(dict(station=column("station_id","station","site_no","site_id").astype(str),
+    observation=pd.DataFrame(dict(station=column("station_id","station","site_no","site_id").astype("string").str.strip().replace("",pd.NA),
         time=pd.to_datetime(raw_time,format="mixed",utc=True,errors="coerce").dt.tz_localize(None),
         longitude=pd.to_numeric(column("longitude","lon"),errors="coerce"),
         latitude=pd.to_numeric(column("latitude","lat"),errors="coerce"),
@@ -214,11 +214,17 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
     if report["status"] not in {"equivalent","convertible"}:
         raise ValueError("站点单位无法换算到模型单位")
     observation.observed=observation.observed*report["scale"]+report["offset"]
+    original_count=len(observation)
     valid = ["longitude", "latitude"] if keep_missing else ["observed", "longitude", "latitude"]
     observation=observation.dropna(subset=["station", "time", *valid])
     observation=observation[np.isfinite(observation[valid]).all(axis=1)].reset_index(drop=True)
+    invalid_identity_or_measurement=original_count-len(observation)
+    unique=observation.drop_duplicates()
+    repeated_rows=len(observation)-len(unique)
+    conflicts=unique.duplicated(["station","time"],keep=False)
+    observation=unique.loc[~conflicts].reset_index(drop=True)
     if observation.empty:
-        raise ValueError("站点表缺少有效时刻、坐标或数值")
+        raise ValueError("站点表无可配对观测：站点身份、时刻、坐标或数值缺失，或同站同时记录冲突")
     with local_member(rows[grid_idx]) as source, Dataset(str(source)) as grid:
         var=grid.variables[grid_name]
         if task.get("wind_components"):
@@ -280,6 +286,8 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 native_t=('native_t','first'),native_y=('native_y','first'),native_x=('native_x','first'),
                 longitude=("longitude","first"),latitude=("latitude","first"),matched_observations=("observed","size"))
             out[method].attrs['matching_audit']=dict(identical_duplicate_columns=duplicate_columns,
+                invalid_identity_or_measurement=invalid_identity_or_measurement,
+                identical_duplicate_rows=repeated_rows,conflicting_station_time_rows=int(conflicts.sum()),
                 valid_observations_in_hull=len(observation),
                 time_matched_raw_observations=len(keep),missing_background=missing_background,
                 unmatched_observations=len(observation)-len(keep),
@@ -334,9 +342,12 @@ def common_queue(rows):
             for name,frame in rows.items()}
     reference=None
     for name,frame in result.items():
-        y=frame.observed.to_numpy(float)
+        context=[col for col in ("time","latitude","longitude","grid_lat","grid_lon","observed") if col in frame]
+        y=frame[context]
         if reference is None:reference=y
-        elif not np.array_equal(reference,y):raise ValueError('Different reference labels on common station/time queue')
+        elif (set(reference)!=set(y) or any(not (reference[col].eq(y[col]) |
+                    (reference[col].isna() & y[col].isna())).fillna(False).all() for col in context)):
+            raise ValueError('Different reference labels on common station/time queue')
         audits[name].update(common_records=len(frame),common_fraction=len(frame)/len(rows[name]))
     return result,audits
 
@@ -563,7 +574,8 @@ def run(scan,task_id,task,folder,model_id,progress):
         return run_fixed(scan,task_id,task,folder,model_id,progress)
     rows=load(scan,task)
     matching_recipes = task["recipes"] if task.get("station_two_stage") else task["recipe_steps"]
-    methods={next(step for step in recipe if step in {EXACT,NEAREST}) for recipe in matching_recipes}
+    methods=set(task.get('station_graph_time_matching',())) or {
+        next(step for step in recipe if step in {EXACT,NEAREST}) for recipe in matching_recipes}
     rows,queues=common_queue({method:rows[method] for method in sorted(methods)})
     # Same fixed common labels/background values: time-matching options are
     # preparation controls, not distinct new scientific information sources.

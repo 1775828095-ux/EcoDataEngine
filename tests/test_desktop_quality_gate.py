@@ -54,9 +54,13 @@ def test_exact_saved_model_context_does_not_depend_on_agent_reading_control(tmp_
         documents={'metadata.json':dict(schema='ecodata.engineering-semantics.v1',model_id='wrf',resources=[dict(role='model_input',confirmed=True,resource='not-yet-bound')])})
     (store/(sha+'.json')).write_text(json.dumps(ctx))
     scan,_=scan_index(source);result=native_dispatch.inspect(scan,'wrf')
+    assert result['status']=='unavailable' and not result['declarations']
+    ctx['status']='CONFIRMED_DECLARATION'
+    (store/(sha+'.json')).write_text(json.dumps(ctx))
+    scan,_=scan_index(source);result=native_dispatch.inspect(scan,'wrf')
     assert result['status']=='project' and not result['controls']
     assert result['declarations'][0]['origin']=='hash_bound_saved_input_context'
-    assert result['declarations'][0]['evidence_status']=='WORKING_ASSUMPTION_ONLY'
+    assert result['declarations'][0]['evidence_status']=='CONFIRMED_DECLARATION'
     source.write_bytes(b'different source');scan,_=scan_index(source)
     scan['saved_input_context']=ctx  # A forged stale client field is not trusted.
     assert native_dispatch.inspect(scan,'wrf')['status']=='unavailable'

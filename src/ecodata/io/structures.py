@@ -281,15 +281,9 @@ def read_structure(name: str, content: bytes, *, hdf_value: str = "", hdf_x: str
                 dataset = xr.decode_cf(dataset)
         else:
             from ecodata.interface.workflow import load_netcdf
+            from ecodata.core.recovery import promote_shared_coordinates
             dataset = load_netcdf(content)
-            if not dataset.attrs.get("crs"):
-                for variable in dataset.data_vars.values():
-                    mapping = variable.attrs.get("grid_mapping")
-                    if mapping in dataset:
-                        wkt = dataset[mapping].attrs.get("crs_wkt") or dataset[mapping].attrs.get("spatial_ref")
-                        if wkt:
-                            dataset.attrs["crs"] = CRS.from_wkt(wkt).to_wkt()
-                            break
+            promote_shared_coordinates(dataset,keys=('crs',))
     else:
         raise SchemaError(f"不支持的输入格式：{suffix}")
     if record_read_source:
@@ -316,7 +310,13 @@ def spatial_axes(dataset: xr.Dataset) -> tuple[str, str]:
 
 def projected_coordinate_names(dataset: xr.Dataset) -> xr.Dataset:
     """Correct projected axis labels without changing coordinate values."""
-    if not dataset.attrs.get("crs") or not CRS.from_user_input(dataset.attrs["crs"]).is_projected:
+    from rasterio.errors import CRSError
+    try:
+        projected = bool(dataset.attrs.get("crs")) and CRS.from_user_input(dataset.attrs["crs"]).is_projected
+    except (CRSError, TypeError, ValueError):
+        # Keep the original declaration for the field-level recovery/gate.
+        return dataset
+    if not projected:
         return dataset
     rename = {old: new for old, new in (("lon", "x"), ("lat", "y")) if old in dataset.dims}
     if not rename:

@@ -106,17 +106,9 @@ def classification_fields(scan, approved):
 
 
 def eligible(recommendation):
-    from .sampling_risk import BAYESIAN_RULE
-
-    if recommendation.get("station_two_stage"):
-        return False
-    if any(item.get("acceptance_sampling", {}).get("acceptance_rule") == BAYESIAN_RULE
-           for item in recommendation.get("local_holdout_review", ())):
+    if recommendation.get("station_two_stage") or recommendation.get("local_holdout_review"):
         return False
     release = recommendation.get("execution_release", {})
-    if release.get("status") == "failed":
-        return bool(release.get("blockers")) and all(
-            row.get("field") and row.get("reason") == "recipe_numeric_rejected" for row in release["blockers"])
     if release.get("status") != "pending":
         return False
     coverage_reasons = {"insufficient_sample_coverage", "no_disjoint_partition", "no_shared_holdout_days",
@@ -490,7 +482,7 @@ def uncovered_window(row, field, record):
     boundary = partition["holdout_start"]
     if row["format"] == "NetCDF":
         import xarray as xr
-        from .sampling_plan import time_dimension
+        from .sampling_plan import sampling_order, time_dimension
 
         axis = partition["axis"]
         ranges = [(0, 0), *((item["start_index"], item["stop_index"]) for item in windows),
@@ -504,6 +496,7 @@ def uncovered_window(row, field, record):
         with local_member(row) as path, xr.open_dataset(path, decode_times=False, cache=False) as dataset:
             array = dataset[field["name"]]
             clock = time_dimension(array, dataset)
+            array = sampling_order(array, clock)
             spatial = next((dim for dim in array.dims if dim != clock and array.sizes[dim] > 1), None)
             selector = {}
             for dim in array.dims:

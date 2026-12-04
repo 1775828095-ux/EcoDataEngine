@@ -119,6 +119,31 @@ def test_frozen_start_is_consumed_by_real_mutation_and_candidate_export(tmp_path
     assert (tmp_path/'alternative.zip').is_file()
 
 
+def test_starting_options_feed_actual_covariate_trial_back_to_model(tmp_path):
+    inputs, request, _ = fixture(aux=True)
+    request['registry_expansion'] = False
+    calls = []
+
+    def provider(payload):
+        calls.append(payload)
+        assert payload['evidence_tools']['auxiliaries']['aux:0']['unit'] == 'm'
+        if len(calls) == 1:
+            return dict(action='inspect', checks=[dict(id='residual_relation', sources=['source:0', 'observations'])])
+        if len(calls) == 2:
+            assert payload['evidence_results'][0]['variables']['aux:0']['count'] > 0
+            node = dict(id='fit', algorithm='spatial.aux_affine', parents=['aux:0', 'observations'])
+            return dict(action='propose', graph=dict(nodes=[node], output='fit'))
+        trial, = payload['development_trials']
+        assert trial['status'] == 'PASS' and trial['metrics']['count'] > 0
+        return dict(action='stop')
+
+    summary = api.prepare_search_options(inputs, request, tmp_path / 'options', budget=BUDGET, provider=provider)
+    assert len(calls) == 3
+    chosen = next(option for option in summary['options'] if option['origin'] == 'DeepSeek')
+    assert chosen['graph']['nodes'][0]['parents'] == ['aux:0', 'observations']
+    assert summary['fusion_agent_audit']['stop_reason'] == 'MODEL_STOPPED'
+
+
 def test_desktop_starting_choice_is_not_ignored(tmp_path,monkeypatch):
     import os
     os.environ['QT_QPA_PLATFORM']='offscreen'

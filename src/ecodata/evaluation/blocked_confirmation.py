@@ -26,6 +26,39 @@ LEGACY_POLICY['version']=LEGACY_VERSION
 
 
 
+def review_axes(reference,task):
+    """Use the declared location coordinates, including paired stations and curvilinear grids."""
+    has_time='time' in reference.dims
+    spatial_dims=set(reference.dims)-{'time'}
+    if task!='temporal' and spatial_dims and any(reference.sizes[d]>1 for d in spatial_dims):
+        ordered_reference(reference,['space'])
+        return ['space','time'] if reference.sizes.get('time',1)>1 else ['space']
+    if has_time:
+        return ['time']
+    if spatial_dims:
+        ordered_reference(reference,['space'])
+        return ['space']
+    raise ValueError('Blocked review needs an identified time or location axis')
+
+
+def ordered_reference(reference,axes):
+    """Use a single named-axis layout for grouping, masks and queue fingerprints."""
+    spatial_dims=sorted(set(reference.dims)-{'time'})
+    if 'space' in axes:
+        if not {'lat','lon'}<=set(reference.coords):
+            raise ValueError('Spatial review needs explicit coordinate axes or paired locations')
+        lat,lon=reference.lat.dims,reference.lon.dims
+        if len(lat)==len(lon)==1 and lat!=lon:
+            spatial_dims=[*lat,*lon]
+        elif set(lat)==set(lon) and 1<=len(lat)<=2:
+            spatial_dims=sorted(lat)
+        else:
+            raise ValueError('Unsupported review coordinate geometry')
+        if set(spatial_dims)!=set(reference.dims)-{'time'}:
+            raise ValueError('Spatial review requires a fixed location for every spatial index')
+    return reference.transpose(*(['time'] if 'time' in reference.dims else []),*spatial_dims)
+
+
 def time_blocks(reference):
     """Equal elapsed-time windows, not row parity or value-dependent sampling."""
     clock=reference.indexes.get('time')
@@ -36,7 +69,7 @@ def time_blocks(reference):
     if not len(clock):raise ValueError('No evaluation times')
     elapsed=clock.asi8-clock.asi8[0];span=int(elapsed[-1])
     labels=np.minimum((elapsed.astype(object)*POLICY['blocks']//max(1,span)).astype(int),POLICY['blocks']-1)
-    finite=np.isfinite(reference.values).reshape(len(clock),-1).any(axis=1)
+    finite=np.isfinite(reference).any(dim=[d for d in reference.dims if d!='time']).values
     rows=[]
     for index in range(POLICY['blocks']):
         selected=np.flatnonzero((labels==index)&finite)
@@ -51,6 +84,7 @@ def time_blocks(reference):
 def score(ds,reference,variable,plan):
     from ecodata.algorithms.platform_search import DatasetReference
     from ecodata.algorithms.reliable_selection import aggregate
+    reference=ordered_reference(reference,plan.get('axes',['time']))
     data=ds.sel(time=reference.time) if 'time' in reference.dims else ds
     evaluator=DatasetReference(reference,variable)
     pooled=evaluator(data)
@@ -92,25 +126,31 @@ def score(ds,reference,variable,plan):
 
 def reference_blocks(reference,axes):
     """Task-selected time/coordinate blocks using the existing spatial splitter."""
-    if axes==['time']:return time_blocks(reference)
+    if set(axes)=={'time'}:return time_blocks(reference)
     from ecodata.algorithms.spatial_selection_protocol import spatial_blocks
     import itertools
-    if not {'lat','lon'}<=set(reference.coords):raise ValueError('Spatial review needs explicit coordinate axes or paired locations')
-    if reference.lat.dims==('lat',) and reference.lon.dims==('lon',):
-        lon,lat=np.meshgrid(reference.lon.values,reference.lat.values)
-    elif reference.lat.dims==reference.lon.dims:lat,lon=reference.lat.values,reference.lon.values
-    else:raise ValueError('Unsupported review coordinate geometry')
-    xy=list(zip(np.asarray(lon).ravel(),np.asarray(lat).ravel()))
-    groups=spatial_blocks(pd.DataFrame(dict(longitude=[p[0] for p in xy],latitude=[p[1] for p in xy])))
+    import xarray as xr
+    reference=ordered_reference(reference,axes)
+    spatial_dims=[dim for dim in reference.dims if dim!='time']
+    lon,lat=[coord.transpose(*spatial_dims).values for coord in xr.broadcast(reference.lon,reference.lat)]
+    if not (np.isfinite(lon).all() and np.isfinite(lat).all()):
+        raise ValueError('Spatial review requires finite location coordinates')
+    xy=[(float(x) or 0.,float(y) or 0.) for x,y in zip(lon.ravel(),lat.ravel())]
+    unique=list(dict.fromkeys(xy))
+    groups_by_point=dict(zip(unique,spatial_blocks(pd.DataFrame(unique,columns=['longitude','latitude']))))
+    groups=np.asarray([groups_by_point[p] for p in xy])
     temporal=time_blocks(reference)['blocks'] if 'time' in axes else [dict(id='all-times',indices=list(range(reference.sizes.get('time',1))),times=[str(t) for t in reference.coords.get('time',[]).values] if 'time' in reference.coords else [])]
     rows=[];valid=np.isfinite(reference.values).reshape(reference.sizes.get('time',1),-1)
-    occupied=np.flatnonzero(valid.any(axis=0));locations=[str(xy[i]) for i in occupied]
+    occupied=np.flatnonzero(valid.any(axis=0));locations=list(dict.fromkeys(str(xy[i]) for i in occupied))
     for group,window in itertools.product(sorted(set(groups)),temporal):
         sites=np.flatnonzero(groups==group);present=valid[np.ix_(window['indices'],sites)]
-        real=sites[present.any(axis=0)] if present.size else []
-        rows.append(dict(id=str(group)+'|'+window['id'],resampling_unit=window['id'] if 'time' in axes else str(group),indices=window['indices'],times=window['times'],
-            site_indices=sites.tolist(),unique_locations=len(real),status='SUFFICIENT_MINIMUM' if len(real)>=2 and
-            ('time' not in axes or len(window['indices'])>=2) else 'INSUFFICIENT'))
+        locations_in_block={xy[i] for i in sites[present.any(axis=0)]}
+        active=np.flatnonzero(present.any(axis=1))
+        used=[window['indices'][i] for i in active]
+        dates=[window['times'][i] for i in active] if 'time' in reference.dims else []
+        rows.append(dict(id=str(group)+'|'+window['id'],resampling_unit=window['id'] if 'time' in axes else str(group),indices=used,times=dates,
+            site_indices=sites.tolist(),unique_locations=len(locations_in_block),status='SUFFICIENT_MINIMUM' if len(locations_in_block)>=2 and
+            ('time' not in axes or len(used)>=POLICY['min_times_per_block']) else 'INSUFFICIENT'))
     payload=dict(axes=axes,locations=locations,blocks=rows)
     return dict(payload,fingerprint=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest(),
         sufficient=len(set(groups))>=2 and all(r['status']=='SUFFICIENT_MINIMUM' for r in rows),
@@ -148,20 +188,25 @@ def compare_legacy(candidate,baseline):
         roundoff_only_tolerance=tolerance)
 
 
+def validate_partition_support(selection,confirmation):
+    axes=selection.get('axes',['time'])
+    if axes!=confirmation.get('axes',['time']):raise ValueError('Review axes mismatch')
+    if 'time' in axes:
+        selected=[pd.Timestamp(t) for row in selection['blocks'] for t in row['times']]
+        held=[pd.Timestamp(t) for row in confirmation['blocks'] for t in row['times']]
+        if not selected or not held or min(held)<=max(selected):
+            raise ValueError('Confirmation must be disjoint and strictly after selection times')
+    if 'space' in axes:
+        a=set(selection['locations']);b=set(confirmation['locations'])
+        if not a or not b or a&b:raise ValueError('Confirmation locations overlap selection locations')
+    return axes
+
+
 def review_legacy(selection,selection_baseline,confirmation,confirmation_baseline,*,quality_pass):
     first=compare_legacy(selection,selection_baseline);second=compare_legacy(confirmation,confirmation_baseline)
     if selection['evaluation_definition']!=confirmation['evaluation_definition']:
         raise ValueError('Selection/confirmation variable or unit mismatch')
-    axes=selection['block_support'].get('axes',['time'])
-    if axes!=confirmation['block_support'].get('axes',['time']):raise ValueError('Review axes mismatch')
-    if 'time' in axes:
-        selected=[pd.Timestamp(t) for row in selection['block_support']['blocks'] for t in row['times']]
-        held=[pd.Timestamp(t) for row in confirmation['block_support']['blocks'] for t in row['times']]
-        if not selected or not held or min(held)<=max(selected):
-            raise ValueError('Confirmation must be disjoint and strictly after selection times')
-    if 'space' in axes:
-        a=set(selection['block_support']['locations']);b=set(confirmation['block_support']['locations'])
-        if not a or not b or a&b:raise ValueError('Confirmation locations overlap selection locations')
+    axes=validate_partition_support(selection['block_support'],confirmation['block_support'])
     if not quality_pass:status='QUALITY_FAILED'
     elif not first['sufficient'] or not second['sufficient']:status='EVIDENCE_INSUFFICIENT'
     elif not first['stable_gain']:status='NO_STABLE_SELECTION_GAIN'

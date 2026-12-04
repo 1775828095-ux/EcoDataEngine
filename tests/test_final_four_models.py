@@ -57,6 +57,21 @@ def test_program_hash_mismatch_never_executes(tmp_path,monkeypatch):
     assert result['status']=='NOT_RUN' and 'SHA256' in result['reason']
 
 
+@pytest.mark.parametrize('model',['camx','cmaq'])
+def test_host_configured_solver_uses_registered_hash_and_distribution(tmp_path,monkeypatch,model):
+    program=tmp_path/'relocated-model'
+    program.write_bytes(b'unregistered test binary')
+    monkeypatch.setenv('ECODATA_'+model.upper()+'_EXE',str(program))
+    monkeypatch.setenv('ECODATA_WSL_DISTRO','local-research')
+    result=native._probe(model)
+    assert result['engine']==str(program) and result['status']=='NOT_RUN'
+    assert 'SHA256' in result['reason'] and not result['model_read_confirmed']
+    assert native._wsl(result)==['wsl.exe','-d','local-research']
+    monkeypatch.setenv('ECODATA_'+model.upper()+'_EXE','relative.exe')
+    refused=native._probe(model)
+    assert refused['status']=='NOT_RUN' and '绝对路径' in refused['reason']
+
+
 def test_shared_gate_dispatches_four_models(tmp_path,monkeypatch):
     calls=[]
     def check(archive,model,folder,**kwargs):

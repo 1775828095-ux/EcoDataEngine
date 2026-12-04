@@ -27,7 +27,7 @@ class XclimStatisticsPlugin:
             preconditions=("explicit_units", "regular_daily", "declared_statistic", "declared_temporal_semantics"),
             temporal_requirements=("daily contiguous; NaNs require explicit handling before this adapter",),
             runtime_requirements=("xclim==0.59.1; isolated subprocess",),
-            input_contract={"operations": ["mean", "sum", "min", "max", "duration", "frequency", "accumulation"]},
+            input_contract={"source_arity": 1, "operations": ["mean", "sum", "min", "max", "duration", "frequency", "accumulation"]},
             output_contract={"kind": "time_statistics", "units": "upstream-derived"},
             verification_evidence=("tests/test_algorithm_library_v2.py",),
             official_entry_point="xclim.indices.generic.select_resample_op/threshold_count/spell_length_statistics",

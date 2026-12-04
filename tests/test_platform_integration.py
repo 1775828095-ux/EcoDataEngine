@@ -94,10 +94,17 @@ def test_spatial_statistics_and_category_compositions_are_not_silent_resampling(
 
 
 def test_independent_reference_never_enters_decision_or_ports():
-    registry,ctx,decision,factory,external,_=prepare()
+    from unittest.mock import patch
+    from ecodata.algorithms.autonomous_decision import Executor
+    ctx,_,_=service.make_context([("primary",grid())],request())
+    executor=Executor(ctx,service.platform_registry())
     first=service.DatasetReference(grid().v,"v")
     second=service.DatasetReference(grid().v*999,"v")
+    with patch.object(executor.engine,"run",wraps=executor.engine.run) as run:
+        product,_=executor.execute({"s0":dict(operation="source",parents=[],parameters={"source":"source0"})},"s0")
+    external=run.call_args.kwargs["external"]
     assert ctx.validation_reference is None and set(external)=={"source0"}
+    xr.testing.assert_equal(product,grid())
     assert first.protocol!=second.protocol
     with pytest.raises(ValueError,match="never final test"):service.DatasetReference(grid().v,"v",role="test")
     ds=grid();ds.v.values[0,0]=np.nan

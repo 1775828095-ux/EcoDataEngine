@@ -7,11 +7,13 @@ from pathlib import Path, PurePosixPath
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
+import os
 import posixpath
 import tarfile
 import zipfile
+import psutil
 
-from ecodata.interface.engineering_upload import LocalUpload, MAX_TOTAL_BYTES
+from ecodata.interface.engineering_upload import LocalUpload
 from ecodata.models.project_binding import safe_name as _safe_name
 
 
@@ -25,6 +27,23 @@ def _kind(name):
     if name.endswith('.zip'):return 'zip'
     if name.endswith(('.tar','.tar.gz','.tgz','.tar.bz2','.tar.xz')):return 'tar'
     if name.endswith('.7z'):return '7z'
+
+
+def deployment_limit():
+    value=os.environ.get('ECODATA_ARCHIVE_LIMIT_GIB')
+    if value is None:return None
+    if not value.isascii() or not value.isdecimal() or int(value)<1:
+        raise ValueError('ECODATA_ARCHIVE_LIMIT_GIB必须是正整数')
+    return int(value)*1024**3
+
+
+def check_write(folder,size,used,limit,*,reserve=1024**3):
+    if size<0:raise ValueError('归档成员声明大小无效')
+    if limit is not None and used+size>limit:
+        raise ValueError(f'压缩资料累计展开超过部署限额：已暂存 {used} 字节，本步需要 {size} 字节，限额 {limit} 字节')
+    free=psutil.disk_usage(str(folder)).free
+    if size+reserve>free:
+        raise ValueError(f'暂存目标磁盘空间不足：本步需要 {size} 字节，剩余 {free} 字节，预留 {reserve} 字节')
 
 
 def normalize_archives(uploads, folder):
@@ -41,16 +60,26 @@ def normalize_archives(uploads, folder):
         if not nested:return uploads,None
     folder=Path(folder);stage=folder/'archive_intake';stage.mkdir()
     reader=_Reader(stage)
-    for upload in uploads:
-        if getattr(upload,'path',None):path=Path(upload.path)
-        else:
-            path=stage/f'upload-{len(reader.origins)}';path.write_bytes(upload.getvalue())
-        reader.visit(path,upload.name,'',0)
     bundle=folder/'expanded_inputs.zip'
-    with zipfile.ZipFile(bundle,'w',zipfile.ZIP_DEFLATED,compresslevel=1) as z:
-        for name,(path,_) in sorted(reader.files.items()):z.write(path,name)
+    try:
+        for index,upload in enumerate(uploads):
+            if getattr(upload,'path',None):path=Path(upload.path)
+            else:
+                data=upload.getvalue()
+                reader.check_size(len(data))
+                path=stage/f'upload-{index}';path.write_bytes(data)
+                reader.total+=len(data)
+            reader.visit(path,upload.name,'',0)
+        check_write(stage,int(sum(p.stat().st_size for p,_ in reader.files.values())*1.01)+1024**2,0,None)
+        with zipfile.ZipFile(bundle,'x',zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+            for name,(path,_) in sorted(reader.files.items()):z.write(path,name)
+    except (OSError,ValueError) as exc:
+        (folder/'archive_intake_failure.json').write_text(json.dumps(dict(
+            error=str(exc),decoded_bytes=reader.total,limit_bytes=reader.limit,archive_indexes=reader.indexes,
+            source_modified=False,model_executed=False),ensure_ascii=False,indent=2),encoding='utf8')
+        raise
     audit=dict(schema='ecodata.nested-inputs.v1',source_modified=False,
-               decoded_bytes=reader.total,resources=reader.origins,
+               decoded_bytes=reader.total,resources=reader.origins,limit_bytes=reader.limit,archive_indexes=reader.indexes,
                bundle_sha256=hashlib.file_digest(bundle.open('rb'),'sha256').hexdigest(),
                policy='preserve raw bytes; identical same-path resources collapse; conflicting resources fail; no uploaded code executed')
     (folder/'archive_intake.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2),encoding='utf8')
@@ -131,6 +160,10 @@ def normalized_archive_scope(uploads, folder, *, keep=None, progress=None):
 class _Reader:
     def __init__(self,stage):
         self.stage=stage;self.files={};self.origins=[];self.total=0;self.count=0
+        self.limit=deployment_limit();self.indexes=[]
+
+    def check_size(self,expected):
+        check_write(self.stage,expected,self.total,self.limit)
 
     def path(self):
         self.count+=1
@@ -138,12 +171,12 @@ class _Reader:
         return self.stage/str(self.count)
 
     def copy(self,stream,path,expected):
-        if expected<0 or self.total+expected>MAX_TOTAL_BYTES:raise ValueError('压缩资料展开超过10 GiB接收上限')
+        self.check_size(expected)
         size=0
         with path.open('wb') as out:
             while block:=stream.read(1024*1024):
                 size+=len(block);self.total+=len(block)
-                if size>expected or self.total>MAX_TOTAL_BYTES:raise ValueError('压缩资料实际展开大小超过声明或接收上限')
+                if size>expected:raise ValueError('压缩资料实际展开大小超过声明')
                 out.write(block)
         if size!=expected:raise ValueError('压缩成员长度与声明不符')
 
@@ -179,6 +212,8 @@ class _Reader:
                 # Keep that contract instead of turning them into unknown files.
                 grib=bool(entries) and all(i.isfile() or i.isdir() for i in entries)
                 regular=[i for i in entries if i.isfile()]
+                estimate=sum(i.size for i in regular)
+                self.indexes.append(dict(origin=origin,reader='tarfile',declared_regular_bytes=estimate,files=len(regular)))
                 for item in regular:
                     with archive.extractfile(item) as stream:magic=stream.read(8)
                     grib &= len(magic)==8 and magic[:4]==b'GRIB' and magic[7] in (1,2)
@@ -186,6 +221,7 @@ class _Reader:
                 if grib and regular:
                     for item in entries:safe_name(item.name)
                     self.add(path,target,origin);return
+                self.check_size(estimate)
                 members={}
                 for item in entries:
                     key=safe_name(item.name)
@@ -220,7 +256,7 @@ class _Reader:
                 def __init__(self,path,expected):self.stream=path.open('w+b');self.expected=expected;self.written=0
                 def write(self,data):
                     self.written+=len(data);owner.total+=len(data)
-                    if self.written>self.expected or owner.total>MAX_TOTAL_BYTES:raise ValueError('7z实际展开大小超过声明或接收上限')
+                    if self.written>self.expected or (owner.limit is not None and owner.total>owner.limit):raise ValueError('7z实际展开大小超过声明或部署限额')
                     return self.stream.write(data)
                 def read(self,size=None):return self.stream.read(size)
                 def seek(self,offset,whence=0):return self.stream.seek(offset,whence)
@@ -241,7 +277,7 @@ class _Reader:
                     if item.is_symlink or not item.is_file:raise ValueError('7z含链接或特殊成员')
                     if key in sizes:raise ValueError('7z成员重名')
                     sizes[key]=item.uncompressed
-                if self.total+sum(sizes.values())>MAX_TOTAL_BYTES:raise ValueError('7z展开超过10 GiB接收上限')
+                self.check_size(sum(sizes.values()))
                 try:archive.extractall(factory=Factory())
                 finally:
                     for writer in writers:writer.close()

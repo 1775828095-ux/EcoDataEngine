@@ -31,9 +31,9 @@ class TemporalBaseline:
                  "hour_median":"training","calendar_knn":"training"}[method]
         self.spec=AlgorithmSpec("baseline.temporal_"+method,method,"hour-label-v1","temporal_reconstruction",
             "available",("time_series",),("continuous",),backend="pandas/SciPy; existing UCI baseline operations",
-            capabilities=("temporal_missing_recovery",),input_contract={"targets":"absent from inputs",
+            capabilities=("temporal_missing_recovery",),input_contract={"source_arity":1,"targets":"absent from inputs",
                 "time":"unique increasing labels; unknown timezone preserved","units":"native, unconfirmed allowed only for restoration",
-                "requires_fitted_state":support=="training"},
+                "requires_fitted_state":support=="training","requires_resources":["entity_history"] if support=="training" else []},
             output_contract={"kind":"time_series","support":support,"observation_evidence":("none" if support=="training" else "both" if support in {"both","either"} else support),
                 "uses_future":support in {"both","either"},
                 "not_supported":"spatial reconstruction or physical unit conversion"})
@@ -47,7 +47,28 @@ class TemporalBaseline:
         if not self.compatibility(context).eligible:raise DAGError("Incompatible temporal input")
         source=context.sources[0].dataset
         result=source.copy()
-        result[context.variable]=("time",reconstruct(source[context.variable].to_series(),self.method).to_numpy())
+        if self.spec.input_contract["requires_fitted_state"]:
+            from .mixed_gap_dag import Batch, SeriesCase, missing_runs, predict
+            from .temporal_search import history_reason
+            entity=source.attrs.get("entity_id") or source.attrs.get("station_id")
+            states=context.parameters.get("entity_history")
+            state=states.get(entity) if entity and isinstance(states,dict) else None
+            unit=source[context.variable].attrs.get("units")
+            if not state or state.get("variable")!=context.variable or not unit or state.get("unit")!=unit:
+                raise DAGError("Missing historical state matching the actual parent entity, variable and unit")
+            values=np.asarray(source[context.variable].values,dtype=float).copy()
+            times=pd.DatetimeIndex(source.time.values)
+            if not len(times) or times.hasnans or times.has_duplicates or not times.is_monotonic_increasing or np.isinf(values).any():
+                raise DAGError("Unique increasing time labels and finite observed values required")
+            missing=np.isnan(values)
+            case=SeriesCase(entity,source.time.values,values,missing)
+            batch=Batch((case,),missing_runs(values)[missing],(0,))
+            reason=history_reason(batch,states,self.method)
+            if reason:raise DAGError(reason)
+            if missing.any():values[missing]=predict(batch,self.method,states)
+        else:
+            values=reconstruct(source[context.variable].to_series(),self.method).to_numpy()
+        result[context.variable]=("time",values)
         result[context.variable].attrs=dict(source[context.variable].attrs)
         return AlgorithmResult(EcoDataBundle(result),self.spec.id,{"method":self.method,"native_units_only":True})
 

@@ -2,12 +2,17 @@
 
 No synthetic timestamp, new kernel, local optimizer or independent accuracy claim.
 """
+from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
+import json
 import numpy as np
 import xarray as xr
 from ecodata.algorithms.numerical_search import save
 from ecodata.algorithms.autonomous_decision import clean,Executor
 from ecodata.algorithms.raster_reconstruction_task import edges,overlap_weights
+from ecodata.algorithms.search_accounting import SearchAccount
+from ecodata.evaluation.quality_gates import ResultQualityGate
 
 
 def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validation=None):
@@ -15,11 +20,17 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
         RasterSearchValidation,platform_registry)
     from ecodata.algorithms.field_mutation import submit as search
     from ecodata.algorithms.autonomous_field import field_registry
+    started=perf_counter()
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     parsed,audit=parse_inputs(inputs)
     parsed=[(role,ds.sortby('lat').sortby('lon')) for role,ds in parsed]
+    source_roles=[role for role,_ in parsed if role in {'primary','background'}]
+    if source_roles.count('primary')!=1:
+        raise ValueError('Static validation needs exactly one primary reference source; label other fields as background')
+    primary_index=source_roles.index('primary')
+    primary_key=f's{primary_index}'
     context,quality,_=make_context(parsed,request,allow_unaligned_time=True)
-    variable=context.variable;primary=context.sources[0].dataset
+    variable=context.variable;primary=context.sources[primary_index].dataset
     if context.semantic_type!='continuous':raise ValueError('Static proxy requires continuous rasters; categorical averaging is forbidden')
     if min(primary.sizes['lat'],primary.sizes['lon'])<4:raise ValueError('Static spatial validation requires at least four real cells per axis')
     if any(not np.array_equal(s.dataset[axis],primary[axis]) for s in context.sources for axis in ('lat','lon')):
@@ -36,18 +47,30 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
             semantic_type='continuous',valid_range=None,issues=[],evidence='Explicit static raster unit, geometry and physical variable; no observation time inferred')
     reference=None;prepared=[];operators={}
     if validation is None:
-        for axis in ('lat','lon'):
-            fine=edges(primary[axis].values);coarse=np.r_[fine[::2],fine[-1]] if (len(fine)-1)%2 else fine[::2]
-            centres=(coarse[1:]+coarse[:-1])/2
-            operators[axis]=(centres,overlap_weights(fine,coarse,axis=='lat').toarray())
-        ay=operators['lat'][1];ax=operators['lon'][1]
+        if not request.get('bound_grid_alignment'):
+            for axis in ('lat','lon'):
+                fine=edges(primary[axis].values);coarse=np.r_[fine[::2],fine[-1]] if (len(fine)-1)%2 else fine[::2]
+                centres=(coarse[1:]+coarse[:-1])/2
+                operators[axis]=(centres,overlap_weights(fine,coarse,axis=='lat').toarray())
         for item,(role,ds) in zip(inputs,parsed):
             if role not in {'primary','background'}:raise ValueError('Static proxy auxiliary/state resources need their own compatible degradation contract')
             values=np.asarray(ds[variable].transpose('lat','lon').values,float)
             if not np.isfinite(values).all():raise ValueError('Static reduced-scale proxy needs finite native cells; natural missing values are not reference truth')
-            reduced=ay@values@ax.T
-            coarse=xr.Dataset({variable:(('lat','lon'),reduced,dict(ds[variable].attrs))},
-                coords={axis:operators[axis][0] for axis in ('lat','lon')},attrs=dict(ds.attrs))
+            if request.get('bound_grid_alignment'):
+                from affine import Affine
+                from ecodata.spatial.regridding import reconstruction_grid_input,window_alignment_methods
+                lat=ds.lat.values;lon=ds.lon.values
+                dy,dx=lat[1]-lat[0],lon[1]-lon[0]
+                if not (np.allclose(np.diff(lat),dy) and np.allclose(np.diff(lon),dx)):
+                    raise ValueError('Window alignment requires regular coordinates')
+                transform=Affine(dx,0,lon[0]-.5*dx,0,dy,lat[0]-.5*dy)
+                coarse=ds[[variable]].copy(deep=False)
+                coarse[variable]=ds[variable].transpose('lat','lon').copy(data=reconstruction_grid_input(
+                    values,transform,ds.attrs['crs'],window_alignment_methods()[request['bound_grid_alignment']]))
+            else:
+                reduced=operators['lat'][1]@values@operators['lon'][1].T
+                coarse=xr.Dataset({variable:(('lat','lon'),reduced,dict(ds[variable].attrs))},
+                    coords={axis:operators[axis][0] for axis in ('lat','lon')},attrs=dict(ds.attrs))
             prepared.append(SearchInput(item.filename,item.role,bytes(clean(coarse).to_netcdf(engine='h5netcdf'))))
         reference=primary[variable].copy(deep=True);reference.attrs['split']='search_validation'
         validation=RasterSearchValidation(reference,variable)
@@ -55,35 +78,73 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
         protocol=dict(kind='static_reduced_resolution_proxy',operator='Existing latitude-area/longitude overlap weights; 2-cell intervals',
             synthetic_timestamp=False,reference_leaves_prediction_input=True,independent_confirmation=False,
             operators={axis:dict(coarse_centres=centres.tolist(),weights=weights.tolist()) for axis,(centres,weights) in operators.items()})
+        if request.get('bound_grid_alignment'):
+            protocol.update(operator='Same window degradation and bound reconstruction used by the recommendation pretrial',
+                            bound_grid_alignment=request['bound_grid_alignment'])
+            protocol.pop('operators')
     else:
         prepared=list(inputs)
         validation=RasterSearchValidation(validation.reference,variable)
         protocol=dict(kind='explicit_static_validation',synthetic_timestamp=False,independent_confirmation=False)
+    protocol.update(primary_key=primary_key,source_order=source_roles)
     save(folder/'static_protocol.json',dict(protocol,inputs=audit,quality=quality,budget=budget,seed=seed))
     result=search(prepared,child,evaluation,folder/'search',budget=budget,seed=seed,progress=progress,validation=validation)
     result['static_protocol']=protocol
     result['confirmed_initial']=[]
     if result.get('best'):
-        frozen=result.get('selected_graph') or result.get('graph')
-        if frozen is None:
-            record=__import__('json').loads((folder/'search/selection_freeze.json').read_text(encoding='utf8'))
-            frozen=dict(key=record['key'],records=record['graph'])
-        result['selected_graph']=frozen
-        # Transfer is a separate execution; never evaluate the undegraded primary
-        # against itself and call that evidence of fusion improvement.
+        record=json.loads((folder/'search/selection_freeze.json').read_text(encoding='utf8'))
+        records=record['graph'];ranked=result['frozen_transfer_order']
+        result['selected_graph']=dict(key=record['key'],records={k:records[k] for k in ranked[0]['nodes']})
+        context=replace(context,target_lat=tuple(child['target_lat']),target_lon=tuple(child['target_lon']))
         registry=field_registry(platform_registry(),context)
-        try:
-            executor=Executor(context,registry)
-            candidate,trace=executor.execute(frozen['records'],frozen['key'])
-            path=folder/'candidate.nc';clean(candidate).to_netcdf(path,engine='h5netcdf')
-            result.update(candidate_product=str(path),candidate_trial_available=True,transfer_trace=trace,
-                          transfer_kernel_calls=executor.calls)
-        except (ValueError,RuntimeError,KeyError) as exc:
-            result['transfer_failure']=str(exc)
+        costs=result['total_cost']
+        kernel_limit=budget.get('total_call_limit') or budget['objective_limit']
+        remaining=max(0,kernel_limit-costs['used'])
+        seconds=max(0.,budget['wall_seconds']-costs['service_seconds'])
+        ledger=SearchAccount(remaining,seconds)
+        executor=Executor(context,registry,account=ledger,phase='deploy')
+        attempts=[]
+        result['candidate_trial_available']=False
+        for entry in ranked:
+            if len(attempts)>=budget['proposal_limit'] or ledger.exhausted('deploy'):
+                break
+            key=entry['key'];graph={k:records[k] for k in entry['nodes']}
+            attempt=dict(key=key,proxy_rank=len(attempts)+1)
+            attempts.append(attempt)
+            try:
+                candidate,trace=executor.execute(graph,key)
+                actual=candidate[variable];target=primary[variable]
+                if (set(actual.dims)!=set(target.dims) or actual.attrs.get('units')!=request['unit']
+                    or any(not np.array_equal(actual[axis],target[axis]) for axis in target.dims)):
+                    raise ValueError('Static transfer does not match target dimensions, coordinates or unit')
+                checks=ResultQualityGate().validate(primary,candidate,variable=variable,
+                    semantic_type=context.semantic_type,nonnegative=bool(context.model_constraints.get('nonnegative')))
+                if checks['status']=='BLOCK' or not np.isfinite(actual.values).all():
+                    raise ValueError('Static transfer failed output quality or finite coverage')
+                attempt.update(status='PASS',quality=checks,
+                    identical_to_primary_values=bool(np.array_equal(actual.transpose(*target.dims).values,
+                                                                    target.values,equal_nan=True)))
+                result.update(transfer_graph=dict(key=key,records=graph),transfer_trace=trace)
+                if key!=primary_key:
+                    path=folder/'candidate.nc';clean(candidate).to_netcdf(path,engine='h5netcdf')
+                    with xr.open_dataset(path) as restored:xr.testing.assert_allclose(candidate,restored.load())
+                    result.update(candidate_product=str(path),candidate_trial_available=True)
+                break
+            except (ValueError,RuntimeError,KeyError) as exc:
+                attempt.update(status='REJECTED',reason=str(exc),trace=getattr(exc,'trace',[]))
+        transfer=ledger.receipt()
+        result.update(transfer_attempts=attempts,transfer_kernel_calls=transfer['used'],transfer_cost=transfer,
+            transfer_stop='COMPATIBLE_FROZEN_GRAPH' if result.get('transfer_graph') else
+                'BUDGET_STOP' if len(attempts)<len(ranked) else 'NO_COMPATIBLE_FROZEN_GRAPH',
+            delivered_graph=dict(key=primary_key,records={primary_key:records[primary_key]}),
+            final_validation_best_delivered=record['key']==primary_key)
         baseline=folder/'product.nc';clean(primary).to_netcdf(baseline,engine='h5netcdf')
         with xr.open_dataset(baseline) as restored:xr.testing.assert_allclose(primary,restored.load())
         result.update(search_status=result['status'],status='PASS',product=str(baseline),delivery_status='BASELINE_RETAINED',
             post_mutation_acceptance=dict(status='PROXY_ONLY_NO_INDEPENDENT_CONFIRMATION',recommended=False,
                 reason='Static product reconstruction is not independent environmental accuracy evidence'))
+        result['end_to_end_cost']=dict(kernel_calls=costs['used']+transfer['used'],kernel_limit=kernel_limit,
+            remaining_kernel_calls=remaining-transfer['used'],transfer_seconds_available=seconds,
+            remaining_numerical_seconds=max(0.,seconds-transfer['service_seconds']),wall_seconds=perf_counter()-started)
     save(folder/'summary.json',result)
     return result

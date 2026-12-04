@@ -23,7 +23,7 @@ class SoilSplinePlugin:
             "available" if RSCRIPT.exists() and (ROOT/"external/R-library/mpspline2/DESCRIPTION").exists() else "dependency_missing",
             ("soil_profile",), ("continuous",), license="GPL (upstream DESCRIPTION)", backend="mpspline2::mpspline",
             source_url="https://github.com/obrl-soil/mpspline2", capabilities=("soil_profile_processing",),
-            input_contract={"depth_units": "cm", "single_profile": True, "missing_horizons_require_confirmation": True},
+            input_contract={"source_arity": 1, "depth_units": "cm", "single_profile": True, "missing_horizons_require_confirmation": True},
             output_contract={"kind": "soil_depth_intervals"},
             verification_status="VERIFIED" if verified("soil.mpspline2") else "PARTIAL",
             official_entry_point="mpspline2::mpspline", verification_evidence=("output/algorithm_library_expansion/v5/execution_manifest.json",))

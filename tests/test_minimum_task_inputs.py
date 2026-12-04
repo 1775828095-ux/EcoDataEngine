@@ -21,6 +21,34 @@ def upload(ds):
     b=io.BytesIO(ds.to_netcdf());b.name='rain.nc';return b
 
 
+@pytest.mark.parametrize('declared',[True,False])
+@pytest.mark.parametrize('field',['bad_wind','precipitation','time','qc_leaf','lat'])
+def test_scoped_rain_writer_follows_actual_dependencies(tmp_path,field,declared):
+    from ecodata.algorithms.automatic_preparation import prepare_uploads
+    import hashlib
+
+    ds=rain()
+    for name in ('bad_wind','qc_parent','qc_leaf'):
+        ds[name]=('time',[0,0,0])
+    ds.precipitation.attrs['ancillary_variables']='qc_parent'
+    ds.qc_parent.attrs['ancillary_variables']='qc_leaf'
+    source=upload(ds);digest=hashlib.sha256(source.getvalue()).hexdigest()
+    task=dict(type='model_component',operation='precipitation',input=source.name,configuration={}) if declared else None
+    admission=dict(accepted=[],failed={(source.name,field)},unknown_failure=False)
+    if field=='bad_wind':
+        result=prepare_uploads([source],'swat_plus',tmp_path,task=task,admission=admission)
+        with zipfile.ZipFile(result['archive']) as z:
+            lines=z.read('components/station.pcp').decode().splitlines()
+            assert [float(line.split()[-1]) for line in lines[-3:]]==[1.,2.,3.]
+        task_record=result['manifest']['preparation']['tasks'][0]
+        assert task_record['validation']['automatic_recovery']['runtime_excluded_fields']==['bad_wind']
+    else:
+        with pytest.raises(ValueError,match='未通过复检'):
+            prepare_uploads([source],'swat_plus',tmp_path,task=task,admission=admission)
+        assert not list(tmp_path.rglob('*.pcp'))
+    assert hashlib.sha256(source.getvalue()).hexdigest()==digest
+
+
 def test_only_precipitation_without_engineering_or_temperature_exports_native_component(tmp_path):
     result=prepare_components([upload(rain())],'swat_plus',tmp_path)
     assert result['manifest']['status']=='COMPONENT_EXPORTED'

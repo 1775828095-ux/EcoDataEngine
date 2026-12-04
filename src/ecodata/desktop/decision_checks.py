@@ -147,6 +147,10 @@ class LocalChecks:
         left,right,_=pair
         rows=[self.scan["rows"][item[0]] for item in (left,right)]
         fields=[left[2],right[2]]
+        if check in {'position_agreement','data_quality','annual_mean_comparison','preprocessing_plan'}:
+            from .holdout_plan import declared_station_group_value
+            if any(declared_station_group_value(self.scan,i,field) for i,_,field in (left,right)):
+                return dict(status='unavailable',basis='station_review_reserved')
         if check=="preprocessing_plan":
             from .statistical_preprocessing import prepare,PlanError
             plan=self.preprocessing_plans.get(tuple(sorted([left[1],right[1]])))

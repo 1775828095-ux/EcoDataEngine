@@ -75,6 +75,7 @@ def source_report(sources, field, table):
     These diagnostics do not replace the numerical engine's quality gates.
     """
     import numpy as np
+    from ecodata.core.recovery import coordinate_value,coordinate_conflicts
     rows=[]; issues=[]
     for name, ds in sources:
         if field not in ds:
@@ -82,13 +83,18 @@ def source_report(sources, field, table):
             continue
         a=ds[field]
         row=dict(source=name,field=field,unit=a.attrs.get('units'),dimensions=dict(a.sizes),
-            crs=ds.attrs.get('crs'),temporal_semantics=a.attrs.get('temporal_semantics'),
+            crs=coordinate_value(ds,field,'crs'),time_basis=coordinate_value(ds,field,'time_basis'),
+            temporal_semantics=a.attrs.get('temporal_semantics'),
             spatial_semantics=a.attrs.get('spatial_semantics'),
             finite_values=int(np.isfinite(a.values).sum()),missing_values=int(a.size-np.isfinite(a.values).sum()),
             coordinates={k:dict(dimensions=list(v.dims),size=int(v.size)) for k,v in ds.coords.items()})
         if 'time' in ds and ds.time.size:
             row['time_range']=[str(ds.time.values.min()),str(ds.time.values.max())]
-        if not row['crs']:
+        conflicts=coordinate_conflicts(ds,field)
+        if conflicts:
+            issues.append(dict(source=name,code='COORDINATE_CONFLICT',field=field,
+                message='字段坐标或时间定义冲突，或引用无法核验：'+'、'.join(conflicts)))
+        if not row['crs'] and 'crs' not in conflicts:
             projection=ds.attrs.get('native_projection')
             issues.append(dict(source=name,code='NATIVE_CRS_ADAPTER' if projection else 'MISSING_CRS',
                 evidence=projection,message='资料带有原生投影参数，但平台尚未转换为融合引擎支持的坐标定义' if projection else '缺少可验证的坐标系定义'))
@@ -122,11 +128,17 @@ def inventory_report(model_id, groups):
     for (_,field),sources in groups.items():
         for name,ds,_ in sources:
             for key,expected in contract.get('metadata',{}).items():
-                actual=ds.attrs.get(key)
-                if isinstance(expected,dict) and isinstance(actual,str):
-                    try:actual=json.loads(actual)
-                    except ValueError:pass
-                if actual!=expected:
+                if key in ('crs','time_basis'):
+                    from ecodata.core.recovery import coordinate_value,_same_metadata
+                    actual=coordinate_value(ds,field,key)
+                    matches=actual is not None and _same_metadata(key,actual,expected)
+                else:
+                    actual=ds.attrs.get(key)
+                    if isinstance(expected,dict) and isinstance(actual,str):
+                        try:actual=json.loads(actual)
+                        except ValueError:pass
+                    matches=actual==expected
+                if not matches:
                     missing.append(dict(code='MISSING_OR_CONFLICTING_METADATA',source=name,field=field,
                         message=name+'：需要明确的 '+key+' = '+str(expected)+'；不能由融合算法猜测'))
     return dict(target=table,missing=missing,fields=[

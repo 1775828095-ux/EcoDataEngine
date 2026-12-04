@@ -1,0 +1,131 @@
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+from scipy import sparse
+
+from ecodata.algorithms.platform_search import EngineeringMetric, with_frozen_graphs
+from ecodata.evaluation.blocked_confirmation import review_axes
+
+
+def test_dispatch_recognizes_location_coordinates_even_when_dimension_is_not_lat_lon():
+    from ecodata.algorithms.spatial_fusion_task import applies
+    data=xr.DataArray(np.arange(18).reshape(6,3),dims=('time','station'),coords={
+        'time':pd.date_range('2021-01-01',periods=6),'station':['A','B','C'],
+        'lon':('station',[100,101,102]),'lat':('station',[31,32,33])})
+    assert review_axes(data,'multisource')==['space','time']
+    assert review_axes(data.transpose(),'multisource')==['space','time']
+    assert review_axes(data.isel(time=0,drop=True),'spatial')==['space']
+    assert review_axes(data,'temporal')==['time']
+    request=dict(task='multisource',variable='v')
+    assert applies([('primary',data.rename('v').to_dataset())],request)
+    grid=xr.DataArray(np.ones((4,2,3)),dims=('lon','time','lat'),name='v')
+    assert not applies([('primary',grid.to_dataset())],request)
+    assert not applies([('primary',grid.transpose().to_dataset())],request)
+    with pytest.raises(ValueError,match='coordinate'):
+        review_axes(data.drop_vars('lat'),'multisource')
+
+
+def test_engineering_matrix_binds_geographic_axes_before_flattening():
+    a=xr.DataArray([[1.,3.,7.],[9.,20.,26.]],name='field',dims=('lat','lon'),
+                   coords={'lat':[21,22],'lon':[100,101,102]})
+    m=sparse.csr_matrix([[.5,.5,0,0,0,0],[0,0,0,0,.5,.5]])
+    score=EngineeringMetric('field','coarse_consistency',operator=m,coarse=[2.,23.],
+                            target_grid={dim:a[dim].values for dim in a.dims})
+    transposed=a.transpose().isel(lon=slice(None,None,-1))
+    assert score(transposed.to_dataset())['objective']==0
+    with pytest.raises(ValueError,match='target grid'):
+        score(a.assign_coords(lon=a.lon+1).to_dataset())
+    with pytest.raises(ValueError,match='Incomplete prediction'):
+        score(a.where(a!=26).to_dataset())
+
+
+def test_frozen_variable_scope_is_checked_before_the_search():
+    plan=dict(variable='rain')
+    frozen=[dict(id='search-start',scope=dict(variable='rain'),graph=dict(nodes=[],output='source:0'))]
+    assert with_frozen_graphs(plan,[]) is plan
+    request=with_frozen_graphs(plan,frozen)
+    assert request['recommended_graphs'][0]['graph']==frozen[0]['graph'] and request['recommendations_frozen']
+    with pytest.raises(ValueError,match='variable'):
+        with_frozen_graphs(dict(variable='wind'),frozen)
+
+
+def test_static_pair_uses_real_dag_without_inventing_time(tmp_path,monkeypatch):
+    from io import BytesIO
+    from ecodata.desktop import pair_processing
+    from ecodata.algorithms.registered_graph import recommendation_session
+
+    name='depth'
+    planes=[]
+    for i in range(2):
+        arr=xr.DataArray(np.arange(64.,dtype=float).reshape(8,8)+i,name=name,dims=('lat','lon'),
+            coords={'lat':np.arange(8.)+30,'lon':np.arange(8.)+100},
+            attrs=dict(units='m',physical_variable=name,data_kind='continuous',spatial_semantics='grid_estimate'))
+        ds=arr.to_dataset().assign_attrs(crs='EPSG:4326',source_id=f's{i}')
+        ds['uncertainty']=xr.ones_like(arr).assign_attrs(units='m')
+        planes.append(ds)
+    task=dict(fields=[(0,name),(1,name)],quantity=name,unit='m',action='fusion')
+    monkeypatch.setattr(pair_processing,'fields',lambda *args:(planes,['a','b']))
+    task['methods']=pair_processing.methods(planes,task)
+    assert task['static_pair'] and task['weighted_methods']
+    task['recipes']=[[task['weighted_methods'][0]]]
+    scan=dict(rows=[dict(format='NetCDF'),dict(format='NetCDF')])
+    calls=[]
+    graph=dict(nodes=[dict(id='remap',algorithm='raster_task.spatial.nearest',parents=['source:0'],parameters={}),
+                      dict(id='positive',algorithm='raster_task.nonnegative',parents=['remap'],parameters={})],
+               output='positive')
+    def provider(payload):
+        calls.append(payload)
+        return {'graph':graph}
+    with recommendation_session(provider):
+        outcome=pair_processing.run(scan,'X',task,tmp_path,'data_only',None)
+    search=next(iter(outcome['grid_searches'].values()))
+    assert calls and any(r['status']=='PASS' and r['recommendation']['graph']==graph
+                         for r in search['recommendation_validation'])
+    import json
+    receipt=json.loads((tmp_path/'method-1'/'summary.json').read_text(encoding='utf8'))
+    assert receipt['candidate_trial_available'],receipt['transfer_attempts']
+    attempts=receipt['transfer_attempts']
+    order=[entry['key'] for entry in receipt['frozen_transfer_order']]
+    assert [a['key'] for a in attempts]==order[:len(attempts)]
+    assert attempts[0]['status']=='REJECTED' and attempts[0]['reason']
+    assert attempts[0]['key']==receipt['best']['key']==receipt['selected_graph']['key']
+    assert attempts[-1]['status']=='PASS' and attempts[-1]['key']==receipt['transfer_graph']['key']
+    assert receipt['delivered_graph']['key']=='s0' and receipt['delivery_status']=='BASELINE_RETAINED'
+    assert receipt['post_mutation_acceptance']['recommended'] is False
+    cost=receipt['end_to_end_cost']
+    assert cost['kernel_calls']==receipt['total_cost']['used']+receipt['transfer_cost']['used']<=cost['kernel_limit']
+    with xr.open_dataset(receipt['candidate_product']) as candidate:
+        for axis in ['lat','lon']:xr.testing.assert_equal(candidate[axis],planes[0][axis])
+    with xr.open_dataset(BytesIO(outcome['files'][0][1])) as restored:
+        xr.testing.assert_allclose(restored[name],planes[0][name])
+        assert 'time' not in restored
+
+
+def test_static_primary_follows_role_without_renumbering_graph_sources(tmp_path):
+    from ecodata.algorithms.platform_search import SearchInput,submit_search
+    from ecodata.algorithms.static_raster_search import submit
+
+    values=np.arange(64.,dtype=float).reshape(8,8)
+    sources=[]
+    for role,offset in [('background',250.),('primary',0.)]:
+        field=xr.DataArray(values+offset,dims=('lat','lon'),coords=dict(lat=np.arange(8.)+30,lon=np.arange(8.)+100),
+                           attrs=dict(units='m',physical_variable='depth',physical_definition='surface layer depth',
+                                      data_kind='continuous',spatial_semantics='grid_estimate'))
+        ds=field.to_dataset(name='depth').assign_attrs(crs='EPSG:4326',source_id=role)
+        sources.append(SearchInput(role+'.nc',role,bytes(ds.to_netcdf(engine='scipy'))))
+    graph=dict(nodes=[dict(id='node',algorithm='raster_task.spatial.nearest',parents=['source:0'],parameters={})],output='node')
+    req=with_frozen_graphs(dict(task='multisource',variable='depth',unit='m',semantic_type='continuous'),
+                           [dict(id='explicit-background',graph=graph,scope=dict(variable='depth'))])
+    budget=dict(objective_limit=60,total_call_limit=80,proposal_limit=25,wall_seconds=30)
+    result=submit_search(sources,req,None,tmp_path/'reversed',budget=budget,seed=19)
+    assert result['static_protocol']['primary_key']==result['delivered_graph']['key']=='s1'
+    assert result['static_protocol']['source_order']==['background','primary']
+    receipt,=result['recommendation_validation']
+    assert receipt['status']=='PASS'
+    records=__import__('json').loads((tmp_path/'reversed'/'search'/'graphs.json').read_text(encoding='utf8'))
+    assert records[receipt['keys'][0]]['parents']==['s0']
+    with xr.open_dataset(result['product']) as product:np.testing.assert_array_equal(product.depth.values,values)
+    for role in ('background','primary'):
+        with pytest.raises(ValueError,match='exactly one primary'):
+            submit([SearchInput(x.filename,role,x.content) for x in sources],req,None,tmp_path/role,budget=budget,seed=19)

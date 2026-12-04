@@ -24,6 +24,8 @@ class SemanticCrossScaleStackPlugin:
         input_kinds=("rectilinear_grids",),
         semantic_types=("multidimensional_array",),
         requires_auxiliary=True,
+        input_contract=dict(min_sources=1,source_roles=["feature_sources"]),
+        output_contract=dict(kind="feature_stack",variable="feature_stack"),
         physical_constraints=("variable_semantics", "unit_preservation", "categorical_fraction", "conservation_when_declared"),
         compute="medium",
         license="project / xarray-regrid backend",
@@ -46,6 +48,8 @@ class SemanticCrossScaleStackPlugin:
         crs_values = set()
         usable = 0
         for dataset in self._datasets(context):
+            if not any({"lat","lon"} <= set(field.dims) for field in dataset.data_vars.values()):
+                reasons.append("Each connected feature source must supply a field on the spatial grid")
             crs = dataset.attrs.get("crs")
             if crs:
                 crs_values.add(str(crs))
@@ -71,6 +75,9 @@ class SemanticCrossScaleStackPlugin:
 
     @staticmethod
     def _regrid(field: xr.DataArray, method: str, target_lat, target_lon) -> xr.DataArray:
+        if method=='identity':
+            if not np.isfinite(field.values).all():raise SchemaError(f'{field.name} has missing values on the target grid')
+            return field.sel(lat=target_lat,lon=target_lon)
         dataset = field.to_dataset(name=field.name)
         dataset.attrs.update(crs=field.attrs.get("crs", ""), data_kind=field.attrs.get("data_kind"), spatial_semantics=field.attrs.get("spatial_semantics"))
         bundle = EcoDataBundle(dataset)
@@ -102,7 +109,9 @@ class SemanticCrossScaleStackPlugin:
                 field = original.transpose("lat", "lon").copy()
                 field.attrs["crs"] = dataset.attrs["crs"]
                 kind = field.attrs["data_kind"]
-                finer_target = self._is_finer(field, target_lat, target_lon)
+                same_grid=all(np.array_equal(np.sort(field[axis].values),np.sort(labels)) and len(np.unique(labels))==len(labels)
+                              for axis,labels in (("lat",target_lat),("lon",target_lon)))
+                finer_target = not same_grid and self._is_finer(field, target_lat, target_lon)
 
                 if kind == "categorical":
                     categories = [value.item() if hasattr(value, "item") else value for value in np.unique(field.values[np.isfinite(field.values)])]
@@ -111,16 +120,18 @@ class SemanticCrossScaleStackPlugin:
                         fraction_name = f"{name}__fraction_{category}"
                         indicator = xr.where(field == category, 1.0, 0.0).rename(fraction_name)
                         indicator.attrs.update(units="1", data_kind="continuous", spatial_semantics="cell_mean", source_variable=name, category_value=category)
-                        method = "nearest" if finer_target else "conservative"
+                        method = "identity" if same_grid else "nearest" if finer_target else "conservative"
                         aligned = self._regrid(indicator, method, target_lat, target_lon)
                         raw_variables[fraction_name] = aligned
                         feature_arrays.append(aligned)
                         feature_names.append(fraction_name)
-                    transformations.append({"variable": name, "semantic": "categorical", "method": "nearest one-hot" if finer_target else "conservative category fractions", "information_scale_increased": False})
+                    transformations.append({"variable": name, "semantic": "categorical", "method": "aligned one-hot" if same_grid else "nearest one-hot" if finer_target else "conservative category fractions", "information_scale_increased": False})
                     continue
 
                 semantics = field.attrs.get("spatial_semantics")
-                if finer_target:
+                if same_grid:
+                    method="identity"
+                elif finer_target:
                     method = "bilinear"
                 elif semantics in {"cell_mean", "flux"}:
                     method = "conservative"
@@ -171,6 +182,8 @@ def align_variables(datasets, variables, *, target_grid=None, target_frequency=N
     prepared=[]
     for ds,name in zip(datasets,variables):
         if name not in ds:raise SchemaError('Bound variable absent: '+name)
+        from ecodata.models.scientific_schema import scoped_spatial_input
+        ds=scoped_spatial_input(ds,name)
         if not ds.attrs.get('crs') or not CRS.from_user_input(ds.attrs['crs']).equals(CRS.from_epsg(4326)):
             raise SchemaError('Cross-variable rectilinear alignment requires confirmed geographic EPSG:4326; use declared projection adapter first')
         ds=normalize_grid_axes(ds)[0]

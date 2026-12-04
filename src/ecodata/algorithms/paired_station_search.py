@@ -24,6 +24,43 @@ def correction_coefficients(training):
     return offset, ratio
 
 
+def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneous',unlocated_series=False):
+    """Bind training state and background-only application fields by actual station/time."""
+    # Source identity excludes validation/test labels, even their hashes.
+    identity_columns=['station','grid_time','background'] + ([] if unlocated_series else ['longitude','latitude'])
+    identity=hashlib.sha256(frame[identity_columns].to_csv(index=False).encode()).hexdigest()
+    if temporal_semantics!='instantaneous':
+        identity=hashlib.sha256((identity+temporal_semantics+frame[['interval_start','interval_end']].to_csv(index=False)).encode()).hexdigest()
+    source_id='paired-background:'+identity
+    coords={} if unlocated_series else dict(lat=[float(frame.latitude.iloc[0])],lon=[float(frame.longitude.iloc[0])])
+    attrs=dict(units=unit,physical_variable=variable,physical_definition=variable,
+        data_kind='continuous',spatial_semantics='point',temporal_semantics=temporal_semantics)
+    def field(part,column):
+        dims=('time',) if unlocated_series else ('time','lat','lon')
+        values=part[column].to_numpy(float) if unlocated_series else part[column].to_numpy(float)[:,None,None]
+        ds=xr.Dataset({variable:(dims,values)},
+            coords=dict(time=part.grid_time.to_numpy(),**coords),attrs=dict(crs='EPSG:4326',source_id=source_id,
+            support_evidence='Actual station positions; original model sampled by the upstream registered collocation adapter'))
+        if unlocated_series:
+            ds.attrs.pop('crs',None)
+            ds.attrs['support_evidence']='Explicit unlocated series; no geographical coordinates inferred'
+        ds[variable].attrs=attrs.copy()
+        if temporal_semantics!='instantaneous':
+            ds['time_bounds']=(('time','bounds'),np.column_stack([part.interval_start.to_numpy(dtype='datetime64[ns]'),part.interval_end.to_numpy(dtype='datetime64[ns]')]))
+        return ds
+    # Same existing fixed mean-residual correction expressed as affine state
+    # with slope 1; the Registry's prior calibration kernel applies it.
+    intercept,ratio=correction_coefficients(train)
+    state=xr.Dataset(dict(affine_slope=xr.DataArray(1.),affine_intercept=xr.DataArray(intercept)),
+        attrs=dict(calibration_source_id=source_id,training_end=str(pd.Timestamp(train.grid_time.max())),
+            fitting='Mean training residual; affine slope fixed to 1, not a new regression algorithm',
+            station=str(frame.station.iloc[0]),unit=unit))
+    # Existing ratio alternative is only available where its training statistic
+    # is identifiable. Missing monthly coefficients are never fabricated.
+    if np.isfinite(ratio):state['mean_ratio']=xr.DataArray(ratio)
+    return field,state,source_id
+
+
 def prepare(frame,variable,unit,*,temporal_semantics='instantaneous',unlocated_series=False):
     required={'station','grid_time','observed','background','unit'}
     if not unlocated_series:required.update({'longitude','latitude'})
@@ -52,40 +89,10 @@ def prepare(frame,variable,unit,*,temporal_semantics='instantaneous',unlocated_s
             raise ValueError('Paired intervals must be equal positive non-overlapping windows consistently labelled at start or end')
     cut=len(clock)//2;end=cut+len(clock)//4
     train=frame.iloc[:cut];validation=frame.iloc[cut:end];test=frame.iloc[end:]
-    # Source identity excludes validation/test labels, even their hashes.
-    identity_columns=['station','grid_time','background'] + ([] if unlocated_series else ['longitude','latitude'])
-    identity=hashlib.sha256(frame[identity_columns].to_csv(index=False).encode()).hexdigest()
-    if temporal_semantics!='instantaneous':
-        identity=hashlib.sha256((identity+temporal_semantics+frame[['interval_start','interval_end']].to_csv(index=False)).encode()).hexdigest()
-    source_id='paired-background:'+identity
-    coords={} if unlocated_series else dict(lat=[float(frame.latitude.iloc[0])],lon=[float(frame.longitude.iloc[0])])
-    attrs=dict(units=unit,physical_variable=variable,physical_definition=variable,
-        data_kind='continuous',spatial_semantics='point',temporal_semantics=temporal_semantics)
-    def field(part,column):
-        dims=('time',) if unlocated_series else ('time','lat','lon')
-        values=part[column].to_numpy(float) if unlocated_series else part[column].to_numpy(float)[:,None,None]
-        ds=xr.Dataset({variable:(dims,values)},
-            coords=dict(time=part.grid_time.to_numpy(),**coords),attrs=dict(crs='EPSG:4326',source_id=source_id,
-            support_evidence='Actual station positions; original model sampled by the upstream registered collocation adapter'))
-        if unlocated_series:
-            ds.attrs.pop('crs',None)
-            ds.attrs['support_evidence']='Explicit unlocated series; no geographical coordinates inferred'
-        ds[variable].attrs=attrs.copy()
-        if temporal_semantics!='instantaneous':
-            ds['time_bounds']=(('time','bounds'),np.column_stack([part.interval_start.to_numpy(dtype='datetime64[ns]'),part.interval_end.to_numpy(dtype='datetime64[ns]')]))
-        return ds
-    application=field(frame.iloc[cut:],'background')
     fit_start=perf_counter()
-    # Same existing fixed mean-residual correction expressed as affine state
-    # with slope 1; the Registry's prior calibration kernel applies it.
-    intercept,ratio=correction_coefficients(train)
-    state=xr.Dataset(dict(affine_slope=xr.DataArray(1.),affine_intercept=xr.DataArray(intercept)),
-        attrs=dict(calibration_source_id=source_id,training_end=str(clock[cut-1]),
-            fitting='Mean training residual; affine slope fixed to 1, not a new regression algorithm',
-            station=str(frame.station.iloc[0]),unit=unit))
-    # Existing ratio alternative is only available where its training statistic
-    # is identifiable. Missing monthly coefficients are never fabricated.
-    if np.isfinite(ratio):state['mean_ratio']=xr.DataArray(ratio)
+    field,state,source_id=paired_bindings(frame,train,variable,unit,temporal_semantics=temporal_semantics,
+                                          unlocated_series=unlocated_series)
+    application=field(frame.iloc[cut:],'background')
     protocol=dict(version=VERSION,unlocated_series=unlocated_series,temporal_semantics=temporal_semantics,intervals_verified=temporal_semantics!='instantaneous',station=str(frame.station.iloc[0]),unit=unit,
         source_id=source_id,train_times=[str(t) for t in clock[:cut]],
         validation_times=[str(t) for t in clock[cut:end]],test_times=[str(t) for t in clock[end:]],
@@ -95,8 +102,46 @@ def prepare(frame,variable,unit,*,temporal_semantics='instantaneous',unlocated_s
     return application,state,field(validation,'observed')[variable],field(test,'observed')[variable],protocol
 
 
+def predict_partition(graph,training,background,variable,unit):
+    """Replay a proposed graph on one frozen partition; only training contains observations."""
+    from ecodata.algorithms.platform_search import make_context,platform_registry
+    from ecodata.algorithms.registered_graph import execute_field_graph
+
+    keys=['station','grid_time']
+    if background.duplicated(keys).any() or training.duplicated(keys).any():
+        raise ValueError('Duplicate station and timestamp in graph evaluation')
+    if 'observed' in background:
+        raise ValueError('Application data may contain background values only')
+    registry=platform_registry()
+    estimates=[]
+    for station,query in background.groupby('station',sort=False):
+        query=query.sort_values('grid_time')
+        fit=training[training.station==station].sort_values('grid_time')
+        if fit.empty or fit.grid_time.max()>=query.grid_time.min():
+            raise ValueError('Station graph requires a separate preceding training block')
+        identity=pd.concat([fit[query.columns],query],ignore_index=True)
+        located={'latitude','longitude'}<=set(query.columns)
+        if located and any(identity[axis].nunique(dropna=False)!=1 for axis in ['latitude','longitude']):
+            raise ValueError('A moving station requires a trajectory contract')
+        field,state,_=paired_bindings(identity,fit,variable,unit,unlocated_series=not located)
+        data=field(query,'background')
+        request=dict(task='temporal',variable=variable,unit=unit,semantic_type='continuous',
+                     temporal_semantics='instantaneous',allow_training=True,
+                     target_times=[str(value) for value in data.time.values])
+        context,_,_=make_context([('primary',data),('state',state)],request)
+        result,_=execute_field_graph(graph,registry,context)
+        actual=result[variable]
+        wanted=data[variable]
+        if actual.attrs.get('units')!=unit or set(actual.dims)!=set(wanted.dims) or any(
+                not np.array_equal(actual[axis],wanted[axis]) for axis in wanted.dims):
+            raise ValueError('Graph output units, dimensions or coordinate labels conflict with the sample')
+        estimates.append(pd.Series(actual.transpose(*wanted.dims).values.reshape(-1),
+                                  index=pd.MultiIndex.from_frame(query[keys])))
+    return pd.concat(estimates) if estimates else pd.Series(dtype=float)
+
+
 def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
-    from ecodata.algorithms.platform_search import parse_inputs,SearchInput,SearchValidation,DatasetReference,submit_search,BlockedSearchValidation,BlockedReference
+    from ecodata.algorithms.platform_search import parse_inputs,SearchInput,SearchValidation,DatasetReference,submit_search,BlockedSearchValidation,BlockedReference,with_frozen_graphs
     from ecodata.io.structures import table_frame
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     if (folder/'paired_summary.json').exists():raise ValueError('Immutable paired station request already exists')
@@ -160,8 +205,7 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
                     steps.append('bias.prior_series_affine' if operation=='station.bias.holdout' else operation)
                 if steps:compiled.append(dict(recipe,steps=steps))
             if compiled:application['recommended_recipes']=compiled
-            if request.get('recommended_graphs'):
-                application['recommended_graphs']=request['recommended_graphs']
+            application=with_frozen_graphs(application,request.get('recommended_graphs'))
             application_bytes=bytes(data.to_netcdf(engine='h5netcdf'))
             (local/'application_input.nc').write_bytes(application_bytes)
             resources=[SearchInput('background.nc','primary',application_bytes),

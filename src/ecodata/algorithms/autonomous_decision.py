@@ -66,8 +66,9 @@ class RecoveryAssessment:
     """Self-supervision over genuinely visible observations, not unknown truth."""
     def __init__(self,context):
         ds=context.sources[0].dataset;var=context.variable
-        if ds[var].dims!=('time','lat','lon') or ds.sizes['lat']!=1 or ds.sizes['lon']!=1:
+        if set(ds[var].dims)!={'time','lat','lon'} or ds.sizes['lat']!=1 or ds.sizes['lon']!=1:
             raise ValueError('Automatic measured assessment currently requires a single timed station; no substitute score for other tasks')
+        ds=ds.assign({var:ds[var].transpose('time','lat','lon')})
         time=pd.DatetimeIndex(ds.time.values)
         if len(time)<4 or not np.all(np.diff(time.values)==np.timedelta64(1,'D')):
             raise ValueError('Automatic daily assessment needs regular daily observations')
@@ -108,14 +109,14 @@ class RecoveryAssessment:
     def terminal(self,dataset,panel):
         var=self.variable;root=panel['context'].sources[0].dataset
         if var not in dataset:raise ValueError('Output variable absent')
-        actual=dataset[var];original=root[var]
-        if actual.dims!=original.dims or any(not np.array_equal(actual[c],original[c]) for c in original.dims):
-            raise ValueError('Output support differs from the declared daily task')
+        from ecodata.evaluation.metrics import align_score_fields
+        actual,original=align_score_fields(dataset[var],root[var])
         if actual.attrs.get('units')!=original.attrs.get('units'):
             raise ValueError('Output unit is unknown or changed without conversion')
         if actual.attrs.get('temporal_semantics')!=original.attrs.get('temporal_semantics'):
             raise ValueError('Daily interval meaning changed')
-        output=dataset.copy(deep=True);a=output[var].values
+        output=dataset.reindex({dim:original[dim] for dim in original.dims}).copy(deep=True)
+        output[var]=actual.copy(deep=True);a=output[var].values
         known=np.isfinite(original.values);a[known]=original.values[known]
         if not np.isfinite(a).all():raise ValueError('Incomplete output; no successful-subset scoring')
         if panel['context'].model_constraints.get('nonnegative') and (a<0).any():
@@ -156,7 +157,7 @@ class Executor:
         self.context_resources={}
         if context.observations is not None:self.context_resources['observations']=context.observations
         if context.auxiliaries:self.context_resources['auxiliaries']=context.auxiliaries
-        for name in ('training_reference','historical_simulation','prior_resources','degradation_operator','coarse_reference','target_grid'):
+        for name in ('training_reference','historical_simulation','prior_resources','degradation_operator','coarse_reference','target_grid','entity_history'):
             if name in context.parameters:self.context_resources[name]=context.parameters[name]
         self.adapters['resource.context','run']=NodeAdapter({}, {'resource':Port('task_resource',('role',))},
             lambda inputs,params,external:{'resource':external['resource:'+params['resource']]})
@@ -194,11 +195,13 @@ class Executor:
             if row['operation']=='source':continue
             identifier=row['operation'];arity=len(row['parents']);mode='arity_'+str(arity)
             from ecodata.algorithms.series_fusion import PriorSeriesCalibration
+            contract=self.registry.get(identifier).spec.input_contract
+            resource_names=[name for name in self.context_resources if name!='entity_history' or name in contract.get('requires_resources',())]
             state_required=(isinstance(self.registry.get(identifier),PriorSeriesCalibration)
-                or bool(self.registry.get(identifier).spec.input_contract.get('requires_fitted_state')))
+                or bool(contract.get('requires_fitted_state') and 'entity_history' not in contract.get('requires_resources',())))
             if (identifier,mode) in self.adapters:continue
-            def compute(inputs,parameters,external,identifier=identifier,arity=arity,state_required=state_required):
-                resources={name:inputs['resource_'+name].value for name in self.context_resources}
+            def compute(inputs,parameters,external,identifier=identifier,arity=arity,state_required=state_required,resource_names=resource_names):
+                resources={name:inputs['resource_'+name].value for name in resource_names}
                 scientific={k:v for k,v in self.context.parameters.items() if k not in self.context_resources and k!='fitted_state'}
                 scientific.update({k:v for k,v in resources.items() if k not in {'observations','auxiliaries'}})
                 context=replace(self.context,sources=tuple(inputs['p'+str(i)].value for i in range(arity)),
@@ -220,7 +223,7 @@ class Executor:
                 else:
                     if self.account is not None:self.account.after(token)
                 dataset=result.data.dataset
-                root=self.context.sources[0].dataset
+                root=context.sources[0].dataset
                 if ('time_bounds' in root and 'time_bounds' in dataset and
                         'time' in dataset.coords and dataset.time_bounds.shape==(dataset.sizes['time'],2)):
                     for anchor in (0,1):
@@ -240,7 +243,7 @@ class Executor:
                 return {'field':Artifact('working_field',result.data,dict(contract=CONTRACT,algorithm=identifier,report=result.report))}
             self.adapters[identifier,mode]=NodeAdapter(
                 dict({'p'+str(i):Port('working_field',('contract',)) for i in range(arity)},
-                    **{'resource_'+name:Port('task_resource',('role',)) for name in self.context_resources},
+                    **{'resource_'+name:Port('task_resource',('role',)) for name in resource_names},
                     **({'state':Port('fitted_state',('source_id','training_end'))} if state_required else {})),
                 {'field':Port('working_field',('contract',))},compute)
             self.engine.adapters[identifier,mode]=self.adapters[identifier,mode]
@@ -253,14 +256,20 @@ class Executor:
             if row['operation']!='source':params['mode']='arity_'+str(len(row['parents']))
             bindings={'p'+str(i):(p,'field') for i,p in enumerate(row['parents'])}
             if row['operation']!='source':
+                from .contracts import accepts_source_count
+                contract=self.registry.get(row['operation']).spec.input_contract
+                if len(set(row['parents']))!=len(row['parents']):raise ValueError('Duplicate source parent edge: '+row['operation'])
+                if not accepts_source_count(contract,len(row['parents'])):
+                    raise ValueError('Parent arity conflict: '+row['operation'])
+                missing=set(contract.get('requires_resources',()))-set(self.context_resources)
+                if missing:raise ValueError('Missing required resource edges: '+', '.join(sorted(missing)))
                 for name in self.context_resources:
+                    if 'resource_'+name not in self.adapters[row['operation'],params['mode']].inputs:continue
                     resource='__resource_'+name
                     if resource not in visited:
                         nodes.append(Node(resource,'resource.context',parameters={'resource':name}));visited.add(resource)
                     bindings['resource_'+name]=(resource,'resource')
-            from ecodata.algorithms.series_fusion import PriorSeriesCalibration
-            if row['operation']!='source' and (isinstance(self.registry.get(row['operation']),PriorSeriesCalibration)
-                    or self.registry.get(row['operation']).spec.input_contract.get('requires_fitted_state')):
+            if row['operation']!='source' and 'state' in self.adapters[row['operation'],params['mode']].inputs:
                 if '__fitted_state' not in visited:
                     nodes.append(Node('__fitted_state','resource.state',parameters={'source':'fitted_state'}))
                     visited.add('__fitted_state')
@@ -350,17 +359,18 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,progress=None):
     def exhausted():
         return perf_counter()-started>=limits['wall_seconds'] or attempts>=limits['proposals'] or candidate_count>=limits['executions']
     def log(row):ledger.write(json.dumps(row,ensure_ascii=False,default=str)+'\n');ledger.flush()
-    available=[s for s in specs if s.status=='available']
+    available=[s for s in specs if s.status=='available' and s.category!='validation']
     declared=bool(available) and all(isinstance(s.input_contract.get('source_arity'),int) and s.input_contract['source_arity']>=1
         and 'parameter_domains' in s.input_contract and s.input_contract.get('deterministic') is True
         and s.input_contract.get('state_complete') is True for s in available)
     def actions(arity,size):
         def producer(spec):
-            declared_arity=spec.input_contract.get('source_arity')
-            if isinstance(declared_arity,int) and arity!=declared_arity:return
+            from .contracts import accepts_source_count
+            if not accepts_source_count(spec.input_contract,arity):return
             for sizes in positive_compositions(size-1,arity):
                 if any(s not in levels for s in sizes):continue
                 for parents in product(*(list(levels[s]) for s in sizes)):
+                    if len(set(parents))!=len(parents):continue
                     parent_data=[states[key][panel] for key in parents for panel in range(len(contexts))]
                     try:
                         for parameters in parameter_variants(spec,parent_data,context.variable):

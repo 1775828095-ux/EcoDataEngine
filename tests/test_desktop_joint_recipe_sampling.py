@@ -16,12 +16,12 @@ def test_cmorph_daily_shards_share_a_holdout_with_power(tmp_path):
 
     dates = pd.date_range("2020-01-01", periods=7)
     axis = np.arange(6.)
-    power = product("power").rename(arbitrary="PRECTOTCORR").reindex(time=dates, lat=axis, lon=axis)
-    power.PRECTOTCORR.values[:] = 12.
+    power = product("power").rename(arbitrary="second_measurement").reindex(time=dates, lat=axis, lon=axis)
+    power.second_measurement.values[:] = 12.
     power.attrs.update(time_basis="UTC", crs="EPSG:4326")
     power.time.attrs["delta"] = "0000-00-01 00:00:00"
     power.to_netcdf(tmp_path / "power.nc")
-    for date in dates[2:5]:
+    for number, date in enumerate(dates[2:5]):
         shard = product("cmorph").assign_coords(time=[date]).reindex(lat=axis, lon=axis)
         shard.arbitrary.values[:] = 12.
         shard.time.attrs["bounds"] = "edges"
@@ -30,14 +30,14 @@ def test_cmorph_daily_shards_share_a_holdout_with_power(tmp_path):
         shard.time.encoding["units"] = shard.edges.encoding["units"] = "seconds since 1970-01-01"
         shard.attrs.update(time_coverage_start=date.strftime("%Y-%m-%dT00:00:00Z"),
                            time_coverage_end=date.strftime("%Y-%m-%dT23:59:59Z"), crs="EPSG:4326")
-        shard.to_netcdf(tmp_path / date.strftime("CMORPH_daily_%Y%m%d.nc"))
+        shard.to_netcdf(tmp_path / ("west.nc","south.nc","north.nc")[number])
     scan, _ = Scanner().scan(tmp_path)
     precipitation_partitions.prepare(scan)
     assert len(scan["rows"]) == 2
     fields = []
     for index, row in enumerate(scan["rows"]):
         assert row["precipitation_holdout_days"] == ["2020-01-05"]
-        field = next(item for item in row["fields"] if item["name"] in {"arbitrary", "PRECTOTCORR"})
+        field = next(item for item in row["fields"] if item["name"] in {"arbitrary", "second_measurement"})
         exported = sampling_plan.sample(row, field)
         assert exported["values"]
         assert max(item["stop_index"] for item in exported["windows"]) == (2 if field["name"] == "arbitrary" else 4)
@@ -55,6 +55,40 @@ def test_cmorph_daily_shards_share_a_holdout_with_power(tmp_path):
         ["spatial.regrid.conservative", recipe_trials.FILL, recipe_trials.BLEND])
     assert result["basis"] == "joint_recipe_acceptance_passed", result
     assert result["sampled_scores"][0]["day"] == "2020-01-05"
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_unregistered_daily_shards_require_matching_declared_support(tmp_path, conflict):
+    import pandas as pd
+    from ecodata.desktop.precipitation_partitions import prepare
+    from ecodata.desktop.scan import Scanner
+
+    dates = pd.date_range("2025-04-01", periods=3)
+    field_attrs = dict(standard_name="lwe_precipitation_rate",units="mm/day",
+                       temporal_semantics="mean_rate",spatial_semantics="cell_mean",time_basis="UTC")
+    data = xr.Dataset({"rate":(("time","lat","lon"), np.ones((3,2,2)), field_attrs)},
+                      coords={"time":dates,"lat":[1.,2.],"lon":[3.,4.]},
+                      attrs=dict(source_id="field-survey",crs="EPSG:4326",time_basis="UTC"))
+    data.lat.attrs["units"]="degrees_north"
+    data.lon.attrs["units"]="degrees_east"
+    data["edges"] = (("time","nv"),np.column_stack((dates,dates+pd.Timedelta(days=1))))
+    data.time.attrs["bounds"]="edges"
+    data.time.encoding["units"]=data.edges.encoding["units"]="seconds since 1970-01-01"
+    data.assign_attrs(source_id="second-survey").to_netcdf(tmp_path/"comparator.nc")
+    for i,name in enumerate(["south","west","north"]):
+        part=data.isel(time=slice(i,i+1)).copy(deep=True)
+        if conflict and i==2:
+            part.attrs["time_basis"]="LST"
+        part.to_netcdf(tmp_path/(name+".nc"))
+    scan,_=Scanner().scan(tmp_path)
+    prepare(scan)
+    if conflict:
+        assert "precipitation_workspace" not in scan and len(scan["rows"])==4
+    else:
+        try:
+            assert len(scan["rows"])==2 and all(r["precipitation_holdout_days"]==["2025-04-03"] for r in scan["rows"])
+        finally:
+            scan["precipitation_workspace"].cleanup()
 
 
 def test_default_hypergeometric_boundary_and_no_early_acceptance():

@@ -1,6 +1,6 @@
 """Single-time WRF surface-temperature gap filling with spatial holdouts."""
 from contextlib import ExitStack
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from itertools import product
 from pathlib import Path, PurePosixPath
 import json
@@ -43,7 +43,9 @@ WEB_POLICY_STAGE = "wrf_station_gap_web_policy"
 
 
 def discover(scan):
-    """Locate a unique portable pair; scientific field checks occur on opening."""
+    """Locate a unique grid and station table by their input contracts."""
+    from netCDF4 import Dataset
+    from .file_tools import selected
     from .scan import safe
 
     root = scan.get("path")
@@ -61,12 +63,42 @@ def discover(scan):
                 for member in archive.infolist():
                     if not member.is_dir() and safe(member.filename):
                         locators.add(f"{prefix}!/{member.filename}" if prefix else member.filename)
-    def matches(pattern):
-        return sorted(path for path in locators if re.fullmatch(
-            pattern, PurePosixPath(path).name, flags=re.IGNORECASE))
-    grids = matches(r"WRF_background_surface_.+\.nc")
-    stations = matches(r"surface_observations_.+UTC\.csv")
-    policies = matches(re.escape(POLICY_NAME))
+
+    def matching(suffixes, is_grid):
+        candidates = sorted(path for path in locators if PurePosixPath(path).suffix.casefold() in suffixes)
+        if len(candidates) > 64:
+            return []
+        compatible = []
+        for locator in candidates:
+            try:
+                with selected(root, locator, max_leaf_bytes=64*1024**2,
+                              prefix_bytes=None if is_grid else 8192) as (path, _, _):
+                    if is_grid:
+                        with Dataset(path) as grid:
+                            usable = bool(getattr(grid, 'analysis_time_utc', None)) and {
+                                'T2', 'HGT', 'x', 'y', 'latitude', 'longitude'} <= grid.variables.keys()
+                    else:
+                        usable = COLUMNS <= set(pd.read_csv(path, nrows=0).columns)
+                    if usable:
+                        compatible.append(locator)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        return compatible
+
+    grids = matching({'.nc', '.nc4', '.netcdf'}, True)
+    stations = matching({'.csv'}, False)
+    policies = sorted(path for path in locators if PurePosixPath(path).name.casefold() == POLICY_NAME)
+    def distinct(candidates):
+        if len(candidates) < 2:
+            return candidates
+        by_content = {}
+        for locator in candidates:
+            with selected(root, locator, max_leaf_bytes=64*1024**2) as (path, _, _):
+                with path.open('rb') as stream:
+                    fingerprint = file_digest(stream, 'sha256').hexdigest()
+            by_content.setdefault(fingerprint, locator)
+        return list(by_content.values())
+    grids, stations = distinct(grids), distinct(stations)
     if len(grids) != 1 or len(stations) != 1:
         return None
     return dict(grid=grids[0], stations=stations[0], policy_files=policies)
@@ -483,6 +515,9 @@ def run(scan, task, stage, progress=None, *, api_key=None, mock=False):
     stage=Path(stage);stage.mkdir(parents=True,exist_ok=True)
     search=submit_search(inputs,request,None,stage/'search',budget=task.get('budget',dict(
         objective_limit=32,total_call_limit=1200,proposal_limit=80,wall_seconds=120,kernel_seconds=10)),seed=SEED,progress=progress)
+    if task.get('development_agent_audit'):
+        from ecodata.algorithms.spatial_fusion_task import attach_agent_audit
+        attach_agent_audit(search,task['development_agent_audit'],stage/'search')
     with xr.open_dataset(search['product']) as product:
         values=product[request['variable']].isel(time=0).sel(point=rows.station_id.astype(str).to_numpy()).values
     gap=roles=='gap'

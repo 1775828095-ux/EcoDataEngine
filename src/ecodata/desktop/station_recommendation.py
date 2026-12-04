@@ -1,6 +1,6 @@
 """Local trial and formal screen for DeepSeek's station/grid proposals."""
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 
 import numpy as np
 import pandas as pd
@@ -45,6 +45,7 @@ def proposal_task(task, execution, methods):
     available["time_matching"] = {method: available["time_matching"][method] for method in methods}
     return {**{key: task[key] for key in ("id", "context", "verified_checks", "engineering_note")},
             "executable_components": available,
+            **({"graph_protocol":task["graph_protocol"]} if task.get("graph_protocol") else {}),
             "source_sample_counts": task["pretrial_evidence"]["source_sample_counts"]}
 
 
@@ -76,7 +77,7 @@ def training_evidence(task, execution, trial):
     return task
 
 
-def proposals(reply, tasks, *, mock=False):
+def proposals(reply, tasks, *, mock=False,rejections=None):
     """Translate the model's component choices to executable, canonical recipes."""
     choices = reply.get("proposals")
     if not isinstance(choices, list):
@@ -94,8 +95,25 @@ def proposals(reply, tasks, *, mock=False):
             if not isinstance(choice, dict) or choice.get("task") != task["id"]:
                 continue
             time, correction = choice.get("time_matching"), choice.get("correction")
-            if (not isinstance(time, str) or time not in available["time_matching"]
-                    or not isinstance(correction, str) or correction not in available["correction"]
+            if not isinstance(time,str) or time not in available["time_matching"]:
+                continue
+            if choice.get("graph") is not None and task.get("graph_protocol"):
+                from .recommendations import validate_graph_option,recipe_name
+                from ecodata.algorithms.registered_graph import graph_signature
+                try:
+                    option=validate_graph_option(choice,task["graph_protocol"])
+                except (KeyError,ValueError,TypeError) as exc:
+                    if rejections is not None:rejections.setdefault(task["id"],[]).append(str(exc))
+                    continue
+                identity=(time,graph_signature(option["graph"]))
+                if identity in seen:continue
+                seen.add(identity)
+                parsed[task["id"]].append(dict(option,id=f"DS{len(seen)}",time_matching=time,
+                    name=recipe_name(option["steps"]) or "保留背景",description="使用指定的父边执行站点时间序列图",
+                    correction="generated_graph",proposal_reason=str(choice.get("reason",""))[:600]))
+                if len(seen)==4:break
+                continue
+            if (not isinstance(correction, str) or correction not in available["correction"]
                     or (time, correction) in seen):
                 continue
             seen.add((time, correction))
@@ -117,12 +135,33 @@ class Trial:
     development: pd.DataFrame
     formal: pd.DataFrame
     method_counts: dict
+    predictions: dict = field(default_factory=dict,repr=False)
 
     def score(self, option, points, request):
         baseline = points.background.to_numpy(float)
         correction = option["correction"]
         candidate = baseline
-        if correction != UNCALIBRATED:
+        if option.get("graph") is not None:
+            from ecodata.algorithms.paired_station_search import predict_partition
+            from ecodata.algorithms.registered_graph import graph_signature
+            ids=['station','grid_time']
+            selected=pd.MultiIndex.from_frame(points[ids])
+            for stage,partition in [('development',self.development),('formal',self.formal)]:
+                if len(selected) and selected.isin(pd.MultiIndex.from_frame(partition[ids])).all():
+                    break
+            else:return None,'station_graph_outside_locked_partition'
+            key=(stage,graph_signature(option['graph']),request['variable'],request['unit'])
+            if key not in self.predictions:
+                columns=ids+['background']+[axis for axis in ['latitude','longitude'] if axis in partition]
+                try:
+                    self.predictions[key]=predict_partition(option['graph'],self.training,partition[columns],
+                                                            request['variable'],request['unit'])
+                except READ_ERRORS as exc:
+                    self.predictions[key]=str(exc)
+            predicted=self.predictions[key]
+            if isinstance(predicted,str):return None,'station_graph_incompatible: '+predicted
+            candidate=predicted.reindex(selected).to_numpy(float)
+        elif correction != UNCALIBRATED:
             coefficients = {station: correction_coefficients(group)
                             for station, group in self.training.groupby("station")}
             if correction == station_grid.BIAS:
@@ -398,7 +437,7 @@ def advisory(task, report):
                 advisory_only=True, reason=report["reason"], station_two_stage=True, station_report=report)
 
 
-def revise_formal_selection(row, report, trial, request, available, send, progress):
+def revise_formal_selection(row, report, trial, request, available, send, progress, *, protocol=None):
     if row["id"] == RETAIN or not recipe_trials.needs_revision(report):
         return row, report, []
     task_id = row["task"]
@@ -413,7 +452,7 @@ def revise_formal_selection(row, report, trial, request, available, send, progre
     rounds = count(1)
     row, report, prior, status = recipe_trials.tune_recipe(
         row, report, options, lambda option, scope: formal_review(trial, option, request, scope=scope),
-        lambda payload: send(f"bayesian_revision_{next(rounds)}", payload), progress, READ_ERRORS)
+        lambda payload: send(f"bayesian_revision_{next(rounds)}", payload), progress, READ_ERRORS,protocol=protocol)
     row["bayesian_revision_status"] = status
     return row, report, prior
 
@@ -482,7 +521,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
         return [advisory(tasks[key], value) for key, value in outcomes.items()], dict(
             status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests)
     outbound = dict(plan, stage="station_proposal", tasks=proposal_tasks, can_request_recommendation_evidence=True)
-    outbound.pop("shared_algorithm_catalogue", None)
+    if not any(task.get("graph_protocol") for task in proposal_tasks):
+        outbound.pop("shared_algorithm_catalogue", None)
     selected = []
     requests, selection_tasks = {}, {}
     try:
@@ -493,14 +533,21 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
             outbound.pop("can_request_recommendation_evidence")
             reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
-        options = proposals(reply, proposal_tasks, mock=mock)
+        rejections={}
+        options = proposals(reply, proposal_tasks, mock=mock,rejections=rejections)
         revision_components = {task["id"]: task["executable_components"] for task in proposal_tasks}
         if progress:
             progress("正在用相同的时间块和可配对站点试跑 DeepSeek 提出的方案…")
         for task_id, trial in trials.items():
             recipes = options[task_id]
+            if len(recipes) == 1 and recipes[0].get('graph') is not None:
+                time=recipes[0]['time_matching']
+                baseline,=proposals(dict(proposals=[dict(task=task_id,time_matching=time,correction=UNCALIBRATED)]),
+                                    [next(t for t in proposal_tasks if t['id']==task_id)])[task_id]
+                recipes.append(dict(baseline,id='single_source_control'))
             if len(recipes) < 2:
-                outcomes[task_id] = pending("需要 DeepSeek 提出至少两套不同且可执行的方案才能比较。",
+                reasons='；'.join(rejections.get(task_id,()))
+                outcomes[task_id] = pending(reasons or "本轮未收到可与单源基线比较的可执行候选。",
                                             "station_proposals_incomplete")
                 continue
             execution = executions[task_id]
@@ -537,7 +584,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                     row = {**baseline, **row, "steps": baseline["steps"]}
                 report = formal_review(trial, row, requests[task_id])
                 row, report, history = revise_formal_selection(row, report, trial, requests[task_id],
-                                                               revision_components[task_id], send, progress)
+                                                               revision_components[task_id], send, progress,
+                                                               protocol=tasks[task_id].get("graph_protocol"))
                 if history:
                     row["bayesian_revision_history"] = history
                 if local_scores:
@@ -551,9 +599,10 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                         row.update(advisory_only=True, baseline_block_reason="工程明确要求完成融合，仍需有通过初筛的融合方案。")
                 if report["status"] == "checked" and not row.get("advisory_only"):
                     execution = executions[task_id]
-                    if row["steps"] not in execution["recipe_steps"]:
+                    if row.get("graph") is None and row["steps"] not in execution["recipe_steps"]:
                         execution["recipe_steps"] = [*execution["recipe_steps"], row["steps"]]
                 row.update(station_two_stage=True, station_report=report,
+                           rejected_graph_reasons=rejections.get(task_id,[]),
                            explanation=recommendations.explanation(tasks[task_id], row["reason"]),
                            development_trials=[*selection_tasks[task_id]["development_trials"], *local_scores],
                            proposal_options=selection_tasks[task_id]["allowed_recipes"],

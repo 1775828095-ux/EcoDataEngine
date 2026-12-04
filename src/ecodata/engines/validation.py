@@ -20,12 +20,15 @@ class ValidationEngine:
         if not independent or reference is None:
             raise SchemaError("xskillscore 精度评估需要明确的独立参考，训练拟合误差不是独立精度")
         import xskillscore as xs
-        actual, expected = xr.align(prediction, reference, join="exact")
-        valid = np.isfinite(actual.values) & np.isfinite(expected.values)
+        from ecodata.evaluation.metrics import align_score_fields
+        actual, expected = align_score_fields(prediction, reference)
+        valid = np.isfinite(expected.values)
         if not valid.any():
             return {"available": False, "reason": "没有共同有效独立验证样本"}
-        a = xr.DataArray(actual.values[valid], dims="sample")
-        b = xr.DataArray(expected.values[valid], dims="sample")
+        if not np.isfinite(actual.values[valid]).all():
+            return {"available": False, "reason": "预测未覆盖全部有效独立参考点"}
+        a = xr.DataArray(actual.values[valid].astype(float), dims="sample")
+        b = xr.DataArray(expected.values[valid].astype(float), dims="sample")
         correlation = float(xs.pearson_r(a, b, dim="sample")) if a.size > 1 and a.std() > 0 and b.std() > 0 else None
         return {"available": True, "backend": "xskillscore", "sample_count": int(a.size),
                 "RMSE": float(xs.rmse(a, b, dim="sample")), "MAE": float(xs.mae(a, b, dim="sample")),

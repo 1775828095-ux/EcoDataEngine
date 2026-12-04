@@ -56,6 +56,12 @@ class RawInputQualityGate:
                 checks.append(_item(f"{name}.present", "完整性", "BLOCK", f"关键变量 {name} 不存在", decision="补充或重新映射字段"))
                 continue
             field = dataset[name]
+            if spatial or intended_operation in {'temporal','model_adaptation'}:
+                from ecodata.core.recovery import coordinate_conflicts
+                for key in coordinate_conflicts(dataset,name):
+                    if key=='crs' and not spatial:continue
+                    checks.append(_item(f"{name}.{key}.conflict","元数据","BLOCK",
+                        f"{name} 的 {key} 定义冲突或坐标绑定无法解析",decision="只阻断依赖该定义的字段处理"))
             missing = pd.isna(field.values)
             ratio = float(missing.mean()) if field.size else 1.0
             level = "BLOCK" if ratio >= 1 else ("WARN" if ratio > 0 else "PASS")
@@ -106,8 +112,17 @@ class RawInputQualityGate:
             if (lat.name or "").lower() in {"lat", "latitude"} and np.isfinite(lat).any():
                 bad = bool(((lat < -90) | (lat > 90)).any())
                 checks.append(_item("spatial.latitude_range", "空间", "BLOCK" if bad else "PASS", "纬度超出合理范围" if bad else "纬度范围合理"))
-            if spatial and not dataset.attrs.get("crs"):
-                checks.append(_item("spatial.crs", "空间", "BLOCK", "空间任务缺少 CRS", decision="确认坐标基准"))
+            if spatial:
+                from pyproj import CRS
+                from pyproj.exceptions import CRSError
+                from ecodata.core.recovery import coordinate_value
+                crs=coordinate_value(dataset,variable,'crs') if variable in dataset.data_vars else dataset.attrs.get("crs")
+                try:
+                    CRS.from_user_input(crs)
+                except (CRSError, TypeError, ValueError):
+                    checks.append(_item("spatial.crs", "空间", "BLOCK", "空间任务缺少可识别的 CRS", decision="确认坐标基准"))
+                else:
+                    checks.append(_item("spatial.crs", "空间", "PASS", "已识别 CRS"))
             else:
                 checks.append(_item("spatial.crs", "空间", "PASS", "CRS 已记录" if dataset.attrs.get("crs") else "当前阶段不要求 CRS；如选择空间处理将在后续确认"))
 
@@ -154,9 +169,15 @@ class ResultQualityGate:
         checks.append(_item("output.unit", "单位", "BLOCK" if not unit or (expected_unit and unit != expected_unit) else "PASS",
                             "单位缺失或意外改变" if not unit or (expected_unit and unit != expected_unit) else f"单位符合要求 {unit}（原单位 {source_unit}）",
                             value=unit, threshold=expected_unit))
-        source_crs = source.attrs.get("crs"); output_crs = output.attrs.get("crs")
-        checks.append(_item("output.crs", "空间", "BLOCK" if source_crs and not output_crs else "PASS",
-                            "输出 CRS 丢失" if source_crs and not output_crs else "CRS 检查通过"))
+        from ecodata.core.recovery import coordinate_conflicts, coordinate_value
+        source_crs = coordinate_value(source,variable,"crs") if variable in source else source.attrs.get("crs")
+        output_crs = coordinate_value(output,variable,"crs")
+        conflicts = coordinate_conflicts(output,variable)
+        crs_issue = "输出 CRS 声明冲突或绑定无法解析" if "crs" in conflicts else (
+            "输出 CRS 丢失" if source_crs and not output_crs else "")
+        checks.append(_item("output.crs", "空间", "BLOCK" if crs_issue else "PASS", crs_issue or "CRS 检查通过"))
+        if "time_basis" in conflicts:
+            checks.append(_item("output.time_basis","时间","BLOCK","输出字段的时间基准声明冲突"))
         if numeric and nonnegative:
             negative = int((values[np.isfinite(values)] < 0).sum())
             checks.append(_item("output.nonnegative", "物理", "BLOCK" if negative else "PASS", "出现物理上不允许的负值" if negative else "满足非负约束", value=negative))
@@ -169,16 +190,24 @@ class ResultQualityGate:
             checks.append(_item("model.compatibility", "模型需求", "PASS" if complete else "BLOCK", "模型需求复检通过" if complete else "模型需求复检未通过",
                                 value=model_check, decision="禁止生成完整模型输入" if not complete else "none"))
         metrics: dict[str, Any] = {}
-        assessed = reference is not None
         if reference is not None:
             if validation_role not in {"validation", "independent_validation"}:
                 checks.append(_item("accuracy.reference_role", "精度", "BLOCK", "精度评价只能使用独立 validation 数据"))
             else:
-                predicted, truth = xr.align(output[variable], reference, join="inner")
-                delta = np.asarray(predicted - truth, dtype=float); finite = np.isfinite(delta)
-                metrics = {"RMSE": float(np.sqrt(np.mean(delta[finite] ** 2))), "MAE": float(np.mean(np.abs(delta[finite]))),
-                           "bias": float(np.mean(delta[finite]))} if finite.any() else {}
-                checks.append(_item("accuracy.independent", "精度", "PASS" if metrics else "BLOCK", "已计算独立验证指标" if metrics else "独立验证无有效重叠", value=metrics))
-        report = _report("result", checks, accuracy_assessed=assessed)
+                from ecodata.evaluation.metrics import align_score_fields
+                try:
+                    predicted, truth = align_score_fields(output[variable], reference, allow_extra=True)
+                    finite = np.isfinite(truth.values)
+                    delta = np.asarray(predicted, dtype=float)[finite] - np.asarray(truth, dtype=float)[finite]
+                    if not len(delta) or not np.isfinite(delta).all():
+                        raise ValueError("预测未覆盖固定的有效独立验证点，或无可评价的参考值")
+                    metrics = {"RMSE": float(np.sqrt(np.mean(delta ** 2))), "MAE": float(np.mean(np.abs(delta))),
+                               "bias": float(np.mean(delta))}
+                    checks.append(_item("accuracy.independent", "精度", "PASS", "已计算独立验证指标", value=metrics))
+                except ValueError as exc:
+                    checks.append(_item("accuracy.independent", "精度", "BLOCK", str(exc)))
+        report = _report("result", checks, accuracy_assessed=bool(metrics))
+        if reference is not None and not metrics:
+            report["accuracy_note"] = "已提供参考，因精度检查未通过，本次未计算精度指标"
         report["metrics"] = metrics
         return report

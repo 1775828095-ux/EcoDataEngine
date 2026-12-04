@@ -24,7 +24,7 @@ def _convert(model, manifest_path, output_dir):
     manifest=json.loads(manifest_path.read_text(encoding='utf8'))
     if manifest.get('protocol')!='ecodata.converter.v1' or manifest.get('model_id')!=model:
         raise ValueError('交接协议或模型标识不符：'+model)
-    bindings=json.loads(Path(__file__).with_name('bindings.json').read_text(encoding='utf8'))
+    bindings=json.loads(Path(os.environ['ECODATA_AIR_CONVERTER_BINDINGS']).read_text(encoding='utf8'))
     binding=bindings['models'][model]
     config_path=Path(binding['configuration'])
     if not config_path.is_file() or digest(config_path)!=binding['configuration_sha256']:
@@ -88,7 +88,10 @@ def wrf(manifest_path,output_dir):
     if manifest.get('preparation',{}).get('route')=='wrf_daily_sst_bundle_v1':
         from .wrf_sst_convert import convert
         return convert(manifest_path,output_dir)
-    return _convert('wrf',manifest_path,output_dir)
+    if os.environ.get('ECODATA_AIR_CONVERTER_BINDINGS'):
+        return _convert('wrf',manifest_path,output_dir)
+    from ecodata.models.component_service import unsupported_conversion
+    return unsupported_conversion(manifest_path,output_dir)
 def camx(manifest_path,output_dir):
     from ecodata.models.component_service import unsupported_conversion
     return unsupported_conversion(manifest_path,output_dir)
@@ -110,14 +113,13 @@ def calpuff(manifest_path,output_dir):
 
 from .contracts import requirements as _requirements
 from ecodata.models.component_service import generic_requirements as _generic_requirements
-wrf.requirements = lambda: _requirements('wrf')
+wrf.requirements = lambda: _requirements('wrf') if os.environ.get('ECODATA_AIR_CONVERTER_BINDINGS') else _generic_requirements('wrf')
 from .wrf_bundle_pipeline import prepare as _prepare_wrf_bundle, contract as _wrf_bundle_contract
 wrf.prepare_uploads = _prepare_wrf_bundle
 wrf.requirements_for_manifest = _wrf_bundle_contract
 camx.requirements = lambda: _generic_requirements('camx')
 cmaq.requirements = lambda: _generic_requirements('cmaq')
-from .cmaq_reviewed import prepare as _prepare_cmaq_reviewed, contract as _cmaq_reviewed_contract
-cmaq.prepare_uploads = _prepare_cmaq_reviewed
+from .cmaq_reviewed import contract as _cmaq_reviewed_contract
 cmaq.requirements_for_manifest = _cmaq_reviewed_contract
 calpuff.requirements = lambda: _generic_requirements('calpuff')
 from .calpuff_native_bundle import prepare as _prepare_calpuff_native, contract as _calpuff_native_contract
@@ -134,10 +136,6 @@ for _model, _converter in [('wrf',wrf),('camx',camx),('cmaq',cmaq),('calpuff',ca
 
 def _prefix_inspector(model):
     def inspect(prefixes):
-        if model=='cmaq':
-            from .cmaq_reviewed import probe
-            reviewed=probe(prefixes)
-            if reviewed is not None:return reviewed
         from ecodata.models.native_source_inspection import probe_sources
         return probe_sources(model,prefixes)
     return inspect

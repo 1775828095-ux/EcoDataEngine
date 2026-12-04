@@ -28,7 +28,7 @@ def test_nested_original_names_and_bytes_preserved():
 
 def test_missing_auxiliary_never_filled():
     source=sample();del source['author/run/my_met.dat.aux']
-    with pytest.raises(ValueError,match='实际引用'):unpack(pack(source),'existing')
+    with pytest.raises(ValueError,match=r'MY_MET\.DAT\.aux.*缺失'):unpack(pack(source),'existing')
 
 def test_unsupported_version_not_relabelled():
     source=sample();source['author/run/MY_PUFF.INP']=source['author/run/MY_PUFF.INP'].replace(b'7.0',b'5.8')

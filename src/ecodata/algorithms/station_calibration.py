@@ -48,7 +48,7 @@ class StationAffineCalibrationPlugin:
         semantic_types=("continuous",), requires_observations=True, requires_training=True,
         capabilities=("bias_correction",), backend="existing fit_affine_source / NumPy least squares",
         license="project", preconditions=("train_only", "same_time", "same_variable", "same_unit"),
-        input_contract={"requires_observations": True}, output_contract={"kind": "rectilinear_grid"},
+        input_contract={"source_arity": 1, "requires_observations": True}, output_contract={"kind": "rectilinear_grid"},
         verification_evidence=("tests/test_collaboration.py",),
         notes="Fits the explicitly available train stations at the input hour; not a future forecast or guaranteed accuracy improvement.")
 

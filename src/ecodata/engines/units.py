@@ -14,6 +14,8 @@ registry.force_ndarray_like = True
 # Published CALMET surface-format units. These are units, not data estimates.
 registry.define('hundred_ft = 100 * foot')
 registry.define('tenths = 0.1')
+if 'ppb' not in registry:
+    registry.define('ppb = 1e-9')
 
 UNIT_ALIASES = {
     "℃": "degC", "°C": "degC", "Celsius": "degC", "degrees_Celsius": "degC",
@@ -31,6 +33,7 @@ UNIT_ALIASES = {
 
 def normalize_unit(unit):
     value = str(unit).strip() if unit is not None else ""
+    value = {"parts per million":"ppm", "parts per billion":"ppb"}.get(value.casefold(), value)
     parts = re.split(r"([/／每])", value)
     normalized = "".join("/" if part in {"/", "／", "每"} else UNIT_ALIASES.get(part.strip(), part.strip())
                          for part in parts)

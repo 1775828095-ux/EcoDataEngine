@@ -15,14 +15,29 @@ def source_record(scan, index, field):
     return records[key]
 
 
+def declared_station_group_value(scan, index, field):
+    row = scan['rows'][index]
+    if (row['format'] != 'CSV' or field['name'] != 'value'
+            or not {'station_id', 'source_id', 'source_role'} <= {f['name'] for f in row['fields']}):
+        return False
+    roles = {r.get('metadata', {}).get('source_role') for r in scan['rows']}
+    return 'primary' in roles and bool(roles & {'background', 'model_background'})
+
+
 def export_field(scan, index, field, *, phase, limit=None):
     from .sampling_plan import export_field as export
 
     row = scan["rows"][index]
-    if not scan.get("on_demand"):
-        return export(row, field, limit=limit)
     key = field_key(index, field)
-    if key in scan.get("station_reserved_fields", ()) or (phase == "field_probe" and station_probe_deferred(scan, index, field)):
+    station_value = declared_station_group_value(scan, index, field)
+    if key in scan.get("station_reserved_fields", ()) or (phase == "field_probe" and station_value):
+        return dict(status="unavailable", basis="station_review_reserved", perturbed_samples=[])
+    if not scan.get("on_demand"):
+        payload = export(row, field, limit=limit)
+        if station_value and payload.get("perturbed_samples"):
+            record_exposure(scan, index, field, phase, {"basis": "unreserved_station_samples"})
+        return payload
+    if phase == "field_probe" and station_probe_deferred(scan, index, field):
         return dict(status="unavailable", basis="station_review_reserved", perturbed_samples=[])
     record = source_record(scan, index, field)
     payload = export(row, field, require_partition=True, record=record, limit=limit)

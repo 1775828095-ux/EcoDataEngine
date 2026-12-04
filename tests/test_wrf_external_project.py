@@ -43,6 +43,24 @@ def test_native_inputs_do_not_imply_pressure_replacement():
     assert not report['replacement_checked'] and not report['native_model_executed']
     json.dumps(report)
 
+
+def test_nested_initial_date_grid_and_omitted_subhour_defaults():
+    data=project()
+    data['user/run/namelist.input']=b'''&time_control
+ start_year=2018,2018, start_month=1,1, start_day=1,1, start_hour=0,1,
+ end_year=2018,2018, end_month=1,1, end_day=1,1, end_hour=6,6,
+/
+&domains
+ max_dom=2, e_we=4,4, e_sn=4,4, e_vert=4,4,
+/
+'''
+    data['user/run/wrfinput_d02']=nc(['2018-01-01_01:00:00'])
+    assert inspect_project(pack(data))['native_structure_candidate']
+    data['user/run/wrfinput_d02']=nc(['2018-01-01_00:00:00'],wrong_shape=True)
+    errors=inspect_project(pack(data))['errors']
+    assert any('wrfinput_d02' in e and '维度' in e for e in errors)
+    assert any('wrfinput_d02' in e and '起始时间' in e for e in errors)
+
 @pytest.mark.parametrize('name',['../namelist.input','/namelist.input','C:/namelist.input','a\\namelist.input'])
 def test_unsafe_paths_rejected(name):
     buf=io.BytesIO()

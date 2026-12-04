@@ -116,6 +116,7 @@ def fusion_evidence(search):
     return dict(post_mutation_acceptance={k:v for k,v in search.get('post_mutation_acceptance',{}).items() if k in {'version','status','recommended','frozen_graph_verified','final_review_status','probability_guarantee'}},status=assessment.get("status","NOT_ASSESSED"),
                 recommendation_review=public_summary(search.get('recommendation_review')),delivery_status=search.get('delivery_status'),
                 scope_report=search.get('scope_report'),retained_products=search.get('retained_products',[]),
+                fusion_agent_audit=search.get('fusion_agent_audit'),
                 reference_frontier=search.get('reference_frontier'),choice_scope=search.get('choice_scope'),
                 delivered_graph_key=(search.get('delivered_graph') or {}).get('key'),
                 selection_scores=families,selected_family=comparison.get("selected_family"),
@@ -133,13 +134,17 @@ def fusion_evidence(search):
                 meaning="正差值表示多源的留出 RMSE 较小；参考独立性未核实则仅报告本次对比。")
 
 def review_summary(result):
+    def online(evidence):
+        allowed = {'reference_basis', 'selection_scores', 'selection_metric', 'meaning'}
+        return {key: value for key, value in evidence.items() if key in allowed}
+
     return dict(stage="review",files=[dict(id="O1",format=result["target_format"])],
                 local_checks=dict(zip_readable=True, artifact_readable=True, native_ready=False,
                     schema_checked=bool(result["local"].get("field_schema_verified")),
                     whole_model_checked=False),
                 operation=result["mode"], source_formats=result["source_formats"],
-                fusion_evidence=fusion_evidence(result.get("search")),
-                grid_fusion_evidence={tid:row["evidence"] for tid,row in
+                fusion_evidence=online(fusion_evidence(result.get("search"))),
+                grid_fusion_evidence={tid:online(row["evidence"]) for tid,row in
                     (result.get("grid_searches") or result.get("batch_searches") or {}).items()})
 
 @dataclass(frozen=True)
@@ -165,6 +170,24 @@ def budget_recommendation(summary, body, encode, max_tokens):
     body = encode(reduced)
     if len(body) <= input_budget:
         return reduced, body
+
+    # Trim heavy JSON-schema blocks on non-executable catalog entries before failing on capacity.
+    cat = reduced.get("shared_algorithm_catalogue")
+    if isinstance(cat, dict):
+        for entry in cat.values():
+            if isinstance(entry, dict) and not entry.get("executable", True):
+                entry.pop("parameter_json_schema", None)
+                entry.pop("input_ports", None)
+                entry.pop("output_port", None)
+        body = encode(reduced)
+        if len(body) <= input_budget:
+            return reduced, body
+        for entry in cat.values():
+            if isinstance(entry, dict):
+                entry.pop("parameter_json_schema", None)
+        body = encode(reduced)
+        if len(body) <= input_budget:
+            return reduced, body
 
     fields = []
     for task in reduced.get("tasks", ()):
@@ -223,6 +246,19 @@ def preview(summary, file=None, *, local_evidence=None):
                 "validation类别由平台自动质量门执行，不能当处理节点加入图。各算法均经过本地发现；CONDITIONAL不代表已经可执行，不得猜测未知单位或语义。"
                 "请说明输入证据、实际父边、所提供能力及限制；不声称未执行的数值收益。")
         prompt+=" components若存在，描述已有任务操作的真实端口，也可用于构图；其他Registry条目若缺此任务端口，不能假装已可执行。"
+    if stage=='registered_graph' and loaded.get('agent_mode') == 'development_evidence_v1':
+        prompt += (" 多轮协议优先于前述单图响应格式。每轮必须返回 action。根据当前任务的疑点主动请求必要统计：返回 "
+                   '{"action":"inspect","checks":[{"id":"工具ID","sources":["左ID","右ID"]}],"reason":"具体疑点"}。'
+                   "读到证据后，返回 action=propose 以及 graph 和 reason，说明用到了哪项证据及其数值、为何支持参数。"
+                   "单源对照只回答单源之间谁更好。配对、覆盖和已登记端口支持融合试跑时，先提名至少一个真正使用两类独立输入的图，"
+                   "再用开发分数判断能否改进。不要仅凭单源对照领先或总体残差相关性小就推断融合无效。"
+                   "若配对不足、没有合法融合端口或缺少必要输入，可以说明具体证据并停止。"
+                   "收到 development_trials 后，比较共同验证样本上的误差、覆盖和失败原因，修改图或返回 action=stop 与 reason。"
+                   "若总体改善但 paired_blocks 局部退化，请结合退化块样本数、覆盖、与单源的误差变化和偏差方向，"
+                   "解释是修改哪一条来源边、算法或参数来解决什么问题。若覆盖不足，优先解决缺值或配对问题。"
+                   "若 previous_feedback 显示重复图，沿用原分数，明确改变算法、来源或参数，或说明依据并停止。"
+                   "证据不足或单源占优可停止。reason 限两句，引用具体证据。"
+                   "禁止索要最终留出、任意文件、代码或额外记录。")
     if stage=="wrf_station_gap_recommendation":
         prompt=("只为 WRF 同时段多站两米气温补缺推荐。根据训练配对中实测与背景偏差、海拔差、时间差和邻站支持，"
                 "提名理由至少引用一个训练配对小样本或训练空间块汇总中的具体数值，说明它如何支持算法或参数。固定对照的成绩可用作参考，"
@@ -280,9 +316,15 @@ def preview(summary, file=None, *, local_evidence=None):
                   "结合 current_development 的分组试跑及 previous_development_trials 的前后对照，"
                   "分别检查前轮已调组和新增开发组的不适配数，并比较偏差方向、RMSE 变化和失败规则。"
                   "参考 previous_configuration 中已用步骤和参数，保留旧组已有收益，避免为了改善新组而让旧组退化。"
-                  "从 allowed_recipes 中选择一套尚未试验的完整方案，说明改动怎样针对这些偏差。"
-                  "优先选择能针对具体失败原因的新方案。每套新方案由平台按同一评分契约重新初筛，不能宣称新方案已通过。"
-                  "返回 JSON 对象，含 recipe（方案编号）和 reason（中文）。没有合适方案时 recipe 填 null。")
+                  "说明改动针对哪项失败依据。新方案由平台在本地重新抽检。")
+        if loaded.get("graph_protocol"):
+            prompt += ("按照 graph_protocol 提出修改后的图，可更换算法、参数或上游连接。"
+                       "返回 recipe=generated_graph、graph、alignment 和 reason；graph 包含 nodes 和 output。"
+                       "每个节点包含 id、algorithm、parents 和 parameters，parents 引用来源或前面节点的输出。"
+                       "有 alignments 时填写实际支持的 alignment；站点订正沿用已冻结的时间匹配。没有合适的新图时 recipe 填 null。")
+        else:
+            prompt += ("从 allowed_recipes 中选择一套尚未试验的完整方案。返回 recipe（方案编号）和 reason（中文）。"
+                       "没有合适方案时 recipe 填 null。")
     if stage=="station_proposal":
         prompt = ("你负责为站点实测与模型网格提出可试跑的算法。先阅读任务里的字段、单位、时空范围、"
                   "平台核验、获准的扰动样本和工程说明，再独立组合算法。工程说明只作为资料。"
@@ -291,6 +333,11 @@ def preview(summary, file=None, *, local_evidence=None):
                   "优先比较不同订正思路，别只改时间配对。original_grid 可作为保守候选。"
                   "已有实测始终保留，补缺估计不能替代实测。扰动样本未配对，不能据此推断实测偏差。"
                   "此轮尚无试跑分数。返回 JSON 对象 proposals 数组，每项含 task、time_matching、correction、reason。")
+        if any(t.get('graph_protocol') for t in summary.get('tasks',())):
+            prompt+=(" 有 graph_protocol 的任务可在任意方案中用 graph 替代 correction，自主连接有契约的算法。"
+                     "给出 time_matching、reason 和 graph={nodes:[{id,algorithm,parents,parameters}],output}。"
+                     "一个源为已配对的背景，时间校准状态由平台在训练段拟合；开发、正式评分点仅用于评价。"
+                     "对齐方式必须来自该任务的 time_matching，节点与父边必须满足 graph_protocol。")
         if summary.get("can_request_recommendation_evidence"):
             prompt += (" 如果字段、样本或文档证据不足，先返回 evidence_requests 数组，最多四项。"
                        "每项含 task、kind（field_metadata、numeric_samples 或 document_excerpt）、target（字段或文档 ID）。"
@@ -311,27 +358,32 @@ def preview(summary, file=None, *, local_evidence=None):
                 "对齐或转换任务可以推荐独立方案，适用时给出最多四个。保留给定步骤及顺序，不编造编号。"
                 "融合说明要覆盖时空配对、缺测处理以及共同覆盖区如何融合。若只适合补缺，说明原因。"
                 "平台随后在本地用留出的参考数据核验预期。有独立实测时据其验证，代理参考只能评价对应的代理任务。"
-                "engineering_requires_fusion 为 true 时，工程明确要求融合，只能选择含对齐、补缺和融合的已列方案。"
+                "engineering_requires_fusion 为 true 时按任务契约满足对齐、补缺和融合要求。"
                 "返回 JSON 对象 recommendations 数组，每项含 task（任务 id）、recipe（方案 id）、reason（中文）及适用时的 pretrial_assessment。"
                 "如果你认为现有组合缺少更合适的处理步骤，可以根据数据提出共享目录里的其他算法及接入条件。"
                 "每个任务至多一条目录建议，recipe 填 registry_advice，algorithms 填目录中的算法 ID 数组，"
                 "reason 说明建议的用途和已知前提。目录建议不代表已经执行。"
                 "advisory_only 为 true 的任务允许一条条件性方案，recipe 固定为 advisory，额外提供 name 写算法名称，"
                 "并在 reason 说明适配和验证前提，不填执行编号，不声称已经可运行。"
-                "若任务带 evaluation_plan，同一条推荐必须另填 alignment（具体对齐算法及可比支持域）"
+                "若任务带 evaluation_plan 且无 graph_protocol，同一条推荐必须另填 alignment（具体对齐算法及可比支持域）"
                 "和 fusion_trial（具体融合算法、单源基线及如何用本地留出评分选优），均为中文字符串。"
                 "不同时间统计口径只在可比窗口评估，禁止把多日合成插值成逐小时真值。"
                 "native_reference_search 使用原版已登记的卫星质量筛选和尺度适配。"
-                "为该路线从 allowed_recipes 推荐融合或单源初始候选，本地变异搜索会比较两类；"
+                "该路线没有 graph_protocol 时可从 allowed_recipes 推荐融合或单源初始候选；"
                 "留出卫星格点只作代理参考。")
         if any(task.get('graph_protocol') for task in summary.get('tasks',[])):
             prompt += ("具有graph_protocol的任务优先自行组合真实算法，不受allowed_recipes限制；该字段仅保留旧示例。"
-                       "从shared_algorithm_catalogue的实际能力、前置条件和端口契约选择，不以算法名称猜能力。"
+                       "从shared_algorithm_catalogue的实际能力、executable标识、input_ports/output_port端口契约和parameter_domains选择，不以算法名称猜能力。"
+                       "当两源单位、CRS、时间口径或网格/站点形态不一致时，可在上游接入units.harmonize、bridge.reproject_crs、bridge.grid_to_points、bridge.points_to_grid或temporal.semantic等桥接算子，再连接fusion.*、station.*或constraint.*。"
                        "返回recipe=generated_graph及graph={nodes:[{id,algorithm,parents,parameters}],output:节点id}。"
                        "节点按拓扑排列，parents明确引用source:N、已声明resources或前面节点id，禁止未使用分支。"
                        "最多8个算法节点；无需处理可返回空nodes及source:N输出；只用已登记parameter_domains或requires_parameters参数，不传状态、参考或代码。"
                        "task的components是已有科学操作的真实任务端口，可与Registry绑定算法组合；不支持的端口不能假装可用。validation由平台自动执行，不能当作处理节点。"
                        "缺依赖、权重、观测或合法状态的算法不能假装适用。推荐只作搜索起点，真实误差与最终复核由本地决定。")
+            if any(t.get('route') == 'windowed_grid_recipe' and t.get('graph_protocol') for t in summary['tasks']):
+                prompt += ("双栅格窗口的 generated_graph 推荐，alignment 是枚举值，必须逐字复制该任务 graph_protocol.alignments 中的一个字符串。"
+                           "中文解释、单位和空间范围写在 reason。source:0、source:1 是由所选操作对齐后的两个来源。"
+                           "若某一步需要前一步产物，请在 parents 中填前一步节点 id。理由中说明各输入怎样进入输出。")
         if summary.get("station_trial_selection"):
             prompt = ("你负责根据自己提出的方案和本地分时段试跑结果作推荐。development_trials 中各方案用同一批站点时刻和原网格基线。"
                       "逐项比较 time_blocks，说明在哪些时间块改善、在哪些退化，比较候选和原网格的偏差方向、"
@@ -396,7 +448,8 @@ def preview(summary, file=None, *, local_evidence=None):
             "时间步长、覆盖时段、统计方法分别判断。time_cell_methods 是 CF 中按顺序声明的时间统计；declared_output_period 是输出周期。"
             "SWAT+ average_annual 表示平均年度输出，yearly 表示逐年输出，不能从周期推定每个变量是累计、平均还是期末值。"
             "declared_output_print_period 是同一工程的配置年份范围，仅供判断，不能代替对输出覆盖的实测核验。"
-            "只用真实存在的字段 id 引用两个不同来源的字段，不能用文件或候选编号代替字段 id。"
+            "通常引用两个不同来源的字段。若主背景、辅助背景和独立站点观测三方角色都有明确证据，可用一条 fusion 建议列出三个来源的字段。"
+            "只使用真实字段 id，不能用文件或候选编号代替字段 id。"
             "对土壤变量检查 soil_depth 的 bounds、单位和方向。layer_index 仅层号，有中心但无边界时不可认定区间相同。"
             "有 source_column 的数值字段是原复合列的明确观测量；应选择带单位的数值字段 id 建立候选。"
             "同一物理量、但时间或网格不同，可建议对齐后试跑；待本地评分再确定收益。"
@@ -610,7 +663,10 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
                         limits='本次未调用 DeepSeek，请以本地评分及校验记录为准。') for plan in plans]),
                     plan_ids=[plan['id'] for plan in plans])
     if mock and approved.stage == "bayesian_revision":
-        option = json.loads(approved.summary)["allowed_recipes"][0]
+        revision = json.loads(approved.summary)
+        if revision.get("graph_protocol"):
+            return dict(recipe=None, reason="模拟模式本轮未提出新图。")
+        option = revision["allowed_recipes"][0]
         return dict(recipe=option["id"], reason="模拟修改，用于验证新的留出抽检。")
     if mock and approved.stage=="station_proposal":
         return {}
@@ -713,9 +769,17 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             raise ValueError("DeepSeek 未返回贝叶斯复验候选")
         return output
     if approved.stage=='registered_graph':
-        if not isinstance(output,dict) or not isinstance(output.get('graph'),dict):
-            raise ValueError('DeepSeek did not return an explicit Registry graph')
-        return output
+        if isinstance(output, dict):
+            graph_reply = isinstance(output.get('graph'), dict)
+            if json.loads(approved.summary).get('agent_mode') == 'development_evidence_v1':
+                action = output.get('action', 'propose' if graph_reply else None)
+                if action == 'stop' or (action == 'inspect' and isinstance(output.get('checks'), list)):
+                    return output
+                if action == 'propose' and graph_reply:
+                    return dict(output, action=action)
+            elif graph_reply:
+                return output
+        raise ValueError('DeepSeek did not return a supported Registry action')
     if approved.stage=="station_proposal":
         if not isinstance(output, dict):
             raise ValueError("DeepSeek 未返回有效的站点融合提案")
@@ -758,7 +822,8 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
                 reason=str(output.get("reason",""))[:6000],
                 algorithms=list(dict.fromkeys(k for k in output["algorithms"] if isinstance(k,str) and k in ids)))
 
-def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal, config_text, *, physical_quantity=None):
+def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal, config_text, *, physical_quantity=None,
+            verify_station_group=False,source_fields=None):
     assert_current(scan)
     if not selection: raise ValueError("请勾选要核验的数据")
     rows=[(scan["rows"][idx],r) for idx,r in selection]
@@ -776,12 +841,27 @@ def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal,
         if profile: raise ValueError("融合只输出中间数据；请将模型目标设为通用，之后独立执行模型适配")
         if len(payload)<2 or not any(r=="observations" for _,r,_ in payload) or not any(r=="primary" for _,r,_ in payload):
             raise ValueError("融合需要主场与观测两个独立来源")
-        if len({hashlib.sha256(x[2]).digest() for x in payload}) != len(payload): raise ValueError("融合来源有重复内容")
+        kept=[];seen={};duplicates=[]
+        primary_hashes={hashlib.sha256(data).digest() for _,role,data in payload if role=="primary"}
+        for name,role,data in payload:
+            digest=hashlib.sha256(data).digest()
+            if role=="background" and digest in primary_hashes or seen.get(digest)==role:
+                duplicates.append(dict(name=name,role=role,sha256=digest.hex()))
+                continue
+            if digest in seen:raise ValueError("同一输入不能同时充当这些独立角色")
+            seen[digest]=role
+            kept.append((name,role,data))
+        payload=kept
+        if duplicates:state["skipped_duplicate_sources"]=duplicates
         items=[SearchInput(name,r,content) for name,r,content in payload]
         request=dict(task="multisource",variable=variable,unit=unit,physical_variable=physical_quantity or variable,
                      semantic_type="continuous",temporal_semantics=temporal,allow_training=True,processing_goal="spatial_fusion")
+        if source_fields:request['source_fields']=dict(source_fields)
         parsed,audit=parse_inputs(items)
         task=SpatialTask.build(parsed,request,audit)
+        if verify_station_group:
+            from .station_group import verify_inputs
+            state['station_group_support']=verify_inputs(parsed,task,variable)
         eligible=["spatial.idw","spatial.residual_idw"]
         if len(task.fields)>1: eligible.append("spatial.blend")
         state.update(items=items,request=request,eligible=eligible,fmt="NetCDF")
@@ -946,6 +1026,22 @@ def bundle(result, planning=None, review=None):
 
 
 
+def _check_delivery_zip(source, attachments=('model_component.zip','research_results.zip')):
+    with zipfile.ZipFile(source) as archive:
+        names=archive.namelist()
+        if not any(not item.is_dir() for item in archive.infolist()) or len(names)!=len(set(names)):
+            raise ValueError('结果 ZIP 为空或含有重名成员')
+        if damaged:=archive.testzip():
+            raise ValueError('结果 ZIP 回读失败：'+damaged)
+        for name in attachments:
+            if name not in names:continue
+            with archive.open(name) as member:
+                try:
+                    _check_delivery_zip(member,())
+                except (ValueError,zipfile.BadZipFile) as exc:
+                    raise ValueError('附件回读失败：'+name+' · '+str(exc)) from exc
+
+
 def export_bundle(result, destination, planning=None, review=None):
     from pathlib import Path
     from tempfile import NamedTemporaryFile
@@ -960,29 +1056,68 @@ def export_bundle(result, destination, planning=None, review=None):
                 for key,name in attachments.items():
                     if key in result:
                         archive.write(result[key],name)
-            with zipfile.ZipFile(temporary) as archive:
-                if archive.testzip():
-                    raise ValueError("合并 ZIP 回读失败")
+            _check_delivery_zip(temporary)
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
     return destination.stat().st_size
 
 
-def run_original_workbench(scan, model_id, folder, progress=None, *, declared_only=False, recommendations=(),api_key=None):
+def _execution_admission(scan, recommendations, exclusions):
+    """Translate scanned field references into the resource namespace used by the model readers."""
+    from .release_gate import task_fields
+
+    def fields(row):
+        result=set()
+        for index,name,_ in task_fields({'fields':row.get('execution_fields',())}):
+            row=scan['rows'][index]
+            ref=row.get('ref')
+            if ref and ref[1]:
+                parts=[p[2] for p,_ in row.get('containers',())]+[ref[2]]
+                if not str(ref[0]).lower().endswith('.zip') and scan['path'].is_dir():
+                    parts.insert(0,ref[0].relative_to(scan['path']).as_posix())
+            else:
+                parts=row['name'].split('!/')
+            resource=PurePosixPath(*(PurePosixPath(p).parent for p in parts[:-1]),parts[-1]).as_posix()
+            result.add((resource,name))
+        return result
+
+    accepted=[(row.get('scope',{}).get('variable'),fields(row)) for row in recommendations]
+    failed=[fields(row) for row in exclusions]
+    return dict(accepted=accepted,failed=set().union(*failed),
+                unknown_failure=any(not group for group in failed))
+
+
+def run_original_workbench(scan, model_id, folder, progress=None, *, declared_only=False, recommendations=(),api_key=None,
+                           runtime_exclusions=()):
     from ecodata.core.recovery import session,attach
+    from ecodata.core.exceptions import EcoDataError
     from contextlib import nullcontext
     from ecodata.algorithms.registered_graph import recommendation_session
     provider=prepared_graph_provider(api_key,progress) if not declared_only and any(row.get('autonomous_recommendation') for row in recommendations) else None
     variables={row.get('scope',{}).get('variable') for row in recommendations}-{None}
     with session(api_key=api_key,progress=progress) as recovery, (recommendation_session(provider,variables=variables) if provider else nullcontext()):
-        result=_run_original_workbench(scan,model_id,folder,progress,declared_only=declared_only,recommendations=recommendations)
+        admission=_execution_admission(scan,recommendations,runtime_exclusions) if runtime_exclusions else None
+        try:
+            result=_run_original_workbench(scan,model_id,folder,progress,declared_only=declared_only,
+                                           recommendations=recommendations,admission=admission)
+        except (ValueError,OSError,EcoDataError) as exc:
+            if admission is None:raise
+            assert_current(scan)
+            from ecodata.core.continuation import decision,receipt
+            reason=str(exc)
+            result=dict(mode='selected_operations',files=[],search=None,source_formats=[],target_format='',
+                original_report=[],processing_completed=False,failed_tasks=[dict(task='工程执行',reason=reason)],
+                continuation=receipt([decision('执行前输入复检','工程执行',reason)]),
+                local=dict(artifacts=[],native_ready=False,reason=reason,model_input=dict(whole_model_missing=[reason])))
         # The original archive is already wrapped for desktop display. Keep
         # receipts in downloads through the common result envelope as well.
-        return attach(result,folder,recovery)
+        result=attach(result,folder,recovery)
+        assert_current(scan)
+        return result
 
 
-def _run_original_workbench(scan, model_id, folder, progress=None, *, declared_only=False, recommendations=()):
+def _run_original_workbench(scan, model_id, folder, progress=None, *, declared_only=False, recommendations=(),admission=None):
     """Use the same public dispatcher as the original five-model workbench."""
     from pathlib import Path
     from ecodata.algorithms.automatic_preparation import prepare_uploads
@@ -1001,7 +1136,7 @@ def _run_original_workbench(scan, model_id, folder, progress=None, *, declared_o
         folder.mkdir(parents=True,exist_ok=True)
         keep=[]
         with normalized_archive_scope(uploads,folder,keep=keep,progress=progress) as (normalized,_,cleanup):
-            result=prepare_components(normalized,model_id,folder,progress=progress)
+            result=prepare_components(normalized,model_id,folder,progress=progress,**({'admission':admission} if admission is not None else {}))
             if result is None:
                 from ecodata.models.component_service import capabilities
                 raise ValueError('仅转换未找到唯一且满足契约的输入。请提供本模型支持的组件数据及必要单位、时间、坐标或目标资源；支持任务：'+
@@ -1012,7 +1147,7 @@ def _run_original_workbench(scan, model_id, folder, progress=None, *, declared_o
         attach_final_check(result,model_id,folder/'final_model_check')
     else:
         from ecodata.algorithms.platform_search import with_recommendations
-        result=prepare_uploads(uploads,model_id,folder,progress=progress,
+        result=prepare_uploads(uploads,model_id,folder,progress=progress,**({'admission':admission} if admission is not None else {}),
                                request_builder=lambda request:with_recommendations(model_request(request,model_id),recommendations))
     assert_current(scan)
     archive=Path(result["archive"]).resolve(strict=True)
@@ -1094,34 +1229,40 @@ def export_original_zip(result, destination, review):
     from tempfile import NamedTemporaryFile
 
     destination=Path(destination)
+    if destination.resolve()==Path(result["original_archive"]).resolve():
+        raise ValueError("不能覆盖原始结果包")
     with NamedTemporaryFile(dir=destination.parent,suffix=".zip",delete=False) as stream:
         temporary=Path(stream.name)
     try:
         copyfile(result["original_archive"],temporary)
+        # Append mode also creates a ZIP on top of truncated or non-ZIP input.
+        with zipfile.ZipFile(temporary) as original:
+            if not any(not item.is_dir() for item in original.infolist()):
+                raise ValueError('原版结果 ZIP 为空')
         with zipfile.ZipFile(temporary,"a",compression=zipfile.ZIP_DEFLATED) as archive:
             from .issues import output,unique
-            issues_name='desktop_issues.json';revision=1
-            while issues_name in archive.namelist():
-                revision+=1;issues_name=f'desktop_issues.{revision}.json'
-            archive.writestr(issues_name,dump(unique(output(result,review))))
+            def add_record(stem, data):
+                name=stem+'.json';revision=1
+                while name in archive.namelist():
+                    revision+=1;name=f'{stem}.{revision}.json'
+                archive.writestr(name,dump(data))
+            add_record('desktop_issues',unique(output(result,review)))
             from .output_review import format_conversion
-            name='desktop_format_conversion.json';revision=1
-            while name in archive.namelist():
-                revision+=1;name=f'desktop_format_conversion.{revision}.json'
-            archive.writestr(name,dump(format_conversion(result)))
+            add_record('desktop_format_conversion',format_conversion(result))
             if result.get('file_inspection'):
-                archive.writestr('desktop_file_inspection.json', dump(result['file_inspection']))
+                add_record('desktop_file_inspection',result['file_inspection'])
             if "research_archive" in result:
-                archive.write(result["research_archive"],"research_results.zip")
+                if 'research_results.zip' in archive.namelist():
+                    raise ValueError('原版结果包已包含同名科研产品，不能重复绑定')
+                archive.write(result["research_archive"],"research_results.zip",compress_type=zipfile.ZIP_STORED)
             if result.get("failed_tasks"):
-                archive.writestr("desktop_failed_tasks.json",dump(result["failed_tasks"]))
+                add_record('desktop_failed_tasks',result['failed_tasks'])
             if review is not None:
                 name="desktop_output_review.json"
                 if name in archive.namelist():
                     raise ValueError("原版输出包已包含同名复核报告")
                 archive.writestr(name,dump(review))
-            if archive.testzip():
-                raise ValueError("导出 ZIP 回读失败")
+        _check_delivery_zip(temporary)
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)

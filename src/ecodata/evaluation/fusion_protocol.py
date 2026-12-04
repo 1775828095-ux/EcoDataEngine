@@ -103,7 +103,7 @@ def prepare(task, times, seed):
         query=positions(reference)[0];sxy=positions(conditioning)[0]
         sources=[np.concatenate([remap(d,reference,variable).reshape(len(times),-1),
                                  remap(d,conditioning,variable).reshape(len(times),-1)],axis=1) for d in degraded]
-        values=reference[variable].values.reshape(len(times),-1)
+        values=reference[variable].transpose('time','lat','lon').values.reshape(len(times),-1)
         meta=pd.DataFrame(dict(station_id=[str(i) for i in range(len(query))],longitude=query[:,0],latitude=query[:,1]))
         split=split_locations(meta,seed)
         selected=np.array(split['selection_ids'],int);test=np.array(split['test_ids'],int)
@@ -166,7 +166,7 @@ def fixed_recipe_cohort(native, template, variable, *, seed=0):
     count=reconstruction['cohort']['query_count']
     selected=reconstruction['selected']
     inputs=[values[:,:count][:,selected] for values in reconstruction['cohort']['sources']]
-    return protocol,dict(inputs=inputs, reference=reconstruction['reference'][:,selected],
+    return protocol,dict(inputs=inputs, prediction_inputs=reconstruction['cohort'], reference=reconstruction['reference'][:,selected],
                          query=reconstruction['query'], selected=selected, times=sources[0].time.values)
 
 

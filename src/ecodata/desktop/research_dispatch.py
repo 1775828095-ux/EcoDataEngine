@@ -123,7 +123,7 @@ def platform_search(task, resources, stage, progress):
               and type(v) in (int,float) and v>=0}
     def reference(spec):
         name,raw = resources.get(spec["path"])
-        return recognise_file(name,raw,record_read_source=False)[0][request["variable"]]
+        return recognise_file(name,raw,record_read_source=False)[0]
 
     spec = task.get("evaluation",{})
     validation = task.get("search_validation")

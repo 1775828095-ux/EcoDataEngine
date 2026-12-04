@@ -20,6 +20,16 @@ def held_scores(ref,*datasets):
     return [evaluator(ds.assign_coords(time=clock)) for ds in datasets]
 
 
+def test_explicit_temporal_conflict_rejected_before_search(tmp_path):
+    from ecodata.algorithms import platform_search as api
+    ref,_=data()
+    selection=api.SearchValidation(ref,'t')
+    confirmation=api.DatasetReference(ref.isel(time=slice(-3,None)),'t')
+    with pytest.raises(ValueError,match='strictly after'):
+        api.submit_search([],dict(task='temporal',variable='t'),confirmation,tmp_path,validation=selection)
+    assert not (tmp_path/'attempts.jsonl').exists()
+
+
 def test_block_objective_actually_differs_from_pooled_error():
     ref,ds=data(8);evaluator=BlockedSearchValidation(ref,'t')
     ds.t.values[-3:]+=3
@@ -37,6 +47,91 @@ def test_duplicate_or_bad_time_rejected_and_us_ns_same_windows():
     with pytest.raises(ValueError,match='unique'):time_blocks(ref.isel(time=[0,0,1]))
     with pytest.raises(ValueError,match='increasing'):time_blocks(ref.isel(time=slice(None,None,-1)))
     with pytest.raises(ValueError,match='Explicit datetime'):time_blocks(ref.assign_coords(time=np.arange(len(ref.time))))
+
+
+@pytest.mark.parametrize('geometry',['regular','curvilinear','paired'])
+@pytest.mark.parametrize('with_time',[False,True])
+def test_named_coordinate_blocks_and_ranking_survive_dimension_permutation(geometry,with_time):
+    from ecodata.algorithms.spatial_selection_protocol import spatial_blocks
+    t,y,x=np.indices((12,4,6))
+    ref=xr.DataArray(t+0.1*y+0.02*x,dims=('time','lat','lon'),
+        coords=dict(time=pd.date_range('2020-01-01',periods=12),lat=np.arange(4.),lon=np.arange(6.)),
+        name='t',attrs=dict(units='K',split='search_validation'))
+    bad_region=ref.copy(data=(y==0)&(x<3))
+    if geometry=='curvilinear':
+        def transform(a):
+            return a.rename(lat='j',lon='i').assign_coords(
+                lat=(('j','i'),y[0]+0.01*x[0]),lon=(('j','i'),x[0]+0.02*y[0]))
+        ref,bad_region=transform(ref),transform(bad_region)
+    if geometry=='paired':
+        ref=ref.stack(station=('lat','lon')).reset_index('station')
+        bad_region=bad_region.stack(station=('lat','lon')).reset_index('station')
+    if not with_time:
+        ref,bad_region=(a.isel(time=0,drop=True) for a in (ref,bad_region))
+    axes=['space','time'] if with_time else ['space']
+    local=ref.copy(data=(ref+xr.where(bad_region,4.,0.2)).values)
+    uniform=ref.copy(data=ref.values+0.9)
+    normal=BlockedSearchValidation(ref,'t',axes=axes)
+    other=BlockedSearchValidation(ref.transpose(),'t',axes=axes)
+    assert normal.protocol==other.protocol
+    original=normal(local.to_dataset())
+    transposed=other(local.to_dataset())
+    check=BlockedReference(ref.transpose(),'t',axes=axes)(local.transpose().to_dataset())
+    assert transposed['evaluation_fingerprint']==original['evaluation_fingerprint']
+    assert check['block_support']==original['block_support']
+    assert [r['metrics']['RMSE'] for r in check['block_metrics']]==pytest.approx(
+        [r['metrics']['RMSE'] for r in original['block_metrics']])
+    # Independent oracle: group physical coordinates, never the candidate's memory offsets.
+    lat=ref.lat.values if geometry=='paired' or geometry=='curvilinear' else y[0]
+    lon=ref.lon.values if geometry=='paired' or geometry=='curvilinear' else x[0]
+    groups=spatial_blocks(pd.DataFrame(dict(longitude=lon.ravel(),latitude=lat.ravel())))
+    errors=np.where(((y[0]==0)&(x[0]<3)).ravel(),4.,0.2)
+    expected=np.mean([np.sqrt(np.mean(errors[groups==g]**2)) for g in np.unique(groups)])
+    assert original['objective']==pytest.approx(expected)
+    assert transposed['objective']==pytest.approx(expected)
+    assert (expected<0.9)==(transposed['objective']<other(uniform.to_dataset())['objective'])
+
+
+def test_sparse_reference_counts_dates_in_the_actual_time_and_space_block():
+    ref,_=data(12)
+    ref=ref.squeeze(('lat','lon'),drop=True).expand_dims(lat=np.arange(4),lon=np.arange(6))
+    time=ref.time
+    ref=ref.where((time.dt.hour%2==0) & ((ref.lat>1)|(ref.lon>2)|(time.dt.hour==0)))
+    plans=[BlockedSearchValidation(a,'t',axes=['space','time']).blocks for a in (ref,ref.transpose())]
+    assert plans[0]==plans[1]
+    block=next(b for b in plans[0]['blocks'] if b['id']=='0|time-block-0')
+    assert block['indices']==[0] and len(block['times'])==1 and block['status']=='INSUFFICIENT'
+    assert sum(len(b['indices']) for b in time_blocks(ref)['blocks'])==6
+
+
+def test_recovery_mask_positions_follow_named_reference_dimensions():
+    ref,_=data(6)
+    ref=ref.squeeze(('lat','lon'),drop=True).expand_dims(station=['a','b']).transpose('time','station')
+    ds=ref.to_dataset()
+    mask=np.zeros((2,6),dtype='uint8')
+    mask[0,3]=1
+    ds['filled']=(('station','time'),mask)
+    ds.t.attrs['recovery_mask']='filled'
+    evaluator=BlockedSearchValidation(ds,'t',axes=['time'])
+    prediction=ds[['t']].copy(deep=True)
+    prediction.t.loc[dict(time=ref.time[3],station='a')]=np.nan
+    assert evaluator(prediction)['denominator']==11
+
+
+def test_spatial_queue_rejects_mismatched_geometry_and_collocated_station_leakage():
+    from ecodata.evaluation.blocked_confirmation import validate_partition_support
+    ref=xr.DataArray([1.,2.,3.],dims='station',coords=dict(lat=('station',[2,2,3]),lon=('station',[4,4,5])),
+                     attrs=dict(split='search_validation'),name='t')
+    evaluator=BlockedSearchValidation(ref,'t',axes=['space'])
+    assert len(evaluator.blocks['locations'])==2
+    assert all(b['unique_locations']==1 for b in evaluator.blocks['blocks'])
+    other=ref.assign_coords(lat=ref.lat.astype(float),lon=ref.lon.astype(float))
+    with pytest.raises(ValueError,match='overlap'):
+        validate_partition_support(evaluator.blocks,BlockedReference(other,'t',axes=['space']).blocks)
+    with pytest.raises(ValueError,match='coordinate queue'):
+        evaluator(ref.assign_coords(lon=ref.lon+1).to_dataset())
+    with pytest.raises(ValueError,match='every spatial index'):
+        BlockedSearchValidation(ref.expand_dims(level=[1,2]),'t',axes=['space'])
 
 
 def test_irregular_times_use_elapsed_windows_not_assumed_hourly_rows():

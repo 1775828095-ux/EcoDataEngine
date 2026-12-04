@@ -81,6 +81,12 @@ def test_selected_netcdf_metadata(tmp_path):
     xr.Dataset({'rain':(('y','x'),[[1.,2.],[3.,4.]],dict(units='mm'))}).to_netcdf(p,engine='scipy')
     result=inspect(p,'read_header',dict(path=''))
     assert any(f['name']=='rain' and f['unit']=='mm' for f in result['row']['fields'])
+    bad = p.rename(tmp_path/'wrong.tif')
+    from ecodata.desktop.file_cards import describe
+    card = describe(bad.name, bad.stat().st_size, bad.read_bytes()[:8])
+    assert card['basis']=='signature_extension_conflict' and card['format'] is None
+    with pytest.raises(ValueError,match='文件签名.*NetCDF'):
+        inspect(bad,'read_header',dict(path=''))
 
 
 def test_shared_entry_uses_only_model_requested_files(tmp_path,monkeypatch):
@@ -221,7 +227,9 @@ def test_final_json_gets_only_one_bounded_format_correction(tmp_path,monkeypatch
     monkeypatch.setattr(service,'tool_turn',turn)
     monkeypatch.setattr(service, "send", lambda request, *args, **kwargs: dict(classifications=[
         dict(file=file["id"], kind="uncertain") for file in json.loads(request.summary)["files"]]))
-    with pytest.raises(ValueError,match='连续两次|修正阶段'):
-        run(scan,summary,{},False,'test-key',lambda _:None,lambda _:None)
+    reply, checked, gated, _, _, full = run(scan,summary,{},False,'test-key',lambda _:None,lambda _:None)
+    assert full['file_agent_audit']['status'] == 'LOCAL_FALLBACK'
+    assert any('连续两次' in row['reason'] or '修正阶段' in row['reason'] for row in reply['failures'])
+    assert not checked and not gated
     assert len(messages)==2
     assert '不重新读取文件' in messages[-1][-1]['content']

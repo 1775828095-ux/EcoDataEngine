@@ -38,8 +38,9 @@ def probe_sources(model, prefixes):
     """Reject unsupported native controls before materialising large data."""
     issues=[];controls=[]
     if model=='cmaq':
+        from .cmaq_binding import control_prefix
         for name,raw in prefixes:
-            if PurePosixPath(name).suffix.lower()!='.csh':continue
+            if not control_prefix(raw) and PurePosixPath(name).suffix.lower() not in {'.csh','.tcsh'}:continue
             text=raw.decode('utf8',errors='replace')
             if ('CMAQ' in text or 'CTM_' in text) and ('setenv ' in text or 'set ' in text):
                 controls.append(name)

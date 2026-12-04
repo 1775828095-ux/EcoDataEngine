@@ -29,6 +29,38 @@ def test_initial_screen_hides_legacy_steps(window):
     assert window.audit_panel.isHidden()
 
 
+def test_graph_cards_keep_different_connections_and_show_the_actual_output(window):
+    from PySide6.QtWidgets import QLabel
+
+    def row(name, first, second):
+        nodes = [
+            dict(id='filter', algorithm='spatial.median_filter', parents=[first]),
+            dict(id='blend', algorithm='fusion.primary_weighted_mean', parents=['filter',second]),
+        ]
+        return dict(id=name, task='C1:fusion', graph=dict(nodes=nodes, output='blend'),
+                    steps=[node['algorithm'] for node in nodes], name=name, description=name,
+                    reason='界面测试', execution_release=dict(status='released'),
+                    final_verified_recommendation=True)
+
+    proposals = [row('a','source:0','source:1'),row('b','source:1','source:0')]
+    proposals[0]['alignment']='raster_task.spatial.nearest'
+    proposals[1]['alignment']='raster_task.spatial.bilinear'
+    window.render_recommendations(dict(recommendations=proposals))
+    edges = []
+    for index in range(window.recommend_cards.count()):
+        card = window.recommend_cards.itemAt(index).widget()
+        if card:
+            edges.extend(label.text() for label in card.findChildren(QLabel) if '输出取自' in label.text())
+    assert len(edges) == 2
+    assert edges[0].startswith('输入 1 →') and edges[1].startswith('输入 2 →')
+    assert ' + 输入 2 →' in edges[0] and ' + 输入 1 →' in edges[1]
+    assert all(edge.splitlines()[1].startswith('1. ') for edge in edges)
+    assert not window.search_button.isEnabled()
+    assert '不同的网格对齐方法' in window.recommendation_status.text()
+    window.recommendation_checks[1].setChecked(False)
+    assert window.search_button.isEnabled()
+
+
 def test_start_checks_resources_then_indexes_once(window,monkeypatch,tmp_path):
     path=tmp_path/'input.csv';path.write_text('value\n1\n')
     window.path.setText(str(path));window.set_decision_model('swat_plus')
@@ -38,11 +70,13 @@ def test_start_checks_resources_then_indexes_once(window,monkeypatch,tmp_path):
     window.thread=None
 
 
-def test_missing_key_does_not_scan(window,monkeypatch,tmp_path):
+def test_missing_key_still_starts_local_scan(window,monkeypatch,tmp_path):
     monkeypatch.delenv('DEEPSEEK_API_KEY');window.path.setText(str(tmp_path/'input.csv'))
     window.set_decision_model('swat_plus')
-    monkeypatch.setattr(window,'scan_now',lambda:pytest.fail('must not scan'))
-    with pytest.raises(ValueError,match='密钥'):window.start_workflow()
+    calls=[]
+    monkeypatch.setattr(window,'scan_now',lambda:calls.append(window.auto_phase))
+    window.start_workflow()
+    assert calls==['index']
 
 
 def test_prepared_request_automatically_enters_shared_decision(window,monkeypatch):

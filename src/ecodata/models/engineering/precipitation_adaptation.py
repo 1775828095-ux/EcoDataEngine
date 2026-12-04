@@ -91,6 +91,9 @@ def adapt_products(sources,audit,folder,receipts):
                 if n in s['dataset'] and s['dataset'][n].attrs.get('uncertainty_type')=='standard_deviation']
             if len(sigmas)>1:raise ValueError('同一产品字段标准差不唯一')
             keep.extend(sigmas)
+            for n in list(keep):
+                mapping=s['dataset'][n].attrs.get('grid_mapping') or s['dataset'][n].encoding.get('grid_mapping')
+                if mapping in s['dataset']:keep.append(mapping)
             for axis in ('lat','lon'):
                 bound=s['dataset'][axis].attrs.get('bounds')
                 if bound in s['dataset']:keep.append(bound)
@@ -101,13 +104,15 @@ def adapt_products(sources,audit,folder,receipts):
             d['time_bounds']=(('time','nv'),np.column_stack([starts.values,(starts+pd.Timedelta(seconds=duration)).values]))
             d.time.attrs['bounds']='time_bounds'
             d.attrs=dict(source_id=source_id,time_basis=basis,product=s['product'])
-            if s['dataset'].attrs.get('crs'):d.attrs['crs']=s['dataset'].attrs['crs']
+            from ecodata.core.recovery import coordinate_value
+            crs=coordinate_value(s['dataset'],s['field'],'crs')
+            if crs:d.attrs['crs']=crs
             d[quantity].attrs=dict(field.attrs,units=field.attrs['units'],physical_variable=quantity)
             if sigmas:
                 if sigmas[0]!='uncertainty':d=d.rename({sigmas[0]:'uncertainty'})
                 d[quantity].attrs['ancillary_variables']='uncertainty'
             pieces.append((s,d,duration));issues.extend(blockers)
-        report=dict(source_id=source_id,quantity=quantity,resources=[dict(resource=s['resource'],sha256=s['sha256']) for s in members],
+        report=dict(source_id=source_id,quantity=quantity,resources=[dict(resource=s['resource'],field=s['field'],sha256=s['sha256']) for s in members],
             operations=operations,blockers=issues,product=None,raw_modified=False,fusion_executed=False)
         if len(pieces)!=len(members):
             report['status']='BLOCKED_PRODUCT_CONTRACT';reports.append(report);ordinary.extend(members);continue

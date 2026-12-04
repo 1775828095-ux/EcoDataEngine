@@ -1,5 +1,6 @@
 """Read I/O API with PseudoNetCDF in its compatible, isolated environment."""
 import json
+from importlib.util import find_spec
 import os
 from pathlib import Path
 import subprocess
@@ -16,11 +17,13 @@ class CmaqIOAPIReader:
         isolated = root/"_pnc_runtime"/"Scripts"/"python.exe"
         sibling_isolated = Path(sys.executable).resolve().parent.parent/"_pnc_runtime"/"Scripts"/"python.exe"
         legacy_isolated = root/"_pnc_runtime"/"python.exe"
+        venv = root/".venv-pnc"/"Scripts"/"python.exe"
+        fallback = Path(sys.executable) if not venv.is_file() and find_spec("PseudoNetCDF") else venv
         self.python = Path(configured) if configured else (
             isolated if isolated.is_file() else sibling_isolated if sibling_isolated.is_file()
             else legacy_isolated if legacy_isolated.is_file()
             else bundled if (root/"_runtime"/"Lib"/"site-packages"/"PseudoNetCDF").is_dir()
-            else root/".venv-pnc"/"Scripts"/"python.exe")
+            else fallback)
 
     def inspect(self, path, *, format="ioapi"):
         if format not in {"ioapi", "icon_profile", "bcon_profile", "griddesc"}:

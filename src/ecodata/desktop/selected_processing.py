@@ -3,19 +3,22 @@ from .scan import assert_current
 from .service import ALGORITHMS, bundle, run_original_workbench, run_station_batch
 
 
-def run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=False):
+def run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=False,runtime_exclusions=()):
     from ecodata.core.recovery import session,attach
     from contextlib import nullcontext
     from ecodata.algorithms.registered_graph import recommendation_session
     from .service import prepared_graph_provider
-    provider=prepared_graph_provider(api_key,progress) if any(task.get('autonomous_recommendation') for _,task in tasks) else None
+    provider=prepared_graph_provider(api_key,progress) if not mock and any(task.get('autonomous_recommendation') for _,task in tasks) else None
     variables={v for _,task in tasks for v in task.get('autonomous_variables',[]) if v}
     with session(api_key=api_key,progress=progress) as recovery, (recommendation_session(provider,variables=variables) if provider else nullcontext()):
-        result=_run(scan,tasks,folder,progress,model_id=model_id,api_key=api_key,mock=mock)
-        return attach(result,folder,recovery)
+        result=_run(scan,tasks,folder,progress,model_id=model_id,api_key=api_key,mock=mock,
+                    runtime_exclusions=runtime_exclusions)
+        result=attach(result,folder,recovery)
+        assert_current(scan)
+        return result
 
 
-def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=False):
+def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=False,runtime_exclusions=()):
     from ecodata.core.exceptions import EcoDataError
     from ecodata.core.continuation import decision,receipt
     from . import gap_search, independent_alignment, pair_processing, reference_search, station_grid
@@ -24,6 +27,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
     files, artifacts, reports, formats, outputs, notes = [], [], [], [], [], []
     searches, failures = {}, []
     native_updates=[]
+    excluded=list(runtime_exclusions)
     for index,(task_id,task) in enumerate(tasks,1):
         stage = folder/f"group-{index}"
         seeds = list(dict.fromkeys(step for recipe in task["recipes"] for step in recipe if step in ALGORITHMS))
@@ -32,6 +36,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
             seeds = []
         if progress:
             progress(f"正在处理 {index}/{len(tasks)} · {task_id}")
+        rejected=[]
         try:
             if task.get("search_after_rejection"):
                 from .recipe_trials import SEARCH_CONTINUATION_ROUTES
@@ -39,12 +44,15 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                     raise ValueError("推荐失败后的搜索尚未绑定此执行路线")
             runtime_report = []
             if task.get("runtime_fields") and route not in {"windowed_grid_recipe", "indexed_table_recipe"}:
-                from .release_gate import runtime
+                from .release_gate import runtime_selection
                 steps = [step for recipe in task["recipes"] for step in recipe]
                 target = (task.get("target_unit") if route == "structure_conversion" and
                           all("units.harmonize" in recipe for recipe in task["recipes"]) else None)
-                runtime_report = runtime(scan, {"fields": task["runtime_fields"], "steps": steps,
-                                                "segmented_table_target": target}, folder)
+                contract=dict(task=task_id,execution_fields=task["runtime_fields"],steps=steps,
+                              segmented_table_target=target)
+                _,runtime_report,rejected,_=runtime_selection(scan,[contract],folder)
+                if rejected:
+                    raise ValueError(rejected[0]['reason'])
             if route == "station_grid":
                 result = station_grid.run(scan,task_id,task,stage,model_id,progress)
             elif route == "windowed_grid_recipe":
@@ -73,6 +81,9 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 raise ValueError("该任务未绑定可执行入口")
         except Exception as exc:
             from .issues import exception
+            assert_current(scan)
+            excluded.extend(rejected or [dict(task_ids=[task_id],execution_fields=task.get('runtime_fields',()),
+                                              reason=str(exc))])
             failures.append(dict(task=task_id,reason=str(exc),issues=exception(exc)))
             continue
         formats.extend(result["source_formats"])
@@ -101,8 +112,11 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
             if progress:
                 progress("正在执行已声明的原版模型组件")
             original = run_original_workbench(scan,model_id,folder/"declared-component",progress,
-                                              declared_only=True)
+                                              declared_only=True,**({'runtime_exclusions':excluded} if excluded else {}))
+            if not original.get('original_archive'):
+                raise ValueError(original['local']['reason'])
         except (EcoDataError, ValueError, OSError, RuntimeError, KeyError) as exc:
+            original=None
             failures.append(dict(task="原版模型组件",reason=str(exc)))
         else:
             formats.extend(original["source_formats"])

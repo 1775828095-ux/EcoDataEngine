@@ -574,3 +574,7 @@ def render_task_page() -> None:
             st.download_button(f"下载 {name}", content, name, mime, key=f"batch_download_{name}")
     with st.expander("完整处理记录"):
         st.json(json.loads(result.report_bytes()))
+
+
+if __name__ == "__main__":
+    render_task_page()

@@ -9,6 +9,11 @@ import xarray as xr
 from ecodata.core.schemas import EcoDataBundle
 
 
+def accepts_source_count(contract, count):
+    required = contract.get('source_arity')
+    return count == required if required is not None else count >= contract.get('min_sources', 1)
+
+
 @dataclass(frozen=True)
 class AlgorithmSpec:
     id: str

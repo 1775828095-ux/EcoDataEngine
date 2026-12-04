@@ -38,6 +38,10 @@ def review(scan, model):
                     "camx": basename.endswith((".inp", ".nml", ".txt")),
                     "calpuff": basename.endswith(".inp"),
                 }[model]
+                if model=='cmaq' and not reads_control and info.file_size<=CONTROL_BYTES:
+                    from ecodata.models.cmaq_binding import control_prefix
+                    with archive.open(info) as stream:
+                        reads_control=control_prefix(stream.read(4096))
                 raw = archive.read(info) if reads_control and info.file_size <= CONTROL_BYTES else b""
                 payloads.append((name, raw))
                 records.append(dict(file=name, payload_read=bool(raw)))

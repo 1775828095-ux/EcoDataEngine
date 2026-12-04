@@ -24,7 +24,7 @@ class GPResidualPlugin:
         source_url="https://github.com/scikit-learn/scikit-learn/blob/main/sklearn/gaussian_process/_gpr.py",
         capabilities=("multi_source_fusion", "observation_constraint"),
         preconditions=("same_time", "same_physical_variable", "training_station_split", "explicit_gp_parameters"),
-        input_contract={"requires_observations": True, "semantic_types": ["continuous"]},
+        input_contract={"source_arity": 1, "requires_observations": True, "semantic_types": ["continuous"]},
         output_contract={"kind": "grid", "uncertainty": "conditional residual GP only; not total error"},
         verification_evidence=("tests/test_gp_residual.py",),
         notes="Fixed user/development parameters; zero-mean residual prior; no test-label fitting, no nonnegative or conservation guarantee.")

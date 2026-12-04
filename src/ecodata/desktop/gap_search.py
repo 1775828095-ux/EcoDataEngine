@@ -44,6 +44,7 @@ def verify(scan, task):
 
 
 def run(scan, task_id, task, folder, model_id, progress):
+    from ecodata.algorithms.platform_search import with_frozen_graphs
     from .local_search import model_request, pareto_comparison
     from .result_summary import ranked_candidates
     from .service import fusion_evidence
@@ -53,13 +54,14 @@ def run(scan, task_id, task, folder, model_id, progress):
     original = dispatch_preparation(uploads,model_id,folder,progress,
         task=dict(type="observation_gap_recovery",quantity=task["quantity"]),
         selected_fields=keys,initial_algorithms=list(dict.fromkeys(step for recipe in task["recipes"] for step in recipe)),
-        request_builder=lambda request:model_request(request,model_id))
+        request_builder=lambda request:with_frozen_graphs(model_request(request,model_id),task.get('recommended_graphs')))
     receipt, = original["manifest"]["preparation"]["tasks"]
     search = receipt["result"]
     product = folder/"task-1"/"recovered_observations.csv"
     frame = pd.read_csv(product)
     rankings = ranked_candidates(folder/"task-1"/"search",search)
     comparison = dict(best=search["best"],selected_graph=search["selected_graph"],
+        recommendation_validation=search.get('recommendation_validation',[]),
         evidence=fusion_evidence(search),confirmed_initial=search["confirmed_initial"],
         rankings=rankings,pareto_comparison=pareto_comparison(rankings),
         portrait_strategy=search.get("portrait_strategy"),soft_guidance=search.get("soft_guidance"))

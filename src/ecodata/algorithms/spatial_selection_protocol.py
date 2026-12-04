@@ -5,6 +5,7 @@ Geographic blocks reduce neighbour leakage but are not a decorrelation proof.
 """
 import hashlib
 import numpy as np
+import pandas as pd
 from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 
 
@@ -87,6 +88,8 @@ def fixed_support(reference, ids, times):
 
 
 def error_metrics(prediction, reference):
+    from ecodata.evaluation.metrics import paired_score_arrays
+    prediction, reference = paired_score_arrays(prediction, reference)
     mask = np.isfinite(reference)
     if not mask.any():
         raise ValueError('No finite reference on fixed assessment support')
@@ -102,6 +105,8 @@ def xskillscore_assessment(prediction, reference):
     import xarray as xr
     import xskillscore as xs
 
+    from ecodata.evaluation.metrics import paired_score_arrays
+    prediction, reference = paired_score_arrays(prediction, reference)
     mask = np.isfinite(reference)
     if prediction.shape != reference.shape or not mask.any():
         raise ValueError("No matching finite reference on fixed assessment support")
@@ -120,12 +125,28 @@ def blocked_validation(prediction,reference,times,location_ids,block_by_station)
     These are descriptive blocks, not independent statistical repeats. Missing
     references never become truth; failed predictions cannot drop hard cases.
     """
-    prediction=np.asarray(prediction);reference=np.asarray(reference)
+    import xarray as xr
+    from ecodata.evaluation.metrics import align_score_fields, paired_score_arrays
+    if isinstance(reference,xr.DataArray) and isinstance(prediction,xr.DataArray):
+        prediction,reference=align_score_fields(prediction,reference)
+        if "time" not in reference.dims or reference.ndim!=2:
+            raise ValueError("Blocked validation needs time and location dimensions")
+        site=next(d for d in reference.dims if d!="time")
+        if site not in reference.indexes or "time" not in reference.indexes:
+            raise ValueError("Blocked validation needs explicit location and time labels")
+        if len(times)!=reference.sizes["time"] or len(location_ids)!=reference.sizes[site]:
+            raise ValueError("Blocked validation queue mismatch")
+        query={"time":times,site:location_ids}
+        prediction=prediction.sel(query).transpose("time",site)
+        reference=reference.sel(query).transpose("time",site)
+    prediction,reference=paired_score_arrays(prediction,reference)
+    for index in (pd.DatetimeIndex(times), pd.Index(location_ids)):
+        if index.hasnans or not index.is_unique:
+            raise ValueError("Blocked validation needs unique nonmissing time and location labels")
     if prediction.shape!=reference.shape or reference.shape!=(len(times),len(location_ids)):
         raise ValueError('Blocked validation queue mismatch')
     rows=[]
     groups=np.asarray([block_by_station[str(i)] for i in location_ids])
-    import pandas as pd
     days=pd.DatetimeIndex(times).normalize()
     for date in days.unique():
         selected=days==date

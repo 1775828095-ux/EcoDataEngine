@@ -345,7 +345,7 @@ def finish_project(uploads,model_id,folder,operation,generated,configuration,val
             binding=context.metadata.get('project_binding')
             if binding:
                 included={r['path'] for r in binding['resources']}|{binding['control']['path']}
-                included.update(r['path'] for r in binding.get('equivalent_controls',[]))
+                included.update(r if isinstance(r,str) else r['path'] for r in binding.get('equivalent_controls',[]))
             for name in sorted(included|set(replacements)):
                 if name in replacements:z.writestr(name,replacements[name])
                 else:

@@ -24,7 +24,8 @@ def test_prefix_header_uses_shared_compound_decoder_and_retains_full_size(tmp_pa
         assert fields['WND.wind_speed']['unit']=='m/s'
         assert fields['TMP']['noaa_compound']
         assert a['result']['row']['bytes']==len(payload)
-        assert '16 KiB' in a['result']['sample_scope']
+        assert row.strip() not in json.dumps(a['result'])
+        assert '观测记录须经抽样' in a['result']['sample_scope']
     finally:tools.close()
     assert not folder.exists()
 
@@ -76,12 +77,23 @@ def test_absent_flag_metadata_does_not_turn_scientific_field_into_quality_flag(t
 
 
 def test_record_unit_evidence_is_not_promoted_to_global_unit(tmp_path):
+    from ecodata.desktop.sampling_plan import sample
+    from ecodata.desktop.table_unit_segments import convert_holdout
+    from ecodata.desktop.release_gate import table_review
     p=tmp_path/'observations.csv'
-    p.write_text('Parameter Code,Sample Measurement,Units of Measure\n44201,0.04,Parts per million\n')
+    p.write_text('Parameter Code,Sample Measurement,Units of Measure\n'
+                 +'44201,0.04,Parts per million\n'*24+'44201,40,Parts per billion\n'*8)
     result=inspect(p,'read_header',dict(path=''))
     f=next(f for f in result['row']['fields'] if f['name']=='Sample Measurement')
     assert f['unit']=='' and f['unit_column']=='Units of Measure'
-    assert f['sampled_unit_values']==['Parts per million']
+    assert f['sampled_unit_values']==[]
+    held=sample(result['row'],f,holdout=True)
+    values,units=convert_holdout(result['row'],f,held,'ppm')
+    assert units==['Parts per billion'] and len(values)==8
+    assert values.values==pytest.approx([.04]*8)
+    reviewed=table_review(result['row'],f,tmp_path/'review',target_unit='ppm')
+    assert reviewed['unit_segments']==[dict(start=1,stop=24,unit='Parts per million'),
+                                      dict(start=25,stop=32,unit='Parts per billion')]
     code=next(f for f in result['row']['fields'] if f['name']=='Parameter Code')
     assert not code.get('unit_column')
 

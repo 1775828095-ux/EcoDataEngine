@@ -68,6 +68,7 @@ class FileTools:
         self.local_references = references(self.root)
         self.signature = tuple(inventory(self.root))
         self.events = []
+        self.api_receipts = []
         self._session=TemporaryDirectory(prefix="ecodata-agent-session-")
         self._responses={}
         self.rows = {}
@@ -198,18 +199,18 @@ def complete_pair_headers(tools,calls,completion,progress):
     from .precipitation_partitions import shard_family
 
     suffixes={'.nc','.nc4','.cdf','.tif','.tiff','.csv','.xlsx'}
-    inspected = {shard_family(row["name"]) or row["name"] for row in tools.rows.values()
+    inspected = {shard_family(row) or row["name"] for row in tools.rows.values()
                  if row.get("fields") and Path(row["name"]).suffix.casefold() in suffixes}
     for display,entry in sorted(tools.directory_members.items()):
         if len(inspected)>=2 or calls>=48 or len(completion)>=4:break
-        source = shard_family(display) or display
-        if source in inspected or Path(display).suffix.casefold() not in suffixes:
+        if display in tools.rows or Path(display).suffix.casefold() not in suffixes:
             continue
         progress('补核已列目录中的数据表头：'+entry['path']+'；仅为达到双源任务最低识别条件，不深读数组')
         response=tools.call('read_header',dict(path=entry['path']));calls+=1
         completion.append(dict(source='observed directory, minimum paired-data header inspection',path=entry['path'],ok=response['ok']))
         if response['ok'] and response.get('result',{}).get('row',{}).get('fields'):
-            inspected.add(source)
+            row = tools.rows[response['result']['row']['name']]
+            inspected.add(shard_family(row) or row['name'])
     return calls
 
 
@@ -261,6 +262,82 @@ def scan_index(location, progress=None, *, model=None):
         scan_temp_bytes=0, mode='directory_index_only')
 
 
+def prepare_daily_shards(scan):
+    from .precipitation_partitions import prepare
+    try:
+        prepare(scan)
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        scan["warnings"].append(f"同产品分片留出准备失败：{error}")
+
+
+def inspect_locally(scan, summary, reason, progress, tools):
+    """Continue with bounded local evidence when optional online help fails."""
+    from . import discovery
+    from .document_evidence import cross_check
+    from .native_dependencies import CONTROL_BYTES
+    assert_current(scan)
+    progress('线上判断未完成，继续本地检查表头和工程控制。')
+    tools.directory_members.update(scan.get('directory_members', {}))
+    cards = scan.get('file_cards', [])
+    controls, headers = [], []
+    archive_deferred = 0
+    for card in cards:
+        locator = card['path']
+        path = Path(locator or tools.root.name)
+        suffix = path.suffix.casefold()
+        display = tools.root.name+'!/'+locator if tools.root.is_file() and locator else locator or tools.root.name
+        tools.directory_members.setdefault(display, dict(path=locator, bytes=card['bytes']))
+        members = locator.split('!/')
+        archived = bool(locator) if tools.root.is_file() else len(members)>1
+        container = tools.root if tools.root.is_file() else Path(members[0])
+        streamed_table = suffix in {'.csv','.tsv'} and container.suffix.casefold()=='.zip'
+        if (card.get('basis')=='c_shell_declaration' or path.name.casefold().startswith('namelist.') or
+                suffix in {'.cio','.cli','.csh','.tcsh','.inp','.nml','.in','.json','.cfg','.ini','.md'}):
+            if not archived or card['bytes'] <= 256*1024:
+                controls.append(card)
+            else:archive_deferred += 1
+        elif suffix in {'.nc','.nc4','.netcdf','.hdf','.hdf5','.h5','.csv','.tsv','.tif','.tiff','.xlsx','.parquet'}:
+            if not archived or streamed_table or card['bytes'] <= 64*1024**2:
+                headers.append(card)
+            else:archive_deferred += 1
+    failures = [dict(stage='线上识别',reason=reason,
+        action_required='已继续核验可读取的本地资料；只有依赖线上判断的步骤待核实。')]
+    controls.sort(key=lambda card: (Path(card['path'] or tools.root.name).suffix.casefold() in {'.json','.md'},
+                                    card['path'].casefold()))
+    for operation, candidates in [('read_text', controls), ('read_header', headers)]:
+        for card in candidates[:4]:
+            try:
+                response = tools.call(operation, dict(path=card['path']))
+                while operation == 'read_text' and card['bytes'] <= CONTROL_BYTES and response['ok']:
+                    offset = response['result'].get('next_offset')
+                    if offset is None:
+                        break
+                    response = tools.call(operation, dict(path=card['path'], offset=offset))
+                if not response['ok']:
+                    raise ValueError(response.get('error','本地读取未完成'))
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                failures.append(dict(stage='本地资料',task=card['path'] or scan['path'].name,
+                                     reason=str(exc)))
+    assert_current(scan)
+    full = tools.scan()
+    full['file_cards'] = cards
+    full['document_evidence_checks'] = cross_check(full)
+    full['file_agent_audit'] = dict(status='LOCAL_FALLBACK',events=tools.events,
+        failures=failures,api_receipts=tools.api_receipts,inspected_files=len(full['rows']),
+        deferred_files=max(0,len(cards)-len(full['rows'])),all_files_deep_read=False,
+        local_budget=dict(controls=4,headers=4,complete_control_bytes=CONTROL_BYTES,archive_controls_staging_bytes=256*1024,
+            archive_header_staging_bytes=64*1024**2,members_deferred_for_staging=archive_deferred))
+    prepare_daily_shards(full)
+    if scan.get('saved_input_context'):
+        full['saved_input_context'] = scan['saved_input_context']
+    approved, candidates = discovery.discover(full,summary['target_model']['id'],
+        task_goal=summary.get('task_goal','auto'))
+    approved['task_requirements'] = summary.get('task_requirements', {})
+    reply = dict(mode='本地检查',failures=failures,batch_count=len(tools.api_receipts),local_checks=[],
+                 api_receipts=tools.api_receipts,reused_batches=0,decisions=[],file_agent=full['file_agent_audit'])
+    return reply, [], {}, candidates, approved, full
+
+
 def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     from . import service, discovery, catalog_decision, recommendations
     assert_current(scan)
@@ -274,7 +351,7 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     files = [dict(id=f"F{number}", format=card["format"], member_bytes=card["bytes"],
                   structure_hint=card["basis"], columns=card.get("columns"))
              for number, card in enumerate(structural_cards, 1)]
-    receipts = []
+    receipts = tools.api_receipts
     classifications = dict(api_receipts=receipts, failures=[], reused_batches=0)
     kinds = classify(scan, summary, cache, mock, key, progress, feedback, classifications,
                      request=dict(stage="file_classification", target_model=summary["target_model"], files=files))
@@ -362,33 +439,21 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
         response=tools.call('read_header',dict(path=target));calls+=1
         completion.append(dict(source='observed acquisition receipt dependency',receipt=name,path=target,ok=response['ok']))
     calls=complete_pair_headers(tools,calls,completion,progress)
-    from .precipitation_partitions import prepare as partition_precipitation, shard_family
-    families = {shard_family(name) for name, row in tools.rows.items() if row.get("fields")}
-    families.discard(None)
-    if families and tools.root.is_file() and tools.root.suffix.casefold() == ".zip":
-        from zipfile import ZipFile
-        from .scan import safe
-
-        with ZipFile(tools.root) as archive:
-            for info in archive.infolist():
-                display = f"{tools.root.name}!/{info.filename}"
-                if not info.is_dir() and safe(info.filename) and shard_family(display) in families:
-                    tools.directory_members.setdefault(display, dict(path=info.filename, bytes=info.file_size))
+    from .precipitation_partitions import shard_family
+    has_daily_source = any(shard_family(row) for row in tools.rows.values())
     for display, entry in sorted(tools.directory_members.items()):
-        if calls >= 48 or sum(item["source"] == "same-product daily shard" for item in completion) >= 6:
+        if not has_daily_source or calls >= 48 or sum(item["source"] == "possible daily shard" for item in completion) >= 6:
             break
-        if shard_family(display) not in families or tools.rows.get(display, {}).get("fields"):
+        if (Path(display).suffix.casefold() not in {".nc",".nc4",".netcdf"} or display in tools.rows
+                or not 0 < (entry.get("bytes") or 0) <= 24 * 1024**2):
             continue
         response = tools.call("read_header", dict(path=entry["path"]))
         calls += 1
-        completion.append(dict(source="same-product daily shard", path=entry["path"], ok=response["ok"]))
+        completion.append(dict(source="possible daily shard", path=entry["path"], ok=response["ok"]))
     if summary["target_model"]["id"] == "calpuff":
         calls = complete_calpuff_controls(tools, calls, completion, progress)
     full = tools.scan()
-    try:
-        partition_precipitation(full)
-    except (OSError, ValueError, RuntimeError, KeyError) as error:
-        full["warnings"].append(f"同产品分片留出准备失败：{error}")
+    prepare_daily_shards(full)
     if saved_context:full['saved_input_context']=saved_context
     # Keep all inspected rows and actual parent references, never hydrate uninspected files.
     full['file_agent_audit'] = dict(events=tools.events, transcript=transcript, result=final,
@@ -442,7 +507,14 @@ def run(scan,summary,cache,mock,key,progress,feedback):
 def _run_scoped(scan,summary,cache,mock,key,progress,feedback):
     started=time.perf_counter();tools=FileTools(scan['path'],progress)
     try:
-        result=_run(scan,summary,cache,mock,key,progress,feedback,tools)
+        if scan.get('on_demand') and not key and not mock:
+            result=inspect_locally(scan,summary,'未配置 DeepSeek，线上判断未运行。',tools.progress,tools)
+        else:
+            try:
+                result=_run(scan,summary,cache,mock,key,progress,feedback,tools)
+            except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
+                if not scan.get('on_demand') or mock:raise
+                result=inspect_locally(scan,summary,str(exc),tools.progress,tools)
     finally:
         tools.close()
     audit=result[-1]['file_agent_audit']

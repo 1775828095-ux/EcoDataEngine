@@ -252,7 +252,7 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
     else:
         assert report_calls == ([6] if expected == "released" else [6, 6])
         assert calls == ["station_proposal", "station_proposal", "recommendation"] + (
-            ["recommendation"] if expected == "released" else ["bayesian_revision", "bayesian_revision"])
+            ["recommendation"] if expected == "released" else ["bayesian_revision"])
         assert row["station_report"]["count"] == 6
         assert row["station_report"]["sampled_scores"][0]["candidate"]["RMSE"] == (0 if expected == "released" else 4)
     if expected == "released":

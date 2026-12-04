@@ -42,7 +42,7 @@ class ForDsPressurePlugin:
             preconditions=("aligned_pressure_and_temperature", "coarse_reference_elevation", "fine_elevation", "explicit_SI_units"),
             auxiliary_inputs=tuple(FIELDS), spatial_requirements=("already aligned geographic grid; no extrapolation",),
             runtime_requirements=("pinned unmodified ForDs source", "numpy", "scikit-learn", "netCDF4"),
-            input_contract={"variable_standard_name": "surface_air_pressure", "units": "Pa", "auxiliary_units": FIELDS},
+            input_contract={"source_arity": 1, "variable_standard_name": "surface_air_pressure", "units": "Pa", "auxiliary_units": FIELDS},
             output_contract={"kind": "terrain_corrected_pressure", "units": "Pa", "complete_ForDs": False},
             verification_evidence=("tests/test_algorithm_library_v2.py",),
             official_entry_point="offline/topo_factory.py: downscale_air_pressure",

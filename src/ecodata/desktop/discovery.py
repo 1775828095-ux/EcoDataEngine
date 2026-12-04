@@ -323,6 +323,7 @@ def discover(scan, model_id=None, task_goal="auto"):
             for offset,field in enumerate(row["fields"],1)]
         sources.append(dict(id=source,format=row["format"],fields=fields,
                             dimensions=row.get("dimensions"),roles=row["roles"],
+                            **({'declared_source_role':row['metadata']['source_role']} if row.get('metadata',{}).get('source_role') in {'primary','background','model_background'} else {}),
                             engineering_reference=bool(row["evidence"]),
                             **({"coordinate_reference":row["coordinate_reference"]} if row.get("coordinate_reference") else {}),
                             time_coverage=coarse_time_coverage(row),
@@ -968,6 +969,40 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     if (row.get('candidate'),row.get('action'))==key:
                         row['target_grid']=target
                         row['reason']='已声明目标网格硬约束：纬向 '+str(target['latitude_step'])+'°、经向 '+str(target['longitude_step'])+'°；仅在共同覆盖内执行，所有候选先生成目标网格再评价，不按默认粗网格交付。原始粗参考只能验证回聚合代理误差，不能证明细节准确。'
+    groups=approved_summary.get('field_group_proposals',())
+    if groups:
+        from .catalog_decision import local_fields
+        from .station_group import bind
+        originals,details=local_fields(scan,approved_summary)
+        unsupported=[]
+        def charge(size):
+            nonlocal loaded_bytes
+            if loaded_bytes+size>64*1024**2:
+                raise ValueError('已达桌面自动深读字节上限。')
+            loaded_bytes+=size
+        reviewed_station_fields={fid for (pair_id,action),paired in prepared.items()
+            if action=='fusion' and paired.get('route')=='station_grid' and pair_id in allowed
+            for fid in allowed[pair_id]['fields'] if originals[fid][0]==paired['table_index']}
+        for number,fields in enumerate(groups,1):
+            try:
+                if target:
+                    raise ValueError('此三方入口以已声明的主背景网格为目标，尚未绑定另行指定的目标网格。')
+                if reviewed_station_fields.intersection(fields):
+                    raise ValueError('同一站表已有双字段任务使用独立的训练抽样协议；请单独运行三方建议以隔离留出。')
+                task,context=bind(scan,fields,originals,details,model_id,charge)
+            except (ValueError,KeyError,IndexError,TypeError,OSError,RuntimeError,EcoDataError) as exc:
+                unsupported.append(fields)
+                results.append(dict(candidate=' + '.join(fields),action='fusion',fields=fields,status='当前入口未适配',
+                    block_code='scope',disposition='SKIPPED_UNSUPPORTED_PROPOSAL',
+                    reason=f'此项联合建议含 {len(fields)} 个字段，未生成联合图。{exc}'))
+                continue
+            cid=f"C{len(approved_summary['candidates'])+number}"
+            prepared[cid,'fusion']=task
+            support=task['state']['station_group_support']
+            results.append(dict(candidate=cid,action='fusion',fields=fields,status='通过',block_code=None,
+                field_group_context=dict(context,id=cid),station_group_support=support,
+                reason=f"主背景、第二背景与站点观测表通过公共空间输入核验。共 {support['observed_rows']} 条站点记录，其中 {support['within_both_extents']} 条有值且位于共同范围。保留完整站表，候选仍须实跑并接受留出复核。"))
+        approved_summary['unsupported_fusion_groups']=unsupported
     return results,prepared
 
 

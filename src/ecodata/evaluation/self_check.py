@@ -469,10 +469,18 @@ class PostConversionValidator:
             metrics = {}
             for name in after.data_vars:
                 if name in reference and after[name].dtype.kind in "biuf":
-                    actual, expected = xr.align(after[name], reference[name], join="exact")
+                    actual, expected = after[name], reference[name]
                     from ecodata.engines.validation import ValidationEngine
-                    metrics[name] = {**asdict(fidelity_metrics(actual, expected)), **ValidationEngine.skill(actual, expected, independent=True)}
-            accuracy = {"available": bool(metrics), "variables": metrics}
+                    try:
+                        scores = ValidationEngine.skill(actual, expected, independent=True)
+                        if scores["available"]:
+                            scores.update(asdict(fidelity_metrics(actual, expected)))
+                    except ValueError as exc:
+                        scores = {"available": False, "reason": str(exc)}
+                    metrics[name] = scores
+                    if not scores["available"]:
+                        flag("numerical_integrity", f"{name} 独立参考未能完成评价：{scores['reason']}")
+            accuracy = {"available": any(row["available"] for row in metrics.values()), "variables": metrics}
         stations = self._stations(after, validation_stations) if validation_stations is not None else None
         if stations is not None:
             accuracy = stations
@@ -489,10 +497,18 @@ class PostConversionValidator:
     def _stations(after, frame):
         if "split" not in frame or not frame["split"].isin(["validation", "test"]).all():
             raise SchemaError("精度计算只接受显式独立validation/test站；训练站不得作为独立精度")
-        errors, predictions, references = [], [], []
+        frame = frame.loc[frame.qc_flag.eq("VALID") & np.isfinite(frame.value)].copy()
+        frame["time"] = pd.to_datetime(frame.time)
+        station = next((n for n in ("station_id","station") if n in frame),None)
+        locations = [station] if station else ["latitude","longitude"]
+        keys = [*locations, "time", *[n for n in ("output_variable","variable") if n in frame]]
+        if frame[keys].isna().any().any():
+            raise SchemaError("独立验证站有缺失的实体、位置或时刻")
+        frame = frame.drop_duplicates(list(dict.fromkeys([*keys,"latitude","longitude","unit","value"])))
+        if frame.duplicated(keys).any():
+            raise SchemaError("同一独立站点时刻含冲突的坐标、单位或真值")
+        predictions, references = [], []
         for row in frame.itertuples():
-            if row.qc_flag != "VALID":
-                continue
             field = after[getattr(row, "output_variable", "value")]
             if field.attrs.get("units") != row.unit:
                 raise SchemaError("独立验证站单位不匹配")
@@ -500,20 +516,21 @@ class PostConversionValidator:
                 if np.datetime64(pd.Timestamp(row.time)) not in field.time.values:
                     continue
                 field = field.sel(time=pd.Timestamp(row.time))
-            elif "time" in field.coords and pd.Timestamp(field.time.item()) != pd.Timestamp(row.time):
+            elif "time" in field.coords and pd.Timestamp(field.time.values[()]) != pd.Timestamp(row.time):
                 continue
             if getattr(row, "variable", None) and field.attrs.get("physical_variable") and row.variable != field.attrs["physical_variable"]:
                 raise SchemaError("独立验证站物理变量不匹配")
             prediction = field.interp(lat=row.latitude, lon=row.longitude).item()
             if np.isfinite(prediction):
-                errors.append(prediction - row.value)
                 predictions.append(prediction)
                 references.append(row.value)
-        if not errors:
-            return {"available": False, "reason": "独立站没有有效时空匹配"}
+        counts = dict(requested_samples=len(frame), matched_samples=len(predictions),
+                      independent_station_count=len(frame[locations].drop_duplicates()))
+        if not len(frame) or len(predictions) != len(frame):
+            return {"available": False, "reason": "独立验证固定队列无有效参考或部分站点时刻缺少预测", **counts}
         from ecodata.engines.validation import ValidationEngine
         return {**ValidationEngine.skill(xr.DataArray(predictions, dims="sample"), xr.DataArray(references, dims="sample"), independent=True),
-                "independent_station_count": len(predictions)}
+                **counts}
 
 
 def require_usable(report):

@@ -34,9 +34,15 @@ def test_saved_context_exact_content_and_model_not_filename(tmp_path,monkeypatch
         documents={'assumption.json':dict(status='WORKING_ASSUMPTION_ONLY',rule='declared development assumption')})
     (store/(sha+'.json')).write_text(json.dumps(context))
     uploads,receipt=input_context.augment([LocalUpload(p.name,p)],'wrf')
-    assert len(uploads)==2 and receipt['status']=='WORKING_ASSUMPTION_ONLY'
+    assert len(uploads)==1 and receipt is None
     assert input_context.find(p,'cmaq') is None
-    renamed=tmp_path/'renamed.bin';renamed.write_bytes(p.read_bytes());assert input_context.find(renamed,'wrf')
+    renamed=tmp_path/'renamed.bin';renamed.write_bytes(p.read_bytes());assert input_context.find(renamed,'wrf') is None
+    context['status']='CONFIRMED_DECLARATION'
+    (store/(sha+'.json')).write_text(json.dumps(context))
+    assert input_context.find(renamed,'wrf') is None
+    context['documents']={'metadata.json':dict(schema='ecodata.engineering-semantics.v1',model_id='wrf',resources=[])}
+    (store/(sha+'.json')).write_text(json.dumps(context))
+    assert input_context.find(renamed,'wrf') and len(input_context.augment([LocalUpload(p.name,p)],'wrf')[0])==2
     p.write_bytes(b'changed input');assert input_context.find(p,'wrf') is None
 
 

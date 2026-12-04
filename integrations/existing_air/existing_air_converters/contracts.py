@@ -2,10 +2,11 @@
 from pathlib import Path
 import hashlib
 import json
+import os
 
 
 def requirements(model):
-    bindings = json.loads(Path(__file__).with_name('bindings.json').read_text(encoding='utf8'))
+    bindings = json.loads(Path(os.environ['ECODATA_AIR_CONVERTER_BINDINGS']).read_text(encoding='utf8'))
     binding = bindings['models'][model]
     config_path = Path(binding['configuration'])
     if not config_path.is_file():

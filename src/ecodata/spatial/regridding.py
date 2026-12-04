@@ -100,6 +100,52 @@ def _strictly_increasing(values) -> bool:
     return values.ndim == 1 and np.isfinite(values).all() and np.all(np.diff(values) > 0)
 
 
+def remap_grid_window(values, source_affine, source_crs, shape, target_affine, target_crs, method):
+    from rasterio.warp import reproject
+    if method == "conservative":
+        if min(values.shape + shape) < 2:
+            return np.full(shape,np.nan)
+
+        def coords(affine, size):
+            return dict(lat=affine.f+(np.arange(size[0])+.5)*affine.e,
+                        lon=affine.c+(np.arange(size[1])+.5)*affine.a)
+
+        target=coords(target_affine,shape)
+        ds=xr.Dataset({'value':(('lat','lon'),values,dict(data_kind='continuous',spatial_semantics='cell_mean'))},
+                      coords=coords(source_affine,values.shape),attrs=dict(crs=str(source_crs)))
+        kernel=GridRegridder(RegridConfig('conservative',tuple(sorted(target['lat'])),tuple(sorted(target['lon']))))
+        out=kernel.apply(EcoDataBundle(ds)).data.dataset.value
+        if not np.isfinite(values).all():
+            valid=xr.where(ds.value.notnull(),1.,0.).assign_attrs(ds.value.attrs)
+            coverage=kernel.apply(EcoDataBundle(ds.assign(value=valid))).data.dataset.value
+            out=out.where(coverage>=1.-1e-8)
+        return out.sel(**target).values
+    output=np.full(shape,np.nan)
+    reproject(values,output,src_transform=source_affine,src_crs=source_crs,src_nodata=np.nan,
+              dst_transform=target_affine,dst_crs=target_crs,dst_nodata=np.nan,resampling=method)
+    return output
+
+
+def reconstruction_grid_input(values, affine, crs, method):
+    """Use the same degradation and prepared input grid at preflight and full search."""
+    from affine import Affine
+    from rasterio.warp import Resampling
+    if affine.e>0:
+        north_up=affine@Affine.translation(0,values.shape[0])@Affine.scale(1,-1)
+        return reconstruction_grid_input(values[::-1],north_up,crs,method)[::-1]
+    size=tuple((n+1)//2 for n in values.shape)
+    coarse=affine@Affine.scale(values.shape[1]/size[1],values.shape[0]/size[0])
+    downsample="conservative" if method=="conservative" else Resampling.average
+    reduced=remap_grid_window(values,affine,crs,size,coarse,crs,downsample)
+    return remap_grid_window(reduced,coarse,crs,values.shape,affine,crs,method)
+
+
+def window_alignment_methods():
+    from rasterio.warp import Resampling
+    return {"raster_task.spatial.nearest":Resampling.nearest, "raster_task.spatial.bilinear":Resampling.bilinear,
+            "spatial.regrid.conservative":"conservative"}
+
+
 def target_grid_spec(value):
     """Explicit user grid requirement; never an algorithm preference."""
     if not isinstance(value,dict) or set(value)!={'crs','latitude_step','longitude_step','extent'}:

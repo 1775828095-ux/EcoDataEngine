@@ -142,9 +142,39 @@ def require(recommendations, *, allow_search=False):
         raise ValueError("留出回检未放行：" + "、".join(dict.fromkeys(blocked)))
 
 
-def require_whole_scope(recommendations):
-    require([item for item in recommendations if item.get("execution_release")
-             and not item.get("advisory_only") and item.get("steps")])
+def scoped_blocks(recommendations):
+    """An unreleased recipe only blocks its own operation."""
+    from ecodata.core.continuation import decision
+    executable = {row['task'] for row in recommendations
+                  if row.get('steps') and not row.get('advisory_only') and selectable(row)}
+    blocked = {}
+    for row in recommendations:
+        release = row.get('execution_release')
+        if release and row.get('steps') and not row.get('advisory_only') and row['task'] not in executable:
+            reason = row.get('baseline_block_reason') or explanation(release)
+            blocked.setdefault(row['task'], decision('方案放行', row['task'], reason))
+    return list(blocked.values())
+
+
+def record_scoped_blocks(result, blocks):
+    if blocks:
+        from ecodata.core.continuation import final_events, receipt
+        manifest = result.get('manifest', {})
+        current = result.get('continuation') or manifest.get('continuation') or {}
+        events, completed = current.get('decisions', []), current.get('completed_steps', [])
+        if not current and manifest.get('final_check'):
+            events, completed = final_events(manifest['final_check'])
+        if not completed and result.get('processing_completed'):
+            completed = [name for name, _ in result.get('files', [])]
+        result['continuation'] = receipt([*events, *blocks], completed)
+    return result
+
+
+def blocked_inputs(recommendations, blocks):
+    reasons = {item['target']: item['reason'] for item in blocks}
+    return [dict(id=row.get('id'), task_ids=[row['task']], scope=row.get('scope', {}), steps=row['steps'],
+                 execution_fields=row.get('execution_fields', ()), reason=reasons[row['task']])
+            for row in recommendations if row.get('steps') and row.get('task') in reasons]
 
 
 def explanation(release):
@@ -181,9 +211,15 @@ def explanation(release):
 
 def runtime(scan, task, folder):
     """Read original inputs in bounded windows immediately before the real executor."""
+    assert_current(scan)
+    reports = _runtime_fields(scan, task, folder)
+    assert_current(scan)
+    return reports
+
+
+def _runtime_fields(scan, task, folder):
     from .sampling_plan import netcdf_time_review
 
-    assert_current(scan)
     reports = []
     for index, name, fid in task_fields(task):
         row = scan["rows"][index]
@@ -212,8 +248,51 @@ def runtime(scan, task, folder):
             reports.append(dict(source=row["name"], **raster_review(row, field)))
         elif row["format"] in {"CSV", "TSV", "Excel"} and not row.get("original_reader"):
             reports.append(dict(source=row["name"], **table_review(row, field, folder, target_unit=task.get("segmented_table_target"))))
-    assert_current(scan)
     return reports
+
+
+def runtime_selection(scan, selected, folder):
+    """Recheck each selected contract; a failed field affects only its consumers."""
+    from ecodata.core.exceptions import EcoDataError
+    from ecodata.core.continuation import decision
+
+    if not selected:
+        return (), runtime(scan, {"fields": []}, folder), [], []
+    assert_current(scan)
+    accepted, reports, excluded, events = [], [], [], []
+    cache = {}
+    for row in selected:
+        failed, errors = [], []
+        steps = tuple(row.get('steps', ()))
+        target = row.get('segmented_table_target')
+        for field in task_fields({'fields': row.get('execution_fields', ())}):
+            key = (field, 'engineering.precipitation_adaptation' in steps, target)
+            if key not in cache:
+                try:
+                    check = _runtime_fields(scan, dict(fields=[field], steps=steps,
+                                                       segmented_table_target=target), folder)
+                except (ValueError, OSError, EcoDataError) as error:
+                    cache[key] = str(error)
+                else:
+                    cache[key] = check
+                    reports.extend(check)
+            outcome = cache[key]
+            if isinstance(outcome, str):
+                failed.append(field)
+                errors.append(f"{scan['rows'][field[0]]['name']} · {field[1]} · {outcome}")
+        if failed:
+            excluded.append(dict(id=row.get('id'), task_ids=[row['task']], scope=row.get('scope', {}), steps=steps,
+                                 execution_fields=failed, reason='；'.join(errors)))
+        else:
+            accepted.append(row)
+    assert_current(scan)
+    viable = {row['task'] for row in accepted}
+    for task in dict.fromkeys(item['task_ids'][0] for item in excluded):
+        lost = [item for item in excluded if task in item['task_ids']]
+        events.append(decision('执行前输入复检', task,
+                               '；'.join(dict.fromkeys(item['reason'] for item in lost)),
+                               required=task not in viable, evidence=lost))
+    return tuple(accepted), reports, excluded, events
 
 
 def task_fields(task):

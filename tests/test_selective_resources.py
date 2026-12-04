@@ -47,6 +47,20 @@ def test_unsafe_nested_name_is_rejected(tmp_path):
         with normalized_archive_scope(package(tmp_path,True),tmp_path/'work'):pass
 
 
+def test_budget_charges_only_materialised_members(tmp_path,monkeypatch):
+    from ecodata.models import archive_inputs
+    monkeypatch.setattr(archive_inputs,'deployment_limit',lambda:65536)
+    uploads=package(tmp_path)
+    before=uploads[0].path.read_bytes()
+    with normalized_archive_scope(uploads,tmp_path/'work') as (active,audit,cleanup), ExitStack() as stack:
+        files=ProjectFiles(active,stack)
+        assert files.prefix('unneeded.bin',1)==b'x'
+        with files.files['control.txt'][0]() as stream:assert stream.read()==b'known'
+        with pytest.raises(ValueError,match='限额'):files.files['unneeded.bin'][0]()
+        assert audit['staged_bytes']==5
+    assert cleanup['status']=='COMPLETED' and uploads[0].path.read_bytes()==before
+
+
 def test_native_readback_uses_bounded_blocks(tmp_path,monkeypatch):
     import numpy as np
     from netCDF4 import Dataset

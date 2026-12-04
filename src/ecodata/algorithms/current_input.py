@@ -11,13 +11,21 @@ from ecodata.algorithms.autonomous_decision import clean,Executor,protect_observ
 
 
 def _raster_source(inputs,request,context):
-    from ecodata.algorithms.platform_search import parse_inputs
+    from ecodata.algorithms.platform_search import parse_inputs,_observation_dataset
     parsed,_=parse_inputs(inputs)
-    sources=[(i,role,ds) for i,(role,ds) in enumerate(parsed) if role in {'primary','background'}]
+    sources=[]
+    for i,(role,ds) in enumerate(parsed):
+        if role not in {'primary','background'}:continue
+        variable=context.variable
+        if variable in ds and set(ds[variable].dims)=={'time','lat','lon'}:
+            ds=ds.assign({variable:ds[variable].transpose('time','lat','lon')})
+        sources.append((i,role,ds))
     selected=request.get('protect_observed_source')
     choices=[(n,item) for n,item in enumerate(sources) if (item[2].attrs.get('source_id')==selected if selected else item[1]=='primary')]
     if len(choices)!=1:raise ValueError('Choose one primary reconstruction source or explicit protect_observed_source')
-    source_index,(input_index,_,ds)=choices[0];a=ds[context.variable]
+    source_index,(input_index,role,ds)=choices[0]
+    if role=='background':ds=_observation_dataset(ds,context.variable)
+    a=ds[context.variable]
     if a.dims!=('time','lat','lon'):raise ValueError('Current raster selection requires time,lat,lon')
     return sources,source_index,input_index,ds,a
 
@@ -207,7 +215,7 @@ def raster_validation_folds(inputs,request,context):
 def validate_targets(output,context,request):
     """The declared target applies to candidates, not only deployment."""
     field=output[context.variable]
-    if field.dims!=('time','lat','lon'):raise ValueError('Complete timed raster deployment required')
+    if set(field.dims)!={'time','lat','lon'}:raise ValueError('Complete timed raster deployment required')
     for coordinate,wanted in [('time',request.get('target_times')),('lat',context.target_lat),('lon',context.target_lon)]:
         if wanted is not None:
             if coordinate=='time':wanted=np.asarray(wanted,dtype='datetime64[ns]')

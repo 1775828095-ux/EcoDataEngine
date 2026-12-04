@@ -30,6 +30,7 @@ def require_external_reference(report):
     result = dict(report)
     if "acceptance_sampling" in result:
         result["diagnostic_sampling"] = result.pop("acceptance_sampling")
+        result["diagnostic_basis"] = report.get("basis")
     result.update(status="pending", basis="external_accuracy_reference_required",
                   reason="现有评分使用输入来源自身的遮点或重建值，只能诊断重建表现。"
                          "正式精度验收需要独立实测或有来源证明的第三方参考。")
@@ -39,7 +40,7 @@ def require_external_reference(report):
 # Adapters below have a real public mutation path; this is not a ranking rule.
 SEARCH_CONTINUATION_ROUTES = frozenset({
     "independent_grid_search", "windowed_grid_recipe", "station_grid", "indexed_table_recipe"})
-PUBLIC_SEARCH_ROUTES=SEARCH_CONTINUATION_ROUTES | {'pair_processing','observation_gap_search','original_engineering','native_reference_search','local'}
+PUBLIC_SEARCH_ROUTES=SEARCH_CONTINUATION_ROUTES | {'pair_processing','observation_gap_search','original_engineering','native_reference_search','local','station_search'}
 
 
 def continuation_steps(task, rejected):
@@ -48,6 +49,10 @@ def continuation_steps(task, rejected):
         return None
     if task["route"] == "independent_grid_search":
         return ["spatial.source"]
+    if task["route"] == "windowed_grid_recipe" and rejected.get('graph') is not None:
+        return [rejected['alignment']]
+    if task["route"] == "indexed_table_recipe" and rejected.get('graph') is not None:
+        return []  # The public paired adapter joins the original keyed observations itself.
     steps = [step for step in rejected["steps"] if step not in {BLEND, "station.bias.holdout"}]
     if not steps:
         return None
@@ -103,6 +108,9 @@ def combine(aligned, variable, steps):
 
 
 def score(candidate, baseline, truth, reference, *, retained, request=None):
+    from ecodata.evaluation.metrics import paired_score_arrays
+    candidate, _ = paired_score_arrays(candidate, truth)
+    baseline, truth = paired_score_arrays(baseline, truth)
     if not np.isfinite(truth).any():
         return None, "insufficient_score_support"
     expected = np.isfinite(truth)
@@ -125,10 +133,10 @@ def score(candidate, baseline, truth, reference, *, retained, request=None):
     return result, "recipe_score_below_single_source" if failed else None
 
 
-def sample_acceptance(population, unit, check, *, scope=None, excluded=()):
+def sample_acceptance(population, unit, check, *, scope=None, excluded=(), seed=None):
     if scope:
         return evaluate_revision_sample(population, unit, check, scope)
-    return evaluate_bayesian_recipe(population, unit, check, excluded=excluded)
+    return evaluate_bayesian_recipe(population, unit, check, excluded=excluded,seed=seed)
 
 
 def score_cohort(scope, index):
@@ -149,7 +157,7 @@ def reference_positions(size, phase, seed, *, partitions=4):
     return np.sort(order[phase::partitions])
 
 
-def audit(population, unit, trial, *, excluded=(), scope=None):
+def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
     if not population or len(excluded) == population:
         return dict(status="pending", basis="no_disjoint_partition", population=0, unit=unit, count=0, checks=[])
     scores = []
@@ -165,7 +173,7 @@ def audit(population, unit, trial, *, excluded=(), scope=None):
             return dict(unit=str(group), rule=reason, unscored=reason in UNSCORED)
         return None
 
-    report = sample_acceptance(population, unit, check, scope=scope, excluded=excluded)
+    report = sample_acceptance(population, unit, check, scope=scope, excluded=excluded,**({'seed':seed} if seed is not None else {}))
     basis = ("joint_recipe_acceptance_passed" if report["status"] == "checked" else
              "recipe_numeric_rejected" if report["status"] == "failed" else
              "recipe_scoring_reference_insufficient" if report["unscored"] else
@@ -233,35 +241,58 @@ def revision_feedback(report):
 
 
 def revision_configuration(option):
-    return {key: option[key] for key in ("id", "steps", "parameters", "time_matching", "correction")
+    return {key: option[key] for key in ("id", "steps", "parameters", "time_matching", "correction","graph","alignment")
             if key in option}
 
 
-def request_revision(send, task_id, previous, feedback, options, comparisons, development):
+def revision_key(option):
+    if option.get('graph') is None:return tuple(option['steps'])
+    from ecodata.algorithms.registered_graph import graph_signature
+    return 'graph',option.get('alignment') or option.get('time_matching'),graph_signature(option['graph'])
+
+
+def request_revision(send, task_id, previous, feedback, options, comparisons, development, *, protocol=None,tried=()):
     payload = dict(stage="bayesian_revision", task=task_id, previous_recipe=previous["id"],
                    previous_configuration=revision_configuration(previous),
                    bias_evidence=feedback, previous_development_trials=comparisons,
                    current_development=development, allowed_recipes=options)
     by_id = {option["id"]: option for option in options}
+    if protocol:
+        from .recommendations import shared_algorithm_catalogue,validate_graph_option
+        payload.update(graph_protocol=protocol,shared_algorithm_catalogue=shared_algorithm_catalogue())
     for _ in range(2):
         reply = send(payload)
         recipe = reply.get("recipe")
+        if protocol and 'recipe' in reply and recipe is None:return None
+        if protocol and recipe=='generated_graph':
+            try:
+                choice=validate_graph_option(reply,protocol)
+                if previous.get('time_matching') and previous.get('correction'):
+                    choice.update(time_matching=previous['time_matching'],correction='generated_graph')
+                if revision_key(choice) in tried:raise ValueError('Proposed graph and alignment already evaluated')
+            except (ValueError,TypeError,KeyError) as exc:
+                payload['reply_issue']=str(exc)
+                continue
+            return dict(choice,reason=str(reply.get('reason',''))[:600])
         if isinstance(recipe, str) and recipe in by_id:
             return dict(by_id[recipe], reason=str(reply.get("reason", ""))[:600])
-        payload["reply_issue"] = "上一回复未返回可用方案。请核对 allowed_recipes，只填写其中尚未试跑的编号。"
+        payload["reply_issue"] = ("请提出符合 graph_protocol 的新图，或返回 recipe:null。"
+                                  if protocol else "上一回复未返回可用方案。请核对 allowed_recipes，只填写其中尚未试跑的编号。")
     return None
 
 
-def tune_recipe(first, report, options, evaluate, send, progress, recoverable):
+def tune_recipe(first, report, options, evaluate, send, progress, recoverable, *, protocol=None):
     """Send measured failures back and verify each new recipe until one passes."""
     history, comparisons = [], []
     current = first
     scope = None
-    tried = {tuple(first["steps"])}
+    tried = {revision_key(first)}
     while needs_revision(report):
-        remaining = [option for option in options if tuple(option["steps"]) not in tried]
-        if not remaining:
+        remaining = [option for option in options if revision_key(option) not in tried]
+        if not remaining and not protocol:
             return current, report, history, "no_new_recipe"
+        if protocol and len(history)>=2:
+            return current, report, history, "graph_revision_budget_reached"
         previous_feedback = revision_feedback(report)
         scope = revision_scope(report["acceptance_sampling"], scope)
         if scope is None:
@@ -272,7 +303,8 @@ def tune_recipe(first, report, options, evaluate, send, progress, recoverable):
         if progress:
             progress(f"第 {len(history)+1} 轮重荐：DeepSeek 正在根据上一轮初筛结果和偏差修改方案。")
         try:
-            choice = request_revision(send, first["task"], current, previous_feedback, remaining, comparisons, before)
+            choice = request_revision(send, first["task"], current, previous_feedback, remaining, comparisons, before,
+                                      protocol=protocol,tried=tried)
         except recoverable as error:
             if progress:
                 progress(str(error))
@@ -280,7 +312,7 @@ def tune_recipe(first, report, options, evaluate, send, progress, recoverable):
         if choice is None:
             return current, report, history, "no_valid_new_recipe"
         choice["task"] = first["task"]
-        tried.add(tuple(choice["steps"]))
+        tried.add(revision_key(choice))
         trial = evaluate(choice, development)
         after = revision_feedback(trial) if trial.get("acceptance_sampling") else None
         if progress:

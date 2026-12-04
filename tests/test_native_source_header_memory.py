@@ -9,9 +9,10 @@ from ecodata.models.engineering.preparation import source_fields
 
 
 @pytest.mark.parametrize('declared', [False, True])
-def test_native_header_does_not_open_arrays(monkeypatch, declared):
+@pytest.mark.parametrize('engine', ['scipy','h5netcdf'])
+def test_native_header_does_not_open_arrays(monkeypatch, declared,engine):
     ds=xr.Dataset({'A': ('x', np.arange(8.))}, attrs={'IOAPI_VERSION': 'test', 'description': 'x'*90000})
-    upload=BytesIO(ds.to_netcdf(engine='scipy'));upload.name='native.nc'
+    upload=BytesIO(ds.to_netcdf(engine=engine));upload.name='native.nc'
     def forbidden(*args, **kwargs):
         raise AssertionError('Native arrays opened during independent-source discovery')
     monkeypatch.setattr(xr, 'open_dataset', forbidden)

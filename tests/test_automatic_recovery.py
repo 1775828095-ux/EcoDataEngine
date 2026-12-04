@@ -85,6 +85,10 @@ def test_equal_interval_amounts_are_estimates_not_disaggregated_totals():
     ds=data();ds.v.attrs.update(units='mm',temporal_semantics='accumulation',interval_seconds=3600)
     ds.v.values[5]=np.nan
     with session():out,r=recover(ds,'rain')
+    assert np.isnan(out.v.values[5]) and not r['repairs']
+    ds['time_bounds']=(('time','bounds'),np.column_stack([ds.time.values,ds.time.values+np.timedelta64(1,'h')]))
+    ds.time.attrs['bounds']='time_bounds'
+    with session():out,r=recover(ds,'rain')
     assert out.v.values[5]==285 and r['repairs']['v']['filled']==1
     assert out.v.attrs['interval_seconds']==3600 and len(out.time)==len(ds.time)
     ds.v.attrs['interval_seconds']=86400
@@ -92,17 +96,156 @@ def test_equal_interval_amounts_are_estimates_not_disaggregated_totals():
     assert not r['repairs']
 
 
+def test_sidecar_conflict_keeps_file_definition_and_still_recovers_supported_gap():
+    ds=data();ds.v.values[5]=np.nan
+    doc=dict(source='metadata.json',text=json.dumps(dict(variables=dict(v=dict(crs='EPSG:3857',time_basis='LST')))))
+    with session():out,report=recover(ds,'input',docs=[doc])
+    assert out.attrs['crs']=='EPSG:4326' and out.attrs['time_basis']=='UTC'
+    assert 'crs' not in out.v.attrs and 'time_basis' not in out.v.attrs
+    assert {entry['key'] for entry in report['metadata'] if entry['action']=='UNRESOLVED_CONFLICT'}=={'crs','time_basis'}
+    from ecodata.core.recovery import descriptions
+    assert any(row['status']=='沿用文件定义' and 'EPSG:4326' in row['reason']
+               for row in descriptions(dict(events=[report])))
+    assert out.v.values[5]==285 and np.isnan(ds.v.values[5])
+
+
+def test_file_internal_conflict_stops_dependent_variable_only():
+    from ecodata.evaluation.quality_gates import RawInputQualityGate
+    ds=data().assign_coords(lat=30.,lon=110.);ds.v.values[5]=np.nan
+    ds['unaffected']=ds.v.copy(deep=True)
+    ds.v.attrs.update(crs='EPSG:3857',time_basis='LST')
+    with session():out,report=recover(ds,'input')
+    assert np.isnan(out.v.values[5]) and out.unaffected.values[5]==285
+    assert set(report['repairs'])=={'unaffected'}
+    gate=RawInputQualityGate()
+    assert gate.validate(out,variable='v',requires_spatial=True)['status']=='BLOCK'
+    assert gate.validate(out,variable='unaffected',requires_spatial=True)['status']!='BLOCK'
+    out.attrs['crs']='UNKNOWN'
+    assert gate.validate(out,variable='unaffected',requires_spatial=True)['status']=='BLOCK'
+
+
+def test_unknown_metadata_recovered_without_promoting_conflicting_sibling_definitions():
+    ds=data()
+    ds['other']=ds.v.copy(deep=True)
+    ds.attrs['crs']='UNKNOWN'
+    ds.v.attrs['crs']='UNKNOWN'
+    doc=dict(source='metadata.json',text=json.dumps(dict(variables=dict(v=dict(crs='EPSG:4326'),other=dict(crs='EPSG:3857')))))
+    with session():out,report=recover(ds,'input',docs=[doc],fill=False)
+    assert out.v.attrs['crs']=='EPSG:4326' and out.other.attrs['crs']=='EPSG:3857'
+    assert out.attrs['crs']=='UNKNOWN'
+    assert len([entry for entry in report['metadata'] if entry['action']=='AUTO_COMPLETED'])==2
+
+
+@pytest.mark.parametrize('mapping', ['mismatch','dangling','expanded','contradictory_wkt'])
+def test_bound_crs_cannot_be_overridden_by_global_or_sidecar(mapping):
+    from pyproj import CRS
+    from ecodata.recognition import recognise_file
+    from ecodata.evaluation.quality_gates import RawInputQualityGate
+    from ecodata.core.recovery import coordinate_value
+    ds=data().assign_coords(lat=30.,lon=110.);ds.v.values[5]=np.nan
+    ds['good']=ds.v.copy(deep=True)
+    ds['projection']=xr.DataArray(0,attrs=CRS.from_epsg(3857).to_cf())
+    if mapping=='contradictory_wkt':
+        ds.projection.attrs['spatial_ref']=CRS.from_epsg(4326).to_wkt()
+    ds.v.attrs['grid_mapping']={'dangling':'absent','expanded':'projection: lon lat'}.get(mapping,'projection')
+    raw=bytes(ds.to_netcdf(engine='h5netcdf'))
+    source,_=recognise_file('input.nc',raw)
+    with session():out,report=recover(source,'input.nc',docs=[dict(source='sidecar',text='v.crs = EPSG:4326')])
+    assert coordinate_value(out,'v','crs') is None
+    event,=[e for e in report['metadata'] if e['field']=='v' and e.get('key')=='crs']
+    assert event['action']=='UNRESOLVED_CONFLICT' and any('grid_mapping ->' in f['source'] for f in event['evidence'])
+    assert np.isnan(out.v.values[5]) and out.good.values[5]==285 and np.isnan(source.good.values[5])
+    gate=RawInputQualityGate()
+    assert gate.validate(out,variable='v',requires_spatial=True)['status']=='BLOCK'
+    assert gate.validate(out,variable='good',requires_spatial=True)['passed']
+
+
+def test_time_basis_uses_only_bound_time_axis():
+    from ecodata.core.recovery import coordinate_value,coordinate_conflicts
+    ds=data(); ds.v.values[5]=np.nan
+    ds['same_axis']=ds.v.copy(deep=True)
+    ds['second_clock']=xr.DataArray(ds.v.values.copy(),dims='time2',coords={'time2':ds.time.values},
+        attrs=dict(ds.v.attrs))
+    ds.time.attrs['time_basis']='LST';ds.time2.attrs['time_basis']='utc'
+    with session():out,r=recover(ds,'two clocks',docs=[dict(source='sidecar',text='v.time_basis = UTC')])
+    assert all(coordinate_conflicts(out,n)==['time_basis'] for n in ('v','same_axis'))
+    assert coordinate_value(out,'second_clock','time_basis')=='UTC'
+    assert not coordinate_conflicts(out,'second_clock')
+    evidence=[e for e in r['metadata'] if e['field']=='v' and e.get('key')=='time_basis']
+    assert len(evidence)==1 and any('coords.time.' in f['source'] for f in evidence[0]['evidence'])
+    assert 'v' not in r['repairs'] and 'same_axis' not in r['repairs']
+
+
+def test_result_gate_uses_field_crs_and_time_basis():
+    from ecodata.evaluation.quality_gates import ResultQualityGate
+    source=data().assign_coords(lat=30.,lon=110.);source.attrs.pop('crs')
+    source.v.attrs['crs']='EPSG:4326'
+    gate=ResultQualityGate()
+    assert gate.validate(source,source,variable='v')['passed']
+    missing=source.copy(deep=True);missing.v.attrs.pop('crs')
+    assert not gate.validate(source,missing,variable='v')['passed']
+    invalid=source.copy(deep=True);invalid.v.attrs['grid_mapping']='absent';invalid.time.attrs['time_basis']='LST'
+    checks=gate.validate(source,invalid,variable='v')['checks']
+    assert {c['id'] for c in checks if c['status']=='BLOCK'}=={'output.crs','output.time_basis'}
+
+
+@pytest.mark.parametrize('style,global_crs',[('spatial_ref',None),('cf',None),('cf','UNKNOWN')])
+def test_crs_bound_to_one_field_survives_readback_without_leaking_to_sibling(style,global_crs):
+    from pyproj import CRS
+    from ecodata.core.recovery import coordinate_value,serialize
+    from ecodata.evaluation.quality_gates import RawInputQualityGate
+    from ecodata.recognition import recognise_file
+    ds=data().assign_coords(lat=30.,lon=110.);ds.attrs.pop('crs')
+    if global_crs:ds.attrs['crs']=global_crs
+    ds['unbound']=ds.v.copy(deep=True);ds.v.attrs['grid_mapping']='crs'
+    crs=CRS.from_epsg(4326)
+    ds['crs']=xr.DataArray(4326,attrs={'spatial_ref':crs.to_wkt()} if style=='spatial_ref' else crs.to_cf())
+    raw=bytes(ds.to_netcdf(engine='h5netcdf'))
+    opened,descriptor=recognise_file('sample.nc',raw)
+    assert opened.attrs.get('crs')==global_crs and descriptor.crs is None
+    assert CRS.from_user_input(coordinate_value(opened,'v','crs')).to_epsg()==4326
+    assert coordinate_value(opened,'unbound','crs') is None
+    gate=RawInputQualityGate()
+    assert gate.validate(opened,variable='v',requires_spatial=True)['passed']
+    assert not gate.validate(opened,variable='unbound',requires_spatial=True)['passed']
+    with xr.open_dataset(io.BytesIO(raw),decode_coords='all') as decoded:
+        assert decoded.v.encoding['grid_mapping']=='crs'
+        again,_=recognise_file('new.nc',serialize(decoded))
+    assert CRS.from_user_input(coordinate_value(again,'v','crs')).to_epsg()==4326
+    assert coordinate_value(again,'unbound','crs') is None
+
+
+def test_existing_mask_does_not_abort_other_fields():
+    ds=data();ds.v.values[5]=np.nan
+    ds['other']=ds.v.copy(deep=True)
+    ds['v__recovered']=('time',np.zeros(20,dtype='uint8'),dict(flag_values=[0,1]))
+    ds.v.attrs['recovery_mask']='v__recovered'
+    with session():out,report=recover(ds,'input')
+    assert np.isnan(out.v.values[5]) and out.other.values[5]==285
+    xr.testing.assert_identical(out.v__recovered,ds.v__recovered)
+    assert set(report['repairs'])=={'other'}
+
+
 def test_legal_peer_fills_only_same_support_not_other_grid():
     ds=data();ds.v.values[5]=np.nan
-    ds.v.attrs['temporal_semantics']='mean'  # No known interval; temporal fill ineligible.
+    ds.v.attrs['temporal_semantics']='mean'
     peer=data();peer.attrs['source_id']='two';peer.v.attrs['temporal_semantics']='mean'
     peer['time_bounds']=(('time','b'),np.column_stack([peer.time.values,peer.time.values+np.timedelta64(1,'h')]))
     peer.time.attrs['bounds']='time_bounds';ds['time_bounds']=peer.time_bounds;ds.time.attrs['bounds']='time_bounds'
+    peer.v.values[5]=288.
     with session():out,r=recover(ds,'A',peers=[('B',peer)])
-    assert out.v.values[5]==285 and r['repairs']['v']['methods'][0]['method']=='same_support_source_fill'
+    assert out.v.values[5]==288 and r['repairs']['v']['methods'][0]['method']=='same_support_source_fill'
+    peer['v__recovered']=('time',np.arange(20)==5)
+    with session():out,r=recover(ds,'A',peers=[('B',peer)])
+    assert out.v.values[5]==285 and [m['method'] for m in r['repairs']['v']['methods']]==['existing_temporal_linear']
+    del peer['v__recovered']
+    peer.v.attrs['time_basis']='LST'
+    with session():out,r=recover(ds,'A',peers=[('B',peer)])
+    assert out.v.values[5]==285 and [m['method'] for m in r['repairs']['v']['methods']]==['existing_temporal_linear']
+    del peer.v.attrs['time_basis']
     peer=peer.assign_coords(time=peer.time+np.timedelta64(1,'h'))
     with session():out,r=recover(ds,'A',peers=[('B',peer)])
-    assert np.isnan(out.v.values[5])
+    assert out.v.values[5]==285 and [m['method'] for m in r['repairs']['v']['methods']]==['existing_temporal_linear']
 
 
 @pytest.mark.parametrize('role',['observations','reference','validation','test','target','paired_observations'])
@@ -253,6 +396,16 @@ def test_source_configuration_is_evidence_but_target_units_are_not():
     target_only=configuration_document(dict(fields=dict(output=dict(source='v',units='K'))),ds)
     with session():out,r=recover(ds,'A',docs=[target_only])
     assert 'units' not in out.v.attrs
+
+
+def test_isolated_hole_can_be_recovered_on_plane_with_unrecoverable_region():
+    y,x=np.mgrid[:10,:10]
+    ds=xr.Dataset({'v':(('lat','lon'),(280+x+y).astype(float),dict(units='K',spatial_semantics='grid_estimate'))},
+                  coords=dict(lat=np.arange(10.)+30,lon=np.arange(10.)+110),attrs=dict(crs='EPSG:4326'))
+    ds.v.values[1:3,1:4]=np.nan;ds.v.values[7,7]=np.nan
+    with session():out,report=recover(ds,'grid')
+    assert np.isfinite(out.v.values[7,7]) and np.isnan(out.v.values[1:3,1:4]).all()
+    assert out.v__recovered.values.sum()==1 and report['repairs']['v']['remaining']==6
 
 
 @pytest.mark.parametrize('unit',['ns','us'])

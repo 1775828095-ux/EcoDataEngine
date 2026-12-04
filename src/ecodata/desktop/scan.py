@@ -35,6 +35,9 @@ def safe(name):
     p = PurePosixPath(name)
     return bool(name and not p.is_absolute() and ".." not in p.parts and "\\" not in name and ":" not in name)
 
+from ecodata.core.file_revision import revision
+
+
 def inventory(path):
     result = []
     paths = (Path(folder)/name for folder, _, files in os.walk(path, followlinks=False)
@@ -42,8 +45,7 @@ def inventory(path):
     for p in paths:
         if p.is_symlink() or not p.is_file(): continue
         if not p.resolve().is_relative_to(path if path.is_dir() else path.parent): continue
-        stat = p.stat()
-        result.append((p, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino))
+        result.append((p,*revision(p)))
     return sorted(result)
 
 class Meter:
@@ -258,7 +260,8 @@ def tabular(row, blob, complete):
         for field in row['fields']:
             if {'Parameter Code','Sample Measurement','Units of Measure'}<=set(header) and field['name']=='Sample Measurement' and not field['unit']:
                 field.update(unit_column=header[unit_index],sampled_unit_values=sampled,
-                    unit_evidence='Explicit per-record unit column; prefix sample only, full selected queue not yet validated')
+                    unit_evidence=('Explicit per-record unit column; prefix sample only, full selected queue not yet validated'
+                                   if sampled else 'Explicit per-record unit column in the header; no unit values sampled'))
     if row["format"]=="CSV" and {"station_id","time_utc","latitude","longitude","levels"} <= set(header):
         from ecodata.models.task_dispatch import OBSERVATION_COLUMNS
         for field in row["fields"]:
@@ -507,6 +510,9 @@ def shapefile_attribute_rows(rows,docs):
             row["coordinate_reference"]=dict(status="companion_invalid")
 
 def scientific(row, path):
+    from .file_cards import check_signature
+    with path.open("rb") as stream:
+        check_signature(row["name"], stream.read(8))
     fmt = row["format"]
     if fmt == "NetCDF":
         import netCDF4 as nc
@@ -517,7 +523,9 @@ def scientific(row, path):
             if attrs:
                 row["original_native_header"] = dict(attributes=attrs,dimensions=row["dimensions"],
                     variables={name:{} for name in ("Times","TFLAG") if name in ds.variables})
-            row["metadata"] = {k:str(ds.getncattr(k))[:300] for k in ("title","Conventions","crs","source") if k in ds.ncattrs()}
+            row["metadata"] = {k:str(ds.getncattr(k))[:300] for k in
+                               ("title","Conventions","crs","source","source_id","source_role","institution","naming_authority",
+                                "product_version","version") if k in ds.ncattrs()}
             row["native_product"]=str(getattr(ds,"product",""))
             grid_attrs=("GDTYP","P_ALP","P_BET","P_GAM","XCENT","YCENT",
                         "XORIG","YORIG","XCELL","YCELL","NCOLS","NROWS")
@@ -741,7 +749,13 @@ class Scanner:
                             columns=[]
                         row["classification_header"]=columns[:8]
                 return row
-            doc = ext in DOCS or p.name.lower().startswith("readme") or p.name.casefold() in {"namelist.input","print.prt"}
+            from ecodata.models.cmaq_binding import control_prefix
+            shell_control=ext in {".csh",".tcsh"}
+            if reader and not shell_control and ext not in FORMATS and ext not in DOCS and not kind(name):
+                preview=reader(min(size,4096))
+                count+=len(preview)
+                shell_control=control_prefix(preview)
+            doc = shell_control or ext in DOCS or p.name.lower().startswith("readme") or p.name.casefold() in {"namelist.input","print.prt"}
             if doc:
                 row["engineering_text_status"]="archive_member_not_read" if not reader else "read_error"
                 if reader:
@@ -789,9 +803,9 @@ class Scanner:
                                                        or toolkit_request(declaration))
                                 except ValueError:
                                     pass
-                            if ext!=".csh" and not is_local_research:
+                            if not shell_control and not is_local_research:
                                 docs.append((name,content))
-                            if ext==".cli" or size<=256*1024 and (ext in {".json",".csh",".cio",".inp",".nml"} or
+                            if ext==".cli" or size<=256*1024 and (shell_control or ext in {".json",".cio",".inp",".nml"} or
                                     p.name.casefold()=="namelist.input"):
                                 row["original_probe_payload"]=blob
                             row["engineering_text_status"]="complete"

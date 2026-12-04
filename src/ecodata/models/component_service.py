@@ -79,40 +79,100 @@ def unsupported_conversion(manifest_path, output_dir):
                      ', '.join(row['task'] for row in capabilities(manifest['model_id'])))
 
 
-def _auto_weather(files):
+def _weather_input_view(ds, failed):
+    """Remove failed fields and any field whose CF dependencies lead to them."""
+    from ecodata.models.scientific_schema import field_dependencies
+    from ecodata.models.adapters.swat_plus import ADDITIONAL_WEATHER
+
+    if not failed:
+        return ds
+    if failed - set(ds.variables):
+        raise ValueError('无法确定未放行字段在原生文件中的身份：'+'、'.join(sorted(failed-set(ds.variables))))
+    station_coords={'lat','latitude','lon','longitude','elevation','elevation_m'} & set(ds.coords)
+    for name in station_coords | ({'time'} & set(ds.coords)):
+        if failed & field_dependencies(ds,name):
+            raise ValueError('站点位置或时间轴依赖未通过复检的字段：'+name)
+    weather={'precipitation','air_temperature_max','air_temperature_min',*ADDITIONAL_WEATHER}
+    blocked=failed | {name for name in weather & set(ds.data_vars) if failed & field_dependencies(ds,name)}
+    return ds.drop_vars(sorted(blocked))
+
+
+def _auto_weather(files, admission=None):
     """Unambiguous complete daily weather can be exported without a sidecar."""
     candidates=[]
+    skipped=[]
     needed={'precipitation','air_temperature_max','air_temperature_min'}
     for name in sorted(files.files):
         if not files.prefix(name,8).startswith((b'CDF',b'\x89HDF')):continue
         with files.netcdf(name) as opened:
-            from ecodata.core.recovery import recover,documents
+            from ecodata.core.recovery import recover,documents,coordinate_value,coordinate_conflicts
+            from pyproj import CRS
+            if admission:
+                failed={field for resource,field in admission['failed'] if resource==name}
+                try:
+                    opened=_weather_input_view(opened,failed)
+                except ValueError as exc:
+                    skipped.append(name+'：'+str(exc))
+                    continue
+                if failed and 'precipitation' not in opened:
+                    skipped.append(name+'：降水组件依赖未通过复检的字段：'+'、'.join(sorted(failed)))
+                    continue
             ds,_=recover(opened,name,docs=documents(files,name),fill=False)
             if 'precipitation' not in ds:continue
-            if ds.attrs.get('crs')!='EPSG:4326':raise ValueError('SWAT+天气必须明确站点坐标基准')
+            crs=coordinate_value(ds,'precipitation','crs')
+            conflicts=coordinate_conflicts(ds,'precipitation')
+            if conflicts or not crs or CRS.from_user_input(crs)!=CRS.from_epsg(4326):
+                reason='定义冲突：'+'、'.join(conflicts) if conflicts else '缺少明确的EPSG:4326站点坐标基准'
+                skipped.append(name+' / precipitation：'+reason)
+                continue
             coordinates={}
             for key,aliases in [('latitude',('lat','latitude')),('longitude',('lon','longitude')),('elevation',('elevation','elevation_m'))]:
                 found=[n for n in aliases if n in ds.coords and ds[n].size==1]
                 if len(found)==1:coordinates[key]=float(ds[found[0]].values.reshape(-1)[0])
                 elif key in ds.attrs:coordinates[key]=float(ds.attrs[key])
-            if len(coordinates)!=3:continue  # Missing station metadata, not guessed.
+            if len(coordinates)!=3:
+                skipped.append(name+'：缺少站点属性 '+', '.join(sorted({'latitude','longitude','elevation'}-set(coordinates))))
+                continue
+            if 'time' not in ds.coords:
+                skipped.append(name+'：缺少降水时间坐标')
+                continue
             times=pd.DatetimeIndex(ds.time.values)
             if not len(times) or not (times[1:]-times[:-1]==pd.Timedelta(days=1)).all():
-                raise ValueError('SWAT+天气需明确逐日序列，小时处理需先声明聚合任务')
+                skipped.append(name+'：SWAT+天气需明确逐日序列，小时处理需先声明聚合任务')
+                continue
             # Common minimum-input resolver supplies traceable labels/range
             # from the actual source, including for automatic requests.
             configuration={}
-            additional=[n for n in ('solar_radiation','relative_humidity','wind_speed') if n in ds]
+            available={n for n in ds.data_vars if not coordinate_conflicts(ds,n)}
+            if not needed<=available and not coordinate_value(ds,'precipitation','time_basis'):
+                skipped.append(name+' / precipitation：缺少原始日统计时间基准')
+                continue
+            additional=[n for n in ('solar_radiation','relative_humidity','wind_speed') if n in available]
             if additional:
                 if ds.attrs.get('target_model_version')!='62.0.0':
-                    raise ValueError('扩展SWAT+天气字段需明确target_model_version=62.0.0')
-                configuration.update(additional_weather=additional,target_model_version='62.0.0')
-            candidates.append(dict(operation='weather' if needed<=set(ds.data_vars) else 'precipitation',input=name,configuration=configuration))
+                    skipped.append(name+'：未声明target_model_version=62.0.0，跳过可选天气扩展量')
+                else:configuration.update(additional_weather=additional,target_model_version='62.0.0')
+            candidates.append(dict(operation='weather' if needed<=available else 'precipitation',input=name,configuration=configuration))
     if len(candidates)>1:raise ValueError('多个完整天气来源需先完成融合/选择，不能猜选写出来源')
+    if skipped:
+        if not candidates:raise ValueError('；'.join(skipped))
+        candidates[0]['auto_weather_skipped']=skipped
     return candidates[0] if candidates else None
 
 
-def prepare_components(uploads, model_id, folder, *, task=None, progress=None):
+def declaration_key(doc, resolve):
+    """Identify a task including the resources its relative references denote."""
+    key=dict(doc)
+    if key.get('type')=='model_component':key.pop('type')
+    for field in ('input','weather_station_index'):
+        if isinstance(key.get(field),str):key[field]=resolve(key[field])
+    config=key.get('configuration')
+    if isinstance(config,dict) and isinstance(config.get('target'),str):
+        key['configuration']=dict(config,target=resolve(config['target']))
+    return json.dumps(key,sort_keys=True,ensure_ascii=False)
+
+
+def prepare_components(uploads, model_id, folder, *, task=None, progress=None, admission=None):
     """Public page/toolkit route, accepting goals and scientific metadata only.
 
 An optional JSON sidecar uses ecodata.model-task.v1. It cannot select a callable,
@@ -122,31 +182,47 @@ execute scripts or access a host pathname. Algorithms stay in the public service
     with ExitStack() as stack:
         files=ProjectFiles(uploads,stack)
         declarations=[]
+        skipped_declarations=[]
         for name in sorted(files.files):
             if not name.lower().endswith('.json'):continue
             with files.files[name][0]() as stream:
                 try:document=json.load(stream)
                 except (ValueError,UnicodeError):continue
             if isinstance(document,dict) and document.get('schema')=='ecodata.model-task.v1':
+                if document.get('model_id') in {model for model,_ in CATALOG} and document['model_id']!=model_id:
+                    skipped_declarations.append(dict(file=name,reason='other_model'))
+                    continue
                 declarations.append((name,document))
         if task and task.get('type')=='model_component':
             declarations.append(('',dict(task,schema='ecodata.model-task.v1',model_id=model_id)))
-        if len(declarations)>1:raise ValueError('多个原生任务声明，不能自动选择')
+        if not declarations and skipped_declarations:
+            raise ValueError('原生任务声明均属于其他目标模型')
+        if len(declarations)>1:
+            # Identical relative text can bind to different resources in two directories.
+            def resolved_request(name,doc):
+                return declaration_key(doc,lambda ref:files.resolve(name or 'request.json',ref)[0])
+            first=resolved_request(*declarations[0])
+            for name,doc in declarations[1:]:
+                if resolved_request(name,doc)!=first:
+                    raise ValueError('多个不同原生任务声明，不能自动选择')
+                skipped_declarations.append(dict(file=name,reason='equivalent_bound_request'))
+            declarations=declarations[:1]
         if declarations:
             declaration_name,request=declarations[0]
             if request.get('model_id')!=model_id:raise ValueError('原生任务目标模型与页面不一致')
             if {'algorithm','callable','python','command','winner'} & set(request):
                 raise ValueError('任务声明不能指定算法赢家或执行程序')
         else:
+            if admission is not None and (model_id!='swat_plus' or admission['unknown_failure']):return None
             products=[]
             if model_id in {'wrf','camx','cmaq'}:
                 for name in sorted(files.files):
                     if not files.prefix(name,8).startswith((b'CDF',b'\x89HDF')):continue
-                    with files.netcdf(name,decode_times=False) as ds:
-                        if ds.attrs.get('engineering_role')=='processed_product' and ds.attrs.get('native_reference_sha256'):
-                            products.append(name)
+                    attrs=files.netcdf_attributes(name,('engineering_role','native_reference_sha256'))
+                    if attrs.get('engineering_role')=='processed_product' and attrs.get('native_reference_sha256'):
+                        products.append(name)
             if len(products)>1:raise ValueError('多个工程处理产品，须明确本次目标资源；不猜选')
-            request=dict(operation='update_project',input=products[0],configuration={}) if products else (_auto_weather(files) if model_id=='swat_plus' else None)
+            request=dict(operation='update_project',input=products[0],configuration={}) if products else (_auto_weather(files,admission) if model_id=='swat_plus' else None)
             if request is None:return None
             declaration_name=''
         operation=request.get('operation');key=(model_id,operation)
@@ -157,10 +233,25 @@ execute scripts or access a host pathname. Algorithms stay in the public service
         if declaration_name:
             source_name,_=files.resolve(declaration_name,source_name)
         elif source_name not in files.files:raise ValueError('输入资源不在本次上传资料内')
+        failed_fields=set()
+        if admission is not None:
+            dependencies={declaration_name} if declaration_name else set()
+            dependencies.update(row['file'] for row in skipped_declarations if row['reason']=='equivalent_bound_request')
+            if request.get('weather_station_index'):
+                dependencies.add(files.resolve(declaration_name or 'request.json',request['weather_station_index'])[0])
+            failed_fields={field for path,field in admission['failed'] if path==source_name}
+            if failed_fields and key not in {('swat_plus','precipitation'),('swat_plus','weather')}:
+                dependencies.add(source_name)
+            if admission['unknown_failure'] or any(path in dependencies for path,_ in admission['failed']):
+                raise ValueError('原生组件输入与未通过复检的来源重叠或无法证明独立：'+source_name)
+            if CATALOG[key][2]=='native_update':
+                raise ValueError('原生更新还依赖目标工程；当前复检范围无法独立验收这些依赖')
         source_identity=files.identity(source_name)
         if request.get('input_sha256') and source_identity['sha256']!=request['input_sha256']:
             raise ValueError('原生任务输入指纹不一致')
         with files.files[source_name][0]() as stream:raw=stream.read()
+        if failed_fields and not raw.startswith((b'CDF',b'\x89HDF')):
+            raise ValueError('当前组件无法确认与未放行字段的独立性：'+source_name)
         module,function,kind=CATALOG[key]
         recovery_report=None
         configuration=request.get('configuration')
@@ -169,11 +260,33 @@ execute scripts or access a host pathname. Algorithms stay in the public service
         if {'python','command','executable','legacy_source','legacy_python'} & set(configuration):
             raise ValueError('原生任务配置不能启动外部程序')
         if kind!='native_update' and raw.startswith((b'CDF',b'\x89HDF')):
-            from ecodata.core.recovery import recover,documents,configuration_document,serialize
+            from ecodata.core.recovery import recover,documents,configuration_document,serialize,coordinate_conflicts
             with xr.open_dataset(io.BytesIO(raw)) as opened:
+                if failed_fields:
+                    opened=_weather_input_view(opened,failed_fields)
+                    needed={'precipitation'}
+                    if operation=='weather':
+                        needed.update(('air_temperature_max','air_temperature_min'))
+                        needed.update(configuration.get('additional_weather',[]))
+                    if missing:=needed-set(opened.data_vars):
+                        raise ValueError('原生组件所需字段与未通过复检的输入重叠：'+'、'.join(sorted(missing)))
                 repaired,recovery_report=recover(opened.load(),source_name,
                     docs=[*documents(files,source_name),configuration_document(configuration,opened)])
-            if recovery_report.get('repairs') or any(r.get('action')=='AUTO_COMPLETED' for r in recovery_report.get('metadata',[])):
+            if failed_fields:recovery_report['runtime_excluded_fields']=sorted(failed_fields)
+            # Give the writer a usable view. Its own required field contract
+            # still applies; unrelated conflicting fields cannot affect output.
+            conflicts={n:keys for n in repaired.data_vars if (keys:=coordinate_conflicts(repaired,n))}
+            blocked=set(conflicts)
+            blocked |= {name for name,field in repaired.data_vars.items()
+                        if blocked.intersection(str(field.attrs.get('ancillary_variables','')).split())}
+            if blocked:
+                reason='坐标或时间定义冲突，已隔离字段：'+'、'.join(n+' ('+', '.join(conflicts.get(n,['ancillary_variables']))+')' for n in sorted(blocked))
+                if progress:progress(reason)
+                if not set(repaired.data_vars)-blocked:raise ValueError(reason)
+                repaired=repaired.drop_vars(sorted(blocked))
+                recovery_report['excluded_fields']=sorted(blocked)
+                recovery_report['field_exclusion_reason']=reason
+            if failed_fields or blocked or recovery_report.get('repairs') or any(r.get('action')=='AUTO_COMPLETED' for r in recovery_report.get('metadata',[])):
                 raw=serialize(repaired)
         if kind=='table' and source_name.lower().endswith('.csv'):
             import csv
@@ -213,11 +326,17 @@ execute scripts or access a host pathname. Algorithms stay in the public service
             if request.get('weather_station_index'):
                 index_name,_=files.resolve(declaration_name or 'request.json',request['weather_station_index'])
                 with files.files[index_name][0]() as stream:station_index=stream.read()
-            if operation=='precipitation' and model_id=='swat_plus':
-                from ecodata.models.adapters.swat_plus_precipitation import export_precipitation
-                generated,validation=export_precipitation(raw,configuration)
-            else:
-                generated,validation=convert(model_id,raw,configuration,weather_station_index=station_index)
+            from ecodata.core.exceptions import EcoDataError
+            try:
+                if operation=='precipitation' and model_id=='swat_plus':
+                    from ecodata.models.adapters.swat_plus_precipitation import export_precipitation
+                    generated,validation=export_precipitation(raw,configuration)
+                else:
+                    generated,validation=convert(model_id,raw,configuration,weather_station_index=station_index)
+            except (ValueError,EcoDataError) as exc:
+                reason=(recovery_report or {}).get('field_exclusion_reason')
+                if reason:raise ValueError(str(exc)+'；'+reason) from exc
+                raise
         inventory=[]
         for name,payload in generated.items():
             name=safe_name(name);path=destination/name;path.parent.mkdir(parents=True,exist_ok=True)
@@ -227,12 +346,19 @@ execute scripts or access a host pathname. Algorithms stay in the public service
             inventory.append(dict(path=path.relative_to(folder).as_posix(),bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest()))
         from ecodata.models.engineering.native import finish_project
         validation=dict(validation,source_resource=source_identity,auto_completion=completion,automatic_recovery=recovery_report)
+        if skipped_declarations:validation['skipped_declarations']=skipped_declarations
+        if not declarations and request.get('auto_weather_skipped'):
+            validation['auto_weather_skipped']=request['auto_weather_skipped']
         if progress:progress('核对工程引用并生成经过校验的工程副本')
         from ecodata.core.continuation import decision,receipt
         events=[decision('configuration',entry['field'],entry['basis'],required=False,
             recovery=dict(action='AUTO_COMPLETED',verified=True),evidence=[entry]) for entry in completion]
         try:
-            attached=finish_project(uploads,model_id,folder,operation,generated,configuration,validation,context=context)
+            attached=None
+            if admission is None:
+                attached=finish_project(uploads,model_id,folder,operation,generated,configuration,validation,context=context)
+            else:
+                events.append(decision('project_attachment','project_writeback','已独立验收声明的组件，完整工程的依赖尚未单独放行',required=False))
         except ValueError as exc:
             # The writer and component readback already succeeded. Do not claim
             # project writeback, but do not discard these independent products.
@@ -271,6 +397,10 @@ def _update_field(files, declaration_name, raw, configuration, destination):
     if source.attrs.get('native_reference_sha256')!=target['sha256']:
         raise ValueError('产品缺少与目标网格/时间绑定的native_reference_sha256，不能只按形状猜测')
     variable=configuration['variable'];source_variable=configuration.get('source_variable',variable)
+    from ecodata.core.recovery import coordinate_conflicts,coordinate_value,_same_metadata
+    for name in (source_variable,configuration.get('mask_variable')):
+        if name in source and coordinate_conflicts(source,name):
+            raise ValueError('原生写回输入字段的坐标或时间定义冲突：'+name)
     from ecodata.evaluation.quality_gates import RawInputQualityGate,ResultQualityGate
     raw_quality=RawInputQualityGate().validate(source,variable=source_variable,
                                              intended_operation='conversion',requires_spatial=False)
@@ -280,6 +410,15 @@ def _update_field(files, declaration_name, raw, configuration, destination):
     with files.files[target_name][0]() as stream,template.open('wb') as dest:
         import shutil
         shutil.copyfileobj(stream,dest,8*1024**2)
+    with xr.open_dataset(template,decode_times=False) as header:
+        if variable in header and source_variable in source:
+            if coordinate_conflicts(header,variable):
+                raise ValueError('原生目标字段的坐标或时间定义冲突：'+variable)
+            for key in ('crs','time_basis'):
+                original=coordinate_value(header,variable,key)
+                product=coordinate_value(source,source_variable,key)
+                if original is not None and product is not None and not _same_metadata(key,original,product):
+                    raise ValueError('原生目标与写回产品的 '+key+' 不一致：'+variable)
     with Dataset(template) as native:
         if variable not in native.variables or source_variable not in source:raise ValueError('指定目标字段不存在')
         v=native[variable]
@@ -309,7 +448,7 @@ def _update_field(files, declaration_name, raw, configuration, destination):
         expected=np.where(mask,converted,original) if mask is not None else converted
         # Patcher independently verifies all non-target fields and unchanged mask.
         np.testing.assert_allclose(actual[variable].values,expected,rtol=1e-6,atol=1e-6,equal_nan=True)
-        normalized=xr.decode_cf(actual[[variable]],decode_times=False).copy()
+        normalized=xr.decode_cf(actual,decode_times=False)
         normalized[variable].attrs['units']=unit
         result_quality=ResultQualityGate().validate(source,normalized,variable=variable,expected_output_unit=unit)
         (destination/'result_quality.json').write_text(json.dumps(result_quality,ensure_ascii=False,indent=2,default=str),encoding='utf8')

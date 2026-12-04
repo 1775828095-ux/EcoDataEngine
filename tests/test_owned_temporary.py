@@ -1,5 +1,6 @@
 """Filesystem lifecycle tests, not evidence of environmental prediction accuracy."""
 import json
+import gc
 import os
 from pathlib import Path
 import subprocess
@@ -83,3 +84,30 @@ def test_uncertain_process_status_retains_directory(owned_root,monkeypatch):
     assert temporary.sweep_abandoned()['failures'] and dead.exists()
     monkeypatch.setattr(temporary.psutil,'Process',original)
     temporary.sweep_abandoned()
+
+
+def test_failed_cleanup_is_not_retried_by_an_unchecked_finalizer(owned_root,monkeypatch):
+    directory=temporary.TemporaryDirectory()
+    path=Path(directory.name)
+    payload=path/'working';payload.write_text('retain')
+    with monkeypatch.context() as patch:
+        def refuse(_):
+            raise PermissionError('locked')
+        patch.setattr(temporary,'_remove',refuse)
+        with pytest.raises(PermissionError):directory.cleanup()
+        del directory
+        gc.collect()
+    assert payload.is_file() and temporary._owner(path)
+    temporary._remove(path)
+
+
+def test_partial_delete_retains_marker_for_next_start(owned_root,monkeypatch):
+    path=abandon()
+    with monkeypatch.context() as patch:
+        def partially_remove(folder):
+            (Path(folder)/temporary.MARKER).unlink()
+            raise PermissionError('locked child')
+        patch.setattr(temporary.shutil,'rmtree',partially_remove)
+        assert temporary.sweep_abandoned()['failures']
+    assert temporary._owner(path) and (path/'scratch.bin').exists()
+    assert temporary.sweep_abandoned()['removed'] and not path.exists()

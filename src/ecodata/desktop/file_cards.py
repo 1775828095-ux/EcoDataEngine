@@ -4,6 +4,7 @@ from itertools import islice
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from ecodata.models.cmaq_binding import control_prefix
 from .scan import FORMATS, kind, safe
 
 PAGE_SIZE = 60
@@ -20,9 +21,18 @@ def describe(path, size, prefix=b""):
     suffix = Path(path).suffix.casefold()
     card = dict(path=path, bytes=size,
                 format=FORMATS.get(suffix, suffix.lstrip(".") or None), basis="extension")
-    if prefix.startswith((b"CDF\x01", b"CDF\x02", b"CDF\x05", b"\x89HDF\r\n\x1a\n",
-                          b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+", b"%PDF-")):
+    signatures = (("NetCDF", (b"CDF\x01", b"CDF\x02", b"CDF\x05")),
+                  ("HDF5", (b"\x89HDF\r\n\x1a\n",)),
+                  ("GeoTIFF", (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")),
+                  ("pdf", (b"%PDF-",)))
+    observed = next((label for label, markers in signatures if prefix.startswith(markers)), None)
+    if observed and observed != card["format"] and (observed, card["format"]) != ("HDF5","NetCDF"):
+        card.update(basis="signature_extension_conflict", declared_format=card["format"],
+                    observed_signature=observed, format=None)
+    elif observed:
         card["basis"] = "file_signature"
+    elif prefix and control_prefix(prefix):
+        card.update(format='C-shell',basis='c_shell_declaration')
     elif prefix and suffix in TEXT_PROBES:
         from .scan import decode
 
@@ -39,10 +49,15 @@ def describe(path, size, prefix=b""):
     return card
 
 
+def check_signature(name, prefix):
+    card = describe(name, len(prefix), prefix)
+    if card["basis"] == "signature_extension_conflict":
+        raise ValueError(f"文件签名为 {card['observed_signature']}，与扩展名声明的 {card['declared_format']} 冲突")
+
+
 def local_cards(root, signature, *, excluded=()):
     """Index every plain file and first-level ZIP member. Prefix bytes stay local."""
     from .file_tools import entries
-    from .precipitation_partitions import shard_family
 
     cards = []
     probes = 0
@@ -57,7 +72,7 @@ def local_cards(root, signature, *, excluded=()):
                 or Path(name).name == MANIFEST or name.endswith(SUFFIX)):
             return
         prefix = b""
-        if opener is not None and probes < MAX_PROBES and Path(name).suffix.casefold() in TEXT_PROBES | MAGIC_PROBES:
+        if opener is not None and probes < MAX_PROBES and Path(name).suffix.casefold() in TEXT_PROBES | MAGIC_PROBES | {'','.tcsh','.csh','.job','.sh'}:
             probes += 1
             try:
                 with opener() as stream:
@@ -66,8 +81,6 @@ def local_cards(root, signature, *, excluded=()):
                 pass
         card = describe(name, size, prefix)
         card["path"] = locator
-        if family := shard_family(name):
-            card["possible_daily_group"] = f"{family[0]}/{family[1]}"
         cards.append(card)
 
     for path, size, *_ in signature:

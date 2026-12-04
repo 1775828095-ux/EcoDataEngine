@@ -42,7 +42,8 @@ def test_semantic_cross_scale_stack_uses_category_fractions_and_preserves_raw_un
     assert np.isfinite(output.feature_stack.values).all()
     methods = {item["variable"]: item["method"] for item in result.report["transformations"]}
     assert methods["landuse"] == "conservative category fractions"
-    assert methods["LAI"] == "conservative"
+    assert methods["LAI"] == "identity"
+    np.testing.assert_array_equal(output.LAI,lai)
     assert methods["temperature"] == "bilinear"
     assert result.report["physical_detail_claim"] is False
     assert "scale.semantic_stack" in {plan.id for plan in AlgorithmSelector(create_default_registry()).recommend(context)}

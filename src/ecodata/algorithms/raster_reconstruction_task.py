@@ -43,7 +43,7 @@ def degradation(reference,coarse_size,variable="aod"):
     return coarse,operator
 
 
-def compatible(context):
+def compatible(context,*,on_target=False):
     reasons=[]
     if context.semantic_type!="continuous":reasons.append("This task requires a continuous variable")
     if not context.sources or context.variable not in context.sources[0].dataset:reasons.append("Missing declared raster variable")
@@ -52,7 +52,14 @@ def compatible(context):
         field=ds[context.variable]
         expected=context.model_constraints.get("unit","1")
         if ds.attrs.get("crs")!="EPSG:4326" or field.attrs.get("units")!=expected:reasons.append("Explicit WGS84 and matching declared units required")
-        if field.dims!=("lat","lon") or not np.isfinite(field.values).all():reasons.append("Finite 2D lat/lon field required")
+        valid_axes=set(field.dims)=={"lat","lon"} if on_target else field.dims==("lat","lon")
+        if not valid_axes or not np.isfinite(field.values).all():reasons.append("Finite 2D lat/lon field required")
+        if on_target and valid_axes:
+            for axis,target in (("lat",context.target_lat),("lon",context.target_lon)):
+                if target is None:continue
+                actual=field[axis].values
+                if axis not in field.coords or len(np.unique(actual))!=len(actual) or not np.array_equal(np.sort(actual),np.sort(target)):
+                    reasons.append("Projection input does not match target coordinate labels: "+axis)
     if context.target_lat is None or context.target_lon is None:reasons.append("Target coordinates required")
     return reasons
 
@@ -89,10 +96,14 @@ class RasterBaselineAdapter:
 class NonnegativeRaster:
     spec=AlgorithmSpec("raster_task.nonnegative","Nonnegative numeric projection","1","raster_constraint","available",
         ("rectilinear_grid",),("continuous",),physical_constraints=("nonnegative",),capabilities=("nonnegative_validation",),
-        input_contract=dict(prediction_stage="after_reconstruction",requires_parameters=[]),backend="NumPy",license="BSD-3-Clause")
-    def compatibility(self,context):return Compatibility(not compatible(context),tuple(compatible(context)))
+        input_contract=dict(source_arity=1,prediction_stage="after_reconstruction",requires_parameters=[]),backend="NumPy",license="BSD-3-Clause")
+    def compatibility(self,context):
+        reasons=compatible(context,on_target=True)
+        return Compatibility(not reasons,tuple(reasons))
     def run(self,context):
-        a=context.sources[0].dataset[context.variable].values
+        check=self.compatibility(context)
+        if not check.eligible:raise ValueError(str(check.reasons))
+        a=context.sources[0].dataset[context.variable].transpose('lat','lon').sel(lat=list(context.target_lat),lon=list(context.target_lon)).values
         return result(context,self.spec.id,np.maximum(a,0),dict(negative_projection_count=int((a<0).sum())))
 
 
@@ -102,6 +113,7 @@ class GridCentreStationAdapter:
         self.upstream=upstream
         self.spec=replace(upstream.spec,id="raster_task."+upstream.spec.id,category="raster_reconstruction",
             input_kinds=("rectilinear_grid",),requires_observations=False,
+            input_contract=dict(source_arity=1,source_roles=["field_values"]),
             capabilities=("continuous_spatial_resampling",),
             notes="Cell averages treated as centre-value proxies, not measured point observations; nearest boundary extension")
     def station_context(self,context):
@@ -139,24 +151,39 @@ class GridCentreStationAdapter:
 class CoarseObservationProjection:
     spec=AlgorithmSpec("raster_task.coarse_consistency","Coarse observation consistency QP","1","raster_constraint","available",
         ("rectilinear_grid",),("continuous",),compute="medium",physical_constraints=("nonnegative","declared_observation_consistency"),
-        capabilities=("nonnegative_validation","coarse_scale_consistency"),input_contract=dict(prediction_stage="after_reconstruction",requires_parameters=["degradation_operator","coarse_reference"]),backend="CVXPY/OSQP",license="Apache-2.0",notes="Not a physical AOD total-mass conservation law")
+        capabilities=("nonnegative_validation","coarse_scale_consistency"),input_contract=dict(source_arity=1,prediction_stage="after_reconstruction",requires_resources=["degradation_operator","coarse_reference"]),backend="CVXPY/OSQP",license="Apache-2.0",notes="Not a physical AOD total-mass conservation law")
     def compatibility(self,context):
-        reasons=compatible(context)
+        reasons=compatible(context,on_target=True)
         operator=context.parameters.get("degradation_operator");coarse=context.parameters.get("coarse_reference")
         if operator is None or coarse is None:reasons.append("Missing original coarse observations/operator")
-        elif operator.shape!=(coarse[context.variable].size,context.sources[0].dataset[context.variable].size):reasons.append("Observation operator shape mismatch")
+        elif not reasons:
+            var=context.variable;parent=context.sources[0].dataset
+            if (var not in coarse or set(coarse[var].dims)!={'lat','lon'} or not {'lat','lon'}<=set(coarse.coords)
+                or coarse.attrs.get('crs')!=parent.attrs.get('crs') or coarse[var].attrs.get('units')!=parent[var].attrs.get('units')
+                or not np.isfinite(coarse[var].values).all()):reasons.append('Incompatible coarse observation coordinates, units, CRS or values')
+            elif operator.shape!=(coarse[var].size,parent[var].size):reasons.append('Observation operator shape mismatch')
+            else:
+                try:
+                    ay=overlap_weights(edges(np.sort(parent.lat)),edges(np.sort(coarse.lat)),True)
+                    ax=overlap_weights(edges(np.sort(parent.lon)),edges(np.sort(coarse.lon)))
+                    delta=sparse.csr_matrix(operator)-sparse.kron(ay,ax,format='csr')
+                    if not np.all(np.abs(delta.data)<1e-8):reasons.append('Operator does not match declared coarse and target coordinates')
+                except (ValueError,AssertionError):reasons.append('Coarse and target coordinate support mismatch')
         return Compatibility(not reasons,tuple(reasons))
     def run(self,context):
         import cvxpy as cp
-        if not self.compatibility(context).eligible:raise ValueError("Incompatible coarse projection")
-        a=context.sources[0].dataset[context.variable].values;operator=context.parameters["degradation_operator"]
-        coarse=context.parameters["coarse_reference"][context.variable].values.ravel();z=cp.Variable(a.size)
+        check=self.compatibility(context)
+        if not check.eligible:raise ValueError(str(check.reasons))
+        field=context.sources[0].dataset[context.variable].transpose('lat','lon').sortby(['lat','lon'])
+        a=field.values;operator=context.parameters["degradation_operator"]
+        coarse=context.parameters["coarse_reference"][context.variable].transpose('lat','lon').sortby(['lat','lon']).values.ravel();z=cp.Variable(a.size)
         problem=cp.Problem(cp.Minimize(cp.sum_squares(z-a.ravel())),[z>=0,operator@z==coarse])
         problem.solve(solver="OSQP",eps_abs=1e-7,eps_rel=1e-7,max_iter=10000,polishing=True)
         if problem.status not in {"optimal","optimal_inaccurate"} or z.value is None:raise ValueError("Observation-consistency QP failed: "+problem.status)
         values=np.maximum(z.value,0);error=float(np.max(np.abs(operator@values-coarse)))
         if error>1e-5:raise ValueError("Coarse observation consistency tolerance exceeded")
-        return result(context,self.spec.id,values.reshape(a.shape),dict(solver="OSQP",solver_status=problem.status,
+        output=field.copy(data=values.reshape(a.shape)).sel(lat=list(context.target_lat),lon=list(context.target_lon))
+        return result(context,self.spec.id,output.values,dict(solver="OSQP",solver_status=problem.status,
             coarse_max_abs_error=error,physical_total_conservation_asserted=False))
 
 
@@ -166,6 +193,7 @@ class LocalLIIFRaster:
         self.spec=AlgorithmSpec("raster_task.liif_aod","Official LIIF, local AOD training","1","raster_reconstruction",
             "available" if self.checkpoint.exists() else "checkpoint_missing",("rectilinear_grid",),("continuous",),
             scale_range=(1.5,3.),requires_weights=True,compute="medium",license="BSD-3-Clause",
+            input_contract={"source_arity":1},
             source_url="https://github.com/yinboc/liif",backend="Official LIIF CPU, existing liif_runtime device adapter",
             capabilities=("continuous_spatial_resampling","learning_based_spatial_reconstruction"),
             notes="Locally trained on LGHAP AOD only, not official pretrained environmental weights")

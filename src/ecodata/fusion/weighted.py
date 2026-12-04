@@ -45,6 +45,9 @@ class UncertaintyWeightedFusion:
                 raise SemanticError("Fusion sources have incompatible units")
             if dataset[variable].attrs.get("physical_variable") != physical_variable:
                 raise SemanticError("Fusion sources represent different physical variables")
+            if (set(dataset[variable].dims)!=set(first[variable].dims) or
+                    not set(dataset[uncertainty].dims)<=set(first[variable].dims)):
+                raise SchemaError("Fusion sources have incompatible named axes; align before fusion")
             if first.attrs.get("crs") != dataset.attrs.get("crs"):
                 from rasterio.crs import CRS
                 if not first.attrs.get("crs") or not dataset.attrs.get("crs") or CRS.from_user_input(first.attrs["crs"]) != CRS.from_user_input(dataset.attrs["crs"]):

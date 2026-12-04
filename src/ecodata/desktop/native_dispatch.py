@@ -2,6 +2,8 @@
 import json
 from pathlib import PurePosixPath
 
+import posixpath
+
 from .scan import assert_current
 
 MODELS = {"swat_plus","wrf","cmaq","camx","calpuff"}
@@ -11,7 +13,7 @@ CONTROL_ROLES = {"engineering_configuration","engineering_dependency"}
 
 
 def inspect(scan, model):
-    from ecodata.models.component_service import capabilities
+    from ecodata.models.component_service import capabilities, declaration_key
     from ecodata.models.converter_contract import load_converter
     from ecodata.models.native_source_inspection import inspect_sources, probe_sources
 
@@ -22,6 +24,7 @@ def inspect(scan, model):
     if model in cache:
         return cache[model]
     members, facts, declared = [], [], []
+    seen_tasks={}
     for row in scan["rows"]:
         name = row["name"]
         artifact = row.get("original_probe_payload",b"")
@@ -36,7 +39,15 @@ def inspect(scan, model):
             continue
         if isinstance(document,dict) and document.get("schema") in DECLARATIONS:
             if document.get("model_id",model)==model and (document["schema"]!="ecodata.cmaq.local-project.v1" or model=="cmaq"):
-                declared.append(dict(file=name,schema=document["schema"],operation=document.get("operation")))
+                entry=dict(file=name,schema=document["schema"],operation=document.get("operation"))
+                if document['schema']==TASK_SCHEMA:
+                    key=declaration_key(document,lambda ref:posixpath.normpath(posixpath.join(
+                        posixpath.dirname(name),ref.replace('\\','/'))))
+                    if key in seen_tasks:
+                        seen_tasks[key].setdefault('equivalent_files',[]).append(name)
+                        continue
+                    seen_tasks[key]=entry
+                declared.append(entry)
     converter = load_converter(model)
     # A registered, byte-exact scientific declaration uses the same admission
     # path as an uploaded engineering-semantics document. It is not a claim

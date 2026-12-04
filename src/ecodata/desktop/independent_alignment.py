@@ -274,12 +274,12 @@ def review(scan, task_id, task, steps=(), *, independent=False):
                         population=0, unit="withheld_utc_day", date_coverage=coverage)
         return review_recipe(reserved, read_aligned, primary, alignment, steps,
                              scoring_request=task.get("scoring_request"), read_native=read_native,
-                             scope=task.get("bayesian_review_scope"),
+                             scope=task.get("bayesian_review_scope"),graph=task.get("trial_graph"),
                              mask_phase=None if independent else task.get("bayesian_mask_phase"))
 
 
 def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_request=None, read_native=None,
-                  excluded=(), scope=None, mask_phase=None):
+                  excluded=(), scope=None, mask_phase=None,graph=None):
     import numpy as np
     from .grid_preparation import trial_recipe
     from .recipe_trials import sample_acceptance, score_cohort
@@ -293,12 +293,13 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
         date = reserved[index]
         output, evidence, metrics, failure = trial_recipe(read_aligned(date), primary, steps,
             scoring_request=scoring_request, native=read_native(date) if read_native else None,
-            mask_phase=phase, mask_seed=index)
+            mask_phase=phase, mask_seed=index,graph=graph)
         count += int(np.isfinite(output.precipitation).sum())
         filled += evidence["filled"]
         unresolved += evidence["unresolved"]
         if metrics:
-            scores.append(dict(day=str(date), **score_cohort(scope, index), **metrics))
+            scores.append(dict(day=str(date), **score_cohort(scope, index), **metrics,
+                               **({'graph_trace':evidence['graph_trace']} if graph is not None else {})))
         elif evidence.get("evaluation_protocol"):
             unavailable_protocols.append(dict(day=str(date), **evidence["evaluation_protocol"]))
         if failure:
@@ -320,7 +321,8 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
     return dict(status="pending" if basis == "recipe_coverage_budget_insufficient" else report["status"],
                 basis=basis, checks=["fixed_alignment_gap_fusion_trial"], count=sum(item["count"] for item in scores),
                 output_valid_count=count, unavailable_evaluation_protocols=unavailable_protocols,
-                sampled_days=report["inspected"], gap_filling=dict(filled=filled, unresolved=unresolved),
+                sampled_days=report["inspected"], graph_execution=graph is not None and bool(scores),
+                gap_filling=dict(filled=filled, unresolved=unresolved),
                 acceptance_sampling=report, sampled_scores=scores, fusion_score_groups=len(scores), alignment=alignment,
                 reason=("部分留出 UTC 日缺少可比较的双源网格或评分参考。"
                         if basis == "recipe_scoring_reference_insufficient" else
@@ -397,7 +399,8 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
                 for i,recipe in enumerate(task['recipes'])
                 if "spatial.blend" in recipe and not task.get("search_after_rejection")])
             if task.get('recommended_graphs'):
-                request=with_recommendations(request,task['recommended_graphs'])
+                from ecodata.algorithms.platform_search import with_frozen_graphs
+                request=with_frozen_graphs(request,task['recommended_graphs'])
             if task.get('mutation_reservation'):
                 request['recommendation_isolation']=task['mutation_reservation']
                 request['confirmation_times']=task.get('mutation_confirmation_times',[])

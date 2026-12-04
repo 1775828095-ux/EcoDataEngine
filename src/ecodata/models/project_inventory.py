@@ -80,8 +80,8 @@ def _swat(files):
 
 def _cmaq(files):
     projects=[]
-    for control in sorted(files.files):
-        if not control.lower().endswith('.csh'):continue
+    from .cmaq_binding import control_files
+    for control in control_files(files):
         text=_text(files,control)
         # Official CCTM scripts provide I/O API file assignments. These are
         # declarations only: loops, sourcing and command substitution stay UNKNOWN.

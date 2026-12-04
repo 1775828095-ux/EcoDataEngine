@@ -9,7 +9,8 @@ def compare_fields(prediction, reference, *, threshold=None):
     if not {'lat', 'lon'} <= set(reference.dims):
         return dict(status='NOT_APPLICABLE', reason='A regular reference raster is required; paired stations are not a raster')
     import xarray as xr
-    prediction, reference = xr.align(prediction, reference, join='exact')
+    from ecodata.evaluation.metrics import align_score_fields
+    prediction, reference = align_score_fields(prediction, reference)
     for axis in ('lat', 'lon'):
         delta = np.diff(reference[axis].values.astype(float))
         if len(delta) < 1 or not (np.all(delta > 0) or np.all(delta < 0)) or not np.allclose(delta, delta[0]):

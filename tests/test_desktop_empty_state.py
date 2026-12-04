@@ -78,7 +78,8 @@ def test_results_page_shows_shared_art_until_the_job_returns(window, monkeypatch
         release.wait(5)
         return result
 
-    window.scan = {'rows': [], 'path': tmp_path, 'signature': ()}
+    window.scan = {'rows': [], 'path': tmp_path, 'signature': (),
+                   'native_model_probes': {'swat_plus': {'status': 'project'}}}
     window.decision_model = 'swat_plus'
     monkeypatch.setattr(window, 'effective_api_key', lambda: '')
     monkeypatch.setattr(service, 'run_original_workbench', generate)

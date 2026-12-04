@@ -69,6 +69,11 @@ def test_spatial_search_consumes_reservation_before_fitness(tmp_path):
     request['recommendation_isolation']['recommendation_review_times']=['2000-01-10']
     with pytest.raises(ValueError,match='overlap'):
         SpatialSearch(SpatialTask.build(parsed,request,audit),tmp_path/'conflict',BUDGET,11)
+    request.pop('recommendation_isolation')
+    for times,reason in [(['2000-01-08'],'strictly after'),(['2000-02-01'],'absent')]:
+        request['confirmation_times']=times
+        with pytest.raises(ValueError,match=reason):
+            SpatialSearch(SpatialTask.build(parsed,request,audit),tmp_path/'conflict',BUDGET,11)
 
 
 def test_reduced_scale_final_review_executes_reserved_dates_not_cached_selection(tmp_path):

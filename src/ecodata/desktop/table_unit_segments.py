@@ -15,6 +15,11 @@ def unit_column(labels, field):
         return effective[0]
     if len(effective) > 1:
         raise ValueError("输出有效单位列有歧义")
+    if field.get("unit_column"):
+        explicit = [i for i,label in enumerate(labels) if normalized(label) == normalized(field["unit_column"])]
+        if len(explicit) != 1:
+            raise ValueError("字段声明的逐记录单位列缺失或不唯一")
+        return explicit[0]
     preferred = {f"{stem}_unit", f"{stem}_units", f"{stem}_单位"}
     exact = [index for index, label in enumerate(labels) if normalized(label) in preferred]
     common = [index for index, label in enumerate(labels) if normalized(label) in {"unit", "units", "单位"}]

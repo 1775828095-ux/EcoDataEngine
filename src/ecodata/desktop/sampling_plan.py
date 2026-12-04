@@ -67,6 +67,20 @@ def time_dimension(array, dataset):
                  (dim in dataset.coords and dataset[dim].attrs.get("axis") == "T")), None)
 
 
+def sampling_order(array, temporal):
+    """Keep the same geographic holdout and sample order after a storage transpose."""
+    from .scan import coordinate_kind
+
+    kinds = {dim: coordinate_kind(dim, array.coords[dim].attrs if dim in array.coords else {})
+             for dim in array.dims if dim != temporal}
+    horizontal_y = [dim for dim, kind in kinds.items() if kind in {"lat", "y"}]
+    horizontal_x = [dim for dim, kind in kinds.items() if kind in {"lon", "x"}]
+    if len(horizontal_y) == len(horizontal_x) == 1:
+        axes = ([temporal] if temporal else []) + horizontal_y + horizontal_x
+        return array.transpose(*axes, *sorted(set(array.dims) - set(axes)))
+    return array
+
+
 def open_netcdf_for_sampling(path):
     from inspect import signature
     import xarray as xr
@@ -86,9 +100,9 @@ def netcdf(row, field, holdout, spatial=False):
         array = dataset[field["name"]]
         if not array.ndim or not all(array.shape):
             return dict(basis="no_disjoint_partition", values=[])
-        dims = tuple(array.dims)
         temporal = time_dimension(array, dataset)
-        spatial_axis = next((dim for dim in dims if dim != temporal and array.sizes[dim] > 1), None)
+        array = sampling_order(array, temporal)
+        spatial_axis = next((dim for dim in array.dims if dim != temporal and array.sizes[dim] > 1), None)
         time_partition = temporal if temporal and array.sizes[temporal] > 1 else None
         partition = (spatial_axis if spatial else time_partition) or spatial_axis or time_partition
         if partition is None or array.sizes[partition] < 2:

@@ -283,7 +283,8 @@ def run(scan,summary,cache,mock,key,progress,feedback):
                         decision["preprocessing_plan"]=plan
         reply["field_uses"].update(field_uses(updates,originals))
         replaced={tuple(sorted(row["fields"])) for allowed,answer in updates for row in answer.get("decisions",[])
-                  if isinstance(row,dict) and isinstance(row.get("fields"),list) and len(row["fields"])==2
+                  if isinstance(row,dict) and isinstance(row.get("fields"),list)
+                  and (len(row["fields"])==2 or len(row["fields"])>2 and row.get("action")=="fusion")
                   and all(isinstance(fid,str) and fid in allowed for fid in row["fields"])
                   and row.get("action")!="convert_format"
                   and discovery.parse_decisions({"decisions":[dict(row,candidate="C1")]})}

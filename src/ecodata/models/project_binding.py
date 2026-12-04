@@ -117,7 +117,7 @@ class ProjectFiles:
             return stream.read(length)
 
     @contextmanager
-    def netcdf(self,name,**options):
+    def netcdf_path(self,name):
         """Seekable selected-member staging; no HDF5 access on ZIP streams.
 
         HDF5 repeatedly seeks dimension scales. Reading it through a compressed
@@ -126,13 +126,34 @@ class ProjectFiles:
         """
         import shutil
         import tempfile
-        import xarray as xr
         with tempfile.TemporaryDirectory(prefix='ecodata-netcdf-member-') as directory:
             path=Path(directory)/'member.nc'
             with self.files[name][0]() as source,path.open('wb') as target:
                 shutil.copyfileobj(source,target,length=1024*1024)
-            with xr.open_dataset(path,engine='netcdf4',**options) as dataset:
-                yield dataset
+            yield path
+
+    @contextmanager
+    def netcdf(self,name,**options):
+        import xarray as xr
+        with self.netcdf_path(name) as path, xr.open_dataset(path,engine='netcdf4',**options) as dataset:
+            yield dataset
+
+    def netcdf_attributes(self,name,keys):
+        """Read selected global role attributes without opening numerical arrays."""
+        if self.prefix(name,8).startswith(b'CDF'):
+            from .source_catalog import header
+            try:
+                attrs=header(self.prefix(name,1024*1024))['attributes']
+                return {key:attrs[key] for key in keys if key in attrs}
+            except (OSError,RuntimeError,ValueError):
+                # A classic header can exceed the bounded prefix.
+                from netCDF4 import Dataset
+                with self.netcdf_path(name) as path, Dataset(path) as dataset:
+                    return {key:dataset.getncattr(key) for key in keys if key in dataset.ncattrs()}
+        import h5netcdf
+        opener=getattr(self,'_prefix_readers',{}).get(name,self.files[name][0])
+        with opener() as stream, h5netcdf.File(stream,'r',phony_dims='access') as dataset:
+            return {key:dataset.attrs[key] for key in keys if key in dataset.attrs}
 
     def identity(self, name):
         with self.files[name][0]() as stream:

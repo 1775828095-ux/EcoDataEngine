@@ -120,6 +120,14 @@ def check_model_output(result,model_id,folder,*,run_native=True,timeout=30):
             for name in names:safe_name(name,posix=True)
             report['format']['zip_readback']=True
             manifest=result.get('manifest',{})
+            if manifest.get('status')=='ENGINEERING_INSPECTED' and not manifest.get('products'):
+                preparation=manifest.get('preparation',{})
+                report['format'].update(status='UNKNOWN',reason='本次只交付工程盘点，尚无写回的原生文件供格式验收')
+                report['project']=dict(status='UNKNOWN',source_inventory=preparation.get('inventory'),
+                    required_information=preparation.get('source_admission',{}).get('required_information',[]))
+                report['native']=dict(status='NOT_RUN',reason='工程盘点未生成可试读的原生工程',model_read_confirmed=False)
+                (folder/'final_check.json').write_text(json.dumps(report,ensure_ascii=False,indent=2,default=str),encoding='utf8')
+                return report
             if manifest.get('status') in {'TASK_PROCESSED','TASK_BLOCKED'}:
                 report['format']=dict(status='NOT_REQUESTED',reason='本阶段为数据处理或缺项诊断，尚未请求模型原生格式转换')
                 report['project']=dict(status='NOT_REQUESTED',reason='数据处理无需完整工程；模型转换及运行条件另行验收')
@@ -209,7 +217,14 @@ def check_model_output(result,model_id,folder,*,run_native=True,timeout=30):
                 else:report['native']=dict(status='NOT_RUN',reason='本次调用明确关闭原生试读')
             elif model_id in {'wrf','cmaq','camx','calpuff'}:
                 from .final_native_check import check_other_model
-                report.update(check_other_model(z,model_id,folder,run_native=run_native,timeout=timeout))
+                delivered=None
+                if model_id=='calpuff' and manifest.get('status')=='CONVERTED' and manifest.get('output_inventory'):
+                    delivered=set()
+                    for item in manifest['output_inventory']:
+                        with z.open(item['path']) as stream:
+                            if hashlib.file_digest(stream,'sha256').hexdigest()!=item['sha256']:raise ValueError('转换工程成员指纹不符：'+item['path'])
+                        delivered.add(item['path'])
+                report.update(check_other_model(z,model_id,folder,run_native=run_native,timeout=timeout,delivered=delivered))
                 if manifest.get('native_model_executed'):
                     report['native']['previous_native_execution']=True
             else:

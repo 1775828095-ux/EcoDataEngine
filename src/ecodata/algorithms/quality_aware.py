@@ -61,6 +61,7 @@ class QualityAwareFusionPlugin:
         semantic_types=("continuous",),
         requires_observations=True,
         physical_constraints=("same_variable", "same_unit", "same_crs", "train_validation_separation"),
+        input_contract=dict(min_sources=2),
         compute="low",
         license="project",
         backend="NumPy least-squares + inverse validation-error weighting",

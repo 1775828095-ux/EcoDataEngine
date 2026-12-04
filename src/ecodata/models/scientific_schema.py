@@ -40,6 +40,15 @@ def identity(name, attrs):
     return None, None
 
 
+def declared_quantity(name, attrs):
+    declarations = {identity('', {key: attrs[key]})[0]
+                    for key in ('standard_name', 'physical_variable')
+                    if attrs.get(key) and str(attrs[key]).strip().upper() not in {'UNKNOWN','UNCONFIRMED'}}
+    if len(declarations) > 1:
+        raise ValueError('Conflicting physical variable declarations: '+str(name))
+    return next(iter(declarations), None)
+
+
 REFERENCE_ATTRIBUTES=("coordinates","bounds","climatology","grid_mapping","ancillary_variables",
                       "cell_measures","formula_terms")
 _TERMS=re.compile(r"([^\s:]+)\s*:\s*")
@@ -108,6 +117,40 @@ def variable_references(facts):
         if references:
             graph[name]=references
     return graph
+
+
+def field_dependencies(dataset,variable):
+    """Names actually present for this field, its bound coordinates, masks and CF references."""
+    refs=variable_references(dict(variables={n:dict(dimensions=list(v.dims),
+        attributes={**v.encoding,**v.attrs}) for n,v in dataset.variables.items()}))
+    keep=set()
+    pending=[variable,*dataset[variable].coords]
+    if 'time' in dataset[variable].dims and 'time_bounds' in dataset and dataset.time_bounds.dims[:1]==('time',):
+        pending.append('time_bounds')
+    while pending:
+        n=pending.pop()
+        if n in keep:continue
+        keep.add(n)
+        pending.extend(r['target'] for r in refs.get(n,()) if r['target'])
+        mask=dataset[n].attrs.get('recovery_mask')
+        if mask in dataset:pending.append(mask)
+    return keep
+
+
+def scoped_spatial_input(dataset,variable,*,field_only=False):
+    """Bind field-local CRS to the dataset-level interface of spatial kernels."""
+    from ecodata.core.recovery import _known,coordinate_conflicts,coordinate_value
+    conflicts=coordinate_conflicts(dataset,variable)
+    if conflicts:
+        raise ValueError('Coordinate definition conflict or unresolved mapping: '+variable+' ('+', '.join(conflicts)+')')
+    crs=coordinate_value(dataset,variable,'crs')
+    if not field_only and (not crs or _known(dataset.attrs.get('crs'))):
+        return dataset
+    # Do not assign the bound CRS to unrelated variables from the same file.
+    keep=field_dependencies(dataset,variable)
+    view=dataset[[n for n in dataset.variables if n in keep]].copy(deep=False)
+    if crs:view.attrs['crs']=crs
+    return view
 
 
 def describe_variables(facts, *, references=None):

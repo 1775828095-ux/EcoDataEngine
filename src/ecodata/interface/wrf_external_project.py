@@ -62,14 +62,23 @@ def _groups(raw):
     return result
 
 
-def _integer(group,key):
-    value=group.get(key,'').split(',')[0].strip()
+def _integer(group,key,index=0):
+    values=group.get(key,'').split(',')
+    value=values[index].strip() if index<len(values) else ''
     if not re.fullmatch(r'[+-]?\d+',value):raise ValueError('缺少或不能识别整数参数：'+key)
     return int(value)
 
 
-def _stamp(group,prefix):
-    return datetime(*[_integer(group,prefix+'_'+key) for key in ('year','month','day','hour','minute','second')])
+def _stamp(group,prefix,index=0):
+    # WRF Registry.EM_COMMON defines omitted start/end minutes and seconds as zero.
+    values=[]
+    for part in ('year','month','day','hour','minute','second'):
+        key=prefix+'_'+part
+        if part in ('minute','second') and (key not in group or index>=len(group[key].split(','))):
+            values.append(0)
+        else:
+            values.append(_integer(group,key,index))
+    return datetime(*values)
 
 
 def _string(group,key):
@@ -93,7 +102,8 @@ def _netcdf(raw):
         return dict(dimensions={n:len(d) for n,d in ds.dimensions.items()},times=stamps,
                     title=str(getattr(ds,'TITLE','')),map_projection=int(ds.MAP_PROJ) if hasattr(ds,'MAP_PROJ') else None,
                     dx=float(getattr(ds,'DX',0)),dy=float(getattr(ds,'DY',0)),
-                    variables=list(ds.variables),boundary_intervals=boundary)
+                    variables=list(ds.variables),boundary_intervals=boundary,
+                    domain_attributes={k:int(ds.getncattr(k)) for k in ('GRID_ID','PARENT_ID','I_PARENT_START','J_PARENT_START','PARENT_GRID_RATIO') if k in ds.ncattrs()})
 
 
 def inspect_project(payload,converted_zip=None,namelist_path=None):
@@ -122,28 +132,42 @@ def inspect_project_files(files,converted_zip=None,namelist_path=None,archive_sh
     report['ignored_executable_files']=executable
     if executable:warnings.append('上传脚本及程序仅列名，不导入、不执行；后续只能采用平台受控程序')
     group=_groups(files[main]);tc=group.get('time_control',{});domains=group.get('domains',{})
+    count=0
     try:
         count=_integer(domains,'max_dom')
         report['max_dom']=count
-        if count!=1:errors.append('当前外部工程识别仅核对单网格；嵌套域不能按已支持处理')
+        if not 1<=count<=99:raise ValueError('max_dom必须介于1与99之间')
         start,end=_stamp(tc,'start'),_stamp(tc,'end')
         if end<=start:raise ValueError('结束日期不晚于开始日期')
         report.update(start=start.isoformat(),end=end.isoformat())
     except ValueError as exc:
         errors.append(str(exc));start=end=None
-    for name in ('wrfinput_d01','wrfbdy_d01'):
+    initial=[f'wrfinput_d{i:02d}' for i in range(1,count+1)] if 1<=count<=99 else []
+    for name in [*initial,'wrfbdy_d01']:
         key=sibling(name)
         if key not in files:
-            errors.append('缺少与namelist.input同目录的'+name);continue
+            errors.append('缺少与namelist.input同目录的'+name+('（嵌套域）' if name in initial[1:] else ''));continue
         try:
             meta=_netcdf(files[key]);meta['sha256']=hashlib.sha256(files[key]).hexdigest()
             report['native_inputs'][name]=meta
+            expected_start=start
+            if name in initial:
+                index=int(name[-2:])-1
+                expected_start=_stamp(tc,'start',index)
+                domain_end=_stamp(tc,'end',index)
+                if domain_end<=expected_start or start and not start<=expected_start<domain_end<=end:
+                    errors.append(name+'时段与外层域不一致')
+                for key,dim in [('e_we','west_east'),('e_sn','south_north'),('e_vert','bottom_top')]:
+                    if meta['dimensions'].get(dim)!=_integer(domains,key,index)-1:errors.append(name+'维度与namelist不一致：'+key)
+                for attr,value in meta['domain_attributes'].items():
+                    if index and attr.lower() in domains and _integer(domains,attr.lower(),index)!=value:
+                        errors.append(name+'嵌套域参数与namelist不一致：'+attr)
             if not meta['times']:errors.append(name+'缺少Times')
-            elif start and meta['times'][0]!=start.strftime('%Y-%m-%d_%H:%M:%S'):
+            elif expected_start and meta['times'][0]!=expected_start.strftime('%Y-%m-%d_%H:%M:%S'):
                 errors.append(name+'起始时间与namelist不一致')
             stamps=[datetime.strptime(t,'%Y-%m-%d_%H:%M:%S') for t in meta['times']]
             if stamps!=sorted(set(stamps)):errors.append(name+'时间重复或倒序')
-            if name=='wrfinput_d01' and len(stamps)!=1:errors.append('当前检查仅支持单时刻初始场')
+            if name in initial and len(stamps)!=1:errors.append(name+'当前检查仅支持单时刻初始场')
             if name=='wrfbdy_d01':
                 intervals=meta['boundary_intervals']
                 this=intervals.get('thisbdytime',[]);nxt=intervals.get('nextbdytime',[])
@@ -156,13 +180,7 @@ def inspect_project_files(files,converted_zip=None,namelist_path=None,archive_sh
                         errors.append('边界时段存在缺口、重叠或无效间隔')
                     if end and ends[-1]<end:errors.append('边界时段不能覆盖namelist结束日期')
         except (ValueError,OSError,RuntimeError) as exc:errors.append(name+'读取失败：'+str(exc))
-    if 'wrfinput_d01' in report['native_inputs']:
-        dims=report['native_inputs']['wrfinput_d01']['dimensions']
-        try:
-            for key,dim in [('e_we','west_east'),('e_sn','south_north'),('e_vert','bottom_top')]:
-                if dims.get(dim)!=_integer(domains,key)-1:errors.append('wrfinput维度与namelist不一致：'+key)
-        except ValueError as exc:errors.append(str(exc))
-    report['native_structure_candidate']=not errors and len(report['native_inputs'])==2
+    report['native_structure_candidate']=not errors and len(report['native_inputs'])==count+1
     # Locate WPS independently; never assume WRF initial files can be reverse-
     # converted into full ungrib records, nor silently supply a registered case.
     wpslists=[n for n in files if PurePosixPath(n).name=='namelist.wps']

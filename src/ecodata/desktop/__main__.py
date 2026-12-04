@@ -780,11 +780,18 @@ class Window(QMainWindow):
         if self.tabs.currentIndex()==1:
             self.refresh_recommendation_action()
 
+    def download_destination(self,path):
+        from ecodata.core.temporary import scratch_root
+        destination=Path(path).resolve()
+        if destination.is_relative_to(scratch_root().resolve()):
+            raise ValueError('这里是平台临时工作目录，请将结果保存到个人目录。')
+        return destination
+
     def export_issues(self):
         if not self.current_issues:return
         path=QFileDialog.getSaveFileName(self,'保存具体问题与缺项清单','模拟技术引擎-问题清单.json','JSON (*.json)')[0]
         if path:
-            target=Path(path).resolve()
+            target=self.download_destination(path)
             source=self.path.text().strip().strip('"')
             if source:
                 original=Path(source).resolve()
@@ -974,10 +981,6 @@ class Window(QMainWindow):
             path=self.path.text().strip().strip('"').strip("'")
             self.work(lambda log:self.scanner.scan(path,log,shallow=True),self.show_conversion_scan)
             return
-        if not (self.mock.isChecked() or self.effective_api_key()):
-            self.tabs.setCurrentIndex(0)
-            self.edit_api_key()
-            raise ValueError('尚未配置 DeepSeek 密钥，请在顶部输入密钥并点击「连接」。')
         self.reset_presentation()
         self.auto_run=True
         self.auto_phase='index'
@@ -997,6 +1000,7 @@ class Window(QMainWindow):
         can_continue=any(selectable(row) and not row.get('advisory_only') for row in self.recommendation_rows)
         if reply.get('failures') and not (can_continue or self.original_background_ready()):
             self.report_milestone('部分检查未完成，请到第二步「处理依据与方案」查看待核实事项。')
+            self.tabs.setCurrentIndex(1)
             return
         executable=[(row,check) for row,check in zip(self.recommendation_rows,self.recommendation_checks)
                     if check is not None and selectable(row) and not row.get('advisory_only')]
@@ -1017,7 +1021,7 @@ class Window(QMainWindow):
                                   else '暂时没有可执行方案，尚未运行融合。')
             self.tabs.setCurrentIndex(1)
             return
-        engineering=[row for row,_ in executable if row['steps'][0].startswith('engineering.')]
+        engineering=[row for row,_ in executable if row['steps'] and row['steps'][0].startswith('engineering.')]
         if engineering and len(engineering)!=len(executable):
             self.report_milestone('请在处理依据页选择整包工程或独立数据任务。')
             self.tabs.setCurrentIndex(1)
@@ -1214,7 +1218,7 @@ class Window(QMainWindow):
             draft={}
             valid=False
         self.decision_send.setEnabled(self.scan is not None and valid and any(not batch.blocked for batch in self.decision_batches)
-                                      and self.decision_model is not None and (has_key or mock))
+                                      and self.decision_model is not None and (has_key or mock or self.scan.get('on_demand')))
         lines=["开始后自动完成目录检查、按需读取与方案核验；在第二步确认方案后执行处理。",
                "先发每个文件的结构与脱敏片段。DeepSeek 给出分类后，平台发送完整字段目录、变量引用和对应的脱敏工程说明。",
                "证据足够时直接生成算法组合。证据不足时，DeepSeek 一次列出全部问题，平台补充指定字段的完整元数据和随机小数扰动样本。",
@@ -1223,6 +1227,8 @@ class Window(QMainWindow):
             lines=["开始后，DeepSeek在本次输入范围内按需列目录、读表头、查说明和工程依赖。",
                    "所请求的元数据、文本片段和少量表格样例将发送至DeepSeek；未请求文件不深读。",
                    "每次只读工具在独立子进程执行，临时文件随后清理；工具与依据保留在决策记录中。"]
+            if not (has_key or mock):
+                lines=["当前使用本地检查。平台将读取可用表头和工程控制，继续核验已有任务声明。"]
         if self.decision_model is None:
             lines.append("请在首页选择目标模型，然后开始自动处理。")
         else:
@@ -1286,6 +1292,8 @@ class Window(QMainWindow):
                         f"已按需检查 {len(self.scan['rows'])} 份文件，其余文件尚未读取。")
             if reply is None:
                 lines[2] = "DeepSeek 将根据工具实际读取的证据提出候选，未知信息保留待核验。"
+            elif reply.get('mode')=='本地检查':
+                lines[2] = "已按本地文件核验工程及已声明任务，线上推荐未完成。"
         deferred=[row for row in self.scan["rows"] if not row["fields"] and
                   any("预算" in reason or "定向" in reason for reason in row["pending"])]
         if deferred:
@@ -1332,6 +1340,9 @@ class Window(QMainWindow):
                 result.append(usage)
             if reply.get("failures"):
                 for failure in reply["failures"]:
+                    if 'stage' in failure:
+                        result.append(f"{failure['stage']} · {failure['reason']}")
+                        continue
                     state="全文超限，未发送" if failure.get("blocked") else "待重试"
                     result.append(f"第 {failure['batch']} 批{state} · {'、'.join(failure['ids'])} · {failure['reason']}")
                 if any(not failure.get("blocked") for failure in reply["failures"]):
@@ -1547,7 +1558,8 @@ class Window(QMainWindow):
                     inspection=full_scan['file_agent_audit'], rows=full_scan['rows'])), encoding='utf8')
             eligible=any(row["status"]=="通过" or row.get("next_step") in {"original_workbench","recommendation_only","alignment_then_fusion"}
                          for row in checked)
-            eligible = eligible or bool(discovery.engineering_fusion_targets(approved))
+            if reply.get('mode') != '本地检查':
+                eligible = eligible or bool(discovery.engineering_fusion_targets(approved))
             rows=[]
             if eligible:
                 plan=recommendations.make_request(full_scan,approved,checked,gated,
@@ -1612,7 +1624,7 @@ class Window(QMainWindow):
                 self.record_step('处理方案',f'已生成 {len(rows)} 项建议，等待确认')
             self.ai_advice_button.setEnabled(bool(rows))
             self.update_original_background()
-            self.tabs.setCurrentIndex(1 if rows or self.original_background_ready() else 0)
+            self.tabs.setCurrentIndex(1 if rows or self.original_background_ready() or reply.get('failures') else 0)
             self.log_event(self.local_explanation.toPlainText())
             if self.auto_run:
                 self.continue_automatically(reply,checked)
@@ -1646,6 +1658,14 @@ class Window(QMainWindow):
         else:
             self.open_issues()
 
+    def graph_selection_hint(self):
+        alignments={}
+        for row,check in zip(self.recommendation_rows,self.recommendation_checks):
+            if row.get('graph') is not None and isinstance(row.get('alignment'),str) and check is not None and check.isChecked():
+                alignments.setdefault(row['task'],set()).add(row['alignment'])
+        return next((f'{task} 勾选了不同的网格对齐方法。一次搜索共用同一份对齐输入，请保留同一对齐方法下的起点。'
+                     for task,values in alignments.items() if len(values)>1),'')
+
     def refresh_recommendation_action(self):
         from .release_gate import selectable
         if self.conversion_only.isChecked():
@@ -1663,6 +1683,10 @@ class Window(QMainWindow):
         if busy:
             self.recommendation_status.setText('正在自动完成方案检查和必要的补充推荐，请稍候。完成后会显示可以继续的方案。')
             self.search_button.setText('正在检查，请稍候…')
+            self.search_button.setEnabled(False)
+        elif (hint:=self.graph_selection_hint()):
+            self.recommendation_status.setText(hint)
+            self.search_button.setText('请选择相同对齐方法的起点')
             self.search_button.setEnabled(False)
         elif available:
             self.recommendation_status.setText(f'自动检查已结束，{len(available)}个方案可以继续。请核对处理依据后继续，实际效果仍由本地执行和复核决定。')
@@ -1695,7 +1719,7 @@ class Window(QMainWindow):
         steps=recipe["steps"]
         kind="算法组合" if len(steps)>1 else "算法"
         title=QLabel('自动比较合法处理方案' if recipe.get('search_admission') else "融合方案待核验" if private else
-                     recipe["name"] if recipe.get("station_baseline") or recipe.get("advisory_only")
+                     recipe["name"] if recipe.get("station_baseline") or recipe.get("advisory_only") or not steps
                      else f"{kind} · {recommendations.recipe_name(steps)}")
         title.setObjectName("recommendationTitle")
         title.setTextFormat(Qt.TextFormat.PlainText)
@@ -1707,6 +1731,22 @@ class Window(QMainWindow):
             description.setWordWrap(True)
             description.setToolTip("算法编号："+ " → ".join(steps))
             layout.addWidget(description)
+            graph=recipe.get("graph")
+            if graph is not None:
+                refs=[graph["output"],*(parent for node in graph["nodes"] for parent in node["parents"])]
+                labels={ref:f"输入 {int(ref[7:])+1}" for ref in refs if ref.startswith("source:") and ref[7:].isdigit()}
+                edges=[]
+                for i,node in enumerate(graph["nodes"],1):
+                    label=f"{i}. {recommendations.recipe_name([node['algorithm']])}"
+                    edges.append(" + ".join(labels.get(p,p) for p in node["parents"])+" → "+label)
+                    labels[node["id"]]=label
+                edges.append("输出取自 "+labels.get(graph["output"],graph["output"]))
+                connections=QLabel("\n".join(edges))
+                connections.setTextFormat(Qt.TextFormat.PlainText)
+                connections.setWordWrap(True)
+                layout.addWidget(connections)
+                if isinstance(recipe.get('alignment'),str):
+                    layout.addWidget(QLabel('输入网格对齐方法 · '+recommendations.recipe_name([recipe['alignment']])))
         layout.addWidget(QLabel(f"适用任务 · {len(rows)} 项"))
         for row in rows:
             advisory=row.get("advisory_only")
@@ -1785,6 +1825,8 @@ class Window(QMainWindow):
                     runtime_button.clicked.connect(lambda: self.safe(self.review_runtime_dependencies))
                     layout.addWidget(runtime_button)
             self.recommendation_checks.append(check)
+            if check is not None and recipe.get('graph') is not None and isinstance(recipe.get('alignment'),str):
+                check.toggled.connect(self.refresh_recommendation_action)
             if private and not details:
                 continue
             prefix = ("DeepSeek 全量回退推荐（待复验）：" if row.get("recommendation_origin") == "deepseek_fallback" and not allowed(row)
@@ -1825,6 +1867,8 @@ class Window(QMainWindow):
         self.single_continue_option=len(available)==1
         for row in rows:
             group=(row["task"],row["id"]) if row.get("advisory_only") or recommendations.is_private_fusion_candidate(row) else tuple(row["steps"])
+            if row.get("graph") is not None:
+                group=(row["task"],json.dumps([row["graph"],row.get("alignment")],sort_keys=True))
             target=groups if allowed(row) and not row.get('advisory_only') else hidden
             target.setdefault(group,[]).append(row)
         self.recommendation_rows=[row for group in [*groups.values(),*hidden.values()] for row in group]
@@ -2424,6 +2468,8 @@ class Window(QMainWindow):
         if self.conversion_only.isChecked():
             self.execute_conversion_only()
             return
+        if (hint:=self.graph_selection_hint()):
+            raise ValueError(hint)
         from .release_gate import require
         selected=[row for row,check in zip(self.recommendation_rows,self.recommendation_checks)
                   if check is not None and check.isChecked()]
@@ -2441,18 +2487,18 @@ class Window(QMainWindow):
                 self.prepare_wrf_public_search()
                 return
             if self.original_background_ready():
-                if not self.component_confirmation_ready():self.require_engineering_checks()
-                if self.scan.get("research_tasks",{}).get(self.decision_model):
+                if (self.scan or {}).get("research_tasks",{}).get(self.decision_model):
                     self.selected_recommendations=[]
                     self.tabs.setCurrentIndex(2)
                     self.execute_selected()
                 else:
+                    if not self.component_confirmation_ready():self.require_engineering_checks()
                     self.execute_original()
                 return
             raise ValueError("请至少勾选一个推荐方案")
         assert_current(self.scan)
         require(selected, allow_search=True)
-        engineering=[row for row in selected if row["steps"][0].startswith("engineering.")]
+        engineering=[row for row in selected if row["steps"] and row["steps"][0].startswith("engineering.")]
         if engineering and len(engineering)!=len(selected):
             raise ValueError("原版整包工程和逐项寻优请分开选择")
         if engineering:self.require_engineering_checks()
@@ -2677,6 +2723,7 @@ class Window(QMainWindow):
         assert_current(self.scan)
         entry=self.scan['research_tasks'][self.decision_model][0]
         task=dict(entry['request'],input_sha256=self.wrf_starting_options['inventory']['input_sha256'],
+            development_agent_audit=self.wrf_starting_options.get('fusion_agent_audit'),
             recommended_graphs=[dict(id=row['id'],graph=row['graph'],scope=row['scope'],reason=row['reason']) for row in selected])
         if self.run_temp is not None:self.run_temp.cleanup()
         self.run_temp=TemporaryDirectory(dir=self.task.name,prefix='wrf-public-')
@@ -2698,11 +2745,11 @@ class Window(QMainWindow):
                 raise ValueError('请选择已评分的搜索起点')
             return
         from .selected_processing import run
-        from .release_gate import require, require_whole_scope
+        from .release_gate import blocked_inputs, require, record_scoped_blocks, scoped_blocks
         assert_current(self.scan)
         require(self.selected_recommendations, allow_search=True)
-        if not self.selected_recommendations:
-            require_whole_scope(self.recommendation_rows)
+        blocks=scoped_blocks(self.recommendation_rows)
+        exclusions=blocked_inputs(self.recommendation_rows,blocks)
         self.alg.hide()
         self.execute_button.hide()
         recipes={}
@@ -2716,7 +2763,10 @@ class Window(QMainWindow):
         tasks=[(task_id,dict(self.gated[tuple(task_id.split(":",1))],recipes=steps,
                              autonomous_recommendation=any(r.get('autonomous_recommendation') for r in self.selected_recommendations if r['task']==task_id),
                              autonomous_variables=[r.get('scope',{}).get('variable') for r in self.selected_recommendations if r['task']==task_id],
-                             recommended_graphs=[dict(id=r['id'],graph=r['graph'],scope=r['scope'],reason=r.get('reason',''))
+                             station_graph_time_matching=list(dict.fromkeys(r['time_matching'] for r in self.selected_recommendations
+                                 if r['task']==task_id and r.get('graph') is not None and r.get('time_matching'))),
+                             recommended_graphs=[dict(id=r['id'],graph=r['graph'],scope=r['scope'],reason=r.get('reason',''),
+                                                      **({'alignment':r['alignment']} if r.get('alignment') else {}))
                                  for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None],
                              recommendation_origin=next((r.get("recommendation_origin","confirmed_registered_recipe") for r in self.selected_recommendations if r["task"]==task_id),"confirmed_registered_recipe"),
                              verified_recipe_alignment=verified_alignments.get(task_id),
@@ -2750,14 +2800,22 @@ class Window(QMainWindow):
             self.result_cards.reset("正在执行已核验方案并生成结果，请稍候…",processing=True)
             self.record_step('本地处理','正在执行已核验的处理方案')
             self.report_milestone('正在本地处理…')
-        self.work(lambda log:run(scan,tasks,folder,progress=log,model_id=model_id,api_key=key,mock=mock),
+        self.work(lambda log:record_scoped_blocks(
+                      run(scan,tasks,folder,progress=log,model_id=model_id,api_key=key,mock=mock,
+                          **({'runtime_exclusions':exclusions} if exclusions else {})),blocks),
                   lambda value:self.show_result(value,model_id))
 
     def execute_original(self):
-        from .release_gate import require, require_whole_scope, runtime
+        from .release_gate import blocked_inputs, require, record_scoped_blocks, runtime_selection, scoped_blocks
         if not self.scan or not self.decision_model:
             raise ValueError("请先在首页选择目标模型并扫描工程")
         assert_current(self.scan)
+        selected=tuple(self.selected_recommendations)
+        require(selected, allow_search=True)
+        if not selected and not self.component_confirmation_ready():
+            self.require_engineering_checks()
+        blocks=scoped_blocks(self.recommendation_rows)
+        prior_exclusions=blocked_inputs(self.recommendation_rows,blocks)
         self.tabs.setCurrentIndex(2)
         self.alg.hide()
         self.execute_button.hide()
@@ -2766,10 +2824,6 @@ class Window(QMainWindow):
         self.run_temp=TemporaryDirectory(dir=self.task.name,prefix="original-")
         folder=Path(self.run_temp.name)
         scan,model=self.scan,self.decision_model
-        selected=tuple(self.selected_recommendations)
-        require(selected, allow_search=True)
-        if not selected:
-            require_whole_scope(self.recommendation_rows)
         self.result=self.review_reply=self.approved=None
         self.export_button.setEnabled(False)
         self.set_candidate_options(None)
@@ -2779,12 +2833,13 @@ class Window(QMainWindow):
         self.show_progress('已接收所选方案；正在准备工程数据。推荐能否作为搜索初始图，仍须真实契约检查；结果仅为预算内最佳。')
         key=self.effective_api_key()
         def perform(log):
-            fields = list(dict.fromkeys(field for row in selected for field in row.get("execution_fields", ())))
-            review = runtime(scan, {"fields": fields, "steps": [step for row in selected for step in row.get("steps", ())]}, folder)
+            accepted,review,excluded,events=runtime_selection(scan,selected,folder)
+            exclusions=[*prior_exclusions,*excluded]
             result = s.run_original_workbench(scan,model,folder,
-                lambda msg:log(msg if isinstance(msg,str) else "正在核验原版候选与质量…"), recommendations=selected,api_key=key)
+                lambda msg:log(msg if isinstance(msg,str) else "正在核验原版候选与质量…"), recommendations=accepted,api_key=key,
+                **({'runtime_exclusions':exclusions} if exclusions else {}))
             result["input_runtime_checks"] = review
-            return result
+            return record_scoped_blocks(result,[*blocks,*events])
         self.work(perform, lambda value:self.show_result(value,model))
 
     def show_result(self, result, model_id):
@@ -2886,7 +2941,7 @@ class Window(QMainWindow):
         path=QFileDialog.getSaveFileName(self,'导出所选方案的数据产品','EcoData-selected-product.zip','ZIP (*.zip)')[0]
         if not path:return
         if not path.lower().endswith('.zip'):path+='.zip'
-        destination=Path(path).resolve()
+        destination=self.download_destination(path)
         protected={p.resolve() for p,*_ in self.scan['signature']}
         if self.result.get('original_archive'):protected.add(Path(self.result['original_archive']).resolve())
         if destination in protected:raise ValueError('不能覆盖原始输入或默认工程包')
@@ -2907,7 +2962,7 @@ class Window(QMainWindow):
         path=QFileDialog.getSaveFileName(self,"下载处理结果","模拟技术引擎-结果.zip","ZIP (*.zip)")[0]
         if not path: return
         if not path.lower().endswith(".zip"): path+=".zip"
-        dst=Path(path).resolve()
+        dst=self.download_destination(path)
         if any(p==dst for p,*_ in self.scan["signature"]): raise ValueError("不能覆盖原始输入")
         if "original_archive" in self.result:
             result,reply=self.result,self.review_reply
@@ -2926,6 +2981,14 @@ class Window(QMainWindow):
             self.statusBar().showMessage('结果保存在工作目录内，已保留副本；请另存到个人目录后再清理。')
             return
         self.result=self.prepared=self.approved=self.plan_reply=self.review_reply=None
+        self.scan=self.scanner.cached=None
+        self.selected={};self.candidates={}
+        self.table.setRowCount(0)
+        self.batch_timer.stop()
+        self.decision_batches=[]
+        self.set_batch_view(self.decision_batch_index,[])
+        self.set_batch_view(self.recommend_batch_index,[])
+        self.clear_batch_replies()
         self.gated={}
         self.selected_recommendations=[]
         self.recommendation_rows=[]

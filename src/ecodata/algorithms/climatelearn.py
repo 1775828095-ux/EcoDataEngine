@@ -40,7 +40,7 @@ class ClimateLearnTemperaturePlugin:
             scale_range=(4., 4.), requires_weights=True, license="MIT architecture; locally trained weights", backend="official ClimateLearn ResNet",
             source_url="https://github.com/aditya-grover/climate-learn", capabilities=("learning_based_spatial_reconstruction", "climate_temperature_downscaling", "continuous_spatial_resampling"),
             preconditions=("air_temperature", "K", "exact trained regional grid", "fixed 4x", "local trained weights"),
-            input_contract={"shape": "time x 6 x 6", "variable": "air_temperature", "units": "K"},
+            input_contract={"source_arity": 1, "shape": "time x 6 x 6", "variable": "air_temperature", "units": "K"},
             output_contract={"shape": "time x 24 x 24", "kind": "temperature_grid", "arbitrary_resolution_verified": False},
             runtime_requirements=(".venv-capability-v4; CPU",), verification_status="VERIFIED" if ready() else "BLOCKED",
             official_entry_point="ClimateLearn ResNet.forward; trained using official LitModule/Lightning Trainer",

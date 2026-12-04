@@ -12,6 +12,22 @@ def row(path, kind):
     return dict(name=path.name, format=kind, ref=(path, "", None, None), bytes=path.stat().st_size)
 
 
+def test_transposing_a_grid_keeps_recommendation_and_holdout_points(tmp_path):
+    t, y, x = np.indices((10, 12, 14))
+    ds = xr.Dataset({"v": (("time", "lat", "lon"), 10000*t + 100*y + x)},
+                    coords={"time": np.arange(10), "lat": np.arange(12), "lon": np.arange(14)})
+    phases = [{}, {"holdout": True}, {"holdout": True, "spatial": True}]
+    results = []
+    for name, dims in [("original", ("time","lat","lon")), ("transposed", ("lon","lat","time"))]:
+        path = tmp_path / (name + ".nc")
+        ds.transpose(*dims).to_netcdf(path)
+        results.append([sampling_plan.sample(row(path, "NetCDF"), {"name":"v"}, **phase) for phase in phases])
+    assert results[0] == results[1]
+    recommendation, time_review, space_review = (set(r["values"]) for r in results[0])
+    assert all([recommendation, time_review, space_review])
+    assert recommendation.isdisjoint(time_review) and recommendation.isdisjoint(space_review)
+
+
 def test_netcdf_reserves_later_time_and_separate_space(tmp_path):
     path = tmp_path / "rain.nc"
     time = np.arange(100)

@@ -200,6 +200,10 @@ def inspect_dataset(filename: str, dataset: xr.Dataset) -> DataDescriptor:
     x = semantic_engine.coordinate(cf, "X", "longitude") or x
     y = semantic_engine.coordinate(cf, "Y", "latitude") or y
     crs = crs or cf["crs"]
+    if crs:
+        from rasterio.errors import CRSError
+        try:CRS.from_user_input(crs)
+        except (CRSError, TypeError, ValueError):crs=None
     resolution = dataset.attrs.get("grid_resolution_km")
     pixel_x, pixel_y = dataset.attrs.get("pixel_width_km"), dataset.attrs.get("pixel_height_km")
     if x in dataset and y in dataset and dataset[x].dtype.kind in "biuf" and dataset[y].dtype.kind in "biuf":
@@ -257,7 +261,7 @@ def recognise_file(filename: str, content: bytes, **read_options) -> tuple[xr.Da
         dataset = _coerce_recognised_types(dataset)
         from ecodata.io.raw_semantics import enrich_raw_semantics
         dataset = enrich_raw_semantics(dataset)
-    if not dataset.attrs.get("crs") and "crs" in dataset:
+    if not dataset.attrs.get("crs") and "crs" in dataset and dataset["crs"].ndim:
         values = pd.Series(dataset["crs"].values.ravel()).dropna().astype(str).str.strip()
         unique = values[values.ne("")].unique()
         if len(unique) == 1:

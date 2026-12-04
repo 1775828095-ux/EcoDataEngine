@@ -15,8 +15,8 @@ def month(value):
 
 
 def identity(path):
-    info = path.stat()
-    return [info.st_size, info.st_mtime_ns]
+    from ecodata.core.file_revision import revision
+    return list(revision(path))
 
 
 def lines(stream, encoding):

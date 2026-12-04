@@ -129,9 +129,52 @@ def header(raw):
                        for k,v in ds.variables.items()})
 
 
+def grid_mapping_evidence(mapping, attributes):
+    """Resolve one variable's CF binding from the referenced variable's header."""
+    from pyproj import CRS
+    from pyproj.exceptions import CRSError
+    import numpy as np
+    row = dict(grid_mapping=mapping)
+    if len(str(mapping).split()) != 1 or ':' in str(mapping):
+        row['issue'] = '多个/扩展坐标映射需按变量解释，未猜选坐标系'
+    elif attributes is None:
+        row['issue'] = '变量引用的grid_mapping不存在：'+str(mapping)
+    else:
+        try:
+            radius = None
+            if 'earth_radius' in attributes:
+                radius = np.asarray(attributes['earth_radius'])
+                if radius.ndim != 0 or radius.dtype.kind not in 'iuf' or not np.isfinite(radius) or radius <= 0:
+                    raise ValueError('earth_radius 必须是有限的正数标量')
+            definitions = [CRS.from_user_input(attributes[k]) for k in ('crs_wkt','spatial_ref') if k in attributes]
+            crs = definitions[0] if definitions else CRS.from_cf(attributes)
+            if any(crs != other for other in definitions[1:]):
+                raise ValueError('grid_mapping 的 crs_wkt 与 spatial_ref 冲突')
+            if radius is not None:
+                ellipsoid = crs.ellipsoid
+                if (ellipsoid is None or ellipsoid.semi_major_metre != ellipsoid.semi_minor_metre
+                        or not np.isclose(ellipsoid.semi_major_metre, float(radius), rtol=1e-10, atol=1e-10)):
+                    raise ValueError('earth_radius 与坐标系椭球半轴冲突')
+            if definitions and 'grid_mapping_name' in attributes:
+                canonical = crs.to_cf()
+                if (attributes['grid_mapping_name']=='latitude_longitude') != crs.is_geographic:
+                    # A rotated grid is geographic but has its own CF operation.
+                    if attributes['grid_mapping_name'] != canonical.get('grid_mapping_name'):
+                        raise ValueError('grid_mapping_name 与 WKT 冲突')
+                for key in canonical.keys() & attributes.keys():
+                    if key == 'grid_mapping_name' and canonical[key] != attributes[key]:
+                        raise ValueError('grid_mapping_name 与 WKT 冲突')
+                    if np.asarray(canonical[key]).dtype.kind in 'iuf' and not np.allclose(
+                            canonical[key], attributes[key], rtol=1e-10, atol=1e-10):
+                        raise ValueError(key+' 与 WKT 冲突')
+            row['crs'] = crs.to_wkt()
+        except (CRSError, ValueError, TypeError, KeyError) as exc:
+            row['issue'] = str(exc)
+    return row
+
+
 def cf_evidence(facts):
     """Variable-specific mapping evidence: never apply the first CRS globally."""
-    from pyproj import CRS
     evidence = {}
     variables = facts['variables']
     for name,item in variables.items():
@@ -139,18 +182,8 @@ def cf_evidence(facts):
         mapping = attrs.get('grid_mapping')
         if not mapping:
             continue
-        # CF's expanded syntax may name several mappings; do not guess one.
-        tokens = str(mapping).split()
-        row = dict(grid_mapping=mapping, dimensions=item['dimensions'])
-        if len(tokens) != 1 or ':' in str(mapping):
-            row['issue'] = '多个/扩展坐标映射需按变量解释，未猜选坐标系'
-        elif tokens[0] not in variables:
-            row['issue'] = '变量引用的grid_mapping不存在：'+tokens[0]
-        else:
-            try:
-                row['crs'] = CRS.from_cf(variables[tokens[0]]['attributes']).to_wkt()
-            except (ValueError, KeyError) as exc:
-                row['issue'] = str(exc)
+        row = grid_mapping_evidence(mapping, variables.get(str(mapping).strip(),{}).get('attributes'))
+        row['dimensions'] = item['dimensions']
         evidence[name] = row
     return evidence
 
@@ -214,9 +247,9 @@ def build_catalog(files, model_id, converter=None):
     for row in records:
         for variable,mapping in row.get('cf_mappings',{}).items():
             if mapping.get('issue'):
-                issues.append(dict(file=row['file'],message=variable+'：'+mapping['issue']))
+                issues.append(dict(file=row['file'],field=variable,code='FIELD_GRID_MAPPING',message=variable+'：'+mapping['issue']))
         if row['role'] == 'unknown':
-            issues.append(dict(file=row['file'], message='不能确定该文件用途，不会丢弃或混入融合'))
+            issues.append(dict(file=row['file'], code='UNASSIGNED_RESOURCE', message='不能确定该文件用途，不会丢弃或混入融合'))
     from ecodata.models.scientific_schema import relationships
     return dict(schema='ecodata.source-catalog.v1', model_id=model_id, files=records,
         scientific_relationships=relationships(records),

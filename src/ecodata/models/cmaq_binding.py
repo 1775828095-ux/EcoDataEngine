@@ -5,9 +5,22 @@ from .control_flow import ShellDeclarations
 PORTS=re.compile(r'^(?:MET_(?:CRO|DOT|BDY)_\dD|GRID_(?:CRO|DOT|BDY)_\dD|LUFRAC_CRO|INIT_CONC_\d+|BNDY_CONC_\d+|GR_EMIS_\d+|STK_(?:GRPS|EMIS)_\d+|OCEAN_\d+|BEIS_NORM_EMIS|E2C_(?:SOIL|CHEM|LU))$')
 CORE={'MET_CRO_2D','GRID_CRO_2D'}
 
+def control_prefix(raw):
+    if b'\x00' in raw:return False
+    text=raw.decode('utf-8-sig',errors='replace')
+    return bool(re.match(r'^#![^\n]*\b(?:t?csh)\b',text) or
+                any(PORTS.fullmatch(key) for key in re.findall(r'(?m)^[ \t]*setenv[ \t]+(\w+)\b',text)))
+
+
+def control_files(files):
+    for name in sorted(files.files):
+        if name.lower().endswith(('.csh','.tcsh')) or control_prefix(files.prefix(name,4096)):
+            yield name
+
+
 def bind_cmaq(files):
     candidates=[];rejected=[];identities={}
-    for control in sorted(n for n in files.files if n.lower().endswith('.csh')):
+    for control in control_files(files):
         text=files.prefix(control,65536).decode('utf8',errors='replace')
         if not re.search(r'(?m)^\s*setenv\s+MET_CRO_2D\b',text):continue
         try:

@@ -55,6 +55,15 @@ def test_two_days_and_restart_are_not_confused_with_missing_uploads():
     assert len(dependencies)==1 and dependencies[0]['original']=='../out/restart.20160610.inst'
 
 
+def test_single_run_native_trial_cannot_mix_scheduled_controls(tmp_path):
+    from ecodata.models.final_native_check import _camx_trial
+    binding=analyze(SCRIPT)
+    outcome=_camx_trial(None,binding,tmp_path,{},30)
+    assert outcome['status']=='NOT_RUN' and not outcome['model_read_confirmed']
+    assert outcome['scheduled_runs']==2 and '重启' in outcome['reason']
+    assert not list(tmp_path.iterdir())
+
+
 def test_arbitrary_command_substitution_is_rejected():
     with pytest.raises(ValueError,match='未解析'):
         analyze(SCRIPT.replace('set CAL = $today:r','set CAL = `curl example.com`'))

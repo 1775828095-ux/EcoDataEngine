@@ -203,16 +203,24 @@ def test_cmaq_official_profile_real_reader():
 
 
 def test_streamlit_external_drift_upload_selection_and_export():
+    from io import BytesIO
     from types import SimpleNamespace
     from unittest.mock import patch
+    from streamlit.delta_generator import DeltaGenerator
     from streamlit.testing.v1 import AppTest
     from ecodata.io.structures import export_structure
     target, stations, dem, _ = kriging_fixture()
     uploads = [SimpleNamespace(name=name, getvalue=lambda data=export_structure(ds,"NetCDF")[0]: data)
                for name, ds in [("background.nc",target),("stations.nc",stations),("dem.nc",dem)]]
     root = Path(__file__).resolve().parents[1]
-    with patch("streamlit.file_uploader", return_value=uploads):
-        app = AppTest.from_file(str(root/"src/ecodata/interface/app.py"),default_timeout=30).run()
+    downloads = {}
+    original = DeltaGenerator.download_button
+    def capture(owner,label,data,*args,**kwargs):
+        downloads[label]=data
+        return original(owner,label,data,*args,**kwargs)
+    with patch("streamlit.file_uploader", return_value=uploads), patch.object(DeltaGenerator,"download_button",capture):
+        app = AppTest.from_file(str(root/"src/ecodata/interface/task_page.py"),default_timeout=30).run()
+        next(w for w in app.selectbox if w.label=="输出格式").set_value("NetCDF").run()
         next(w for w in app.checkbox if w.label == "对多个兼容网格进行数据融合").check().run()
         next(w for w in app.selectbox if w.label == "融合方式").set_value("external_drift_kriging").run()
         next(w for w in app.multiselect if w.label.startswith("辅助变量")).set_value(["elevation"]).run()
@@ -220,3 +228,5 @@ def test_streamlit_external_drift_upload_selection_and_export():
     assert not app.exception and not app.error, [e.value for e in app.error]
     assert app.session_state["task_result"].report["GSTools"][0]["method"] == "external_drift_kriging"
     assert "下载转换结果" in [b.label for b in app.get("download_button")]
+    with xr.open_dataset(BytesIO(downloads["下载转换结果"])) as restored:
+        xr.testing.assert_allclose(restored.PM25,app.session_state["task_result"].output.PM25)

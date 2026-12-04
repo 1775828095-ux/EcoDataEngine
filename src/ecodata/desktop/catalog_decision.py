@@ -231,15 +231,20 @@ def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,prog
 
 def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
     evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
+    field_groups={}
     for allowed,response in responses:
         for key in ("decisions","questions"):
             for item in response.get(key,[]):
                 if not isinstance(item,dict):
                     continue
                 refs=item.get("fields")
-                if not isinstance(refs,list) or len(refs)!=2 or any(
+                if not isinstance(refs,list) or any(
                     not isinstance(fid,str) or fid not in allowed or fid not in originals for fid in refs
                 ):
+                    continue
+                if len(refs)!=2:
+                    if key=='decisions' and item.get('action')=='fusion' and len(set(refs))>2:
+                        field_groups.setdefault(tuple(sorted(set(refs))),list(dict.fromkeys(refs)))
                     continue
                 pair=tuple(sorted(refs,key=lambda fid:(originals[fid][0],fid)))
                 if originals[pair[0]][0]==originals[pair[1]][0]:
@@ -268,7 +273,10 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
         if ask_implicit and not questions and (conflict or actions & {"insufficient","pending_goal"}):
             questions=[dict(candidate=cid,check=check) for check in ("metadata","time_coverage")]
         dialogue[cid]=dict(decisions=decisions,questions=questions)
-    return candidates,dict(summary,catalog_first=False,candidates=pairs),dialogue
+    approved=dict(summary,catalog_first=False,candidates=pairs)
+    if field_groups:
+        approved['field_group_proposals']=list(field_groups.values())
+    return candidates,approved,dialogue
 
 
 def pair_batch(approved,pair):

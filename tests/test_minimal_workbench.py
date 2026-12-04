@@ -48,6 +48,20 @@ def test_unknown_unit_cannot_be_invented(tmp_path):
         prepare_uploads([upload(unit="unknown")], "swat_plus", tmp_path)
 
 
+def test_optional_bad_source_keeps_valid_product_and_downloads_scoped_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(conversion_bridge, 'entry_points', lambda **kw: [])
+    valid=upload()
+    result=prepare_uploads([valid, upload(1,unit='unknown')], 'swat_plus', tmp_path)
+    with zipfile.ZipFile(result['archive']) as bundle:
+        manifest=json.loads(bundle.read('handoff.json'))
+        decisions=manifest['continuation']['decisions']
+        assert any(d['action']=='BLOCK_STEP' and 'source1.nc' in d['target'] and '单位' in d['reason'] for d in decisions)
+        assert manifest['continuation']['status']=='PARTIAL' and len(manifest['products'])==1
+        with xr.open_dataset(BytesIO(bundle.read(manifest['products'][0]['path']))) as ds:
+            with xr.open_dataset(BytesIO(valid.getvalue())) as original:
+                np.testing.assert_allclose(ds.air_temperature_max,original.air_temperature_max)
+
+
 def test_wrong_model_does_not_silently_relabel_quantity(tmp_path):
     with pytest.raises(ValueError, match="未识别"):
         prepare_uploads([upload()], "wasp", tmp_path)

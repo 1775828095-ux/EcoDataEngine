@@ -100,8 +100,9 @@ def export_evaluated_candidate(folder,key,destination):
         import numpy as np
         import xarray as xr
         with xr.open_dataset(folder/'product.nc') as default,xr.open_dataset(receipt['product']) as chosen:
-            left,right=xr.align(default[protocol['request']['variable']],chosen[protocol['request']['variable']],join='exact')
-            values=right.values-left.values;finite=values[np.isfinite(values)]
+            from ecodata.evaluation.metrics import align_score_fields
+            right,left=align_score_fields(chosen[protocol['request']['variable']],default[protocol['request']['variable']])
+            values=right.values.astype(float)-left.values.astype(float);finite=values[np.isfinite(values)]
             comparison=dict(same_values=bool(np.array_equal(left.values,right.values,equal_nan=True)),
                 max_abs_difference=float(np.max(np.abs(finite))) if len(finite) else None,
                 scope='同一输入上的产品数值差异，不是独立精度评价')

@@ -48,6 +48,8 @@ def finish_preparation(folder, model_id, products, receipt):
     try:
         converter=load_converter(model_id, finder=entry_points)
         if converter:
+            if receipt.get('conversion_blockers'):
+                raise ValueError('工程接入缺项：'+'；'.join(item['message'] for item in receipt['conversion_blockers']))
             route_provider=getattr(converter, 'requirements_for_manifest', None)
             contract=route_provider(manifest) if route_provider else None
             if contract is None:
@@ -90,7 +92,7 @@ def finish_preparation(folder, model_id, products, receipt):
         outputs=[]
         manifest.update(status='CONVERSION_FAILED', native_ready=False, conversion_error=str(exc))
     from ecodata.core.continuation import decision as step_decision,receipt as continuation_receipt
-    events=[]
+    events=list(receipt.get('step_decisions',[]))
     if manifest['status']!='CONVERTED':
         events.append(step_decision('conversion','native_conversion',
             manifest.get('conversion_error','没有当前任务适用的转换器；保留已处理产品')))

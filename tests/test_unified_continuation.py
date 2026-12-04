@@ -65,6 +65,59 @@ def test_missing_metadata_in_one_variable_preserves_other_variable():
     assert next(r for r in audit if r.get('field')=='bad')['used'] is False
 
 
+def test_source_declaration_and_qa_are_scoped_to_their_own_fields():
+    from contextlib import ExitStack
+    from ecodata.models.project_binding import ProjectFiles
+    from ecodata.models.engineering.preparation import source_fields
+    ds=xr.Dataset({'temperature':('time',[280.],dict(units='K',physical_variable='air_temperature',temporal_semantics='instantaneous')),
+                   'pressure':('time',[100000.],dict(units='Pa',physical_variable='air_pressure',
+                       temporal_semantics='instantaneous',ancillary_variables='qc')),
+                   'qc':('time',[1],dict(flag_values=[0,1]))},attrs=dict(source_id='station'))
+    declarations={'input.nc':dict(role='source',variables={'temperature':dict(temporal_semantics='mean'),
+                                                           'absent':dict(temporal_semantics='mean')})}
+    with ExitStack() as stack:
+        audit=[]
+        sources=source_fields(ProjectFiles([upload('input.nc',ds.to_netcdf())],stack),declarations,audit)
+    assert [s['field'] for s in sources]==['temperature']
+    assert sources[0]['dataset'].temperature.attrs['temporal_semantics']=='instantaneous'
+    assert {r['field'] for r in audit if r['status']=='DECLARATION_SKIPPED'}=={'temperature','absent'}
+    blocked=[r for r in audit if r['status']=='SOURCE_FIELD_BLOCKED']
+    assert len(blocked)==1 and blocked[0]['field']=='pressure' and 'qc' in blocked[0]['continuation']['reason']
+
+
+def test_native_component_passes_valid_field_and_rejects_conflict_on_required_field(tmp_path):
+    from test_minimum_task_inputs import rain
+    from ecodata.models.component_service import prepare_components
+    ds=rain()
+    ds['unused']=ds.precipitation.copy(deep=True)
+    ds.unused.attrs['time_basis']='LST'
+    request=dict(type='model_component',operation='precipitation',input='weather.nc',configuration={})
+    first=tmp_path/'first';first.mkdir()
+    result=prepare_components([upload('weather.nc',ds.to_netcdf())],'swat_plus',first,task=request)
+    validation=result['manifest']['preparation']['tasks'][0]['validation']
+    assert validation['automatic_recovery']['excluded_fields']==['unused']
+    with zipfile.ZipFile(result['archive']) as z:
+        assert '2010 1 1.0' in z.read('components/station.pcp').decode()
+    ds.precipitation.attrs['time_basis']='LST'
+    second=tmp_path/'second';second.mkdir()
+    with pytest.raises(ValueError,match='冲突.*precipitation'):
+        prepare_components([upload('weather.nc',ds.to_netcdf())],'swat_plus',second,task=request)
+    assert not list(second.rglob('*.pcp'))
+
+
+def test_product_quality_flag_bound_only_to_another_field():
+    from ecodata.models.engineering.precipitation_products import inspect_product
+    from test_precipitation_product_admission import product
+    ds=product('cmorph')
+    ds['pressure']=xr.zeros_like(ds.arbitrary)
+    ds.pressure.attrs=dict(units='Pa',ancillary_variables='qc')
+    ds['qc']=xr.zeros_like(ds.arbitrary)
+    ds.qc.attrs=dict(flag_values=[0,1])
+    assert not inspect_product(ds)['fields'][0]['blockers']
+    del ds.pressure.attrs['ancillary_variables']
+    assert 'QA_RULE_UNCONFIRMED' in {b['code'] for b in inspect_product(ds)['fields'][0]['blockers']}
+
+
 def test_selected_operations_keep_success_and_research_failure(tmp_path,monkeypatch):
     from ecodata.desktop import selected_processing as service, pair_processing, research_dispatch
     monkeypatch.setattr(service,'assert_current',lambda scan:None)
@@ -161,6 +214,58 @@ def test_bad_pressure_branch_keeps_real_temperature_search_and_writeback(tmp_pat
     tasks=result['manifest']['preparation']['tasks']
     assert len(tasks)==1 and tasks[0]['port']['quantity']=='air_temperature'
     assert tasks[0]['execution']['result']['selected_graph']
+
+
+def test_runtime_exclusion_cannot_rediscover_rejected_source_on_accepted_wrf_port(tmp_path,monkeypatch):
+    from test_unified_engineering_ports import request
+    from ecodata.algorithms import platform_search
+    from ecodata.algorithms.automatic_preparation import prepare_uploads
+    monkeypatch.setattr(platform_search,'CURRENT_INPUT_BUDGET',dict(objective_limit=40,proposal_limit=100,total_call_limit=200,wall_seconds=8))
+    with zipfile.ZipFile(request('wrf')) as archive:files={n:archive.read(n) for n in archive.namelist()}
+    with xr.open_dataset(io.BytesIO(files['source.nc'])) as opened:other=opened.load()
+    other.attrs['source_id']='excluded-source'
+    other['arbitrary_name'].values[:]+=9
+    files['other.nc']=other.to_netcdf(engine='scipy')
+    admission=dict(accepted=[('air_temperature',{('source.nc','arbitrary_name')})],
+                   failed={('other.nc','arbitrary_name')},unknown_failure=False)
+    result=prepare_uploads([upload(n,raw) for n,raw in files.items()],'wrf',tmp_path,admission=admission)
+    assert result['manifest']['status']=='PROJECT_UPDATED'
+    task,=result['manifest']['preparation']['tasks']
+    assert [source['resource'] for source in task['sources']]==['source.nc']
+    assert task['execution']['result']['selected_graph']
+    with zipfile.ZipFile(result['archive']) as archive:
+        assert archive.read('other.nc')==files['other.nc']
+        with xr.open_dataset(io.BytesIO(archive.read('project/unusual.nc'))) as actual:
+            with xr.open_dataset(io.BytesIO(files['project/unusual.nc'])) as before:
+                assert bool((actual.custom_field!=before.custom_field).any())
+
+
+def test_partial_release_preserves_each_source_to_target_pair():
+    from types import SimpleNamespace
+    from ecodata.models.engineering.preparation import _released_sources_on_port
+    sources=[dict(resource=name,field='T') for name in ['A','B']]
+    targets={(name,'T2') for name in ['grid1','grid2','grid3']}
+    admission=dict(accepted=[('temperature',{('A','T'),('grid1','T2')}),
+                             ('temperature',{('B','T'),('grid2','T2')}),
+                             ('temperature',{('B','T'),('grid1','T2')})],
+                   failed={('other','X')},unknown_failure=False)
+    def bound(name):
+        port=SimpleNamespace(resource=name,variable='T2',quantity='temperature')
+        return [s['resource'] for s in _released_sources_on_port(port,sources,admission,targets)]
+    assert [bound(n) for n in ['grid1','grid2','grid3']]==[['A'],['B'],[]]
+
+
+def test_exclusion_uses_archive_member_identity_from_desktop_folder(tmp_path):
+    from ecodata.desktop.service import _execution_admission
+    from ecodata.desktop.file_tools import selected
+    archive=tmp_path/'uploads'/'case.zip'
+    archive.parent.mkdir()
+    with zipfile.ZipFile(archive,'w') as z:z.writestr('station/gauge.csv','time,value\n1,2\n')
+    locator='uploads/case.zip!/station/gauge.csv'
+    with selected(tmp_path,locator) as (_,ref,containers):
+        scan=dict(path=tmp_path,rows=[dict(name=locator,ref=ref,containers=containers)])
+        result=_execution_admission(scan,[],[dict(execution_fields=[(0,'value')])])
+    assert result['failed']=={('station/gauge.csv','value')}
 
 
 def test_desktop_verified_step_is_not_vetoed_by_other_candidate(window,monkeypatch):

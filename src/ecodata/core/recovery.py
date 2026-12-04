@@ -15,7 +15,7 @@ import xarray as xr
 
 KEYS={'units','physical_variable','standard_name','temporal_semantics','time_basis',
       'interval_seconds','spatial_semantics','data_kind','crs'}
-POLICY=dict(version='local_recovery_v1',max_gap_records=3,max_missing_fraction=.2,
+POLICY=dict(version='local_recovery_v2',max_gap_records=3,max_missing_fraction=.2,
     max_spatial_hole_cells=3,max_spatial_missing_fraction=.2,
     max_edge_records=1,extrapolation='nearest estimate at one existing endpoint record only; no new timestamps',
     accumulations='estimate missing equal-length window amounts only; never split or invent intervals',
@@ -24,7 +24,100 @@ _active=ContextVar('ecodata_recovery',default=None)
 
 
 def _known(value):
-    return str(value).strip().upper() not in {'NONE','','UNKNOWN','UNCONFIRMED','NULL'}
+    return str(value).strip().upper() not in {'NONE','','UNKNOWN','UNCONFIRMED','NULL','NAN','<NA>'}
+
+
+def _same_metadata(key,left,right):
+    if key=='crs':
+        from pyproj import CRS
+        from pyproj.exceptions import CRSError
+        try:return CRS.from_user_input(left)==CRS.from_user_input(right)
+        except (CRSError,TypeError,ValueError):return False
+    if key=='time_basis':return str(left).strip().casefold()==str(right).strip().casefold()
+    return left==right
+
+
+def _coordinate_definition(dataset,variable,key):
+    """Only evidence from this field, its own bindings, and the file declaration."""
+    field=dataset[variable]
+    facts=[dict(source=source,value=value) for source,value in (
+        (f'{variable}.attrs.{key}',field.attrs.get(key)),(f'dataset.attrs.{key}',dataset.attrs.get(key)))
+        if _known(value)]
+    if key=='crs':
+        from ecodata.models.source_catalog import grid_mapping_evidence
+        references={str(attrs['grid_mapping']).strip() for attrs in (field.attrs,field.encoding) if 'grid_mapping' in attrs}
+        for ref in sorted(references):
+            binding=grid_mapping_evidence(ref,dataset[ref].attrs if ref in dataset.variables else None)
+            fact=dict(source=f'{variable}.grid_mapping -> {ref}')
+            if 'issue' in binding:fact['issue']=binding['issue']
+            else:fact['value']=binding['crs']
+            facts.append(fact)
+    elif key=='time_basis':
+        for name,axis in field.coords.items():
+            if (name=='time' or axis.attrs.get('axis')=='T' or axis.attrs.get('standard_name')=='time' or axis.dtype.kind=='M'):
+                if _known(axis.attrs.get(key)):
+                    facts.append(dict(source=f'{variable}.coords.{name}.attrs.{key}',value=axis.attrs[key]))
+    else:
+        raise ValueError('unsupported coordinate definition: '+key)
+    if not facts:return None,[],False
+    value=facts[0].get('value')
+    # Comparing the first CRS to itself also rejects a lone unparseable CRS.
+    unresolved=any('issue' in f or not _same_metadata(key,value,f['value']) for f in facts)
+    return None if unresolved else value,facts,unresolved
+
+
+def coordinate_value(dataset,variable,key):
+    return _coordinate_definition(dataset,variable,key)[0]
+
+
+def coordinate_conflicts(dataset,variable):
+    return [key for key in ('crs','time_basis') if _coordinate_definition(dataset,variable,key)[2]]
+
+
+def shared_coordinate_value(dataset,key):
+    """A dataset-wide default can be inferred only from unanimous scientific field evidence."""
+    linked={str(attrs[key]).strip() for field in dataset.variables.values() for attrs in (field.attrs,field.encoding)
+            for key in ('grid_mapping','bounds') if key in attrs}
+    fields=[name for name,field in dataset.data_vars.items() if name not in linked and name!='time_bounds'
+            and field.dtype.kind in 'fiu' and field.attrs.get('flag_values') is None and field.attrs.get('flag_masks') is None]
+    values=[coordinate_value(dataset,name,key) for name in fields]
+    if values and all(_known(value) and _same_metadata(key,values[0],value) for value in values):
+        return values[0]
+    return None
+
+
+def promote_shared_coordinates(dataset,keys=('crs','time_basis')):
+    for key in keys:
+        if _known(dataset.attrs.get(key)):continue
+        value=shared_coordinate_value(dataset,key)
+        if value is not None:dataset.attrs[key]=value
+
+
+def _equal_intervals(dataset,variable,time):
+    """Only estimate amounts or means on a known, regular interval support."""
+    from ecodata.core.exceptions import SchemaError
+    from ecodata.temporal.semantic import _validated_bounds, _duration_seconds
+
+    elapsed=(time[1]-time[0]).total_seconds()
+    attrs=variable.attrs
+    declared=attrs.get('interval_seconds')
+    if declared is not None:
+        try:
+            if float(declared)!=elapsed:return False
+        except (TypeError,ValueError):return False
+    name=dataset.time.attrs.get('bounds','time_bounds')
+    if name in dataset:
+        axis=dataset[name]
+        if axis.ndim!=2 or axis.dims[0]!='time' or axis.dtype.kind!='M':return False
+        try:bounds=_validated_bounds(dataset if name=='time_bounds' else dataset.rename({name:'time_bounds'}))
+        except (SchemaError,ValueError):return False
+        stamps=time.to_numpy(dtype='datetime64[ns]')
+        return (not np.isnat(bounds).any() and np.all(_duration_seconds(bounds)==elapsed)
+                and np.all((stamps>=bounds[:,0])&(stamps<=bounds[:,1])))
+    # Some native task declarations explicitly define the timestamp as an
+    # interval endpoint. A time zone alone does not specify this convention.
+    basis=str(coordinate_value(dataset,variable.name,'time_basis') or '').strip().lower()
+    return declared is not None and basis=='interval_start_hourly' and elapsed==3600
 
 
 class RecoverySession:
@@ -114,7 +207,7 @@ def metadata_facts(ds,docs):
     # Whole-dataset declarations apply to a lone scientific variable only.
     if len(fields)==1:
         for k in KEYS-{'crs','time_basis'}:
-            if k in ds.attrs and k not in ds[fields[0]].attrs:
+            if _known(ds.attrs.get(k)) and not _known(ds[fields[0]].attrs.get(k)):
                 value=ds.attrs[k].item() if isinstance(ds.attrs[k],np.generic) else ds.attrs[k]
                 facts.append(dict(field=fields[0],key=k,value=value,source='dataset.attrs.'+k,evidence_status='INPUT_FILE_METADATA'))
     for doc in docs:
@@ -156,7 +249,11 @@ def configuration_document(config,ds):
 def serialize(ds):
     """New product encoding; one exact CF unit for time and its bounds."""
     out=ds.copy(deep=False)
-    for name in out.variables:out[name].encoding={}
+    for name in out.variables:
+        field=out[name]
+        for key in ('grid_mapping','bounds','coordinates'):
+            if key in field.encoding and key not in field.attrs:field.attrs[key]=field.encoding[key]
+        field.encoding={}
     if 'time' in out and out.time.dtype.kind=='M':
         bounds=out.time.attrs.get('bounds')
         if bounds in out and out[bounds].dtype.kind=='M':
@@ -177,30 +274,50 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
     out=ds.copy(deep=False);events=[];facts=metadata_facts(out,docs)
     groups={}
     for i,f in enumerate(facts):groups.setdefault((f['field'],f['key']),[]).append((i,f))
-    needed=any(k not in out[n].attrs for n,k in groups)
+    needed=any(not _known(out[n].attrs.get(k)) and
+               (k not in {'crs','time_basis'} or not _known(out.attrs.get(k))) for n,k in groups)
     chosen,state,api=current.select(facts) if needed else (None,'NOT_NEEDED',None)
+    blocked_fields=set();unresolved=set()
+    for name,a in out.data_vars.items():
+        if fill and a.dtype.kind=='f' and ('recovery_mask' in a.attrs or name+'__recovered' in out):
+            blocked_fields.add(name)
+            missing=int((~np.isfinite(a.values)).sum())
+            if missing:
+                events.append(dict(action='UNRESOLVED_GAP',field=name,missing=missing,
+                    reason='该字段已声明或附带补值掩码；避免把上次估计当作新证据，保留其余缺口'))
+        for key in ('crs','time_basis'):
+            _,evidence,conflict=_coordinate_definition(out,name,key)
+            if not conflict:continue
+            blocked_fields.add(name);unresolved.add((name,key))
+            events.append(dict(action='UNRESOLVED_CONFLICT',field=name,key=key,
+                evidence=evidence,reason='输入文件的坐标定义冲突或绑定无法解析，暂停该变量的自动数值补救'))
     for (name,key),items in groups.items():
-        values={json.dumps(f['value'],sort_keys=True,default=str) for _,f in items}
+        if (name,key) in unresolved:continue
+        items=[(i,f) for i,f in items if _known(f['value'])]
+        if not items:continue
         existing=out[name].attrs.get(key)
-        if len(values)!=1 or existing is not None and json.dumps(existing,sort_keys=True,default=str) not in values:
-            events.append(dict(action='UNRESOLVED_CONFLICT',field=name,key=key,evidence=[f for _,f in items]));continue
-        if existing is not None:continue
-        ds_selected=chosen is not None and any(i in chosen for i,_ in items)
+        original=coordinate_value(out,name,key) if key in {'crs','time_basis'} else existing
         value=items[0][1]['value']
-        if key=='crs':
-            from pyproj import CRS
-            try:CRS.from_user_input(value)
-            except Exception:continue
+        if (_known(original) and any(not _same_metadata(key,original,f['value']) for _,f in items)
+                or not all(_same_metadata(key,value,f['value']) for _,f in items)):
+            if not _known(original):blocked_fields.add(name)
+            events.append(dict(action='UNRESOLVED_CONFLICT',field=name,key=key,
+                evidence=[f for _,f in items],retained_input_value=original,
+                reason='配套资料有冲突，保留原文件中的定义；无法确认时跳过该项补救'))
+            continue
+        if _known(existing):continue
+        ds_selected=chosen is not None and any(i in chosen for i,_ in items)
+        value=original if _known(original) else value
         out[name].attrs[key]=value
-        if key in {'crs','time_basis'} and key not in out.attrs:out.attrs[key]=value
         events.append(dict(action='AUTO_COMPLETED',field=name,key=key,value=value,evidence=[f for _,f in items],
             ds_selected=ds_selected,
             basis='DS reviewed evidence' if ds_selected else 'Deterministic unambiguous file/declaration evidence; DS is advisory'))
         current.progress('自动补救 · '+identity+'：依据 '+items[0][1]['source']+' 补齐 '+name+'.'+key+'='+str(value))
+    promote_shared_coordinates(out)
     masks={}
     for name in list(out.data_vars):
         a=out[name]
-        if not fill or a.dtype.kind!='f' or 'time' not in a.dims or a.attrs.get('flag_values') is not None:continue
+        if not fill or name in blocked_fields or a.dtype.kind!='f' or 'time' not in a.dims or a.attrs.get('flag_values') is not None:continue
         if a.attrs.get('flag_masks') is not None or a.attrs.get('uncertainty_type'):continue
         if a.attrs.get('data_kind','continuous')!='continuous':continue
         physical=str(a.attrs.get('physical_variable',''))+' '+str(a.attrs.get('standard_name',''))
@@ -209,6 +326,7 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
         if a.attrs.get('temporal_semantics') not in {'instantaneous','mean','accumulation'} or not _known(a.attrs.get('units')):continue
         original=a.values;missing=~np.isfinite(original)
         if not missing.any():continue
+        if out.time.dtype.kind!='M':continue
         time=pd.DatetimeIndex(out.time.values)
         if time.hasnans or time.has_duplicates or not time.is_monotonic_increasing or len(time)<3:continue
         if not np.all(np.diff(time.asi8)==np.diff(time.asi8)[0]):continue
@@ -223,8 +341,15 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
             if peer_id==identity or name not in peer or not peer.attrs.get('source_id') or peer.attrs.get('source_id')==out.attrs.get('source_id'):continue
             b=peer[name]
             keys=('units','temporal_semantics','interval_seconds','physical_variable','standard_name','physical_definition','spatial_semantics')
-            if any(a.attrs.get(k)!=b.attrs.get(k) for k in keys) or any(out.attrs.get(k)!=peer.attrs.get(k) for k in ('crs','time_basis')):continue
-            if not _known(out.attrs.get('crs')) or not _known(out.attrs.get('time_basis')) or b.dims!=a.dims:continue
+            if b.dims!=a.dims or coordinate_conflicts(peer,name) or any(a.attrs.get(k)!=b.attrs.get(k) for k in keys):continue
+            support_matches=True
+            for key in ('crs','time_basis'):
+                left=coordinate_value(out,name,key)
+                right=coordinate_value(peer,name,key)
+                if not _known(left) or not _known(right) or not _same_metadata(key,left,right):
+                    support_matches=False
+                    break
+            if not support_matches:continue
             try:xr.testing.assert_equal(out.coords,peer.coords)
             except AssertionError:continue
             if a.attrs.get('temporal_semantics')!='instantaneous':
@@ -234,12 +359,13 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
                 except (AssertionError,KeyError):continue
             bg=np.moveaxis(b.values,axis,0).reshape(v.shape)
             use=~np.isfinite(v)&np.isfinite(bg)&allowed
+            mask=b.attrs.get('recovery_mask',name+'__recovered')
+            if 'recovery_mask' in b.attrs and mask not in peer:continue
+            if mask in peer:
+                if peer[mask].dims!=b.dims:continue
+                use &= ~np.moveaxis(peer[mask].values,axis,0).reshape(v.shape).astype(bool)
             if use.any():v[use]=bg[use];method.append(dict(method='same_support_source_fill',source=peer_id,count=int(use.sum())))
-        try:declared_interval=float(a.attrs.get('interval_seconds',np.nan))
-        except (ValueError,TypeError):declared_interval=np.nan
-        interval_ok=a.attrs['temporal_semantics']=='instantaneous' or (
-            declared_interval==(time[1]-time[0]).total_seconds()
-            and str(a.attrs.get('time_basis') or out.attrs.get('time_basis')).strip().upper() not in {'NONE','','UNKNOWN','UNCONFIRMED','NULL'})
+        interval_ok=a.attrs['temporal_semantics']=='instantaneous' or _equal_intervals(out,a,time)
         if interval_ok and a.attrs.get('data_kind','continuous')=='continuous':
             n=0
             for j in np.flatnonzero(eligible):
@@ -265,7 +391,6 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
         if repaired.any():
             out[name].values=restored
             mask=name+'__recovered'
-            if mask in out:raise ValueError('补值掩码名称冲突：'+mask)
             out[mask]=(a.dims,repaired.astype('uint8'),dict(long_name='1 = estimated replacement, not an original observation',flag_values=[0,1]))
             out[name].attrs['recovery_mask']=mask
             mask_id=hashlib.sha256((identity+name+str(a.shape)).encode()+repaired.tobytes()).hexdigest()[:24]+'.npz'
@@ -276,38 +401,40 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
     if fill:
         for name in list(out.data_vars):
             a=out[name]
-            if a.dtype.kind!='f' or a.dims not in {('lat','lon'),('time','lat','lon')}:continue
+            if name in blocked_fields or a.dtype.kind!='f' or a.dims not in {('lat','lon'),('time','lat','lon')}:continue
             if a.attrs.get('data_kind','continuous')!='continuous' or a.attrs.get('ancillary_variables') or a.attrs.get('flag_values') is not None:continue
             if a.attrs.get('uncertainty_type') or a.attrs.get('flag_masks') is not None or 'direction' in (str(a.attrs.get('standard_name',''))+str(a.attrs.get('physical_variable',''))):continue
-            if a.attrs.get('spatial_semantics') not in {'point','cell_mean','grid_estimate'} or not a.attrs.get('units') or not out.attrs.get('crs'):continue
-            if name+'__recovered' in out and name not in masks:continue
+            if a.attrs.get('spatial_semantics') not in {'point','cell_mean','grid_estimate'} or not _known(a.attrs.get('units')):continue
             if any(out[c].ndim!=1 or not np.isfinite(out[c]).all() or not (np.all(np.diff(out[c])>0) or np.all(np.diff(out[c])<0)) for c in ('lat','lon')):continue
             if np.isfinite(a.values).all() or min(a.sizes['lat'],a.sizes['lon'])<3:continue
+            crs=coordinate_value(out,name,'crs')
+            if crs is None:continue
             from scipy.ndimage import label
             original=a.values.copy();batch=original if a.ndim==3 else original[None]
             previous=out[name+'__recovered'].values.astype(bool) if name+'__recovered' in out else np.zeros_like(original,dtype=bool)
             observed=batch.copy();observed[~np.isfinite(observed)]=np.nan
             observed[previous if a.ndim==3 else previous[None]]=np.nan
             permanent=np.isnan(observed).all(axis=0) if a.ndim==3 and len(observed)>1 else np.zeros(observed.shape[1:],bool)
-            eligible=[]
+            eligible={}
             for i,plane in enumerate(observed):
                 missing=np.isnan(plane)&~permanent;labels,count=label(missing)
-                largest=int(np.bincount(labels.ravel())[1:].max()) if count else 0
-                if 0<missing.mean()<=POLICY['max_spatial_missing_fraction'] and largest<=POLICY['max_spatial_hole_cells'] and np.isfinite(plane).sum()>=4:eligible.append(i)
+                if not count or missing.mean()>POLICY['max_spatial_missing_fraction'] or np.isfinite(plane).sum()<4:continue
+                small=missing & (np.bincount(labels.ravel())[labels]<=POLICY['max_spatial_hole_cells'])
+                if small.any():eligible[i]=small
             if not eligible:continue
             from ecodata.algorithms.raster_gap_prediction import GridGapRecovery
             from ecodata.algorithms.contracts import AlgorithmContext
             from ecodata.core.schemas import EcoDataBundle
-            probe=xr.Dataset({name:(('time','lat','lon'),observed[eligible],dict(a.attrs))},
-                coords=dict(time=np.arange(len(eligible)),lat=out.lat,lon=out.lon),attrs=dict(out.attrs))
+            probe=xr.Dataset({name:(('time','lat','lon'),observed[list(eligible)],dict(a.attrs))},
+                coords=dict(time=np.arange(len(eligible)),lat=out.lat,lon=out.lon),attrs=dict(out.attrs,crs=crs))
             try:
                 context=AlgorithmContext(sources=(EcoDataBundle(probe),),variable=name,semantic_type='continuous',parameters=dict(grid_gap_recovery=True))
                 predicted=GridGapRecovery('linear').run(context).data.dataset[name].values
             except (ValueError,RuntimeError) as exc:
                 events.append(dict(action='UNRESOLVED_GAP',field=name,reason='既有空间恢复契约未通过：'+str(exc)));continue
             filled=batch.copy()
-            for j,i in enumerate(eligible):
-                use=~np.isfinite(filled[i])&np.isfinite(predicted[j])&~permanent;filled[i][use]=predicted[j][use]
+            for j,(i,small) in enumerate(eligible.items()):
+                use=~np.isfinite(filled[i])&np.isfinite(predicted[j])&small;filled[i][use]=predicted[j][use]
             restored=filled if a.ndim==3 else filled[0];new=~np.isfinite(original)&np.isfinite(restored)
             if not new.any():continue
             combined=previous|new;out[name].values=restored
@@ -377,7 +504,10 @@ def descriptions(report):
                 rows.append(dict(source=event['source'],status='按工作假设补齐' if assumed else '已按证据补齐',
                     reason=entry['field']+'.'+entry['key']+'='+str(entry['value'])+('；明确工作假设，未证实原始定义' if assumed else '')))
             elif entry['action']=='UNRESOLVED_CONFLICT':
-                rows.append(dict(source=event['source'],status='该项未补齐',reason=entry['field']+'.'+entry['key']+'证据冲突，保留原信息'))
+                retained=entry.get('retained_input_value')
+                rows.append(dict(source=event['source'],status='沿用文件定义' if _known(retained) else '该项未补齐',
+                    reason=entry['field']+'.'+entry['key']+'：'+entry.get('reason','证据冲突')+
+                    ('；采用 '+str(retained) if _known(retained) else '')))
             elif entry['action']=='UNRESOLVED_GAP':
                 rows.append(dict(source=event['source'],status='该缺口保留',reason=entry['field']+'：'+entry['reason']))
         for name,repair in event.get('repairs',{}).items():
@@ -409,7 +539,7 @@ def recover_table(frame,config,identity,*,docs=()):
     """Separate every declared spatial entity; never concatenate locations."""
     fields=config.get('fields',{});time_field=fields.get('time')
     if not isinstance(time_field,str) or time_field not in frame:return frame,None
-    numeric=[n for n in frame if frame[n].dtype.kind in 'fiu' and frame[n].isna().any()]
+    numeric=[n for n in frame if frame[n].dtype.kind in 'fiu' and not np.isfinite(frame[n].to_numpy(dtype=float,na_value=np.nan)).all()]
     if not numeric:return frame,None
     group_fields=list(dict.fromkeys(v for k,v in fields.items() if k in {'row','col','station','station_id','layer','latitude','longitude'} and isinstance(v,str) and v in frame))
     groups=frame.groupby(group_fields,sort=False,dropna=False) if group_fields else [(None,frame)]
@@ -426,9 +556,13 @@ def recover_table(frame,config,identity,*,docs=()):
                 data[name].attrs.update(units=config.get('source_units'),temporal_semantics='accumulation',
                     interval_seconds=3600,time_basis='declared '+str(config.get('time_label'))+' / '+str(config.get('timezone_west_hours')),
                     data_kind='continuous')
+                labels=times.to_numpy(dtype='datetime64[ns]')
+                start=labels-np.timedelta64(1,'h') if config['time_label']=='hour_end' else labels
+                data['time_bounds']=(('time','bounds'),np.column_stack([start,start+np.timedelta64(1,'h')]))
+                data.time.attrs['bounds']='time_bounds'
         repaired,report=recover(data,identity+' / '+str(key),docs=docs)
         for name in report.get('repairs',{}):
-            use=part[name].isna().to_numpy()&np.isfinite(repaired[name].values)
+            use=~np.isfinite(part[name].to_numpy(dtype=float,na_value=np.nan))&np.isfinite(repaired[name].values)
             result.loc[part.index[use],name]=repaired[name].values[use]
             report['repairs'][name]['original_table_rows']=part.index[use].tolist()
         if report.get('repairs'):reports.append(report)

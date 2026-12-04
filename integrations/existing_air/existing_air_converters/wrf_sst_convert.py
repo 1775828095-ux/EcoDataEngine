@@ -19,7 +19,6 @@ def convert(manifest_path,output_dir):
         raise ValueError('SST产品缺失或路径越界')
     with p.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
     if digest!=products[0]['sha256']: raise ValueError('本次SST产品哈希不符')
-    cfg=json.loads(Path(__file__).with_name('bindings.json').read_text(encoding='utf8'))
     dependencies=[]
     for item in manifest.get('preparation',{}).get('handoff_dependencies',[]):
         rel=Path(item['path']);source=(manifest_path.parent/rel).resolve()
@@ -29,8 +28,9 @@ def convert(manifest_path,output_dir):
         dependencies.append(dict(item,path=str(source)))
     job=dict(product=str(p),output=str(out),product_sha256=digest,manifest=str(manifest_path),dependencies=dependencies)
     request=out/'sst_request.json';request.write_text(json.dumps(job),encoding='utf8')
-    env=dict(os.environ,PYTHONPATH=cfg['legacy_source'],PYTHONIOENCODING='utf8',PYTHONNOUSERSITE='1')
-    command=[cfg['legacy_python'],str(Path(__file__).with_name('wrf_sst_worker.py')),str(request)]
+    import ecodata
+    env=dict(os.environ,PYTHONPATH=str(Path(ecodata.__file__).resolve().parents[1]),PYTHONIOENCODING='utf8',PYTHONNOUSERSITE='1')
+    command=[sys.executable,str(Path(__file__).with_name('wrf_sst_worker.py')),str(request)]
     with (out/'conversion.log').open('wb') as log:
         result=subprocess.run(command,cwd=out,env=env,stdout=log,stderr=subprocess.STDOUT,
             timeout=600,creationflags=subprocess.CREATE_NO_WINDOW if sys.platform=='win32' else 0)

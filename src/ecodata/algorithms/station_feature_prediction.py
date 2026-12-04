@@ -20,7 +20,7 @@ class StationFeatureForest:
             requires_training=True, requires_observations=True, requires_auxiliary=True,
             compute="medium", backend="existing station-group forest / scikit-learn", license="BSD-3-Clause",
             capabilities=("multi_source_fusion", "auxiliary_variable_estimation"),
-            input_contract={"requires_observations": True}, output_contract={"kind": "rectilinear_grid"},
+            input_contract={"source_arity": 1, "requires_observations": True}, output_contract={"kind": "rectilinear_grid"},
             notes="Fits available same-hour stations only; independent covariates retain their units/definitions; not a forecast.")
 
     def inputs(self, context):

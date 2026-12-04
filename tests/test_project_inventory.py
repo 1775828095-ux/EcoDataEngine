@@ -61,10 +61,11 @@ def test_unsupported_swat_version_is_unknown_not_pass():
     assert p['unknown'] and not p['bindings']
 
 
-def test_cmaq_never_reads_host_environment_or_executes_script(tmp_path,monkeypatch):
+@pytest.mark.parametrize('control',['job.csh','job','job.tcsh'])
+def test_cmaq_never_reads_host_environment_or_executes_script(tmp_path,monkeypatch,control):
     monkeypatch.setenv('PRIVATE_INPUT','/private/do-not-read')
     script='#!/bin/csh\nsetenv MET_CRO_2D "$PRIVATE_INPUT/met.nc"\nsetenv GRID_CRO_2D "grid.nc"\necho run > sentinel\n'
-    f={'job.csh':script,'grid.nc':b'not native; binding evidence only'}
+    f={control:script,'grid.nc':b'not native; binding evidence only'}
     r=prepare_uploads([uploaded(f)],'cmaq',tmp_path)
     assert r['manifest']['status']=='ENGINEERING_INSPECTED' and not r['manifest']['native_ready']
     with zipfile.ZipFile(r['archive']) as z:p=json.loads(z.read('project_inventory.json'))['projects'][0]
@@ -76,6 +77,9 @@ def test_cmaq_never_reads_host_environment_or_executes_script(tmp_path,monkeypat
 def test_public_swat_entry_reports_partial_dependency_scope(tmp_path):
     r=prepare_uploads([uploaded(swat())],'swat_plus',tmp_path)
     assert r['manifest']['status']=='ENGINEERING_INSPECTED'
+    final=r['manifest']['final_check']
+    assert final['format']['status']=='UNKNOWN' and final['native']['status']=='NOT_RUN'
+    assert final['project']['source_inventory']=='project_inventory.json'
     with zipfile.ZipFile(r['archive']) as z:
         assert z.testzip() is None
         assert json.loads(z.read('project_inventory.json'))['status']=='PARTIAL'

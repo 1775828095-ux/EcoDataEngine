@@ -134,7 +134,7 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         advisory=(alignment_plan and not task) or result.get("next_step")=="recommendation_only"
         if result["status"]!="通过" and not original and not advisory and not reference:
             continue
-        pair=deepcopy(pairs[cid])
+        pair=deepcopy(result['field_group_context'] if 'field_group_context' in result else pairs[cid])
         if reference:
             from .reference_search import ALIGNMENT as REFERENCE_ALIGNMENT
             recipes=[[REFERENCE_ALIGNMENT,method] for method in ("spatial.blend","spatial.residual_idw","spatial.idw")]
@@ -228,12 +228,14 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
             from .holdout_plan import reserve_station_fields
 
             reserve_station_fields(scan, gated, joint)
-        attach_samples(scan, [task["context"] for task in joint])
+        attach_samples(scan, [task["context"] for task in joint if not task['context'].get('station_group')])
         if scan.get("on_demand"):
             from .holdout_plan import freeze
 
             freeze(scan, gated, joint)
         for task in joint:
+            if task['context'].get('station_group'):
+                continue  # Only the prepared SpatialTask may expose its retained development cohort.
             task["requires_sample_acceptance"] = True
             sample_counts = dict.fromkeys(task["context"]["fields"], 0)
             for field in task["context"].get("pair_details", ()):
@@ -256,18 +258,31 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         tasks = [task for task in tasks if task["candidate"] not in covered or task["operation"] not in {
             "align_space", "align_time", "compare_station_grid"}]
     elif include_samples:
-        attach_samples(scan,[task["context"] for task in tasks])
+        attach_samples(scan,[task["context"] for task in tasks if not task['context'].get('station_group')])
     for task in tasks:
         bound=gated.get((task['candidate'],task['operation']),{})
         from .recipe_trials import PUBLIC_SEARCH_ROUTES, SEARCH_CONTINUATION_ROUTES
         route = task.get("route")
         if (sampled_workflow and task['operation']=='fusion' and route in SEARCH_CONTINUATION_ROUTES
                 and task.get('requires_sample_acceptance')):
-            # These adapters can score an entire fixed recipe on a locked holdout.
-            # An arbitrary Registry graph cannot inherit a different recipe's acceptance.
             task['bayesian_recipe_gate'] = True
-            continue
-        if prepared_graph_service and task['operation']=='fusion' and route in PUBLIC_SEARCH_ROUTES and not task.get('advisory_only'):
+            if route == 'windowed_grid_recipe' and prepared_graph_service:
+                from .windowed_grid_recipe import ALIGN
+                from secrets import randbits
+                if 'window_trial_seed' not in bound:bound['window_trial_seed']=randbits(64)
+                from .catalog_decision import local_fields
+                originals,_=local_fields(scan,approved)
+                fields={originals[fid][0]:fid for fid in task['context']['fields']}
+                source_order=bound.get('window_graph_inputs') or list(fields)
+                task['graph_protocol']=dict(version='registered_graph_v1',source_count=2,variable=bound['quantity'],
+                    sources=[dict(id=f'source:{n}',field=fields[i],role=role) for n,(i,role) in
+                             enumerate(zip(source_order,('primary','background'),strict=True))],
+                    alignments=list(dict.fromkeys(step for option in task['allowed_recipes'] for step in option['steps'] if step in ALIGN)),
+                    node_fields=['id','algorithm','parents','parameters'],output='any connected node or source',
+                    evaluation='Run the proposed graph on locked windows. Reconstruction is proxy evidence only.',
+                    legacy_recipes='Compatibility examples only. Bind compatible Registry algorithms using explicit parents.')
+        if (prepared_graph_service and not task.get('bayesian_recipe_gate') and task['operation']=='fusion'
+                and route in PUBLIC_SEARCH_ROUTES and not task.get('advisory_only')):
             task['prepared_graph_service']=True
         if route in {'station_grid','indexed_table_recipe'} and task['operation']=='fusion' and not task.get('advisory_only'):
             task['graph_protocol']=dict(version='registered_graph_v1',source_count=1,
@@ -277,15 +292,34 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 evaluation='Disjoint reference remains local; all proposed graphs require actual execution and final review',
                 node_fields=['id','algorithm','parents','parameters'],output='algorithm node id',
                 legacy_recipes='Compatibility examples only; not an algorithm whitelist')
-        elif route=='independent_grid_search' and task['operation']=='fusion' and not task.get('advisory_only'):
+        elif (task['operation']=='fusion' and not task.get('advisory_only') and
+              (route in {'independent_grid_search','native_reference_search','observation_gap_search'}
+               or (route=='pair_processing' and (bound.get('methods') or bound.get('time_methods'))))):
             from ecodata.algorithms.platform_search import platform_registry
             from ecodata.algorithms.spatial_fusion_task import graph_components
-            task['graph_protocol']=dict(version='registered_graph_v1',source_count=2,
-                variable='precipitation',
-                sources=[dict(id='source:0',role='prepared_primary'),dict(id='source:1',role='prepared_background')],
-                resources=['observations'],components=graph_components(platform_registry()),
+            roles=['prepared_primary','prepared_background']
+            if route=='observation_gap_search':roles=['prepared_background']
+            variable='precipitation' if route=='independent_grid_search' else bound.get('variable') or bound.get('quantity')
+            if not variable:continue
+            task['graph_protocol']=dict(version='registered_graph_v1',source_count=len(roles),
+                variable=variable,
+                sources=[dict(id=f'source:{i}',role=role) for i,role in enumerate(roles)],
+                resources=['observations'],components=graph_components(platform_registry(),
+                    allow_training=route in {'native_reference_search','observation_gap_search'},has_auxiliary=False),
                 resource_meaning='observations contains only retained training positions in each local fold',
                 evaluation='Same fixed spatial/date folds and final independent review; no reference leaves machine',
+                legacy_recipes='Examples only; DS proposes explicit parent edges')
+        elif (task['operation'] in {'align_space','align_time','convert_units'} and not task.get('advisory_only')
+              and route in {'pair_processing','independent_alignment'}):
+            from ecodata.algorithms.platform_search import platform_registry
+            variable=bound.get('quantity') or bound.get('variable')
+            if not variable:continue
+            count=max(1,len(task.get('context',{}).get('fields',())) or 2)
+            task['graph_protocol']=dict(version='registered_graph_v1',mode='alignment_graph',source_count=count,
+                variable=variable,
+                sources=[dict(id=f'source:{i}',role='prepared_input') for i in range(count)],
+                resources=[],components=alignment_graph_components(platform_registry()),
+                evaluation='Executable preprocessing/alignment DAG verified by PortState propagation and Raw/Result quality gates',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
     request=dict(stage="recommendation",target_model=approved["target_model"],tasks=recommendation_metadata(tasks),
                  shared_algorithm_catalogue=shared_algorithm_catalogue(),
@@ -299,6 +333,50 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
 def algorithm_registry():
     return {key: ALGORITHM_NAMES.get(key,value) for key,value in
             {**ALGORITHMS,**ENGINEERING,**ALIGNMENT,**PREPARATION}.items()}
+
+
+def alignment_graph_components(registry):
+    """Typed alignment, unit, CRS, morphology-bridge, filter, and constraint components."""
+    from ecodata.algorithms.port_contracts import contract_for_spec
+
+    candidates = (
+        "units.harmonize",
+        "bridge.reproject_crs",
+        "bridge.grid_to_points",
+        "bridge.points_to_grid",
+        "temporal.semantic",
+        "temporal.semantic_resample",
+        "spatial.nearest",
+        "spatial.bilinear",
+        "spatial.conservative",
+        "spatial.regrid.nearest",
+        "spatial.regrid.bilinear",
+        "spatial.regrid.conservative",
+        "spatial.median_filter",
+        "constraint.series_nonnegative",
+        "constraint.declared_range_projection",
+        "fusion.uncertainty_weighted",
+        "fusion.primary_weighted_mean",
+        "fusion.series_missing_fallback",
+    )
+    out = {}
+    for identifier in candidates:
+        try:
+            plugin = registry.get(identifier)
+        except KeyError:
+            continue
+        c = contract_for_spec(plugin.spec, plugin)
+        if not c.executable:
+            continue
+        out[identifier] = dict(
+            source_arity=c.source_arity,
+            min_sources=c.min_sources,
+            parameter_domains=dict(c.parameter_domains),
+            requires_parameters=list(c.requires_parameters),
+            input_ports={k: v.model_dump() for k, v in c.input_ports.items()},
+            output_port=c.output_port.model_dump(),
+        )
+    return out
 
 
 def shared_algorithm_catalogue():
@@ -450,7 +528,7 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
     cache = {}
     assert_current(scan)
     for recommendation in recommendations:
-        if recommendation.get("id") == "registry_advice":
+        if recommendation.get("id") == "registry_advice" or recommendation.get('graph_contract_failed'):
             continue
         task = tasks.get(recommendation["task"])
         if not task or task.get("engineering_fusion_plan"):
@@ -463,11 +541,11 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
                 search_admission=dict(protocol='prepared-registry-search-v2',route=execution.get('route','local'),status='SEARCH_ONLY'),
                 execution_fields=[(index,field['name'],fid) for index,fid,field in refs],local_recipe_options=[])
             continue
-        if recommendation.get('graph') is not None:
+        if recommendation.get('graph') is not None and not recommendation.get('station_two_stage'):
             # Admission to search is not release of this unmeasured recommendation.
             # The public paired adapter owns isolated fitting, graph compatibility,
             # numerical validation and final independent acceptance.
-            if task.get('graph_protocol') and (execution or {}).get('route') in {'station_grid','independent_grid_search','indexed_table_recipe'}:
+            if task.get('graph_protocol') and not task.get('bayesian_recipe_gate'):
                 recommendation.update(requires_final_confirmation=False,
                     local_holdout_review=[],execution_release=dict(status='search_only',checks=[],blockers=[]),
                     search_admission=dict(protocol='registered-graph-search-v1',route=execution['route'],
@@ -475,7 +553,8 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
                     execution_fields=[(index,field['name'],fid) for index,fid,field in refs],
                     local_recipe_options=[])
                 continue
-            raise ValueError('Explicit Registry graph has no prepared execution binding for this route')
+            if not task.get('bayesian_recipe_gate'):
+                raise ValueError('Explicit Registry graph has no prepared execution binding for this route')
         missing_input = None
         if task.get("requires_sample_acceptance"):
             recommendation["requires_final_confirmation"] = True
@@ -488,6 +567,12 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
             recommendation["requires_final_confirmation"] = True
         elif recipe_trials.required(execution) or task["operation"] == "fusion":
             key = ("joint_holdout", task["id"], tuple(recommendation["steps"]))
+            graph = recommendation.get('graph')
+            trial_steps = recommendation["steps"]
+            if graph is not None:
+                from ecodata.algorithms.registered_graph import graph_signature
+                trial_steps=[recommendation['alignment']] if recommendation.get('alignment') else recommendation['steps']
+                key=('registered_graph',task['id'],graph_signature(graph),recommendation.get('alignment'))
             if missing_input and (execution or {}).get('route')=='station_grid':
                 # Missing outbound recommendation samples are not proof that a
                 # native reader cannot build the disjoint local trial queue.
@@ -499,7 +584,8 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
             elif key not in cache:
                 trial_execution = (dict(execution, bayesian_mask_phase=0)
                                    if execution and task.get("bayesian_recipe_gate") else execution)
-                reviewed = recipe_trials.review(scan, task["id"], trial_execution, recommendation["steps"],
+                if graph is not None:trial_execution=dict(trial_execution,trial_graph=graph)
+                reviewed = recipe_trials.review(scan, task["id"], trial_execution, trial_steps,
                                                 model=plan["target_model"]["id"])
                 cache[key] = recipe_trials.require_external_reference(reviewed)
             report = [dict(cache[key], field=fid) for _, fid, _ in refs]
@@ -510,6 +596,13 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
         recommendation["local_holdout_review"] = report
         recommendation["execution_release"] = assess(scan, recommendation, execution, refs)
         recommendation["execution_fields"] = [(index, field["name"], fid) for index, fid, field in refs]
+        if (recommendation.get('graph') is not None and report and
+                all(r.get('basis')=='external_accuracy_reference_required' and r.get('graph_execution')
+                    and r.get('diagnostic_sampling',{}).get('status')=='checked' for r in report)):
+            recommendation.update(requires_final_confirmation=False,
+                execution_release=dict(status='search_only',checks=['locked_window_graph_proxy'],blockers=[]),
+                search_admission=dict(protocol='registered-graph-search-v1',route=execution['route'],
+                    status='SEARCH_ONLY',reason='Reconstruction proxy passed; final public acceptance still required'))
         if recommendation.get("station_two_stage"):
             if recommendation["execution_release"]["status"] == "released":
                 recommendation["final_verified_recommendation"] = True
@@ -522,7 +615,7 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
     assert_current(scan)
 
 
-def continue_rejected_search(rows, gated):
+def continue_rejected_search(rows, gated, *, after_revision=False):
     """A failed recipe is not a failed task; admit exploration, never that recipe."""
     from .release_gate import allowed
     from .recipe_trials import continuation_steps,UNSCORED
@@ -539,6 +632,10 @@ def continue_rejected_search(rows, gated):
         numeric = []
         for row in rejected:
             reports = row.get("local_holdout_review", ())
+            if (after_revision and row.get('graph') is not None and reports and
+                    all(report.get('diagnostic_basis')=='recipe_numeric_rejected' for report in reports)):
+                numeric.append(row)
+                continue
             if any(report.get("acceptance_sampling", {}).get("acceptance_rule") == BAYESIAN_RULE for report in reports):
                 continue
             failures = [failure for report in reports
@@ -556,7 +653,9 @@ def continue_rejected_search(rows, gated):
         preparation = continuation_steps(task, numeric[0])
         if preparation is None:
             continue
-        insufficient=any(r.get('execution_release',{}).get('status')=='pending' for r in numeric)
+        insufficient=any(r.get('execution_release',{}).get('status')=='pending' and
+                         not any(rep.get('diagnostic_basis')=='recipe_numeric_rejected'
+                                 for rep in r.get('local_holdout_review',())) for r in numeric)
         admission = dict(protocol="rejected-recipe-search-v1", route=task["route"],
                          rejected_ids=[row["id"] for row in numeric],
                          status="SEARCH_ONLY", reason="insufficient_reference_exploration_only" if insufficient else "numeric_recipe_failure_not_task_incompatibility")
@@ -608,30 +707,46 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
         if not task or first.get("station_two_stage"):
             continue
         key = task["candidate"], task["operation"]
-        report = next(iter(first.get("local_holdout_review", ())), {})
+        protocol=task.get('graph_protocol')
+        def revision_report(row):
+            report=next(iter(row.get("local_holdout_review", ())), {})
+            # Bias feedback may use proxy diagnostics, never as formal accuracy acceptance.
+            if protocol and report.get('diagnostic_sampling'):
+                audit=report['diagnostic_sampling']
+                return dict(report,acceptance_sampling=audit,status=audit['status'],basis=report['diagnostic_basis'])
+            return report
+        report = revision_report(first)
         if first.get("execution_release", {}).get("status") not in {"failed", "pending"} or not recipe_trials.needs_revision(report):
             continue
         final_row = {}
 
         def evaluate(option, scope):
             execution = dict(gated[key], bayesian_review_scope=scope)
+            steps=option['steps']
+            if option.get('graph') is not None:
+                execution['trial_graph']=option['graph']
+                if option.get('alignment'):steps=[option['alignment']]
             if scope["mode"] == "development":
-                return recipe_trials.review(scan, task["id"], execution, option["steps"],
+                return recipe_trials.review(scan, task["id"], execution, steps,
                                             model=plan["target_model"]["id"])
             final_row.clear()
             final_row.update(option, recommendation_origin="simulated" if mock else "deepseek")
+            final_row.setdefault('name',recipe_name(option['steps']) or '保留来源')
+            final_row.setdefault('description','根据上一轮实际抽检结果修改后复核')
             review_holdouts(scan, approved, dict(plan, tasks=[task]), [final_row], {key: execution})
-            return next(iter(final_row.get("local_holdout_review", ())), {})
+            return revision_report(final_row)
 
         _, _, history, status = recipe_trials.tune_recipe(
             first, report, task["allowed_recipes"], evaluate, send, progress,
-            (ValueError, OSError, TimeoutError, RuntimeError))
+            (ValueError, OSError, TimeoutError, RuntimeError),protocol=protocol)
         candidate = final_row or first
         candidate.update(bayesian_revision_status=status, bayesian_revision_history=history)
         if status == "passed" and candidate["execution_release"]["status"] == "released":
             candidate.update(final_verified_recommendation=True,
                              final_recommendation_origin=candidate["recommendation_origin"])
         rows[index] = candidate
+    if any(task.get('graph_protocol') for task in tasks.values()):
+        continue_rejected_search(rows,gated,after_revision=True)
     return receipts
 
 
@@ -858,6 +973,55 @@ def explanation_text(row):
         '',detail.get('boundary') or '推荐不代表精度提升，必须经过真实评价。'])
 
 
+def validate_graph_option(entry,protocol):
+    from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.port_contracts import contract_for_spec
+    from ecodata.algorithms.registered_graph import validate as validate_graph
+    registry=platform_registry()
+    graph=validate_graph(entry.get('graph'),registry,protocol['source_count'],
+                         components=protocol.get('components'),resources=protocol.get('resources',()))
+    if 'components' in protocol and any(node['algorithm'] not in protocol['components'] for node in graph['nodes']):
+        raise ValueError('Graph requires an algorithm without matching output ports on this task')
+    for node in graph['nodes']:
+        comp = (protocol.get('components') or {}).get(node['algorithm']) or {}
+        try:
+            plugin = registry.get(node['algorithm'])
+            contract = contract_for_spec(plugin.spec, plugin)
+            req_params = set(comp.get('requires_parameters') or contract.requires_parameters or ())
+            domains = dict(contract.parameter_domains)
+        except KeyError:
+            req_params = set(comp.get('requires_parameters') or ())
+            domains = {}
+        domains.update(comp.get('parameter_domains') or {})
+        if req_params - set(node['parameters']):
+            raise ValueError('Explicit graph requires declared node parameters: '+node['algorithm'])
+        for key,domain in domains.items():
+            if key not in node['parameters']:
+                continue
+            val = node['parameters'][key]
+            if isinstance(domain,(list,tuple)) and val not in domain:
+                raise ValueError('Graph parameter outside registered domain: '+key)
+            elif isinstance(domain,dict) and domain.get('type') in {'number','integer'}:
+                if isinstance(val,bool) or not isinstance(val,(int,float)):
+                    raise ValueError('Graph parameter outside registered domain: '+key)
+                if 'minimum' in domain and val < domain['minimum']:
+                    raise ValueError('Graph parameter outside registered domain: '+key)
+                if 'exclusiveMinimum' in domain and val <= domain['exclusiveMinimum']:
+                    raise ValueError('Graph parameter outside registered domain: '+key)
+                if 'maximum' in domain and val > domain['maximum']:
+                    raise ValueError('Graph parameter outside registered domain: '+key)
+                if 'exclusiveMaximum' in domain and val >= domain['exclusiveMaximum']:
+                    raise ValueError('Graph parameter outside registered domain: '+key)
+    option=dict(id='generated_graph',graph=graph,steps=[node['algorithm'] for node in graph['nodes']])
+    if protocol.get('variable'):option['scope']=dict(variable=protocol['variable'])
+    if 'alignments' in protocol:
+        choices=protocol['alignments']
+        alignment=entry.get('alignment') or (choices[0] if choices else None)
+        if alignment not in choices:raise ValueError('Grid alignment not supported by the bound inputs')
+        option.update(alignment=alignment,scope=dict(variable=protocol['variable']))
+    return option
+
+
 def validate(raw, summary):
     entries=raw.get("recommendations")
     if not isinstance(entries,list):
@@ -871,6 +1035,8 @@ def validate(raw, summary):
     final = summary.get("final_verified_recommendation")
     station_selection = summary.get("station_trial_selection")
     confirmed = set()
+    graph_keys=set()
+    graph_errors={}
     for entry in entries:
         if not isinstance(entry,dict):
             continue
@@ -902,23 +1068,30 @@ def validate(raw, summary):
         if final and (key not in options or key[0] in confirmed):
             continue
         if key[0] in tasks and key[1]=='generated_graph' and tasks[key[0]].get('graph_protocol') and not final:
-            from ecodata.algorithms.platform_search import platform_registry
-            from ecodata.algorithms.registered_graph import validate as validate_graph
             task=tasks[key[0]]
-            graph=validate_graph(entry.get('graph'),platform_registry(),task['graph_protocol']['source_count'],
-                components=task['graph_protocol'].get('components'),resources=task['graph_protocol'].get('resources',()))
+            try:
+                option=validate_graph_option(entry,task['graph_protocol'])
+            except (ValueError,KeyError,TypeError) as error:
+                graph_errors.setdefault(key[0],[]).append(str(error))
+                continue
+            from .recipe_trials import revision_key
+            identity=(key[0],revision_key(option))
+            if identity in graph_keys:continue
+            if any(task_id==key[0] for task_id,_ in graph_keys):
+                option['id']=f"generated_graph_{len(graph_keys)+1}"
+            graph_keys.add(identity)
             quantities={f.get('physical_family') for f in task['context'].get('pair_details',[])}-{None,'UNKNOWN'}
             variable=task['graph_protocol'].get('variable')
             if not variable and len(quantities)!=1:raise ValueError('Generated graph needs one confirmed physical variable scope')
-            steps=[node['algorithm'] for node in graph['nodes']]
+            steps=option['steps']
             reason=str(entry.get('reason',''))[:600]
-            recommendations.append(dict(task=key[0],id=key[1],graph=graph,steps=steps,
+            recommendations.append(dict(option,task=key[0],
                 name=recipe_name(steps) or '保留已满足要求的输入来源',
                 description='DS自主构图 · 尚需真实执行与最终复核',scope=dict(variable=variable or next(iter(quantities))),
                 reason=reason,explanation=explanation(task,reason)))
             if task.get('prepared_graph_service'):
                 recommendations[-1]['autonomous_recommendation']=True
-            seen.add(key);confirmed.add(key[0])
+            confirmed.add(key[0])
         elif key in options:
             if tasks[key[0]].get("operation") == "fusion" and key[0] in confirmed:
                 continue
@@ -927,8 +1100,11 @@ def validate(raw, summary):
             task=tasks[key[0]]
             quantities={f.get('physical_family') for f in task['context'].get('pair_details',[])}-{None,'UNKNOWN'}
             scope=dict(variable=next(iter(quantities))) if len(quantities)==1 else {}
+            if task['context'].get('station_group'):
+                scope=dict(variable=task['context']['variable'])
             reason=str(entry.get('reason',''))[:600]
-            recommendation = dict(task=key[0],**options[key],scope=scope,reason=reason,explanation=explanation(task,reason),
+            scope=options[key].get('scope') or scope
+            recommendation = dict(options[key],task=key[0],scope=scope,reason=reason,explanation=explanation(task,reason),
                                   **revision)
             if task.get('prepared_graph_service'):
                 recommendation.update(autonomous_recommendation=True,
@@ -973,6 +1149,16 @@ def validate(raw, summary):
                 description="对齐：统一时间窗口，网格用保守重网格，表格按站点和时间键配对。补齐：以对齐的备用源逐缺口补位。"
                             "融合：共同有效范围内比较加权融合与单源基线。",
                 reason=task["engineering_note"]))
+    for task_id,reasons in graph_errors.items():
+        accepted=[row for row in recommendations if row['task']==task_id]
+        if accepted:
+            for row in accepted:row['rejected_graph_reasons']=reasons
+        elif recommendations:
+            recommendations.append(dict(task=task_id,id='graph_contract_failed',graph_contract_failed=True,
+                name='推荐图未通过契约',reason='；'.join(reasons),steps=[],advisory_only=True,
+                execution_release=dict(status='failed',checks=[],blockers=[dict(reason=why) for why in reasons])))
+            confirmed.add(task_id)
+        else:raise ValueError('；'.join(reasons))
     missing={t["id"] for t in summary["tasks"]}-{r["task"] for r in recommendations}
     missing.update(task["id"] for task in tasks.values()
                    if (task.get("requires_sample_acceptance") or task.get("engineering_requires_fusion"))

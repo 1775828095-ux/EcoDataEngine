@@ -85,3 +85,49 @@ class UnifiedAlgorithmPipeline:
                   "runtime_seconds": perf_counter() - started}
         return AlgorithmResult(final.data, plan.id, report, quality["metrics"])
 
+    def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = False) -> AlgorithmResult:
+        """Execute an arbitrary multi-branch registered_graph DAG with quality gates."""
+        from ecodata.algorithms.registered_graph import execute_field_graph, resolve_bridges
+        from ecodata.core.schemas import EcoDataBundle
+        from ecodata.evaluation.quality_gates import RawInputQualityGate
+
+        started = perf_counter()
+        if context.validation_reference is not None and context.validation_role not in {"validation", "independent_validation"}:
+            raise ValidationError("精度选型只允许明确 validation 数据；最终 test 继续封存")
+        resolved = resolve_bridges(graph, self.registry, context) if auto_bridge else graph
+        harmonizes_unit = any(n.get("algorithm") == "units.harmonize" for n in resolved.get("nodes", ()))
+        input_variable = context.variable if context.sources and context.variable in context.sources[0].dataset else None
+        raw_expected_unit = None if harmonizes_unit else context.model_constraints.get("unit")
+        input_quality = context.input_quality or RawInputQualityGate().validate(
+            context.sources[0].dataset, variable=input_variable, intended_operation="fusion" if len(context.sources) > 1 else "reconstruction",
+            expected_unit=raw_expected_unit, requires_spatial=context.target_lat is not None or len(context.sources) > 1,
+        )
+        if input_quality["status"] == "BLOCK":
+            raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
+        active_context = replace(context, input_quality=input_quality)
+        output_data, trace = execute_field_graph(resolved, self.registry, active_context)
+        output_bundle = output_data if isinstance(output_data, EcoDataBundle) else EcoDataBundle(output_data)
+        sink_id = resolved["output"]
+        sink_algo = sink_id if sink_id.startswith("source:") else next((n["algorithm"] for n in resolved["nodes"] if n["id"] == sink_id), "graph")
+        result_obj = AlgorithmResult(output_bundle, sink_algo, {"trace": trace, "graph": resolved})
+        gate_context = active_context
+        if harmonizes_unit and context.model_constraints.get("unit"):
+            gate_context = replace(active_context, model_constraints=dict(active_context.model_constraints, output_unit=context.model_constraints["unit"]))
+        quality = self.quality.validate(gate_context, result_obj)
+        if quality["status"] == "BLOCK":
+            raise ValidationError(f"算法结果质量检查阻止交付：{[c['message'] for c in quality['checks'] if c['status'] == 'BLOCK']}")
+        report = {
+            "status": quality["status"],
+            "plan": "registered_graph",
+            "graph": resolved,
+            "trace": trace,
+            "quality": quality,
+            "quality_control": {
+                "input": input_quality,
+                "output": quality,
+                "decisions": [{"stage": "input", "decision": input_quality["decision"]}, {"stage": "output", "decision": quality["decision"]}],
+            },
+            "runtime_seconds": perf_counter() - started,
+        }
+        return AlgorithmResult(output_bundle, sink_algo, report, quality["metrics"])
+

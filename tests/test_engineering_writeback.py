@@ -57,6 +57,16 @@ def test_changed_coordinates_not_hidden_by_equal_shape(tmp_path):
         prepare_uploads([native,upload('processed.nc',p.to_netcdf())],'camx',tmp_path)
 
 
+def test_cmaq_bound_controls_and_untouched_grid_survive_native_writeback(tmp_path):
+    native,product=sources('cmaq')
+    script=b'setenv MET_CRO_2D project/state.nc\nsetenv GRID_CRO_2D project/grid.nc\n'
+    grid=upload('project/grid.nc',b'grid reference fixture')
+    result=prepare_uploads([native,product,grid,upload('run.csh',script)],'cmaq',tmp_path)
+    assert result['manifest']['native_writeback_verified']
+    with zipfile.ZipFile(result['archive']) as archive:
+        assert archive.read('run.csh')==script and archive.read('project/grid.nc')==grid.getvalue()
+
+
 def test_ambiguous_targets_and_wrong_model_fail(tmp_path):
     native,product=sources()
     with pytest.raises(ValueError,match='匹配数量'):

@@ -52,7 +52,7 @@ class V5Plugin:
             backend=repository, source_url="https://github.com/"+repository,
             capabilities=("learned_arbitrary_environmental_reconstruction", "continuous_spatial_resampling") if learn else (("emission_spatial_allocation",) if kind == "emiproc_spatial" else
                 (("emission_temporal_allocation",) if emission else ("multi_grid_regridding", "curvilinear_regridding"))),
-            input_contract={"model_preprocessing_opt_in": emission, "trained_variable": "air_temperature K" if learn else None},
+            input_contract={"source_arity": 1, "model_preprocessing_opt_in": emission, "trained_variable": "air_temperature K" if learn else None},
             output_contract={"kind": "grid", "arbitrary_variables": False},
             official_entry_point=kind, verification_status="VERIFIED" if verified("v5."+kind) else "PARTIAL",
             verification_evidence=("output/algorithm_library_expansion/v5/execution_manifest.json",))

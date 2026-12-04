@@ -1,6 +1,5 @@
 """CF evidence, without guessing standard names or coordinate systems."""
 import cf_xarray  # noqa: F401 - registers the accessor
-from pyproj import CRS
 
 
 class SemanticEngine:
@@ -14,11 +13,9 @@ class SemanticEngine:
         mappings = [name for name in dataset.variables if "grid_mapping_name" in dataset[name].attrs]
         result["grid_mappings"] = mappings
         result["crs"] = None
-        if len(mappings) == 1:
-            try:
-                result["crs"] = CRS.from_cf(dataset[mappings[0]].attrs).to_wkt()
-            except (ValueError, KeyError) as exc:
-                result["crs_error"] = str(exc)
+        if mappings:
+            from ecodata.core.recovery import shared_coordinate_value
+            result["crs"] = shared_coordinate_value(dataset,'crs')
         return result
 
     @staticmethod

@@ -45,18 +45,30 @@ class CapabilityRecord:
         return asdict(self)
 
 
-def describe_algorithm(spec: AlgorithmSpec) -> CapabilityRecord:
+def describe_algorithm(spec: AlgorithmSpec, plugin: Any = None) -> CapabilityRecord:
+    from ecodata.algorithms.port_contracts import contract_for_spec, is_executable_plugin
+
     cost = {"low": 1.0, "medium": 2.0, "high": 5.0, "gpu": 8.0}.get(spec.compute, 3.0)
     capabilities = spec.capabilities or DEFAULT_CAPABILITIES.get(spec.id, ())
     if spec.category in {"temporal_scale", "temporal_statistics", "irregular_time", "temporal_reconstruction"}:
         capabilities=tuple(dict.fromkeys((*capabilities,"temporal_processing")))
+    contract = contract_for_spec(spec, plugin)
+    input_contract = dict(spec.input_contract or {})
+    if contract.parameter_domains:
+        input_contract.setdefault("parameter_domains", contract.parameter_domains)
+    input_contract.setdefault("input_ports", {k: v.model_dump() for k, v in contract.input_ports.items()})
+    input_contract.setdefault("parameter_json_schema", contract.parameter_json_schema)
+    output_contract = dict(spec.output_contract or {})
+    output_contract.setdefault("output_port", contract.output_port.model_dump())
+    output_contract.setdefault("kind", contract.output_port.accepted_kinds[0])
+    executable = is_executable_plugin(spec, plugin) and spec.category != "model_preprocessing"
     return CapabilityRecord(spec.id, tuple(capabilities), spec.preconditions, spec.physical_constraints,
-                            cost, spec.status == "available" and spec.category != "model_preprocessing", spec.input_contract, spec.output_contract,
+                            cost, executable, input_contract, output_contract,
                             spec.verification_evidence, spec.semantic_types, spec.input_kinds)
 
 
 def capability_catalog(registry: AlgorithmRegistry) -> tuple[CapabilityRecord, ...]:
-    return tuple(describe_algorithm(spec) for spec in registry.specs())
+    return tuple(describe_algorithm(spec, registry.get(spec.id)) for spec in registry.specs())
 
 
 def coverage(requirements: CapabilityRequirements, selected: list[CapabilityRecord]) -> dict[str, Any]:

@@ -2,20 +2,34 @@
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import hashlib,json,shutil,subprocess,time
+import hashlib,json,os,shutil,subprocess,time
 
 
 def _runtime(model):
     if model in {'camx','cmaq'}:
         from ecodata.interface import camx_runner,cmaq_runner
         runner={'camx':camx_runner,'cmaq':cmaq_runner}[model]
-        return dict(engine=str(runner.EXE),sha256=runner.PIN,transport='WSL EcoData-WRF-Ubuntu2204')
+        configured=os.environ.get('ECODATA_'+model.upper()+'_EXE')
+        portable=Path(__file__).resolve().parents[3]/'runtime'/model/runner.EXE.name
+        legacy=not configured and not portable.is_file() and runner.EXE.is_file()
+        engine=Path(configured) if configured else runner.EXE if legacy else portable
+        if not engine.is_absolute():
+            return dict(engine=None,transport='WSL',reason='登记原生试读程序需要宿主机绝对路径')
+        distribution=os.environ.get('ECODATA_WSL_DISTRO') or ('EcoData-WRF-Ubuntu2204' if legacy else None)
+        return dict(engine=str(engine),sha256=runner.PIN,transport='WSL',distribution=distribution,legacy_install=legacy)
     if model=='calpuff':
         from existing_air_converters.calpuff_native_bundle import ENGINES,ENGINE_ROOT
         exe,pin=ENGINES['CALPUFF']
         return dict(engine=str(ENGINE_ROOT/exe),sha256=pin,transport='Windows',supported_control='5.8')
     return dict(engine=None,transport='WRF forecast',
         reason='现有WRF运行器仅绑定登记示范工程；WRFDA同化程序不能代替任意WRF预报试读，尚无可匹配的通用预报运行契约')
+
+
+def _wsl(runtime):
+    command=['wsl.exe']
+    if runtime.get('distribution'):command+=['-d',runtime['distribution']]
+    if runtime.get('legacy_install'):command+=['-u','root']
+    return command
 
 
 def _probe(model):
@@ -31,6 +45,9 @@ def _probe(model):
 
 def _camx_trial(archive,binding,folder,runtime,timeout):
     """Relocate only parsed file references; run fixed host program, no script."""
+    if len(binding.get('runs',()))>1:
+        return dict(runtime,status='NOT_RUN',model_read_confirmed=False,scheduled_runs=len(binding['runs']),
+            reason='工程含多个运行时段；当前原生试读器只执行单份控制，尚不支持跨段输出与重启交接。')
     import f90nml,io,re
     from ecodata.interface.camx_runner import linux
     from ecodata.interface.camx_external_project import inspect
@@ -56,7 +73,7 @@ def _camx_trial(archive,binding,folder,runtime,timeout):
         # The existing external contract imposes the actual supported time/grid
         # bounds. It is not permission to shrink or replace scientific settings.
         inspect(str(work/'CAMx.in'))
-        command=['wsl.exe','-d','EcoData-WRF-Ubuntu2204','-u','root','--cd',linux(work),'--',
+        command=[*_wsl(runtime),'--cd',linux(work),'--',
             'timeout','--signal=TERM','--kill-after=2',str(timeout),linux(runtime['engine'])]
         try:
             with (folder/'runner.log').open('wb') as log:
@@ -91,6 +108,10 @@ def _headers(files,resources,folder,model):
                         if not np.all(flag==flag[:,:1,:]):raise ValueError('同一时刻变量TFLAG不一致')
                         stamps=[tuple(map(int,a)) for a in flag[:,0,:]]
                         if stamps!=sorted(set(stamps)):raise ValueError('TFLAG时间重复或倒序')
+                        if model=='cmaq' and getattr(ds,'TSTEP',None)==0 and stamps==[(0,0)]:
+                            meta['time_independent']=True
+                            checked[name]=meta
+                            continue
                         from datetime import datetime
                         for day,clock in stamps:
                             date=datetime.strptime(str(day),'%Y%j')
@@ -128,7 +149,7 @@ def _cmaq_trial(archive,binding,folder,runtime,timeout):
         for key in validation['outputs']:env[key]=linux(work/key)
         for key in ('OUTDIR','LOGDIR','WORKDIR','INPDIR'):
             if key in env:env[key]=linux(work)
-        command=['wsl.exe','-d','EcoData-WRF-Ubuntu2204','-u','root','--cd',linux(work),'--',
+        command=[*_wsl(runtime),'--cd',linux(work),'--',
             'timeout','--signal=TERM','--kill-after=2',str(timeout),'env','-i',
             *[k+'='+v for k,v in env.items()],'OMP_NUM_THREADS=1',linux(runtime['engine'])]
         try:
@@ -143,10 +164,10 @@ def _cmaq_trial(archive,binding,folder,runtime,timeout):
             full_simulation_verified=False,log_tail=text[-1800:],reason=None if ok else '未获得本次CCTM成功终止证据')
 
 
-def _calpuff(archive,folder,run_native,timeout):
+def _calpuff(archive,folder,run_native,timeout,delivered=None):
     from existing_air_converters.calpuff_native_bundle import dependency_plan,read_surface,native_name,scalar
     from ecodata.interface.swat_runner import FORBIDDEN_INPUT_SUFFIXES
-    plan,rejected,_=dependency_plan(archive)
+    plan,rejected,_=dependency_plan(archive,delivered=delivered)
     resources=[];checked={};errors=[]
     for kind,p in plan.items():
         for row in p['inputs']:
@@ -158,15 +179,22 @@ def _calpuff(archive,folder,run_native,timeout):
                     data,times,ids,zone=read_surface(archive.read(row['member']))
                     checked[row['member']]=dict(status='PASS',records=len(times),stations=ids,timezone_west_hours=zone)
                 except Exception as exc:errors.append(str(exc))
+    p=plan['CALPUFF']
+    met_name=native_name(p['values'],'METDAT')
+    met_path=(Path(p['control']).parent/met_name).as_posix().casefold()
+    met=next((n for n in (delivered if delivered is not None else archive.namelist()) if n.casefold()==met_path),None)
     native=_probe('calpuff')
     if not run_native:native.update(status='NOT_RUN',reason='本次调用明确关闭原生试读')
     elif errors:native.update(status='NOT_RUN',reason='原生格式检查失败')
+    elif met is None:native.update(status='NOT_RUN',reason='缺少本次CALPUFF控制引用的CALMET气象输出：'+met_name)
     elif native['status']=='AVAILABLE':
-        p=plan['CALPUFF'];header=archive.read(p['control']).splitlines()[0].decode('ascii')
+        header=archive.read(p['control']).splitlines()[0].decode('ascii')
         if not ('5.8' in header):native.update(status='NOT_RUN',reason='控制格式未明确匹配登记的CALPUFF5.8程序：'+header)
         else:
             with TemporaryDirectory(prefix='calpuff_trial_',dir=folder) as work:
                 work=Path(work);(work/'control.inp').write_bytes(archive.read(p['control']))
+                dest=work/met_name;dest.parent.mkdir(parents=True,exist_ok=True)
+                with archive.open(met) as source,dest.open('wb') as target:shutil.copyfileobj(source,target)
                 for row in p['inputs']:
                     ref=row['reference'];ref=ref.lower() if scalar(p['values'],'LCFILES','T').upper()=='T' else ref.upper()
                     dest=work/ref;dest.parent.mkdir(parents=True,exist_ok=True)
@@ -184,11 +212,12 @@ def _calpuff(archive,folder,run_native,timeout):
             native['temporary_directory_removed']=not work.exists()
     return dict(format=dict(status='FAIL' if errors else 'PASS',errors=errors,native_files=checked,
                     scope='既有CALMET/CALPUFF5.8依赖计划、控制兼容及SURF回读；二进制气象内部需原生验证'),
-        project=dict(status='PASS',validation=dict(errors=[],rejected_controls=rejected)),native=native,
+        project=dict(status='PASS' if met else 'UNKNOWN',required_downstream_meteorology=met_name,
+                     meteorology_member=met,validation=dict(errors=[],rejected_controls=rejected)),native=native,
         input_dependency_scope=dict(resources=resources,control_bindings=[dict(kind=k,control=v['control']) for k,v in plan.items()]))
 
 
-def check_other_model(archive,model,folder,*,run_native=True,timeout=30):
+def check_other_model(archive,model,folder,*,run_native=True,timeout=30,delivered=None):
     """Only produced resources enter this gate; source manifests are not proof."""
     from ecodata.interface.engineering_upload import LocalUpload
     from ecodata.models.project_binding import ProjectFiles,bind_project
@@ -196,7 +225,7 @@ def check_other_model(archive,model,folder,*,run_native=True,timeout=30):
     result=dict(format=dict(status='UNKNOWN',errors=[]),project=dict(status='UNKNOWN'),native=runtime)
     try:
         if model=='calpuff':
-            checked=_calpuff(archive,folder,run_native,timeout)
+            checked=_calpuff(archive,folder,run_native,timeout,delivered)
             checked['elapsed_seconds']=time.monotonic()-started
             return checked
         uploads=[LocalUpload(Path(archive.filename).name,Path(archive.filename))]

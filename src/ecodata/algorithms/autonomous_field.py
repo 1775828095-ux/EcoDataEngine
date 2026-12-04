@@ -93,9 +93,12 @@ def build_context(inputs,request):
 
 
 def measured(dataset,reference,context):
+    from ecodata.evaluation.metrics import align_score_fields
     variable=context.variable
     if variable not in dataset:raise ValueError('Output variable absent')
     partial=context.parameters.get('reference_support')=='fixed_finite_reference'
+    if set(reference.dims)!={'time','lat','lon'}:raise ValueError('Full timed reference field required')
+    reference=reference.transpose('time','lat','lon')
     mask=np.isfinite(reference.values)
     if not mask.any():raise ValueError('No finite reference support')
     if not mask.all() and not partial:raise ValueError('This field protocol needs a complete finite reference; partial-reference protocol not declared')
@@ -104,7 +107,7 @@ def measured(dataset,reference,context):
     if bounds is not None:
         if len(bounds)!=2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:raise ValueError('Invalid explicit target range')
         if bool(((field<bounds[0])|(field>bounds[1])).any()):raise ValueError('Output outside declared application physical range')
-    if field.dims!=('time','lat','lon'):raise ValueError('Full timed field required')
+    if set(field.dims)!={'time','lat','lon'}:raise ValueError('Full timed field required')
     if context.parameters.get('require_complete_output') and not np.isfinite(field.values).all():
         raise ValueError('Complete deployment support required; no partial-period scoring')
     if field.attrs.get('units')!=reference.attrs.get('units'):raise ValueError('Output units differ')
@@ -112,7 +115,7 @@ def measured(dataset,reference,context):
         expected=reference.attrs.get(name)
         if expected in (None,'UNKNOWN') or field.attrs.get(name)!=expected:
             raise ValueError('Output physical contract unknown or changed: '+name)
-    field=field.sel(time=reference.time,lat=reference.lat,lon=reference.lon)
+    field,reference=align_score_fields(field,reference,allow_extra=True)
     if not np.isfinite(field.values[mask]).all():raise ValueError('Incomplete output on fixed reference support: no subset scoring')
     if context.model_constraints.get('nonnegative') and bool((field<0).any()):raise ValueError('Negative output')
     predicted=np.asarray(field.values,dtype=np.float64)
@@ -149,7 +152,8 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
         middle=fine.sizes['time']//2
         internal_holdout=fine.isel(time=[middle]).copy(deep=True)
         internal_holdout[request['variable']].attrs['split']='search_validation'
-        validation=SearchValidation(internal_holdout[request['variable']],request['variable'])
+        validation=SearchValidation(internal_holdout,request['variable'])
+        internal_holdout[request['variable']]=validation.reference
         search_fine=fine.isel(time=[i for i in range(fine.sizes['time']) if i!=middle])
         deployment_context,_,_=build_context(inputs,request)
         inputs=list(inputs);item=inputs[fine_index]
@@ -169,7 +173,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
         key='s'+str(i);records[key]=dict(operation='source',parents=[],parameters=dict(source='source'+str(i)))
         states[key]=source.dataset;frontier.append(key)
         seen[Artifact('state',source).fingerprint()]=key
-    available=[s for s in registry.specs() if s.status=='available']
+    available=[s for s in registry.specs() if s.status=='available' and s.category!='validation']
     executed=0;best=None;best_single=None;stop='RESOURCE_BUDGET_EXHAUSTED';rng=np.random.default_rng(seed)
     tried=set();layers=0
     search_policy=request.get('search_policy','contract_guided')
@@ -203,10 +207,10 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
                 partner_orders[parent]=sorted(keys,key=lambda k:(states[k].attrs.get('source_id')==origin,
                     distances[k],node_counts[k],k)) if search_policy!='random' else list(keys)
             def producer(parent,count,spec):
-                arity=spec.input_contract.get('source_arity')
-                if arity is not None and arity!=count:return
+                from .contracts import accepts_source_count
+                if not accepts_source_count(spec.input_contract,count):return
                 for others in product(partner_orders[parent],repeat=count-1):
-                    if parent in others:continue
+                    if parent in others or len(set(others))!=len(others):continue
                     yield spec,(parent,*others)
             def proposals_for(parent,count):
                 yield from round_robin([producer(parent,count,spec) for spec in producer_order])

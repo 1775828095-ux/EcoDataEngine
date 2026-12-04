@@ -108,6 +108,11 @@ def recommendation_checks(rows):
 
 def output(result,review=None):
     rows=checks([],result.get('failed_tasks',[]))
+    inspection=result.get('file_inspection',{})
+    if inspection.get('status')=='LOCAL_FALLBACK':
+        for row in inspection.get('failures',[]):
+            rows.append(item(row['stage'],row.get('task'),row['reason'],
+                             row.get('action_required'),'已继续本地核验'))
     manifest=result.get('manifest',{})
     for record in result.get('research_records', []):
         if record.get('tool') == 'wrf_station_gap' and record.get('status') == 'BLOCKED':

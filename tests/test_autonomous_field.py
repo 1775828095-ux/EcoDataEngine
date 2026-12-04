@@ -39,7 +39,7 @@ def test_public_entry_discovers_real_multisource_edges_and_recomputes_objective(
     rows=[json.loads(line) for line in (tmp_path/'attempts.jsonl').read_text(encoding='utf-8').splitlines()]
     assert any(r['algorithm']=='fusion.spatiotemporal_detail' and r.get('status')=='ELIGIBLE_OUTPUT' for r in rows)
     with xr.open_dataset(result['product']) as f:prediction=f.air_temperature.sel(time=truth.time).values
-    actual=float(np.sqrt(np.mean((prediction-truth.values)**2,axis=(1,2))).mean())
+    actual=float(np.sqrt(np.mean((prediction-truth.values)**2)))
     np.testing.assert_allclose(actual,result['best']['metrics']['objective'])
     assert result['kernel_calls']>=result['adapter_invocations']
 

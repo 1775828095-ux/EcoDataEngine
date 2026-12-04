@@ -34,7 +34,7 @@ class PrimaryWeightedMean:
         physical_constraints=("same_variable","same_unit","same_crs","same_coordinates"),
         capabilities=("multi_source_fusion","explicit_primary_support_roles"),
         backend="Existing UncertaintyWeightedFusion linear-combination kernel; coefficient scales are not uncertainty",
-        input_contract=dict(requires_parameters=["primary_index","primary_share"]),
+        input_contract=dict(min_sources=2,requires_parameters=["primary_index","primary_share"]),
         output_contract=dict(uncertainty_estimated=False))
 
     def parameter_proposals(self,context,rng):

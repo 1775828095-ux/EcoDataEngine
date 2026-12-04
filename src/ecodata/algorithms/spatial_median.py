@@ -7,7 +7,7 @@ from ecodata.core.schemas import EcoDataBundle
 
 class SpatialMedian:
     spec=AlgorithmSpec('spatial.median_filter','SciPy 3x3 spatial median','1','spatial_filter','available',
-        ('regular_grid',),('continuous',),capabilities=('spatial_noise_suppression',),
+        ('regular_grid',),('continuous',),capabilities=('spatial_noise_suppression',),input_contract=dict(source_arity=1),
         backend='scipy.ndimage.median_filter; fixed 3x3 reflect boundary; no temporal mixing')
 
     def compatibility(self,context):

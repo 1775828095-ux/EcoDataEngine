@@ -32,7 +32,7 @@ class ShapePreservingRaster:
     spec=AlgorithmSpec("raster_task.pchip","Local shape-preserving PCHIP","1","raster_reconstruction","available",
         ("rectilinear_grid",),("continuous",),backend="SciPy PchipInterpolator, latitude then longitude",
         license="BSD-3-Clause",source_url="https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.PchipInterpolator.html",
-        capabilities=("continuous_spatial_resampling","observed_monotone_shape_preservation"),
+        capabilities=("continuous_spatial_resampling","observed_monotone_shape_preservation"),input_contract=dict(source_arity=1),
         notes="C1 piecewise cubic slopes from observed secants; no invented subcell peak amplitude/location; axis order fixed")
     def compatibility(self,context):return Compatibility(not compatible(context),tuple(compatible(context)))
     def run(self,context):

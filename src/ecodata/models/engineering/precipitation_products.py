@@ -18,8 +18,9 @@ def inspect_product(ds):
             and 'NOAA' in str(attrs.get('institution','')))
     if not (power or cmorph):return None
     family='NASA_POWER' if power else 'NOAA_CMORPH'
-    ancillary={n for a in ds.data_vars.values() for n in str(a.attrs.get('ancillary_variables','')).split()}
-    fields=[n for n,a in ds.data_vars.items() if n not in ancillary and ((
+    bound_aux={n for a in ds.data_vars.values() for n in str(a.attrs.get('ancillary_variables','')).split()}
+    flags={n for n,v in ds.data_vars.items() if any(k in v.attrs for k in ('flag_values','flag_masks'))}
+    fields=[n for n,a in ds.data_vars.items() if n not in bound_aux and ((
         power and a.attrs.get('standard_name')=='Precipitation_Corrected'
         and 'MERRA-2' in str(a.attrs.get('definition',''))) or (
         cmorph and a.attrs.get('standard_name')=='lwe_precipitation_rate'))]
@@ -45,7 +46,8 @@ def inspect_product(ds):
                 issue('GRID_SUPPORT_UNCONFIRMED','产品坐标非有限或非递增：'+axis)
             coordinates[axis]=dict(min=float(np.min(values)),max=float(np.max(values)),units=unit,
                 bounds=ds[axis].attrs.get('bounds'),size=len(values))
-        time_basis=a.attrs.get('time_basis',attrs.get('time_basis','UNKNOWN'))
+        from ecodata.core.recovery import coordinate_value
+        time_basis=str(coordinate_value(ds,name,'time_basis') or 'UNKNOWN').strip().upper()
         if cmorph and time_basis not in {'UNKNOWN','UTC'}:
             issue('TIME_BASIS_CONFLICT','声明的时间基准与CMORPH官方UTC覆盖冲突')
         if 'time' not in ds:
@@ -85,7 +87,7 @@ def inspect_product(ds):
         values=np.asarray(a.values)
         if np.any(values[np.isfinite(values)]<0):issue('INVALID_PRECIPITATION','解码后的有效降水为负；未补零或删除记录')
         ancillary=str(a.attrs.get('ancillary_variables','')).split()
-        if any(any(k in v.attrs for k in ('flag_values','flag_masks')) for v in ds.data_vars.values()):
+        if flags.difference(bound_aux) or flags.intersection(ancillary) or any(n not in ds for n in ancillary):
             issue('QA_RULE_UNCONFIRMED','来源带质量标记，但尚未绑定其科学处理规则，不能忽略后融合')
         for n in ancillary:
             if n not in ds or ds[n].attrs.get('uncertainty_type')!='standard_deviation':continue

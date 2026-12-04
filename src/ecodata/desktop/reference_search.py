@@ -55,7 +55,7 @@ def plan(scan, pair, model_id):
 def run(scan,tasks,folder,progress=None,*,model_id=None):
     import numpy as np
     import xarray as xr
-    from ecodata.algorithms.platform_search import SearchInput
+    from ecodata.algorithms.platform_search import SearchInput, with_frozen_graphs
     from ecodata.models.native_reference import fusion_inputs, reference_profile
     from .local_search import submit, pareto_comparison
     from .result_summary import ranked_candidates
@@ -91,6 +91,7 @@ def run(scan,tasks,folder,progress=None,*,model_id=None):
             unit=profile["unit"],physical_variable=profile["quantity"],semantic_type="continuous",
             temporal_semantics="instantaneous",nonnegative=True,allow_training=True,
             initial_algorithms=task["seeds"],mutation_control="random",observation_crs="EPSG:4326")
+        request=with_frozen_graphs(request,task.get('recommended_graphs'))
         if progress:
             progress(f"{task_id} · 原版变异寻优，比较单源与融合")
         search_dir=stage/"search"
@@ -122,6 +123,7 @@ def run(scan,tasks,folder,progress=None,*,model_id=None):
                             optimizer=search["optimizer"],comparison=search.get("selection_comparison")))
         rankings=ranked_candidates(search_dir,search)
         searches[task_id]=dict(evidence=fusion_evidence(search),best=search["best"],
+            recommendation_validation=search.get('recommendation_validation',[]),
             confirmed_initial=search["confirmed_initial"],selected_graph=search["selected_graph"],
             rankings=rankings,pareto_comparison=pareto_comparison(rankings),
             portrait_strategy=search.get("portrait_strategy"),soft_guidance=search["soft_guidance"])

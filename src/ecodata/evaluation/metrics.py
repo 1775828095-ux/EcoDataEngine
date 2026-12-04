@@ -13,9 +13,65 @@ class FidelityMetrics:
     max_abs_error: float
 
 
+def align_score_fields(prediction: xr.DataArray, reference: xr.DataArray, *, allow_extra=False):
+    """Pair the fixed reference queue before any positional operation on its values."""
+    if set(prediction.dims) != set(reference.dims):
+        raise ValueError("Reference/prediction coordinate queue mismatch: dimensions")
+    prediction = prediction.transpose(*reference.dims)
+    for dim in reference.dims:
+        source = prediction.indexes.get(dim)
+        target = reference.indexes.get(dim)
+        if target is None:
+            # Already-paired unlabelled samples must have the same length.
+            if source is not None or prediction.sizes[dim] != reference.sizes[dim]:
+                raise ValueError("Reference/prediction coordinate queue mismatch: " + dim)
+            continue
+        if source is None:
+            raise ValueError("Reference/prediction coordinate queue mismatch: missing or duplicate labels on " + dim)
+        for index in (source,target):
+            missing = any((codes < 0).any() for codes in index.codes) if index.nlevels > 1 else index.hasnans
+            if missing or not index.is_unique:
+                raise ValueError("Reference/prediction coordinate queue mismatch: missing or duplicate labels on " + dim)
+        if source.equals(target):
+            continue
+        positions = source.get_indexer(target)
+        if (not allow_extra and len(source) != len(target)) or (positions < 0).any():
+            raise ValueError("Reference/prediction coordinate queue mismatch: " + dim)
+        prediction = prediction.isel({dim: positions})
+    for name, coord in reference.coords.items():
+        if name in reference.indexes:
+            continue
+        actual = prediction.coords.get(name)
+        if actual is None or set(actual.dims) != set(coord.dims) or not actual.transpose(*coord.dims).variable.equals(coord.variable):
+            raise ValueError("Reference/prediction coordinate queue mismatch: " + name)
+    return prediction, reference
+
+
+def paired_score_arrays(prediction, reference):
+    """Consume matched labelled fields, or an equal-shaped pair from a pre-bound queue."""
+    import pandas as pd
+    if isinstance(prediction, (pd.Series, pd.DataFrame)):
+        prediction = xr.DataArray(prediction)
+    if isinstance(reference, (pd.Series, pd.DataFrame)):
+        reference = xr.DataArray(reference)
+    if isinstance(prediction, xr.DataArray) or isinstance(reference, xr.DataArray):
+        if not isinstance(prediction, xr.DataArray) or not isinstance(reference, xr.DataArray):
+            raise ValueError("Reference/prediction coordinate queue mismatch: mixed labelled and positional samples")
+        prediction, reference = align_score_fields(prediction, reference)
+    p, y = np.asarray(prediction, dtype=float), np.asarray(reference, dtype=float)
+    if p.shape != y.shape:
+        raise ValueError("Reference/prediction coordinate queue mismatch: sample shape")
+    return p, y
+
+
 def fidelity_metrics(actual: xr.DataArray, expected: xr.DataArray) -> FidelityMetrics:
-    actual, expected = xr.align(actual, expected, join="exact")
-    error = np.asarray(actual.values - expected.values, dtype=float)
+    actual, expected = paired_score_arrays(actual, expected)
+    valid = np.isfinite(expected)
+    if not valid.any():
+        raise ValueError("No finite reference on fixed assessment support")
+    error = actual[valid] - expected[valid]
+    if not np.isfinite(error).all():
+        raise ValueError("Incomplete fixed reference cohort")
     return FidelityMetrics(
         mae=float(np.nanmean(np.abs(error))),
         rmse=float(np.sqrt(np.nanmean(error**2))),

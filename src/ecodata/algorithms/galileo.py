@@ -25,6 +25,8 @@ class GalileoFeaturePlugin:
         input_kinds=("aligned_grid",),
         semantic_types=("continuous", "categorical"),
         requires_weights=True,
+        input_contract=dict(min_sources=1,source_roles=["feature_sources"]),
+        output_contract=dict(kind="embedding",variable="galileo_embedding"),
         compute="medium",
         license="MIT",
         backend="official single_file_galileo.py + nano encoder.pt",
@@ -77,6 +79,8 @@ class GalileoFeaturePlugin:
         if context.variable != "galileo_embedding":
             reasons.append("该插件只生成 galileo_embedding 特征，不能冒充目标环境变量预测器")
         groups = self._group_sources(context)
+        if any(not any(source.dataset is matched for matched in groups.values()) for source in context.sources):
+            reasons.append("Each connected source must supply a selected, complete Galileo channel group")
         if not groups:
             expected = "；".join(f"{name}={','.join(values)}" for name, values in self._supported_groups.items())
             reasons.append(f"没有完整的 Galileo 官方输入组；当前接入支持 {expected}")

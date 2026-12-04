@@ -15,7 +15,8 @@ def test_ai_plan_reaches_executable_preprocessing_and_export():
 
 
     with TemporaryDirectory(prefix="statistical-preprocessing-",dir=Path.cwd()) as name:
-        root=Path(name)
+        root=Path(name)/"input"
+        root.mkdir()
         (root/"file.cio").write_text("SWAT+ fixture\nsimulation time.sim print.prt\nclimate null\n")
         (root/"time.sim").write_text("Title\nday_start yrc_start day_end yrc_end step\n1 2018 366 2020 0\n")
         (root/"print.prt").write_text("Title\nnyskip day_start yrc_start day_end yrc_end interval\n0 0 0 0 0 0\naa_int_cnt\n0\n")
@@ -57,7 +58,7 @@ def test_ai_plan_reaches_executable_preprocessing_and_export():
         chosen=recommendations.from_decisions(request,reply["decisions"])
         assert chosen[0]["steps"]==["temporal.window_align","units.area_normalize","units.harmonize"],chosen
         task=dict(gated[("C1","preprocess")],recipes=[chosen[0]["steps"]])
-        result=selected_processing.run(full,[("C1:preprocess",task)],root/"out",model_id="swat_plus")
+        result=selected_processing.run(full,[("C1:preprocess",task)],Path(name)/"out",model_id="swat_plus")
         from io import BytesIO
         outputs=[pd.read_csv(BytesIO(raw)) for filename,raw in result["files"] if filename.endswith(".csv")]
         assert len(outputs)==2

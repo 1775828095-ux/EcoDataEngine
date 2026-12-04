@@ -82,7 +82,7 @@ class PyKrigePlugin:
             requires_auxiliary=auxiliary, compute="medium", license="BSD-3-Clause", backend="PyKrige",
             source_url="https://github.com/GeoStat-Framework/PyKrige", capabilities=caps,
             preconditions=("training_station_split", "explicit_crs", "same_unit", "z_coordinate" if dimensional else "noncollinear_stations"),
-            input_contract={"semantic_types": ["continuous"], "requires_observations": True,
+            input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "requires_observations": True,
                             "spatial_kind": "stations", "requires_auxiliary": auxiliary},
             output_contract={"kind": "3d_grid" if dimensional else "grid", "uncertainty": method != "regression"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
@@ -219,7 +219,7 @@ class MetPyStationPlugin:
             license="BSD-3-Clause", backend="MetPy", source_url="https://github.com/Unidata/MetPy",
             capabilities=("observation_interpolation", "irregular_spatial_interpolation"),
             preconditions=("training_station_split", "explicit_crs", "same_unit", "noncollinear_stations"),
-            input_contract={"semantic_types": ["continuous"], "spatial_kind": "stations", "requires_observations": True},
+            input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "spatial_kind": "stations", "requires_observations": True},
             output_contract={"kind": "grid", "outside_hull": "missing" if method in {"linear", "natural_neighbor"} else "radius_dependent"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
@@ -262,7 +262,7 @@ class MetPyVerticalPlugin:
             ("vertical_profile",), ("continuous",), license="BSD-3-Clause", backend="MetPy",
             source_url="https://github.com/Unidata/MetPy", capabilities=("vertical_interpolation",),
             preconditions=("vertical_coordinate", "explicit_vertical_unit", "target_levels"),
-            input_contract={"semantic_types": ["continuous"], "vertical": True},
+            input_contract={"source_arity": 1, "semantic_types": ["continuous"], "vertical": True},
             output_contract={"kind": "vertical_profile"}, verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
     def compatibility(self, context):

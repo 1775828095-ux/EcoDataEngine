@@ -71,7 +71,8 @@ def _render_charts(directory, ident):
         return
     preferred = 'channel_sd_day.txt' if 'channel_sd_day.txt' in choices else next(iter(choices))
     chosen = st.selectbox('结果文件', list(choices), index=list(choices).index(preferred), key='chart_file_' + ident)
-    path=choices[chosen];signature=(str(path),path.stat().st_size,path.stat().st_mtime_ns)
+    from ecodata.core.file_revision import revision
+    path=choices[chosen];signature=(str(path),*revision(path))
     @st.cache_data(show_spinner=False,max_entries=16)
     def object_index(signature):return swat_results.output_objects(signature[0])
     @st.cache_data(show_spinner=False,max_entries=16)

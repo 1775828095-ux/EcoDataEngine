@@ -15,7 +15,7 @@ ROUTE='calpuff_native_58_v1'
 FIELDS=('wind_speed','wind_direction','ceiling','opaque_cover','temperature','relative_humidity','station_pressure','precip_code')
 UNITS=('m/s','degree','hundred_ft','tenths','K','%','hPa','code')
 MASK='retain source mask; CALMET SURF 2.0 encodes missing as 9999'
-ENGINE_ROOT=Path('D:/EcoDataEngine/work/calpuff_official')
+ENGINE_ROOT=Path(os.environ.get('ECODATA_CALPUFF_RUNTIME',Path(__file__).resolve().parents[3]/'runtime'/'calpuff_official'))
 ENGINES={
  'CALMET':('CALMET_v5.8.5_verified/calmet.exe','083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c'),
  'CALPUFF':('CALPUFF_v5.8.4/CALPUFF/calpuff.exe','cd8f0445b1bd6b2b3a216bcc470bd097694b240b0ac50dc43757cfbdd69786b7')}
@@ -87,11 +87,11 @@ def read_surface(raw):
     array=np.array(data,dtype='float64');array[array==9999]=np.nan
     return array,clocks,stations,zone
 
-def dependency_plan(archive):
+def dependency_plan(archive, *, delivered=None):
     """Select one distinct complete input closure; identical copied demos dedupe."""
     members={}
     for info in archive.infolist():
-        if info.is_dir():continue
+        if info.is_dir() or delivered is not None and info.filename not in delivered:continue
         name=safe_name(info.filename)
         if (info.external_attr>>16)&0o170000==0o120000:raise ValueError('不接受压缩包符号链接')
         if name.casefold() in members:raise ValueError('工程成员大小写重复：'+name)
@@ -285,10 +285,11 @@ def convert(manifest_path,output_dir):
     save(out/'surface_export.json',surface_report)
     worker=Path(__file__).with_name('calpuff_native_worker.py')
     def run_worker(job,label):
+        import ecodata
         p=out/(label+'_request.json');save(p,job)
         with (out/(label+'.log')).open('wb') as log:
-            proc=subprocess.run([bindings['legacy_python'],str(worker),str(p)],stdout=log,stderr=subprocess.STDOUT,
-                env=dict(os.environ,PYTHONPATH=bindings['legacy_source'],PYTHONIOENCODING='utf8',PYTHONNOUSERSITE='1'),
+            proc=subprocess.run([sys.executable,str(worker),str(p)],stdout=log,stderr=subprocess.STDOUT,
+                env=dict(os.environ,PYTHONPATH=str(Path(ecodata.__file__).resolve().parents[1]),PYTHONIOENCODING='utf8',PYTHONNOUSERSITE='1'),
                 timeout=300,creationflags=subprocess.CREATE_NO_WINDOW if sys.platform=='win32' else 0)
         if proc.returncode:raise ValueError(label+'失败：'+(out/(label+'.log')).read_text(encoding='utf8',errors='replace')[-2400:])
     actual,times,ids,zone=read_surface((out/'SURF.DAT').read_bytes())
@@ -320,7 +321,6 @@ def convert(manifest_path,output_dir):
             files=[p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_file()])
     # Fresh per-stage directories; only actual uploaded INPUT bytes are copied.
     import shutil
-    bindings=json.loads(Path(__file__).with_name('bindings.json').read_text(encoding='utf8'))
     stages=[]
     for kind in ('CALMET','CALPUFF'):
         c=r['native_plan'][kind];work=out/kind;work.mkdir(exist_ok=False)

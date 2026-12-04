@@ -55,6 +55,10 @@ def test_all_spatial_relationships_use_public_entry_and_real_dag(tmp_path,kind,a
         assert np.isfinite(ds.temperature).all() and ds.temperature.attrs['units']=='K'
     rows=json.loads((tmp_path/kind/'candidate_results.json').read_text())
     assert all('traces' in row for row in rows if row['status']=='PASS')
+    if kind!='grids':
+        assert all('coarse_reference_diagnostic' not in row for row in rows)
+        assert result['selection_comparison']['reference_basis']=='HELD_STATION_OBSERVATIONS'
+        assert all(not row['coarse_reference_diagnostic'] for row in result['selection_comparison']['families'].values())
     assert result['confirmation']['used_for_selection'] is False
 
 

@@ -31,8 +31,11 @@ def fields(scan, task):
     payloads = [read_selected(scan["rows"][i], limit=64*1024**2) for i, _ in task["fields"]]
     datasets = [recognise_file(scan["rows"][i]["name"], raw, record_read_source=False)[0]
                 for (i, _), raw in zip(task["fields"], payloads)]
-    from ecodata.core.recovery import scan_dataset
+    from ecodata.core.recovery import scan_dataset,coordinate_conflicts
     datasets=[scan_dataset(scan,index,ds)[0] for (index,_),ds in zip(task['fields'],datasets)]
+    for (_,field),ds in zip(task['fields'],datasets):
+        conflicts=coordinate_conflicts(ds,field) if field in ds else []
+        if conflicts:raise ValueError(f'{field} 的变量级与数据集级定义冲突：'+ '、'.join(conflicts))
     return datasets, [hashlib.sha256(raw).hexdigest() for raw in payloads]
 
 
@@ -287,14 +290,20 @@ def methods(datasets, task):
     if action == "align_space":
         grids, _ = grid_coordinates(datasets)
         return spatial_methods(grids, variable)
+    static_pair = all("time" not in ds[variable].dims for ds in datasets)
+    if static_pair:
+        task["static_pair"] = True
     if all("uncertainty" in ds for ds in datasets):
         from ecodata.fusion.alignment import fusion_compatibility
         weighted_check = fusion_compatibility(datasets,variable)
         if weighted_check["ready"]:
             task["weighted_methods"] = list(WEIGHTED)
-            if all("time" not in ds[variable].dims for ds in datasets):
+            if static_pair:
                 return []
     grids = [spatial(ds, variable)[0] for ds in datasets]
+    if static_pair and all(set(ds[variable].dims)=={"lat","lon"} and
+                           ds[variable].attrs.get("data_kind")=="continuous" for ds in grids):
+        return spatial_methods(grids, variable)
     sem = {ds[variable].attrs.get("temporal_semantics") for ds in grids}
     if sem != {"instantaneous"}:
         raise ValueError("通用空间试跑需要已确认的瞬时口径；日累计降水和合成卫星走各自适配")
@@ -399,7 +408,7 @@ def artifact(ds, name, variable):
 
 
 def run(scan, task_id, task, folder, model_id, progress):
-    from ecodata.algorithms.platform_search import SearchInput
+    from ecodata.algorithms.platform_search import SearchInput, with_frozen_graphs
     from .local_search import pareto_comparison, submit
     from .result_summary import ranked_candidates
     from .service import fusion_evidence
@@ -411,8 +420,10 @@ def run(scan, task_id, task, folder, model_id, progress):
         raise ValueError("同一内容不能作为两个独立来源")
     raw_prepared = datasets
     restore_axes = {}
+    static_pair = all("time" not in ds[variable].dims for ds in datasets)
     from ecodata.algorithms.registered_graph import has_recommender
-    autonomous=has_recommender() and task['action']=='fusion'
+    graphs=task.get('recommended_graphs') or []
+    autonomous=(has_recommender() or bool(graphs)) and task['action']=='fusion'
     has_spatial_search = autonomous or any(any(step in SPATIAL_SEEDS for step in recipe) for recipe in task["recipes"])
     if task["action"] == "fusion" and has_spatial_search:
         converted = [spatial(ds, variable) for ds in datasets]
@@ -424,7 +435,49 @@ def run(scan, task_id, task, folder, model_id, progress):
             datasets, restore_axes = grid_coordinates(datasets)
     files, artifacts, reports, searches = [], [], [], {}
     seeds_by_method = {}
-    for recipe in task["recipes"]:
+    recipes=task["recipes"]
+    if graphs:
+        if task['action'] in {'align_space','align_time','convert_units'}:
+            from ecodata.algorithms.contracts import AlgorithmContext
+            from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
+            from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.core.schemas import EcoDataBundle
+            registry = platform_registry()
+            pipeline = UnifiedAlgorithmPipeline(registry)
+            bundles = tuple(EcoDataBundle(ds) for ds in raw_prepared)
+            tlat = tlon = None
+            if len(raw_prepared) >= 2 and all({'lat','lon'}.issubset(d.coords) for d in raw_prepared[:2]) and same_crs(raw_prepared[:2]):
+                try:
+                    base_g, _, _ = grid_plan(raw_prepared[:2], variable, False)
+                    tlat = tuple(float(v) for v in base_g.lat.values)
+                    tlon = tuple(float(v) for v in base_g.lon.values)
+                except Exception:
+                    pass
+            unit = task.get('unit') or (raw_prepared[0][variable].attrs.get('units') if variable in raw_prepared[0] else None)
+            ctx = AlgorithmContext(bundles, variable, 'continuous', target_lat=tlat, target_lon=tlon,
+                                   model_constraints={k: v for k, v in (('unit', unit), ('nonnegative', False)) if v is not None})
+            for index, item in enumerate(graphs, 1):
+                res = pipeline.run_graph(ctx, item['graph'], auto_bridge=True)
+                ds = res.data.dataset.copy()
+                ds.attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds.attrs.items()}
+                for var in ds.data_vars:
+                    ds[var].attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds[var].attrs.items()}
+                if restore_axes:
+                    ds = ds.rename(restore_axes).assign_attrs(spatial_x="x",spatial_y="y")
+                file, info = artifact(ds, f"method-{index}-product-1.nc", variable)
+                files.append(file)
+                artifacts.append(info)
+                reports.append(dict(task=task_id, operation=task["action"], graph=res.report.get("graph"), quality=res.report.get("quality")))
+            return dict(files=files, local=dict(artifacts=artifacts, native_ready=False,
+                reason="按 DeepSeek 提交的跨库算子图（含自动形态桥接与质量门控）生成对齐/预处理产物。"),
+                grid_searches=searches, original_report=reports, search=None, target_format="NetCDF",
+                source_formats=[scan["rows"][i]["format"] for i,_ in task["fields"]])
+        if task['action']!='fusion':
+            raise ValueError('必须先核验两源的时空准备条件，才能执行已选图')
+        conservative='spatial.regrid.conservative'
+        base_space = conservative if task.get('methods')==[conservative] else REGISTERED_SPACE
+        recipes=[[task['time_methods'][0], base_space]] if task.get('time_methods') else [[base_space]]
+    for recipe in recipes:
         alignments = tuple(step for step in recipe if step not in (*SPATIAL_SEEDS,"units.harmonize","format.normalize"))
         seeds_by_method.setdefault(alignments, [])
         for seed in recipe:
@@ -433,6 +486,7 @@ def run(scan, task_id, task, folder, model_id, progress):
     for index,(alignments,seeds) in enumerate(seeds_by_method.items(),1):
         method = alignments[-1]
         process = dict(method=method, name=alignments, coordinate_adaptation=coordinate_reports)
+        trial_path=None
         working = datasets
         if len(alignments)>1:
             working,time_report = apply_time(working,variable,alignments[0])
@@ -441,6 +495,11 @@ def run(scan, task_id, task, folder, model_id, progress):
             # Preserve both actual sources. The public prepared-data service,
             # not a legacy complete weighted recipe, selects and runs the graph.
             output=working
+            if static_pair:
+                from ecodata.fusion.alignment import reproject_fields
+                other, step=reproject_fields(working[1],working[0],(variable,"uncertainty"),WEIGHTED[method])
+                output=[working[0],other]
+                process["transform"]=step
             process['deferred_graph_selection']=True
         elif method in WEIGHTED:
             from ecodata.fusion.alignment import align_and_fuse
@@ -473,34 +532,46 @@ def run(scan, task_id, task, folder, model_id, progress):
         else:
             raise ValueError("未登记的对齐算法")
         if task["action"] == "fusion" and (method not in WEIGHTED or autonomous):
-            times = common_times(output)
-            if not len(times):
+            times = None if static_pair else common_times(output)
+            if times is not None and not len(times):
                 raise ValueError("两源没有可比较的共同时间")
             inputs = []
             from ecodata.algorithms.spatial_fusion_task import positions
             # Use the coarser grid as primary when the two sources were mapped to it.
-            primary = process.get("target_source",1)-1
+            primary = 0 if graphs else process.get("target_source",1)-1
             for k in (primary, 1-primary):
                 role = "primary" if k == primary else "background"
-                data = output[k].sel(time=times).assign_attrs(source_id=str(output[k].attrs.get("source_id") or hashes[k]))
+                data = output[k] if times is None else output[k].sel(time=times)
+                data = data.assign_attrs(source_id=str(data.attrs.get("source_id") or hashes[k]))
                 dimensions = positions(data)[1]
-                data[variable] = data[variable].transpose("time", *dimensions)
+                axes = dimensions if times is None else ("time",*dimensions)
+                data[variable] = data[variable].transpose(*axes)
                 file,_ = artifact(data,f"source-{k+1}.nc",variable)
                 inputs.append(SearchInput(file[0],role,file[1]))
             request = dict(task="multisource",variable=variable,physical_variable=variable,
-                unit=task["unit"],semantic_type="continuous",temporal_semantics="instantaneous",
+                unit=task["unit"],semantic_type="continuous",
                 processing_goal="spatial_fusion",initial_algorithms=seeds,
                 observation_crs="EPSG:4326",mutation_control="random")
+            if times is not None:
+                request["temporal_semantics"]="instantaneous"
+            else:
+                request.pop("initial_algorithms")
+            request=with_frozen_graphs(request,graphs)
             search_folder = folder/f"method-{index}"
             search = submit(inputs,request,search_folder,model_id=model_id,progress=progress)
             if search.get("status") != "PASS" or not search.get("product"):
                 raise ValueError("原版变异寻优未生成合格产物")
             rankings = ranked_candidates(search_folder,search)
             searches[f"{task_id} · {index}"] = dict(best=search["best"],
+                recommendation_validation=search.get('recommendation_validation',[]),
                 selected_graph=search["selected_graph"],evidence=fusion_evidence(search),
                 confirmed_initial=search["confirmed_initial"],rankings=rankings,
                 pareto_comparison=pareto_comparison(rankings),alignment_method=method,alignment_steps=alignments,
-                portrait_strategy=search.get("portrait_strategy"),soft_guidance=search["soft_guidance"])
+                portrait_strategy=search.get("portrait_strategy"),soft_guidance=search.get("soft_guidance",False))
+            if search.get("candidate_trial_available") and search.get("candidate_product"):
+                trial_path=search["candidate_product"]
+                searches[f"{task_id} · {index}"].update(candidate_file=f"method-{index}-candidate-trial.nc",
+                    transfer_graph=search.get("transfer_graph"),delivery_status=search.get("delivery_status"))
             with xr.open_dataset(search["product"]) as product:
                 output = [product.load()]
         for n,ds in enumerate(output,1):
@@ -509,6 +580,11 @@ def run(scan, task_id, task, folder, model_id, progress):
             file, info = artifact(ds,f"method-{index}-product-{n}.nc",variable)
             files.append(file)
             artifacts.append(info)
+        if trial_path:
+            with xr.open_dataset(trial_path) as trial:
+                trial_file,info=artifact(trial,f"method-{index}-candidate-trial.nc",variable)
+            files.append(trial_file)
+            artifacts.append(dict(info,role="candidate_trial"))
         reports.append(dict(task=task_id, operation=task["action"], **process))
     return dict(files=files, local=dict(artifacts=artifacts, native_ready=False,
         reason="按每种确认的对齐算法生成结果；融合试跑使用原版变异评分。无验证参考的纯重采样保留各方案。"),

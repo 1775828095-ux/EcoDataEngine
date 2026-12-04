@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import uuid
+import weakref
 
 import psutil
 
@@ -47,7 +48,17 @@ def _remove(path):
         if any(_linked(Path(parent) / name) for name in directories + files):
             raise ValueError('Linked content retained')
     size = sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
-    shutil.rmtree(path)
+    owner = _owner(path)
+    identity = path.stat()
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        # A partial rmtree may erase the marker before reaching a locked child.
+        if (path.is_dir() and not _linked(path) and os.path.samestat(identity, path.stat())
+                and not (path / MARKER).exists()):
+            with (path / MARKER).open('x', encoding='utf8') as marker:
+                json.dump(owner, marker)
+        raise
     return size
 
 
@@ -79,6 +90,14 @@ def sweep_abandoned():
     return report
 
 
+def _release_abandoned_reference(path):
+    try:
+        if path.exists():
+            _remove(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # The next process can retry using the ownership record.
+
+
 class TemporaryDirectory:
     """Keep tempfile's lifetime API; mark default scratch for crash recovery."""
     def __init__(self, suffix=None, prefix=None, dir=None):
@@ -88,20 +107,23 @@ class TemporaryDirectory:
             root.mkdir(parents=True, exist_ok=True)
             if _linked(root) or root.resolve() != root.absolute():
                 raise ValueError('Unsafe scratch root')
-            dir = root
-        self._temporary = tempfile.TemporaryDirectory(suffix=suffix, prefix=prefix, dir=dir)
-        self.name = self._temporary.name
-        if self.managed:
+            self.name = tempfile.mkdtemp(suffix=suffix, prefix=prefix, dir=root)
             data = dict(schema=SCHEMA, directory=Path(self.name).name, token=str(uuid.uuid4()),
                         pid=os.getpid(), created=psutil.Process().create_time())
             (Path(self.name) / MARKER).write_text(json.dumps(data), encoding='utf8')
+            self._finalizer = weakref.finalize(self, _release_abandoned_reference, Path(self.name))
+        else:
+            self._temporary = tempfile.TemporaryDirectory(suffix=suffix, prefix=prefix, dir=dir)
+            self.name = self._temporary.name
 
     def cleanup(self):
         # Match tempfile's retry behavior: a failed deletion remains for startup.
-        if self.managed and Path(self.name).exists():
-            _owner(Path(self.name))
-            _remove(Path(self.name))
-        self._temporary.cleanup()
+        if self.managed:
+            self._finalizer.detach()
+            if Path(self.name).exists():
+                _remove(Path(self.name))
+        else:
+            self._temporary.cleanup()
 
     def __enter__(self):
         return self.name

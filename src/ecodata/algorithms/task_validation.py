@@ -405,7 +405,7 @@ def reserve_review(folds,inputs,request,context):
     if any(not np.array_equal(ref[c],a[c]) for c in ('lat','lon')):
         return folds,None,None,dict(status='INSUFFICIENT',reason='Outer/inner native support differs; no unsafe geometry mapping',axes=axes)
     def support(reference):
-        valid=np.isfinite(reference.values)
+        valid=np.isfinite(reference.transpose('time','lat','lon').values)
         t=np.any(valid,axis=(1,2));s=np.any(valid,axis=0)
         return set(reference.time.values[t].astype('datetime64[ns]').astype(str)),set(zip(*np.where(s)))
     ot,os=support(ref);remaining=[]
@@ -458,10 +458,10 @@ def scale_consistency(output,source,variable,account):
         token=account.before('validation.area_backprojection','validation_audit',{},graph='deployed_scale_consistency')
         weights=[overlap_weights(f,e[np.r_[i,i[-1]+1]],latitude=(axis==0)) for axis,(f,e,i) in enumerate(zip(fine,native,indices))]
         operator=sparse.kron(*weights,format='csr')
-        a=output[variable].sel(time=times).values.reshape(len(times),-1)
+        a=output[variable].sel(time=times).transpose('time','lat','lon').values.reshape(len(times),-1)
         known=np.stack([operator@np.isfinite(row).astype(float) for row in a])
         projected=np.stack([operator@np.nan_to_num(row,nan=0.) for row in a])
-        reference=source[variable].sel(time=times).isel(lat=indices[0],lon=indices[1]).values.reshape(len(times),-1)
+        reference=source[variable].sel(time=times).isel(lat=indices[0],lon=indices[1]).transpose('time','lat','lon').values.reshape(len(times),-1)
         mask=np.isfinite(reference)&(known>=1-1e-10)
         if not mask.any():return dict(status='INSUFFICIENT',reason='No finite area-complete native support')
         error=(projected-reference)[mask]

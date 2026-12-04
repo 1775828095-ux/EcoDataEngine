@@ -81,6 +81,7 @@ class ResidualFusionPlugin:
         category="multi_source_fusion", status="available", input_kinds=("grid", "station_table"),
         semantic_types=("continuous",), requires_observations=True,
         physical_constraints=("same_variable", "same_unit", "same_crs"), compute="low",
+        input_contract=dict(source_arity=2, source_roles=["background_field", "observation_bundle"]),
         license="project", backend="SciPy griddata", source_url="https://scipy.org/",
     )
 
@@ -105,6 +106,7 @@ class WeightedFusionPlugin:
         id="fusion.uncertainty_weighted", name="Inverse-variance weighted fusion", version="1",
         category="multi_source_fusion", status="available", input_kinds=("aligned_grids",),
         semantic_types=("continuous",), physical_constraints=("same_variable", "positive_uncertainty"),
+        input_contract=dict(min_sources=2),
         compute="low", license="project", backend="xarray",
     )
 
@@ -129,6 +131,7 @@ class IDWPlugin:
         id="fusion.idw", name="Inverse-distance weighting", version="1", category="observation_interpolation",
         status="available", input_kinds=("station_table", "target_grid"), semantic_types=("continuous",),
         requires_observations=True, compute="low", license="project", backend="SciPy cdist",
+        input_contract=dict(source_arity=1, source_roles=["target_geometry"], requires_resources=["observations"]),
     )
 
     def compatibility(self, context):
@@ -190,6 +193,7 @@ class QPPlugin:
         semantic_types=("continuous",), requires_observations=True,
         physical_constraints=("nonnegative", "coarse_consistency", "optional_peak_constraint"),
         compute="medium", license="Apache-2.0/BSD dependencies", backend="CVXPY + OSQP",
+        input_contract=dict(source_arity=1),
         source_url="https://www.cvxpy.org/",
     )
 
@@ -260,6 +264,7 @@ class NeuralReconstructionPlugin:
             input_kinds=("time_grid", "station_table"), semantic_types=("continuous",),
             requires_training=True, requires_observations=True, physical_constraints=("coarse_consistency", "variable_policy"),
             compute="high", license="MIT dependencies / project wrapper", backend="neuraloperator + PyTorch",
+            input_contract=dict(source_arity=1),
             source_url="https://github.com/neuraloperator/neuraloperator",
         )
 

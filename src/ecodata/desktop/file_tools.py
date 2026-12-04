@@ -84,10 +84,13 @@ def sendable_inspection(result, locator):
     return clean
 
 
+from ecodata.core.file_revision import revision
+
+
 def tar_members(path,cache_folder=None):
     cache=None
     if cache_folder:
-        key=hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()
+        key=hashlib.sha256(repr((Path(path).resolve(),revision(Path(path)))).encode()).hexdigest()
         cache=Path(cache_folder)/(key+'.tar-index.json')
         if cache.exists():return json.loads(cache.read_text(encoding='utf8'))
     with tarfile.open(path) as archive:
@@ -155,7 +158,7 @@ def selected(root, locator, cache_folder=None, *, prefix_bytes=None, inspection=
                 if inspection is not None:inspection['source_bytes']=size
             elif cache_folder is not None and index < len(parts)-1:
                 cache=Path(cache_folder);cache.mkdir(parents=True,exist_ok=True)
-                identity=hashlib.sha256((str(root)+'!/'+'!/'.join(parts[:index+1])).encode()).hexdigest()
+                identity=hashlib.sha256(repr((original,revision(original),parts[:index+1])).encode()).hexdigest()
                 cached=cache/(identity+Path(member).suffix)
                 if not cached.exists():
                     with materialize_member((current,format_kind,member,offset),size) as staged:
@@ -262,6 +265,8 @@ def inspect(root, operation, arguments, cache_folder=None):
                 with path.open('rb') as stream:
                     raw = stream.read(16384)
             from .document_content import DATE, scalar_numeric, table_row
+            from .file_cards import check_signature
+            check_signature(locator or path.name, raw[:8])
 
             lines = decode(raw).splitlines()[:8]
             first = table_row(lines[0]) if lines else []

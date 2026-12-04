@@ -9,7 +9,6 @@ from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 import io
 import hashlib
-import shutil
 import tarfile
 import zipfile
 
@@ -35,6 +34,8 @@ def kind(name):
 def resource_scope(uploads,progress=None):
     from ecodata.core.temporary import TemporaryDirectory
     from .project_binding import ProjectFiles,safe_name
+    from .archive_inputs import check_write,deployment_limit
+    limit=deployment_limit()
     temporary=TemporaryDirectory(prefix='ecodata-selected-resources-')
     directory=temporary.name
     with ExitStack() as stack:
@@ -43,12 +44,12 @@ def resource_scope(uploads,progress=None):
         index._prefixes={}
         index._prefix_readers={}
         audit=dict(schema='ecodata.selective-resources.v1',indexed_members=0,selected_members=[],
-                   staged_bytes=0,container_bytes=0,prefix_cache_bytes=0,
+                   staged_bytes=0,container_bytes=0,prefix_cache_bytes=0,limit_bytes=limit,
                    policy='header index; selected member staging; 1 MiB stream blocks; 8 MiB prefix cache',
                    temporary_directory=str(root),cleanup='PENDING')
         def cleanup():
             try:temporary.cleanup()
-            except OSError as exc:
+            except (OSError,ValueError) as exc:
                 audit['cleanup']='PARTIAL';audit['cleanup_error']=str(exc)
                 if progress:progress('按需资源清理未完成，已保留重试记录：'+str(exc))
             else:audit['cleanup']='COMPLETED'
@@ -60,8 +61,7 @@ def resource_scope(uploads,progress=None):
             nonlocal serial
             serial+=1
             path=root/str(serial)
-            if size<0 or shutil.disk_usage(root).free<size+64*1024**2:
-                raise ValueError('磁盘空间不足以暂存实际所需资源；未展开无关数据')
+            check_write(root,size,audit['staged_bytes']+audit['container_bytes'],limit,reserve=64*1024**2)
             count=0
             with opener() as src,path.open('wb') as dst:
                 while block:=src.read(1024*1024):
@@ -152,5 +152,3 @@ def resource_scope(uploads,progress=None):
         token=_active.set((signature(uploads),index))
         try:yield audit
         finally:_active.reset(token)
-    audit['cleanup']='COMPLETED'
-    audit['temporary_directory_absent']=not root.exists()

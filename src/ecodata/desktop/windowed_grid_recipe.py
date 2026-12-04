@@ -7,10 +7,11 @@ import numpy as np
 import xarray as xr
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
-from rasterio.warp import Resampling, reproject, transform_bounds
+from rasterio.warp import Resampling, transform_bounds
 from rasterio.windows import Window, bounds, from_bounds, transform
 
 from ecodata.engines.units import UnitEngine
+from ecodata.spatial.regridding import remap_grid_window as remap, reconstruction_grid_input, window_alignment_methods
 
 from . import recipe_trials
 from .scan import local_member
@@ -18,8 +19,7 @@ from .scan import local_member
 FORMATS = {"GeoTIFF", "NetCDF", "HDF5"}
 CONSERVATIVE = "spatial.regrid.conservative"
 TEMPORAL = "temporal.semantic"
-ALIGN = {"raster_task.spatial.nearest": Resampling.nearest, "raster_task.spatial.bilinear": Resampling.bilinear,
-         CONSERVATIVE: "conservative"}
+ALIGN = window_alignment_methods()
 BLOCK = 32
 
 
@@ -39,6 +39,7 @@ class Grid:
     sampling_axis: str | None = None
     outbound: dict | None = None
     physical_definition: str | None = None
+    source_index: int | None = None
 
     @property
     def whole(self):
@@ -100,7 +101,9 @@ def source(stack, row, field, unit):
     dx, dy = np.diff(xx), np.diff(yy)
     if not all(diff[0] != 0 and np.allclose(diff, diff[0]) for diff in (dx, dy)):
         raise ValueError("网格坐标间隔不一致")
-    held_axis = next(name for name in array.dims if name != "time")
+    from .sampling_plan import sampling_order
+    ordered = sampling_order(array, "time" if "time" in array.dims else None)
+    held_axis = next((dim for dim in ordered.dims if dim != "time" and ordered.sizes[dim] > 1), y)
     held = held_window(len(xx), len(yy), "y" if held_axis == y else "x",
                        dy[0] > 0 if held_axis == y else dx[0] < 0)
     if dx[0] < 0:
@@ -178,6 +181,7 @@ def pair(stack, scan, task):
         raise ValueError("同一输入不能组成两个独立来源")
     a, b = [source(stack, row, field, task["unit"]) for row, field in zip(rows, task["field_metadata"], strict=True)]
     for grid, (index, _), field in zip((a, b), task["fields"], task["field_metadata"], strict=True):
+        grid.source_index = index
         grid.outbound = exposures(scan, index, field)
     geog = a.crs == b.crs == CRS.from_epsg(4326)
     continuous = {a.support, b.support} <= {"grid_estimate", "point"}
@@ -197,32 +201,11 @@ def pair(stack, scan, task):
 
 def available(scan, task):
     with ExitStack() as stack:
-        grid, _, _, times = pair(stack, scan, task)
+        grid, other, _, times = pair(stack, scan, task)
     temporal = [TEMPORAL] if any(isinstance(right, tuple) for _, right in times) else []
     space = [CONSERVATIVE] if grid.support in {"cell_mean", "flux"} else [step for step in ALIGN if step != CONSERVATIVE]
+    task["window_graph_inputs"]=[grid.source_index,other.source_index]
     return [[*temporal, step] for step in space]
-
-
-def remap(values, source_affine, source_crs, shape, target_affine, target_crs, method):
-    if method == "conservative":
-        from .grid_preparation import remap as remap_cf
-
-        if min(values.shape + shape) < 2:
-            return np.full(shape, np.nan)
-
-        def coordinates(affine, shape):
-            return dict(lat=affine.f+(np.arange(shape[0])+.5)*affine.e,
-                        lon=affine.c+(np.arange(shape[1])+.5)*affine.a)
-
-        field = xr.Dataset({"value": (("lat", "lon"), values, dict(data_kind="continuous", spatial_semantics="cell_mean"))},
-                           coords=coordinates(source_affine, values.shape), attrs=dict(crs=source_crs.to_string()))
-        field = field.sortby("lat")
-        target = xr.Dataset(coords=coordinates(target_affine, shape)).sortby("lat")
-        return remap_cf(field, target, "value", "conservative").value.values[::-1]
-    result = np.full(shape, np.nan)
-    reproject(values, result, src_transform=source_affine, src_crs=source_crs, src_nodata=np.nan,
-              dst_transform=target_affine, dst_crs=target_crs, dst_nodata=np.nan, resampling=method)
-    return result
 
 
 def read_pair(a, b, window, time, method, *, limit=None):
@@ -256,6 +239,43 @@ def combine(left, right, task, steps, temporal):
                  spatial_semantics="grid_estimate", temporal_semantics=temporal)
     frames = [xr.Dataset({variable: (("y", "x"), values, attrs)}) for values in (left, right)]
     return recipe_trials.combine(frames, variable, steps)[0][variable].values
+
+
+def window_algorithm_graph(registry, graph, task, grid, affine, time, left, right,*,other_grid=None):
+    """Bind both physical input grids to the actual window, never to its reference."""
+    from ecodata.algorithms.platform_search import make_context
+    from ecodata.algorithms.registered_graph import execute_field_graph
+
+    if grid.crs != CRS.from_epsg(4326):
+        raise ValueError("当前公共格点图执行器需要 EPSG:4326；投影坐标不能作为经纬度处理")
+    shape=left.shape
+    name=task["quantity"]
+    coords=dict(lat=affine.f+(np.arange(shape[0])+.5)*affine.e,
+                lon=affine.c+(np.arange(shape[1])+.5)*affine.a)
+    attrs=dict(units=task["unit"],physical_variable=name,physical_definition=grid.physical_definition,
+               data_kind="continuous",spatial_semantics=grid.support,temporal_semantics=grid.temporal)
+    inputs=[]
+    for role,values,source_grid in zip(("primary","background"),(left,right),(grid,other_grid or grid)):
+        ds=xr.Dataset({name:(("lat","lon"),values,dict(attrs,spatial_semantics=source_grid.support))},coords=coords,
+                      attrs=dict(crs=grid.crs.to_string(),source_id=role))
+        if grid.times is not None:
+            ds=ds.expand_dims(time=[grid.times[time]])
+            if grid.interval is not None:
+                ds['time_bounds']=(('time','bounds'),grid.interval[time:time+1])
+                ds.time.attrs['bounds']='time_bounds'
+        inputs.append((role,ds.sortby("lat").sortby("lon")))
+    request=dict(task="multisource",variable=name,unit=task["unit"],semantic_type="continuous",
+                 temporal_semantics=grid.temporal,target_lat=inputs[0][1].lat.values,
+                 target_lon=inputs[0][1].lon.values)
+    context,_,_=make_context(inputs,request)
+    ds,trace=execute_field_graph(graph,registry,context)
+    want=inputs[0][1][name]
+    actual=ds[name]
+    if (actual.attrs.get("units")!=task["unit"] or set(actual.dims)!=set(want.dims)
+            or any(not np.array_equal(actual[axis],want[axis]) for axis in want.dims)):
+        raise ValueError("推荐图输出不满足当前窗的维度、单位或目标坐标")
+    if "time" in actual.dims:actual=actual.isel(time=0,drop=True)
+    return actual.sel(**coords).transpose('lat','lon').values,trace
 
 
 def held_grid(a, b, shared, times):
@@ -301,6 +321,13 @@ def review(scan, task, steps, *, independent=False):
                     reason="网格方案缺少已登记的重网格步骤，无法试跑评分。")
     with ExitStack() as stack:
         a, b, shared, times = pair(stack, scan, task)
+        graph=task.get('trial_graph')
+        traces=[]
+        if graph is not None:
+            from ecodata.algorithms.platform_search import platform_registry
+            registry=platform_registry()
+            if not a.physical_definition or a.physical_definition!=b.physical_definition:
+                raise ValueError("两份背景需要已核实且一致的物理定义才能评价同变量图")
         if not independent:
             shared, times = held_grid(a, b, shared, times)
             if (plan := task.get("locked_holdout")) is not None:
@@ -326,17 +353,16 @@ def review(scan, task, steps, *, independent=False):
             group = f"{time}/{y}/{x}"
             if min(left.shape) < 3 or not np.isfinite(left).any() or not np.isfinite(right).any():
                 return group, None, "insufficient_score_support"
-            candidate_output = combine(left, right, task, steps, a.temporal)
+            def execute(first,second,phase):
+                if graph is None:return combine(first,second,task,steps,a.temporal)
+                values,trace=window_algorithm_graph(registry,graph,task,a,affine,times[time][0],first,second,other_grid=b)
+                if not traces or (len(traces)==1 and traces[0]['unit']==group):
+                    traces.append(dict(unit=group,phase=phase,trace=trace))
+                return values
+            candidate_output = execute(left,right,'coverage')
             if ((np.isfinite(left) | np.isfinite(right)) & ~np.isfinite(candidate_output)).any():
                 return group, None, "recipe_output_missing_on_reference"
-            from affine import Affine
-            coarse_shape = tuple(ceil(size/2) for size in left.shape)
-            coarse_affine = affine @ Affine.scale(left.shape[1]/coarse_shape[1], left.shape[0]/coarse_shape[0])
-            predictions = []
-            for values in (left, right):
-                reduced = remap(values, affine, a.crs, coarse_shape, coarse_affine, a.crs,
-                                method if method == "conservative" else Resampling.average)
-                predictions.append(remap(reduced, coarse_affine, a.crs, left.shape, affine, a.crs, method))
+            predictions = [reconstruction_grid_input(values,affine,a.crs,method) for values in (left,right)]
             mask = np.isfinite(predictions[0]) & np.isfinite(predictions[1])
             if phase is not None:
                 points = recipe_trials.reference_positions(left.size, phase, index)
@@ -344,7 +370,7 @@ def review(scan, task, steps, *, independent=False):
                 partition.flat[points] = True
                 mask &= partition
             truth = np.where(mask, left, np.nan)
-            candidate = combine(*predictions, task, steps, a.temporal)
+            candidate = execute(*predictions,'reduced_scale_score')
             baselines = sorted(predictions, key=lambda values: np.nansum((values - truth)**2))
             metrics, failure = recipe_trials.score(candidate, baselines[0], truth, "reduced_scale_grid_proxy",
                                                    retained=np.stack(predictions), request=task.get("scoring_request"))
@@ -363,7 +389,9 @@ def review(scan, task, steps, *, independent=False):
             return group, metrics, failure
 
         unit = "withheld_spatial_block" if a.times is None else "withheld_time_and_spatial_block"
-        return recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope)
+        report=recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,seed=task.get('window_trial_seed'))
+        if graph is not None:report.update(evaluated_graph=graph,graph_execution=traces)
+        return report
 
 
 def run(scan, task_id, task, folder, model_id, progress):
@@ -374,14 +402,21 @@ def run(scan, task_id, task, folder, model_id, progress):
     with ExitStack() as stack:
         a, b, window, times = pair(stack, scan, task)
         variable = task["quantity"]
-        steps, = task["recipes"]
         from ecodata.algorithms.registered_graph import has_recommender
-        if has_recommender():steps=[step for step in steps if step!=recipe_trials.BLEND]
+        graphs=task.get('recommended_graphs',[])
+        if graphs:
+            alignments={row.get('alignment') for row in graphs}
+            if len(alignments)!=1 or next(iter(alignments)) not in ALIGN:
+                raise ValueError("冻结推荐图需明确同一合法网格准备方法")
+            steps=[next(iter(alignments))]
+        else:
+            steps, = task["recipes"]
+            if has_recommender():steps=[step for step in steps if step!=recipe_trials.BLEND]
         execution['methods']=steps
         method = next(ALIGN[step] for step in steps if step in ALIGN)
         if a.support in {"cell_mean", "flux"} and method != "conservative":
             raise ValueError("单元均值或通量需使用已登记的保守对齐契约")
-        continuation = bool(task.get("search_after_rejection") or has_recommender())
+        continuation = bool(task.get("search_after_rejection") or graphs or has_recommender())
         seeds = (((a.times is None and continuation) or (a.temporal in {"instantaneous", "accumulation"} and len(times) >= 3)) and a.crs == CRS.from_epsg(4326)
                  and (continuation or recipe_trials.BLEND in steps))
         if continuation and (not a.physical_definition or a.physical_definition != b.physical_definition):
@@ -391,7 +426,7 @@ def run(scan, task_id, task, folder, model_id, progress):
         results, shared_times, shared_fields = [], [], []
         for time in times:
             left, right, affine = read_pair(a, b, window, time, method)
-            values = combine(left, right, task, steps, a.temporal)
+            values = left.copy() if graphs else combine(left, right, task, steps, a.temporal)
             results.append(values)
             if seeds and np.isfinite(left).all() and np.isfinite(right).all():
                 if a.times is not None:shared_times.append(a.times[time[0]])
@@ -414,9 +449,12 @@ def run(scan, task_id, task, folder, model_id, progress):
             ds.time.encoding["units"] = ds.time_bounds.encoding["units"] = "seconds since 1970-01-01"
         minimum = 1 if a.times is None else 3
         if continuation and len(shared_fields) < minimum:
-            raise ValueError("合法网格变异缺少三个完整共同时间；未交付被拒方案")
+            raise ValueError(f"合法网格变异需要至少 {minimum} 个完整共同输入切片")
+        if graphs and len(shared_fields)!=len(times):
+            raise ValueError("推荐图的正式输出包含未通过公共搜索输入契约的时间切片，无法交付整段")
         if seeds and len(shared_fields) >= minimum:
-            updated, search, decision = mutate(task_id, task, ds, shared_times if a.times is not None else None, shared_fields, folder, model_id, progress)
+            updated, search, decision = mutate(task_id, dict(task,prepared_spatial_support=[a.support,b.support]), ds,
+                shared_times if a.times is not None else None, shared_fields, folder, model_id, progress)
             if a.times is None:ds[variable] = updated
             else:ds[variable].loc[dict(time=shared_times)] = updated
             execution["mutation_status"] = decision
@@ -437,14 +475,18 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
     from .result_summary import ranked_candidates
     from .service import fusion_evidence
     from ecodata.algorithms.registered_graph import has_recommender
-    autonomous=has_recommender()
+    graphs=task.get('recommended_graphs',[])
+    autonomous=bool(graphs or has_recommender())
 
     variable = task["quantity"]
     inputs = []
     for index, arrays in enumerate(zip(*pairs)):
-        frame = (template[[variable]] if times is None else template[[variable]].sel(time=times)).rename({"x": "lon", "y": "lat"}).copy(deep=True)
+        names=[variable]+(['time_bounds'] if 'time_bounds' in template else [])
+        frame = (template[names] if times is None else template[names].sel(time=times)).rename({"x": "lon", "y": "lat"}).copy(deep=True)
         frame[variable].values[:] = arrays[0] if times is None else np.stack(arrays)
         frame[variable].attrs["data_kind"] = "continuous"
+        if task.get('prepared_spatial_support'):
+            frame[variable].attrs['spatial_semantics']=task['prepared_spatial_support'][index]
         frame.attrs.update(source_id=f"accepted-source-{index}", spatial_x="lon", spatial_y="lat")
         frame.lat.attrs["units"], frame.lon.attrs["units"] = "degrees_north", "degrees_east"
         inputs.append(SearchInput(f"source-{index}.nc", "primary" if not index else "background",
@@ -452,10 +494,16 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
     request = dict(task="multisource", variable=variable, physical_variable=variable, unit=task["unit"],
                    semantic_type="continuous", temporal_semantics=template[variable].attrs.get("temporal_semantics", "UNKNOWN"), processing_goal="spatial_fusion",
                    initial_algorithms=[recipe_trials.BLEND], observation_crs="EPSG:4326", mutation_control="random")
-    request = with_recommendations(request, [dict(id=task_id, task=task_id, steps=[recipe_trials.BLEND],
-                                                 scope=dict(variable=variable))])
+    if graphs:
+        request['initial_algorithms']=[]
+        request['bound_grid_alignment']=graphs[0]['alignment']
+        request=with_recommendations(request,graphs)
+    else:
+        request = with_recommendations(request, [dict(id=task_id, task=task_id, steps=[recipe_trials.BLEND],
+                                                     scope=dict(variable=variable))])
     if task.get('search_after_rejection'):
         request.pop('recommended_recipes', None)
+        request.pop('recommended_graphs',None)
         request['initial_algorithms'] = []
     if task.get('mutation_reservation'):
         request['recommendation_isolation']=task['mutation_reservation']
@@ -482,11 +530,17 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
         return (template[variable] if times is None else template[variable].sel(time=times)), None, "保留验收方案，原版搜索未生成可替换产物："+str(error)
     rankings = ranked_candidates(path, result)
     evidence = dict(candidate_product=result.get("candidate_product"),
-                    candidate_trial_available=result.get("recommendation_review",{}).get("candidate_trial_available",False),
+                    candidate_trial_available=result.get('candidate_trial_available',False) or result.get("recommendation_review",{}).get("candidate_trial_available",False),
                     best=result.get("delivered_best") or result["best"], selected_graph=result.get("delivered_graph") or result["selected_graph"], evidence=fusion_evidence(result),
                     confirmed_initial=result["confirmed_initial"], rankings=rankings, pareto_comparison=pareto_comparison(rankings))
+    evidence.update(delivery_status=result.get('delivery_status'),post_mutation_acceptance=result.get('post_mutation_acceptance'),
+                    recommendation_validation=result.get('recommendation_validation'),transfer_trace=result.get('transfer_trace'))
+    if result.get('delivery_status')=='BASELINE_RETAINED':
+        evidence['search_selected_graph']=result.get('selected_graph')
+        evidence['selected_graph']=result.get('delivered_graph') or {'output':'source:0','nodes':[]}
     if task.get('search_after_rejection') or autonomous:
-        return aligned, evidence, '交付公共最终关卡保留的产品；原失败方案未放行'
+        return aligned, evidence, ('推荐未过初筛，已用其他合法候选寻优并完成最终检查。' if task.get('search_after_rejection')
+                                  else '推荐图已提交公共数值搜索，交付方案由最终关卡决定。')
     if not result.get('post_mutation_acceptance',{}).get('recommended'):
         return (template[variable] if times is None else template[variable].sel(time=times)), evidence, '保留已验收方案；变异增强未通过冻结后独立复检'
     return aligned, evidence, "双源完整时段使用原版变异寻优结果"

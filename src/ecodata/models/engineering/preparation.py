@@ -27,13 +27,18 @@ def metadata_for(files,model):
             try:doc=json.load(s)
             except (ValueError,UnicodeError):continue
         if not isinstance(doc,dict) or doc.get('schema')!=SCHEMA:continue
-        if doc.get('model_id')!=model:raise ValueError('工程语义清单与目标模型不符')
+        if doc.get('model_id')!=model:
+            from ecodata.models.component_service import CATALOG
+            if doc.get('model_id') in {key[0] for key in CATALOG}:continue
+            raise ValueError('工程语义清单与目标模型不符')
         if set(doc)-{'schema','model_id','resources'}:raise ValueError('工程语义清单只允许科学元数据，不能指定算法/操作')
         for entry in doc.get('resources',[]):
             if set(entry)-{'resource','role','variables','confirmed'} or entry.get('confirmed') is not True:
                 raise ValueError('资源科学声明需确认，且不能含算法、目标映射或执行命令')
             target,_=files.resolve(name,entry['resource'])
-            if target in result:raise ValueError('重复资源科学声明：'+target)
+            if target in result:
+                if dict(result[target],resource=target)==dict(entry,resource=target):continue
+                raise ValueError('同一资源的科学声明冲突：'+target)
             if entry.get('role') not in {'source','model_input'}:raise ValueError('资源角色必须明确source或model_input')
             for attrs in entry.get('variables',{}).values():
                 if set(attrs)-ATTRS:raise ValueError('变量声明只允许物理/时间语义，不允许注入数值、单位覆盖或算法')
@@ -41,14 +46,19 @@ def metadata_for(files,model):
     return result
 
 
-def _apply_semantics(ds,variables):
+def _apply_semantics(ds,variables,issues):
     ds=ds.copy(deep=False)
     for name,attrs in variables.items():
-        if name not in ds:raise ValueError('语义清单引用不存在的字段：'+name)
-        for k,v in attrs.items():
-            actual=ds[name].attrs.get(k)
-            if actual is not None and actual!=v:raise ValueError('声明与文件元数据冲突：'+name+'.'+k)
-        ds[name].attrs=dict(ds[name].attrs,**attrs)
+        if name not in ds:
+            issues.append((name,'语义清单引用不存在的字段：'+name))
+            continue
+        conflicts=[k for k,v in attrs.items() if ds[name].attrs.get(k) is not None
+                   and str(ds[name].attrs[k]).strip().upper() not in {'','UNKNOWN','UNCONFIRMED'}
+                   and ds[name].attrs[k]!=v]
+        if conflicts:
+            issues.append((name,'声明与文件元数据冲突，保留原文件定义：'+name+'.'+'、'.join(conflicts)))
+            continue
+        ds[name].attrs.update(attrs)
     return ds
 
 
@@ -73,47 +83,65 @@ def _source_fields(files,metadata,audit=None,*,names=None):
     for name in sorted(files.files) if names is None else names:
         if not files.prefix(name,8).startswith((b'CDF',b'\x89HDF')):continue
         entry=metadata.get(name,{})
+        native_keys=('IOAPI_VERSION','CAMx_NAME','WEST-EAST_GRID_DIMENSION')
+        attrs=files.netcdf_attributes(name,(*native_keys,'engineering_role'))
+        role=entry.get('role',attrs.get('engineering_role'))
+        if any(key in attrs for key in native_keys):
+            if role=='source':raise ValueError('原生工程文件不能同时声明为独立新来源')
+            continue
+        if role not in (None,'source'):continue
         with files.netcdf(name) as opened:
-            native=any(k in opened.attrs for k in ('IOAPI_VERSION','CAMx_NAME','WEST-EAST_GRID_DIMENSION'))
-            role=entry.get('role',opened.attrs.get('engineering_role'))
-            if role in (None,'source') and not native:
-                from .precipitation_products import inspect_product
-                interpreted=_apply_semantics(opened,entry.get('variables',{}))
-                product=inspect_product(interpreted)
-                if product is not None:
-                    ds=interpreted.load();digest=files.identity(name)['sha256']
-                    for field in product['fields']:
-                        sources.append(dict(resource=name,field=field['field'],quantity=field['quantity'],
-                            dataset=ds,source_id=product['source_id'],sha256=digest,
-                            product=product['product'],blockers=field['blockers']))
-                    if audit is not None:audit.append(dict(resource=name,sha256=digest,
-                        status='IDENTIFIED_PRODUCT',used=False,**product))
-                    continue
-            if role is None and not native and opened.attrs.get('source_id') and any(
+            from .precipitation_products import inspect_product
+            from ecodata.core.continuation import decision
+            from ecodata.core.recovery import coordinate_conflicts
+            issues=[]
+            interpreted=_apply_semantics(opened,entry.get('variables',{}),issues)
+            declarations=[dict(resource=name,field=var,status='DECLARATION_SKIPPED',used=False,
+                continuation=decision('source_declaration',name+':'+var,reason,required=False)) for var,reason in issues]
+            product=inspect_product(interpreted)
+            if product is not None:
+                ds=interpreted.load();digest=files.identity(name)['sha256']
+                for field in product['fields']:
+                    conflicts=coordinate_conflicts(ds,field['field'])
+                    if conflicts:field['blockers'].append(dict(code='SOURCE_FIELD_CONTRACT',
+                        message='变量级与数据集级定义冲突：'+'、'.join(conflicts)))
+                    sources.append(dict(resource=name,field=field['field'],quantity=field['quantity'],
+                        dataset=ds,source_id=product['source_id'],sha256=digest,
+                        product=product['product'],blockers=field['blockers']))
+                if audit is not None:
+                    audit.append(dict(resource=name,sha256=digest,status='IDENTIFIED_PRODUCT',used=False,**product))
+                    audit.extend(declarations)
+                continue
+            if audit is not None:audit.extend(declarations)
+            if role is None and opened.attrs.get('source_id') and any(
                     v.attrs.get('standard_name') or v.attrs.get('physical_variable') for v in opened.data_vars.values()):
                 role='source'
             if role!='source':
-                if audit is not None and role is None and not native:audit.append(dict(resource=name,sha256=files.identity(name)['sha256'],
+                if audit is not None and role is None:audit.append(dict(resource=name,sha256=files.identity(name)['sha256'],
                     status='UNRECOGNIZED_SOURCE',used=False,blockers=[dict(code='SOURCE_ROLE_UNCONFIRMED',
                     message='未声明来源角色，也未匹配已核查的产品元数据；未根据文件名制造来源身份')]))
                 continue
-            if native:raise ValueError('原生工程文件不能同时声明为独立新来源')
-            ds=_apply_semantics(opened.load(),entry.get('variables',{}))
+            ds=interpreted.load()
         from ecodata.core.recovery import recover,documents
         ds,recovery_report=recover(ds,name,docs=documents(files,name),fill=False)
         source_id=ds.attrs.get('source_id')
         if not source_id:raise ValueError('独立来源需明确source_id，不能用文件名制造独立性')
         ancillary={x for a in ds.data_vars.values() for x in str(a.attrs.get('ancillary_variables','')).split()}
-        if any(n in ds and any(k in ds[n].attrs for k in ('flag_values','flag_masks')) for n in ancillary):
-            raise ValueError('来源含尚未绑定处理规则的QA标记，不能静默忽略后融合：'+name)
         for var in ds.data_vars:
             if var in ancillary:continue
             quantity,basis=identity(var,ds[var].attrs)
             if basis not in {'standard_name','physical_variable'}:continue
-            if not ds[var].attrs.get('units') or not ds[var].attrs.get('temporal_semantics'):
+            conflicts=coordinate_conflicts(ds,var)
+            required_aux=str(ds[var].attrs.get('ancillary_variables','')).split()
+            unsupported=[n for n in required_aux if n not in ds or coordinate_conflicts(ds,n)
+                         or any(k in ds[n].attrs for k in ('flag_values','flag_masks'))]
+            reason=None
+            if conflicts:reason='来源变量定义冲突（'+'、'.join(conflicts)+'）：'+name+':'+var
+            elif unsupported:reason='变量依赖缺失或未绑定规则的辅助标记：'+'、'.join(unsupported)
+            elif not ds[var].attrs.get('units') or not ds[var].attrs.get('temporal_semantics'):
                 reason='来源变量缺少单位或时间语义：'+name+':'+var
+            if reason:
                 if audit is None:raise ValueError(reason)
-                from ecodata.core.continuation import decision
                 audit.append(dict(resource=name,field=var,sha256=files.identity(name)['sha256'],
                     status='SOURCE_FIELD_BLOCKED',used=False,blockers=[dict(code='SOURCE_FIELD_CONTRACT',message=reason)],
                     continuation=decision('source_admission',name+':'+var,reason)))
@@ -127,9 +155,12 @@ def _source_fields(files,metadata,audit=None,*,names=None):
 def _source_on_port(source,port):
     from ecodata.engines.units import UnitEngine
     from ecodata.algorithms.spatial_fusion_task import sample
+    from ecodata.core.recovery import coordinate_value
+    from pyproj import CRS
     ds=source['dataset'];field=source['field'];a=ds[field]
-    basis=port.data.attrs.get('time_basis','UNKNOWN')
-    if basis=='UNKNOWN' or a.attrs.get('time_basis',ds.attrs.get('time_basis'))!=basis:
+    basis=coordinate_value(port.data,port.quantity,'time_basis')
+    source_basis=coordinate_value(ds,field,'time_basis')
+    if not basis or not source_basis or str(source_basis).strip().casefold()!=str(basis).strip().casefold():
         raise ValueError('时间基准未知或不一致；不按无时区时间标签猜UTC/当地时间')
     if a.attrs.get('physical_definition',port.quantity)!=port.data[port.quantity].attrs.get('physical_definition',port.quantity):
         raise ValueError('同名变量的物理定义不同，不能直接融合')
@@ -171,8 +202,10 @@ def _source_on_port(source,port):
         output[port.quantity].values[:]=values
         def align(v):return v.transpose('time','station_id').values
     else:
-        if ds.attrs.get('crs')!='EPSG:4326':raise ValueError('网格来源须提供实际EPSG:4326经纬度；不猜投影')
+        crs=coordinate_value(ds,field,'crs')
+        if not crs or CRS.from_user_input(crs)!=CRS.from_epsg(4326):raise ValueError('网格来源须提供实际EPSG:4326经纬度；不猜投影')
         spatial=ds[[field]].rename({field:port.quantity});spatial[port.quantity]=converted
+        spatial.attrs=dict(spatial.attrs,crs=crs)
         # Existing sampler accepts rectilinear grids or paired coordinates.
         if spatial.lat.ndim==2 and spatial.lon.dims==spatial.lat.dims:
             dims=spatial.lat.dims;spatial=spatial.stack(point=dims).reset_index('point',drop=True)
@@ -323,7 +356,47 @@ def process_port(port,sources,folder,progress=None,*,request_builder=None):
     return field,report
 
 
-def prepare_engineering_inputs(uploads,model,folder,progress=None,*,request_builder=None):
+def _failed_dependencies(files,sources,ports,failed):
+    from ecodata.models.scientific_schema import field_dependencies
+    names={}
+    for path,field in failed:names.setdefault(path,set()).add(field)
+    dependencies={}
+    def bind(path,field,ds):
+        relevant=field_dependencies(ds,field) & names[path]
+        dependencies[path,field]={(path,n) for n in relevant}
+    for source in sources:
+        path,field=source['resource'],source['field']
+        if path in names:bind(path,field,source['dataset'])
+    for path,fields in names.items():
+        matching=[p for p in ports if p.resource==path]
+        if not matching:continue
+        if matching[0].kind=='netcdf':
+            with files.netcdf(path,decode_times=False) as ds:
+                for p in matching:bind(path,p.variable,ds)
+        else:
+            for p in matching:dependencies[path,p.variable]={(path,f) for f in fields}
+    return dependencies
+
+
+def _released_sources_on_port(port,sources,admission,targets,dependencies=None):
+    dependencies=dependencies or {}
+    target=(port.resource,port.variable)
+    for quantity,fields in admission['accepted']:
+        if quantity and quantity!=port.quantity:continue
+        if not dependencies.get(target,set())<=fields:continue
+        if (admission['unknown_failure'] or len(targets)>1 or target in admission['failed']) and target not in fields:continue
+        # A task authorises its own dependency set, never the union of two
+        # independently checked recipes. Honour submitted order for alternatives.
+        matched=[]
+        for source in sources:
+            inputs={(m['resource'],m.get('field',source['field'])) for m in source.get('members') or [source]}
+            if inputs<=fields and all(dependencies.get(i,set())<=fields for i in inputs):
+                matched.append(source)
+        if matched:return matched
+    return []
+
+
+def prepare_engineering_inputs(uploads,model,folder,progress=None,*,request_builder=None,admission=None):
     """The public shared planner; drivers do not select scientific algorithms."""
     folder=Path(folder)
     with ExitStack() as stack:
@@ -355,7 +428,7 @@ def prepare_engineering_inputs(uploads,model,folder,progress=None,*,request_buil
                 if exported is None:return None
                 if exported['manifest']['status']=='CONVERSION_FAILED':return exported
                 post=folder/'engineering_post_export';post.mkdir()
-                return prepare_engineering_inputs([LocalUpload('exported_project.zip',Path(exported['archive']))],model,post,progress,request_builder=request_builder)
+                return prepare_engineering_inputs([LocalUpload('exported_project.zip',Path(exported['archive']))],model,post,progress,request_builder=request_builder,admission=admission)
             try:ports,unknown=weather_ports(files,metadata,requested_quantities={s['quantity'] for s in sources} if sources else None)
             except ValueError as exc:
                 if sources:raise
@@ -368,6 +441,7 @@ def prepare_engineering_inputs(uploads,model,folder,progress=None,*,request_buil
         else:return None
         # Product recognition is distinct from scientific admission. Return a
         # downloadable audit instead of silently dropping unadmitted resources.
+        dependencies=_failed_dependencies(files,sources,ports,admission['failed']) if admission is not None else {}
         adaptation=[]
         if any(s.get('product') for s in sources):
             from .precipitation_adaptation import adapt_products,acquisition_receipts
@@ -406,6 +480,9 @@ def prepare_engineering_inputs(uploads,model,folder,progress=None,*,request_buil
             if not matches:unmatched.append(dict(source=source['resource'],field=source['field'],quantity=source['quantity']))
         for port in ports:
             matches=[s for s in sources if s['quantity']==port.quantity]
+            if admission is not None:
+                targets={(p.resource,p.variable) for p in ports if p.quantity==port.quantity}
+                matches=_released_sources_on_port(port,matches,admission,targets,dependencies)
             if matches:work.append((port,matches))
         plan=dict(schema='ecodata.engineering-input-plan.v1',model_id=model,matched_ports=len(work),
             unknown=unknown,unmatched_sources=unmatched,source_modified=False,algorithm_policy='public task validation and random mutation; no local fusion shortlist')
@@ -460,6 +537,7 @@ def prepare_engineering_inputs(uploads,model,folder,progress=None,*,request_buil
         from ecodata.core.continuation import decision,receipt
         used={(s['resource'],s['field']) for r in reports for s in r.get('sources',[])}
         for item in source_audit:
+            if item['status']=='DECLARATION_SKIPPED':continue
             item['used']=(item['resource'],item['field']) in used if item.get('field') else any(n==item['resource'] for n,_ in used)
         plan['continuation']=receipt(
             [f['continuation'] for f in failures]+[s['continuation'] for s in source_audit if s.get('continuation')]

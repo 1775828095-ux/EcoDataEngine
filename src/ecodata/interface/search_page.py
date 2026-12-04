@@ -130,7 +130,7 @@ def render_search_page():
                 if not role_confirm:raise ValueError("需要确认验证参考用途及隔离")
                 from ecodata.recognition import recognise_file
                 ds,_=recognise_file(reference.name,reference.getvalue())
-                evaluation=DatasetReference(ds[variable],variable)
+                evaluation=DatasetReference(ds,variable)
             else:evaluation=EngineeringMetric(variable) if metric=="coverage" else None
             progress=st.empty()
             validation=None
@@ -138,7 +138,7 @@ def render_search_page():
                 from ecodata.algorithms.platform_search import SearchValidation
                 from ecodata.recognition import recognise_file
                 label_data,_=recognise_file(search_labels.name,search_labels.getvalue())
-                validation=SearchValidation(label_data[variable],variable)
+                validation=SearchValidation(label_data,variable)
             elif selection_mode=='PortraitMutation':
                 request.update(decision_policy='current_input',mutation_control='random')
                 evaluation=None

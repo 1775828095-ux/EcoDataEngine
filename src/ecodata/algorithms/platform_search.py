@@ -56,6 +56,15 @@ def with_recommendations(request, recommendations):
     return result
 
 
+def with_frozen_graphs(request, graphs):
+    """Forward the confirmed graph edges for this bound task to the numerical search."""
+    if not graphs:
+        return request
+    if any(row.get('graph') is None or row.get('scope',{}).get('variable')!=request['variable'] for row in graphs):
+        raise ValueError('Confirmed graph does not bind the prepared task variable')
+    return dict(with_recommendations(request,graphs),recommendations_frozen=True)
+
+
 def recommend_and_submit(inputs,request,evaluation,folder,*,provider,budget=None,seed=11,validation=None,progress=None):
     """Transport-independent recommendation client of this same numerical service.
 
@@ -117,10 +126,44 @@ def platform_registry(*,weights=None):
     for method in ('affine','ratio','monthly_ratio'):registry.register(PriorSeriesCalibration(method))
     from ecodata.algorithms.station_grid_fusion import StationGridFusion
     for method in ('affine','ratio','monthly_ratio'):registry.register(StationGridFusion(method))
+    from ecodata.algorithms.bridges import bridge_plugins
+    for plugin in bridge_plugins():
+        registry.register(plugin)
     if weights:
         from ecodata.algorithms.raster_reconstruction_task import LocalLIIFRaster
         registry.register(LocalLIIFRaster(weights))
     return registry
+
+
+def _reference_field(data,variable):
+    return data[variable] if isinstance(data,xr.Dataset) else data
+
+
+def _original_observations(data,variable):
+    """Return the selected field on its original support and the consumed mask name."""
+    field=_reference_field(data,variable)
+    variables=data.variables if isinstance(data,xr.Dataset) else field.coords
+    canonical=str(field.name or variable)+'__recovered'
+    if 'recovery_mask' not in field.attrs and canonical not in variables:
+        return field,None
+    name=field.attrs.get('recovery_mask',canonical)
+    if not isinstance(name,str) or name==field.name or name in field.dims or name not in variables:
+        raise ValueError('原始真值/估计值掩码契约不完整：'+variable)
+    mask=variables[name]
+    if set(mask.dims)!=set(field.dims) or mask.dtype.kind not in 'biu' or not np.isin(mask.values,[0,1]).all():
+        raise ValueError('原始真值/估计值掩码契约不完整：'+variable)
+    observed=field.where(mask.transpose(*field.dims)==0)
+    observed.attrs.pop('recovery_mask',None)
+    if name in observed.coords:
+        observed=observed.drop_vars(name)
+    return observed,name
+
+
+def _observation_dataset(ds,variable):
+    observed,mask=_original_observations(ds,variable)
+    if mask is None:return ds
+    if mask in ds.coords:ds=ds.reset_coords(mask)
+    return ds.assign({variable:observed})
 
 
 def parse_inputs(inputs):
@@ -132,8 +175,9 @@ def parse_inputs(inputs):
             if ds.attrs.get("source_id") not in {None,meta["source_id"]}:raise ValueError("Conflicting stable source identity")
             ds.attrs["source_id"]=meta["source_id"]
         if "crs" in meta:
+            from ecodata.core.recovery import _known
             declared=CRS.from_user_input(meta["crs"])
-            if ds.attrs.get("crs") and CRS.from_user_input(ds.attrs["crs"])!=declared:raise ValueError("Declared/file CRS conflict")
+            if _known(ds.attrs.get("crs")) and CRS.from_user_input(ds.attrs["crs"])!=declared:raise ValueError("Declared/file CRS conflict")
             ds.attrs.update(crs=declared.to_string(),crs_evidence=meta.get("crs_evidence","user declaration"))
         # Explicit field declarations only. A declaration never replaces a
         # conflicting original unit/semantics silently.
@@ -144,11 +188,7 @@ def parse_inputs(inputs):
                 ds[name].attrs[key]=value
         if item.role=='primary':
             for name in list(ds.data_vars):
-                mask=ds[name].attrs.get('recovery_mask')
-                if not mask:continue
-                if mask not in ds or ds[mask].dims!=ds[name].dims or ds[mask].dtype.kind not in 'biu' or not np.isin(ds[mask].values,[0,1]).all():
-                    raise ValueError('原始真值/估计值掩码契约不完整：'+name)
-                ds[name]=ds[name].where(ds[mask]==0)
+                ds=_observation_dataset(ds,name)
         parsed.append((item.role,ds))
         audit.append(dict(role=item.role,descriptor=replace(inspect_dataset("parsed_input",ds),format=info.format).as_dict(),
                           source_filename=item.filename,sha256=hashlib.sha256(item.content).hexdigest(),declarations=meta))
@@ -179,8 +219,12 @@ def process_cross_variable(inputs,request,folder):
 
 
 class DatasetReference:
-    def __init__(self,reference,variable,*,role="validation"):
+    def __init__(self,reference,variable,*,role="validation",block_axes=None):
         if role not in {"validation","independent_validation"}:raise ValueError("Search reference must be validation, never final test")
+        reference,_=_original_observations(reference,variable)
+        if block_axes is not None:
+            from ecodata.evaluation.blocked_confirmation import ordered_reference
+            reference=ordered_reference(reference,block_axes)
         self.reference=reference.copy(deep=True);self.variable=variable
         self.mask=np.isfinite(reference.values)
         if not self.mask.any():raise ValueError("No finite reference values; natural missing is not truth")
@@ -188,11 +232,9 @@ class DatasetReference:
         self.protocol.update(variable=variable,unit=reference.attrs.get("units","UNKNOWN"),queue_fingerprint=Artifact("validation_coordinates",xr.Dataset(coords=reference.coords)).fingerprint())
     def __call__(self,ds):
         if self.reference.attrs.get("units") and ds[self.variable].attrs.get("units")!=self.reference.attrs["units"]:raise ValueError("Independent reference/prediction unit mismatch")
-        for name,coordinate in self.reference.coords.items():
-            if name not in ds[self.variable].coords or not np.array_equal(ds[self.variable][name].values,coordinate.values):raise ValueError("Reference/prediction coordinate queue mismatch: "+name)
-        prediction,reference=xr.align(ds[self.variable],self.reference,join="exact")
-        if prediction.dims!=reference.dims:prediction=prediction.transpose(*reference.dims)
-        p=prediction.values[self.mask];y=reference.values[self.mask]
+        from ecodata.evaluation.metrics import align_score_fields
+        prediction,reference=align_score_fields(ds[self.variable],self.reference)
+        p=prediction.values[self.mask].astype(float);y=reference.values[self.mask].astype(float)
         if not np.isfinite(p).all():raise ValueError("Incomplete fixed reference cohort; do not rank a successful subset")
         d=p-y
         from ecodata.evaluation.spatial_structure import compare_fields
@@ -203,10 +245,10 @@ class DatasetReference:
 
 class SearchValidation(DatasetReference):
     """Explicit search feedback, separate from final post-selection evaluation."""
-    def __init__(self,reference,variable):
-        if reference.attrs.get('split')!='search_validation':
+    def __init__(self,reference,variable,*,block_axes=None):
+        if _reference_field(reference,variable).attrs.get('split')!='search_validation':
             raise ValueError('Explicit search_validation labels required; never final test')
-        super().__init__(reference,variable)
+        super().__init__(reference,variable,block_axes=block_axes)
         self.protocol.update(role='search_validation',used_for_selection=True)
 
     def __call__(self,ds):
@@ -217,7 +259,7 @@ class SearchValidation(DatasetReference):
 class RasterSearchValidation(DatasetReference):
     """Spatial reference queue without inventing an observation timestamp."""
     def __init__(self,reference,variable):
-        if reference.attrs.get('split')!='search_validation':raise ValueError('Explicit spatial validation split required')
+        if _reference_field(reference,variable).attrs.get('split')!='search_validation':raise ValueError('Explicit spatial validation split required')
         super().__init__(reference,variable)
         self.protocol.update(role='search_validation',used_for_selection=True,temporal_axis='NOT_APPLICABLE')
 
@@ -225,7 +267,7 @@ class RasterSearchValidation(DatasetReference):
 class BlockedReference(DatasetReference):
     """Independent temporal-block scoring; labels remain on evaluation side."""
     def __init__(self,reference,variable,*,role='independent_validation',axes=None):
-        super().__init__(reference,variable,role=role)
+        super().__init__(reference,variable,role=role,block_axes=axes or ['time'])
         from ecodata.evaluation.blocked_confirmation import reference_blocks
         self.blocks=reference_blocks(self.reference,axes or ['time'])
         self.protocol.update(blocked_confirmation=self.blocks)
@@ -238,7 +280,7 @@ class BlockedReference(DatasetReference):
 class BlockedSearchValidation(SearchValidation):
     """Same public error protocol, using all fixed required temporal blocks."""
     def __init__(self,reference,variable,*,axes=None):
-        super().__init__(reference,variable)
+        super().__init__(reference,variable,block_axes=axes or ['time'])
         from ecodata.evaluation.blocked_confirmation import reference_blocks
         self.blocks=reference_blocks(self.reference,axes or ['time'])
         self.protocol.update(blocked_confirmation=self.blocks)
@@ -249,22 +291,61 @@ class BlockedSearchValidation(SearchValidation):
 
 
 class EngineeringMetric:
-    def __init__(self,variable,metric="coverage",*,operator=None,coarse=None):
+    def __init__(self,variable,metric="coverage",*,operator=None,coarse=None,target_grid=None):
         if metric not in {"coverage","coarse_consistency"}:raise ValueError("Unsupported declared engineering metric")
         if metric=="coarse_consistency" and (operator is None or coarse is None):raise ValueError("Coarse metric needs actual observation operator and observed coarse values")
-        self.variable=variable;self.metric=metric;self.operator=operator;self.coarse=coarse
+        self.variable=variable;self.metric=metric;self.operator=operator;self.target_grid=target_grid
         self.protocol=dict(kind="declared_task_metric",objective=metric,accuracy_claim=False)
-        if operator is not None:self.protocol.update(operator_fingerprint=Artifact("observation_operator",operator).fingerprint(),observations_sha256=hashlib.sha256(np.asarray(coarse).tobytes()).hexdigest())
+        if metric=="coarse_consistency":
+            self.coarse=self._vector(coarse) if isinstance(coarse,xr.DataArray) else np.asarray(coarse).ravel()
+            if operator.shape[0]!=self.coarse.size or not np.isfinite(self.coarse).any():
+                raise ValueError("Coarse observation queue does not match operator rows or has no finite reference")
+            self.protocol.update(operator_fingerprint=Artifact("observation_operator",operator).fingerprint(),
+                observations_sha256=hashlib.sha256(self.coarse.tobytes()).hexdigest(),
+                grid_order="Increasing latitude then increasing longitude for the rectilinear area operator")
+
+    @staticmethod
+    def _vector(field, grid=None):
+        if set(field.dims)=={'lat','lon'}:
+            for dim in ('lat','lon'):
+                if dim not in field.coords or field[dim].dims!=(dim,) or not np.isfinite(field[dim]).all() or not field.get_index(dim).is_unique:
+                    raise ValueError("Invalid coordinate for the coarse observation operator: "+dim)
+            field=field.transpose('lat','lon').sortby(['lat','lon'])
+            if grid is not None and any(not np.array_equal(field[d].values,grid[d]) for d in ('lat','lon')):
+                raise ValueError("Prediction coordinates do not match the observation operator target grid")
+        elif field.ndim!=1 or grid is not None:
+            raise ValueError("Coarse observation operator needs named lat/lon axes or its explicitly ordered vector")
+        return field.values.ravel()
+
     def __call__(self,ds):
-        a=ds[self.variable].values
-        value=-float(np.isfinite(a).mean()) if self.metric=="coverage" else float(np.sqrt(np.mean((self.operator@a.ravel()-self.coarse)**2)))
+        field=ds[self.variable]
+        if self.metric=="coverage":
+            value=-float(np.isfinite(field.values).mean())
+        else:
+            values=self._vector(field,self.target_grid)
+            if values.size!=self.operator.shape[1]:
+                raise ValueError("Prediction queue length does not match operator columns")
+            observed=np.isfinite(self.coarse)
+            projected=(self.operator@values)[observed]
+            if not np.isfinite(projected).all():
+                raise ValueError("Incomplete prediction on the fixed coarse observation queue")
+            value=float(np.sqrt(np.mean((projected-self.coarse[observed])**2)))
         return dict(objective=value,accuracy_assessed=False,engineering_metric=self.metric)
 
 
 def make_context(parsed,request,*,allow_unaligned_time=False):
     variable=request["variable"];sources=[];aux=[];observations=None;state=None;target_grid=None;training={};prior_resources={}
+    input_variable=request.get("source_variable",variable)
     for role,ds in parsed:
-        if role in {"primary","background"}:sources.append(EcoDataBundle(ds.copy(deep=False)))
+        if role in {"primary","background"}:
+            if request["task"] in {"spatial","multisource"} and input_variable in ds:
+                from ecodata.models.scientific_schema import scoped_spatial_input
+                ds=scoped_spatial_input(ds,input_variable)
+                field=ds[input_variable]
+                axes=("time","lat","lon") if "time" in field.dims else ("lat","lon")
+                if set(field.dims)==set(axes) and field.dims!=axes:
+                    ds=ds.assign({input_variable:field.transpose(*axes)})
+            sources.append(EcoDataBundle(ds.copy(deep=False)))
         elif role=="auxiliary":aux.append(ds)
         elif role=="observations":
             from ecodata.io.structures import table_frame
@@ -283,7 +364,6 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
     semantic=request.get("semantic_type")
     if not semantic or semantic=="UNKNOWN":raise ValueError("Unknown variable semantics")
     if request["task"]=="spatial" and semantic in {"cell_total","integer_count"}:raise ValueError("Cell totals require an explicit area/integral conversion contract; current generic raster resamplers are not total allocators")
-    input_variable=request.get("source_variable",variable)
     quality=[]
     for source in sources:
         if input_variable not in source.dataset:raise ValueError("Target/source variable absent")
@@ -300,7 +380,9 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
             CRS.from_user_input(source.dataset.attrs["crs"])
         for key in ("spatial_semantics","temporal_semantics"):
             if request.get(key) and request[key]!="UNKNOWN" and a.attrs.get(key)!=request[key]:raise ValueError("Confirm file/declared "+key+" before execution")
-        report=RawInputQualityGate().validate(source.dataset,variable=input_variable,requires_spatial=request["task"] in {"spatial","multisource"} and has_geometry,expected_unit=unit)
+        report=RawInputQualityGate().validate(source.dataset,variable=input_variable,
+            intended_operation='temporal' if request['task'] in {'temporal','multisource'} else 'conversion',
+            requires_spatial=request["task"] in {"spatial","multisource"} and has_geometry,expected_unit=unit)
         if report["status"]=="BLOCK":raise ValueError("RawInputQualityGate BLOCK: "+str(report["checks"]))
         quality.append(report)
     if len(sources)>1:
@@ -334,6 +416,7 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
         coarse=sources[0].dataset
         if coarse[input_variable].dims!=("lat","lon") or not np.isfinite(coarse[input_variable]).all():raise ValueError("Original coarse observation operator needs a finite 2D field")
         if coarse[input_variable].attrs.get("spatial_semantics") not in {"cell_mean","flux"}:raise ValueError("Automatic area observation operator needs declared pixel-average/flux support; no conservation meaning is guessed")
+        coarse=coarse.sortby(["lat","lon"])
         ay=overlap_weights(edges(request["target_lat"]),edges(coarse.lat),True)
         ax=overlap_weights(edges(request["target_lon"]),edges(coarse.lon))
         params.update(degradation_operator=sparse.kron(ay,ax,format="csr"),coarse_reference=coarse)
@@ -483,7 +566,8 @@ def bind_registry(registry,context,decision,request):
         for spec in registry.specs():
             if spec.category!="raster_constraint":continue
             if spec.status!="available" or spec.input_contract.get("prediction_stage")!="after_reconstruction":continue
-            if not set(spec.input_contract.get("requires_parameters",()))<=set(context.parameters):continue
+            required=set(spec.input_contract.get("requires_parameters",())) | set(spec.input_contract.get("requires_resources",()))
+            if not required<=set(context.parameters):continue
             def constrain(values,p,e,identifier=spec.id):
                 upstream=values["field"].value
                 params=dict(context.parameters)
@@ -604,14 +688,22 @@ def submit_search(inputs,request,evaluation,folder,*,budget=None,mode="PortraitM
 def _submit_with_review(inputs,request,evaluation,folder,*,budget=None,mode="PortraitMutation",seed=11,progress=None,validation=None):
     """Common review boundary for every backend, page and toolkit request."""
     started=perf_counter()
+    if (isinstance(evaluation,EngineeringMetric) and evaluation.metric=='coarse_consistency'
+            and evaluation.target_grid is None and request.get('target_lat') is not None and request.get('target_lon') is not None):
+        from copy import copy
+        evaluation=copy(evaluation)
+        evaluation.target_grid=dict(lat=request['target_lat'],lon=request['target_lon'])
     modern=request.get('review_policy')!='legacy_v1'
     if modern and mode=='PortraitMutation' and validation is not None and not isinstance(validation,BlockedSearchValidation):
         ref=validation.reference
-        spatial=ref.sizes.get('lat',1)*ref.sizes.get('lon',1)>1
-        axes=['time'] if request.get('task')=='temporal' or not spatial else ['space','time'] if ref.sizes.get('time',1)>1 else ['space']
+        from ecodata.evaluation.blocked_confirmation import review_axes
+        axes=review_axes(ref,request.get('task'))
         validation=BlockedSearchValidation(ref,request['variable'],axes=axes)
         if isinstance(evaluation,DatasetReference):
             evaluation=BlockedReference(evaluation.reference,request['variable'],role='independent_validation',axes=axes)
+    if modern and mode=='PortraitMutation' and isinstance(validation,BlockedSearchValidation) and isinstance(evaluation,BlockedReference):
+        from ecodata.evaluation.blocked_confirmation import validate_partition_support
+        validate_partition_support(validation.blocks,evaluation.blocks)
     result=_submit_search(inputs,request,evaluation,folder,budget=budget,mode=mode,seed=seed,progress=progress,validation=validation)
     backend_finished=perf_counter()
     from ecodata.evaluation.blocked_confirmation import finalize
@@ -638,9 +730,11 @@ def _submit_search(inputs,request,evaluation,folder,*,budget=None,mode="Portrait
             if type(request['soft_guidance']) is not bool:raise ValueError('soft_guidance must be boolean')
             request.setdefault('spatial_soft_guidance',request['soft_guidance'])
             parsed,audit=parse_inputs(inputs)
-            source_fields=[ds[request['variable']] for role,ds in parsed if role in {'primary','background'}]
+            has_observations=any(role=='observations' for role,_ in parsed)
+            source_fields=[] if has_observations else [ds[request['variable']] for role,ds in parsed
+                if role in {'primary','background'} and request['variable'] in ds]
             if (not request.get('adapter') and source_fields and all(set(a.dims)=={'lat','lon'} for a in source_fields)
-                    and not any(role=='observations' for role,_ in parsed)):
+                    and len(source_fields)==sum(role in {'primary','background'} for role,_ in parsed)):
                 from ecodata.algorithms.static_raster_search import submit as static_submit
                 return static_submit(inputs,request,evaluation,folder,budget=dict(DEFAULT_BUDGET,**(budget or {})),
                     seed=seed,progress=progress,validation=validation)
@@ -716,6 +810,7 @@ def prepare_search_options(inputs,request,folder,*,budget=None,seed=11,provider=
             row=engine.records[node.id];op=row['operation']
             if op=='spatial.source':bindings[node.id]='source:'+str(row['parameters']['index'])
             elif op=='spatial.observations':bindings[node.id]='observations'
+            elif op=='spatial.auxiliary':bindings[node.id]='aux:'+str(row['parameters']['index'])
             else:
                 identifier='n'+str(len(nodes))
                 nodes.append(dict(id=identifier,algorithm=op,parents=[bindings[p] for p in row['parents']],parameters=row['parameters']))
@@ -732,6 +827,8 @@ def prepare_search_options(inputs,request,folder,*,budget=None,seed=11,provider=
         recommendation_validation=engine.recommendation_receipts,counts=dict(evaluated=len(engine.rows)),
         total_cost=engine.account.receipt(),location_protocol=engine.location_protocol,
         reference_scope='Development locations only; final observations excluded from proposal and selection')
+    if hasattr(engine, 'agent_audit'):
+        result['fusion_agent_audit'] = engine.agent_audit
     save(folder/'starting_options.json',result)
     save(folder/'candidate_results.json',engine.rows);save(folder/'graphs.json',engine.records)
     return result
@@ -751,13 +848,13 @@ def submit_file_request(config,folder,*,recommendation_provider=None):
     spec=config.get("evaluation",{});variable=config["request"]["variable"]
     if spec.get("kind")=="reference_error":
         path=Path(spec["path"]);data,_=recognise_file(path.name,path.read_bytes())
-        evaluation=DatasetReference(data[variable],variable,role=spec.get("role","validation"))
+        evaluation=DatasetReference(data,variable,role=spec.get("role","validation"))
     elif spec.get("kind")=="declared_task_metric":evaluation=EngineeringMetric(variable,spec.get("metric","coverage"))
     else:evaluation=None
     validation=None
     if config.get('search_validation'):
         path=Path(config['search_validation']['path']);data,_=recognise_file(path.name,path.read_bytes())
-        validation=SearchValidation(data[variable],variable)
+        validation=SearchValidation(data,variable)
     if recommendation_provider is not None:
         return recommend_and_submit(inputs,config['request'],evaluation,folder,provider=recommendation_provider,
             budget=config.get('budget'),seed=config.get('seed',11),validation=validation)

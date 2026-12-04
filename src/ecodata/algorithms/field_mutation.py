@@ -331,6 +331,9 @@ class GraphMutation:
         self._candidate_cache[cache_key]=None
         record=dict(parent=sink,target=target,algorithm=spec.id,parents=list(parents),parameters=parameters,operator=operator)
         try:
+            from .contracts import accepts_source_count
+            if not accepts_source_count(spec.input_contract,len(parents)) or len(set(parents))!=len(parents):
+                raise ValueError('Invalid source parent binding: '+spec.id)
             local=replace(self.context,sources=tuple(EcoDataBundle(self.states[p]) for p in parents),
                           parameters=dict(self.context.parameters,**parameters),validation_reference=None,validation_role=None)
             check=self.registry.get(spec.id).compatibility(local)
@@ -583,7 +586,7 @@ class GraphMutation:
         # Score every actual root-neighbour, never a random sixteen-plan pool.
         def neighbours(spec):
             arity=spec.input_contract.get('source_arity')
-            for count in ([arity] if arity is not None else range(1,len(self.roots)+1)):
+            for count in ([arity] if arity is not None else range(spec.input_contract.get('min_sources',1),len(self.roots)+1)):
                 if not count or count>len(self.roots): continue
                 for parents in permutations(self.roots,count):
                     try:
@@ -704,12 +707,21 @@ class GraphMutation:
         if family!='structure': return
         # Insertion at any edge, including the output; multi-parent insertions may
         # combine any executed source branch. No fixed maximum graph depth.
-        targets=list(dict.fromkeys([sink,*nodes,*self.roots]));self.rng.shuffle(targets)
+        targets=[key for key in dict.fromkeys([*nodes,*self.roots]) if key!=sink];self.rng.shuffle(targets)
+        targets.insert(0,sink)
         specs=list(self.available);self.rng.shuffle(specs)
+        # New numerical parents can enable operators that were impossible with
+        # the original inputs. Give those connections an early turn while all
+        # other producers remain in the same bounded round-robin stream.
+        n_states=len(self.active_states())
+        def newly_bindable(spec):
+            arity=spec.input_contract.get('source_arity',spec.input_contract.get('min_sources',1))
+            return len(self.roots)<arity<=n_states
+        specs.sort(key=lambda spec:not newly_bindable(spec))
         def insertions(target,spec):
             if target in self.states:
                 arity=spec.input_contract.get('source_arity')
-                for count in ([arity] if arity is not None else range(1,len(self.active_states())+1)):
+                for count in ([arity] if arity is not None else range(spec.input_contract.get('min_sources',1),n_states+1)):
                     if not count or count>len(self.active_states()): continue
                     partners=[p for p in self.active_states() if p!=target];self.rng.shuffle(partners)
                     for others in permutations(partners,count-1):
@@ -1032,6 +1044,9 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
           recommendation_validation=search.recommendation_receipts,
           parent_policy='verified_recommendations_then_best' if search.recommendation_receipts else 'best',response_score_intervals=len({tuple(r.get('score_interval',[])) for r in search.response.responses.values() if r['status'] in {'MEASURED_VISIBLE_MASK','MEASURED_TASK_FOLDS'}}),
           independent_evaluation=evaluation(output) if best and evaluation is not None else None)
+        if request.get('adapter')=='static_raster_execution':
+            result['frozen_transfer_order']=[dict(key=row['key'],nodes=search.nodes(row['key']))
+                for row in search.ranked_rows() if row['status']=='ELIGIBLE_OUTPUT' and not row.get('dominated')]
         if self_protocol is not None:
             from ecodata.algorithms.task_validation import outcome
             result['task_acceptance']=outcome(self_protocol,request,result['stop_reason'],confirmation)

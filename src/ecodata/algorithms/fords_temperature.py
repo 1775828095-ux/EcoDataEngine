@@ -36,7 +36,7 @@ class ForDsTemperaturePlugin:
             requires_auxiliary=True, license="MIT", backend="official ForDs downscale_air_temperature / calc_lapse_rate",
             source_url="https://github.com/leelew/ForDs", capabilities=("terrain_auxiliary", "terrain_aware_weather_downscaling", "meteorological_downscaling", "continuous_spatial_resampling"),
             preconditions=("air_temperature K", "coarse elevation m", "fine elevation m", "same geographic CRS", "no extrapolation"),
-            input_contract={"shape": "time x lat x lon", "minimum_coarse_shape": [3, 3], "target_grid": "DEM with explicit m units"},
+            input_contract={"source_arity": 1, "shape": "time x lat x lon", "minimum_coarse_shape": [3, 3], "target_grid": "DEM with explicit m units"},
             output_contract={"kind": "terrain_corrected_temperature", "units": "K", "complete_ForDs": False},
             auxiliary_inputs=("target_grid.elevation", "source.elevation_coarse"),
             official_entry_point="offline/topo_factory.py:downscale_air_temperature",

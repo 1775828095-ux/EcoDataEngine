@@ -46,7 +46,7 @@ class DualTimesFieldPlugin:
             source_url="https://github.com/WisdomTogether/DualTimesField",
             capabilities=("irregular_time_interpolation", "continuous_time_representation", "irregular_sampling"),
             preconditions=("explicit_units", "unique_increasing_times", "at_least_four_finite_observations", "bounded_query_times"),
-            input_contract={"shape": "time only", "mask": "NaN denotes unobserved; no held-out values used for fitting", "max_samples": 512},
+            input_contract={"source_arity": 1, "shape": "time only", "mask": "NaN denotes unobserved; no held-out values used for fitting", "max_samples": 512},
             output_contract={"kind": "interpolated_time_series", "extrapolation": False, "observed_values": "retained"},
             temporal_requirements=("interpolation within input time support; not forecasting",),
             runtime_requirements=(".venv-capability-v3; shared read-only Torch binaries, isolated extra packages",),
