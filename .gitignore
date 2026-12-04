@@ -38,3 +38,7 @@ Thumbs.db
 
 # Streamlit local identity is machine-specific, never a project input
 .streamlit/credentials.toml
+
+# Desktop scratch space and isolated test runs
+.desktop-tmp/
+.pytest-*/
