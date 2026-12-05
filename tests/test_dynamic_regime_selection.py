@@ -313,3 +313,64 @@ def test_end_to_end_pipeline_graph_candidates_with_mock_deepseek():
     assert report["verdict"] == "DYNAMIC_VALIDATED"
     assert report["three_way_confirmation"]["dynamic_regime"]["RMSE"] < report["three_way_confirmation"]["global_best"]["RMSE"]
     assert report["three_way_confirmation"]["dynamic_regime"]["RMSE"] < report["three_way_confirmation"]["fixed_stratum"]["RMSE"]
+
+
+def test_nan_resilient_bootstrap_and_cf_daily_review_days(tmp_path):
+    from ecodata.algorithms.dynamic_regime_selection import run_dynamic_regime_workflow
+    from ecodata.desktop import catalog_decision, discovery, recommendations
+    from ecodata.desktop.scan import Scanner
+
+    # 1. NaN resilience in y_true and X_obs coordinates + finite bootstrap CI
+    X_obs, preds, y_true, block_ids = _make_precipitation_regime_dataset()
+    y_nan = y_true.copy()
+    y_nan[::17] = np.nan
+    X_nan = X_obs.copy()
+    X_nan.loc[X_nan.index[::23], "lat"] = np.nan
+    res = run_dynamic_regime_workflow(X_nan, preds, y_nan, block_ids, baseline_id="single_source_0")
+    ci = res["three_way_confirmation"]["bootstrap_rmse_diff_vs_global"]["ci95"]
+    assert ci is not None and np.all(np.isfinite(ci))
+    assert res["three_way_confirmation"]["sklearn_honest_tree"]["RMSE"] <= res["three_way_confirmation"]["global_best"]["RMSE"] + 1e-6
+
+    # 2. CF daily NetCDF precipitation pair with recipe_review_units['days'] hits independent_alignment.review cleanly
+    dates = pd.date_range("2025-07-01", periods=10, freq="D")
+    tb = np.stack([dates.values, (dates + pd.Timedelta(days=1)).values], axis=1)
+    lats = np.array([30.0, 30.5, 31.0, 31.5])
+    lons = np.array([114.0, 114.5, 115.0, 115.5])
+    ds_a = xr.Dataset(
+        {
+            "precipitation": (("time", "lat", "lon"), np.full((10, 4, 4), 5.0), {
+                "units": "mm", "physical_variable": "precipitation", "data_kind": "continuous",
+                "spatial_semantics": "cell_mean", "temporal_semantics": "accumulation",
+            }),
+            "time_bnds": (("time", "nv"), tb),
+        },
+        coords={"time": ("time", dates, {"bounds": "time_bnds", "axis": "T"}),
+                "lat": ("lat", lats, {"units": "degrees_north", "axis": "Y"}),
+                "lon": ("lon", lons, {"units": "degrees_east", "axis": "X"})},
+        attrs={"source_id": "SRC_A", "crs": "EPSG:4326", "time_basis": "UTC", "Conventions": "CF-1.8"},
+    )
+    ds_b = ds_a.rename({"precipitation": "PRECTOTCORR"}).copy(deep=True)
+    ds_b["PRECTOTCORR"] = ds_b["PRECTOTCORR"] / 10.0
+    ds_b["PRECTOTCORR"].attrs["units"] = "cm"
+    ds_b.attrs["source_id"] = "SRC_B"
+    for item in (ds_a, ds_b):
+        item["time"].encoding.update(units="days since 2025-07-01 00:00:00", calendar="standard")
+        item["time_bnds"].encoding.update(units="days since 2025-07-01 00:00:00", calendar="standard")
+    ds_a.to_netcdf(tmp_path / "src_a.nc")
+    ds_b.to_netcdf(tmp_path / "src_b.nc")
+
+    scan, _ = Scanner().scan(tmp_path)
+    summary, _ = discovery.discover(scan, "data_only")
+    originals, details = catalog_decision.local_fields(scan, summary)
+    obs = [v for v in originals.values() if not v[2].get("axis")]
+    pair, local = discovery.describe_pair(scan, "C1", obs[0], obs[1], "data_only", details)
+    approved = dict(summary, candidates=[pair])
+    prop = discovery.workflow_proposals([{"candidate": "C1", "action": "fusion", "goal": "evaluate_gain"}], approved)
+    checked, gated = discovery.check(scan, {"C1": local}, {"decisions": prop}, approved)
+    assert gated[("C1", "fusion")]["route"] == "independent_grid_search"
+    plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True, prepared_graph_service=True)
+    rows, _ = recommendations.recommend_plan(plan, prop, mock=True, scan=scan, gated=gated)
+    recommendations.review_holdouts(scan, approved, plan, rows, gated)
+    assert rows[0]["local_holdout_review"]
+    assert rows[0]["local_holdout_review"][0]["basis"] == "external_accuracy_reference_required"
+    assert rows[0]["local_holdout_review"][0]["diagnostic_sampling"]["unit"] == "withheld_utc_day"

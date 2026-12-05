@@ -246,6 +246,7 @@ def freeze_holdout(scan, task):
 
 
 def review(scan, task_id, task, steps=(), *, independent=False):
+    import numpy as np
     from contextlib import ExitStack
     from pathlib import Path
     from ecodata.core.temporary import TemporaryDirectory

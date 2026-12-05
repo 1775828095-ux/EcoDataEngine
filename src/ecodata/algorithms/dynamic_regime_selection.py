@@ -478,12 +478,12 @@ def propose_honest_sklearn_tree(
     tree_ = regressor.tree_
 
     def to_node(node_idx: int, sub_mask: np.ndarray) -> RegimeNode:
+        parent_best, _ = _best_candidate_on_mask(predictions, y_true, sub_mask, candidate_order, baseline_id=base)
         feat_idx = int(tree_.feature[node_idx])
         if feat_idx < 0 or tree_.children_left[node_idx] == tree_.children_right[node_idx]:
-            best, _ = _best_candidate_on_mask(predictions, y_true, sub_mask, candidate_order, baseline_id=base)
             return RegimeNode(
                 node_id=f"sk_leaf_{node_idx}",
-                candidate_id=best,
+                candidate_id=parent_best,
                 reason="sklearn_discovery_leaf_winner",
             )
         feat_name = numeric_cols[feat_idx]
@@ -494,6 +494,7 @@ def propose_honest_sklearn_tree(
             condition=RegimeCondition(feature=feat_name, op="<=", threshold=thresh),
             left=to_node(int(tree_.children_left[node_idx]), sub_mask & go_left),
             right=to_node(int(tree_.children_right[node_idx]), sub_mask & (~go_left)),
+            candidate_id=parent_best,
             reason=f"sklearn_gain_split({feat_name}<={thresh:.4g})",
         )
 
@@ -802,7 +803,7 @@ def derive_default_fixed_strata(X_obs: pd.DataFrame, block_ids: Sequence[Any] | 
         lon_col = "longitude" if "longitude" in X_obs.columns else "lon"
         lat_col = "latitude" if "latitude" in X_obs.columns else "lat"
         meta = pd.DataFrame({"longitude": X_obs[lon_col].to_numpy(float), "latitude": X_obs[lat_col].to_numpy(float)})
-        if len(meta) >= 6:
+        if len(meta) >= 6 and np.isfinite(meta.to_numpy(float)).all():
             return np.asarray([f"spatial_stratum_{int(c)}" for c in spatial_blocks(meta)], dtype=object)
     blocks = np.asarray(block_ids, dtype=object)
     uniq = sorted(set(blocks.tolist()), key=str)
@@ -837,17 +838,23 @@ def _cluster_paired_rmse_ci(
     seed: int = 20261125,
 ) -> dict[str, Any]:
     """Paired cluster bootstrap on block RMSE differences (RMSE(A) - RMSE(B))."""
-    uniq = np.unique(block_ids)
+    finite = np.isfinite(diff_sq_a) & np.isfinite(diff_sq_b)
+    if not np.any(finite):
+        return {"resamples": 0, "ci95": None, "status": "INSUFFICIENT_FINITE"}
+    a = diff_sq_a[finite]
+    b = diff_sq_b[finite]
+    blks = block_ids[finite]
+    uniq = np.unique(blks)
     if len(uniq) < 2:
         return {"resamples": 0, "ci95": None, "status": "INSUFFICIENT_BLOCKS"}
     rng = np.random.default_rng(int(seed))
-    idx_by_blk = [np.flatnonzero(block_ids == b) for b in uniq]
+    idx_by_blk = [np.flatnonzero(blks == blk) for blk in uniq]
     deltas = np.empty(resamples, dtype=float)
     n_blk = len(uniq)
     for r in range(resamples):
         picked = rng.integers(0, n_blk, size=n_blk)
         sel = np.concatenate([idx_by_blk[i] for i in picked])
-        deltas[r] = float(np.sqrt(np.mean(diff_sq_a[sel])) - np.sqrt(np.mean(diff_sq_b[sel])))
+        deltas[r] = float(np.sqrt(np.mean(a[sel])) - np.sqrt(np.mean(b[sel])))
     return {
         "resamples": int(resamples),
         "ci95": [float(np.percentile(deltas, 2.5)), float(np.percentile(deltas, 97.5))],
