@@ -21,7 +21,8 @@ ROLES = ("primary","observations","background","target","auxiliary")
 DEEPSEEK_CONTEXT_LIMIT = 1_000_000
 DEEPSEEK_CHAT_OVERHEAD = 32_768
 RECOMMENDATION_STAGES = {"recommendation", "station_proposal", "registered_graph", "bayesian_revision",
-                         "wrf_station_gap_recommendation", "wrf_station_gap_web_policy"}
+                         "wrf_station_gap_recommendation", "wrf_station_gap_web_policy",
+                         "regime_partition"}
 RECOMMENDATION_CAPACITY_MESSAGE = ("推荐请求超过 100 万 token 的安全预算，无法同时保留提示词、算法目录、"
                                    "字段信息和预留输出。请缩小本批任务范围。")
 
@@ -311,6 +312,15 @@ def preview(summary, file=None, *, local_evidence=None):
     if stage=="algorithm":
         prompt=("针对已通过本地核验的重采样任务，从 JSON 中各任务列出的可用方法推荐方案。"
                 "解释时间语义、目标网格和待确认事项。返回 JSON 对象，含 decision、reason、algorithms 数组。")
+    if stage == "regime_partition":
+        prompt = ("你是动态条件分区与算法试跑规划员。根据任务数据画像（data_scale、observable_features、feature_summaries、"
+                  "candidate_algorithms、independent_block_count），提出可解释的样本分群条件和每类拟试跑的候选算法。"
+                  "严格遵守三条规则：1）分裂条件只能引用 observable_features 中的部署期可算输入特征（例如两源估测差值 abs_diff、"
+                  "数值量级、空间位置、时间标签等），严禁引用真值、实测误差、残差、RMSE 或留出标签。"
+                  "2）分区由平台在独立的发现/诚实验证分块上验证并自动剪枝，同类若无需拆分或收益不可跨块重复会退回父类。"
+                  "3）最终在封存块上同预算比较全局最优、固定时空分块与动态分区策略。"
+                  "返回 JSON 对象：groups（数组，每项含 name、when={feature,op,threshold}、candidate_id、reason）、"
+                  "default_candidate（默认回退候选 ID）与 reason（中文说明）；若也可直接提供 tree（嵌套 RegimeNode）。")
     if stage == "bayesian_revision":
         prompt = ("根据 bias_evidence 中上一个方案实际初筛的不适配数、候选与基线 RMSE、偏差和失败规则，"
                   "结合 current_development 的分组试跑及 previous_development_trials 的前后对照，"
@@ -509,6 +519,7 @@ def preview(summary, file=None, *, local_evidence=None):
     output_tokens = {"registered_graph":4096,"recommendation":max(8192, len(loaded.get("tasks", [])) * 900),
                      "station_proposal":max(4096, len(loaded.get("tasks", [])) * 900),
                      "wrf_station_gap_recommendation":4096,
+                     "regime_partition":4096,
                      "output_check":max(1300, 1000 + 500 * len(loaded.get('selected_plans',[]))),
                      "decision":max(4096, len(loaded.get("candidates", [])) * 320)}.get(stage,900)
     if stage=="decision":
@@ -517,7 +528,7 @@ def preview(summary, file=None, *, local_evidence=None):
         output_tokens=8192
     if stage=="file_classification":
         output_tokens=max(4096,min(65536,len(loaded.get("files",[]))*42))
-    effort="high" if stage in {"decision","recommendation","station_proposal","fusion_review","bayesian_revision"} else "low"
+    effort="high" if stage in {"decision","recommendation","station_proposal","fusion_review","bayesian_revision","regime_partition"} else "low"
     reasoning_tokens=8192 if effort=="high" else 4096
     max_tokens = min(384*1024, output_tokens+reasoning_tokens)
 
@@ -662,6 +673,27 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
                         benefit='模拟说明：按已记录的处理步骤整理输出，便于核对坐标、字段或单位。',
                         limits='本次未调用 DeepSeek，请以本地评分及校验记录为准。') for plan in plans]),
                     plan_ids=[plan['id'] for plan in plans])
+    if mock and approved.stage == "regime_partition":
+        info = json.loads(approved.summary)
+        feats = info.get("observable_features") or []
+        cands = info.get("candidate_algorithms") or []
+        summaries = info.get("feature_summaries") or {}
+        if feats and len(cands) >= 2:
+            primary_feat = "abs_diff" if "abs_diff" in feats else feats[0]
+            thresh = float(summaries.get(primary_feat, {}).get("median", 1.0))
+            return dict(
+                mode="模拟；真实 API 未调用",
+                default_candidate=cands[0],
+                groups=[dict(
+                    name=f"high_{primary_feat}",
+                    when=dict(feature=primary_feat, op=">", threshold=thresh),
+                    candidate_id=cands[1],
+                    reason=f"模拟规则：按部署期可算特征 {primary_feat} 分组比较单源与融合。",
+                )],
+                reason="模拟生成基于可算特征的动态分区提案，具体是否拆分由平台诚实验证与剪枝决定。",
+            )
+        return dict(mode="模拟；真实 API 未调用", groups=[], default_candidate=cands[0] if cands else None,
+                    reason="模拟条件不足，保留全局单一候选。")
     if mock and approved.stage == "bayesian_revision":
         revision = json.loads(approved.summary)
         if revision.get("graph_protocol"):
@@ -763,6 +795,10 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
     if approved.stage == "wrf_station_gap_recommendation":
         if not isinstance(output,dict):
             raise ValueError("DeepSeek 未返回 WRF 候选对象。")
+        return output
+    if approved.stage == "regime_partition":
+        if not isinstance(output, dict) or not (isinstance(output.get("groups"), list) or isinstance(output.get("tree"), dict)):
+            raise ValueError("DeepSeek 未返回有效的动态分区条件（需包含 groups 数组或 tree 对象）")
         return output
     if approved.stage == "bayesian_revision":
         if not isinstance(output, dict):

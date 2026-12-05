@@ -1256,3 +1256,161 @@ def validate(raw, summary):
     if missing:
         raise ValueError("以下任务未收到有效推荐，请重试："+", ".join(sorted(missing)))
     return recommendations
+
+
+def recommend_regime_plan(
+    X_obs,
+    predictions,
+    y_true,
+    block_ids,
+    *,
+    task_id="regime:partition",
+    variable="precipitation",
+    observable_features=None,
+    fixed_strata=None,
+    baseline_id=None,
+    scale_tier=None,
+    confirmation_mask=None,
+    ledger=None,
+    allow_adjustment_reuse=False,
+    mock=False,
+    api_key=None,
+    progress=None,
+    on_request=None,
+    respect_explicit_leaves=False,
+    min_relative_gain=0.01,
+    min_block_win_fraction=0.5,
+    max_boundary_jump_ratio=2.0,
+    seed=20261205,
+):
+    """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
+    from ecodata.algorithms.dynamic_regime_selection import (
+        RegimeNode,
+        UnobservableConditionError,
+        resolve_scale_budget,
+        rules_to_tree,
+        run_dynamic_regime_workflow,
+        summarize_observable_features,
+        validate_observable_feature,
+        validate_regime_tree,
+    )
+    from . import service
+
+    obs_cols = list(observable_features) if observable_features is not None else list(X_obs.columns)
+    for col in obs_cols:
+        validate_observable_feature(str(col), obs_cols)
+    candidate_ids = list(predictions.keys())
+    base = baseline_id or candidate_ids[0]
+    budget = resolve_scale_budget(len(X_obs), block_ids, scale_tier=scale_tier)
+    summaries = summarize_observable_features(X_obs[obs_cols])
+
+    payload = {
+        "stage": "regime_partition",
+        "task": task_id,
+        "variable": variable,
+        "data_scale": budget.model_dump(),
+        "observable_features": obs_cols,
+        "feature_summaries": summaries,
+        "candidate_algorithms": candidate_ids,
+        "baseline_id": base,
+    }
+    receipts = []
+    proposed_tree = None
+    rule_origin = "sklearn_fallback"
+    rule_error = None
+    ds_reason = ""
+    repair_attempted = False
+
+    def _parse_reply(reply):
+        if not isinstance(reply, dict):
+            raise ValueError("DeepSeek 动态分区返回格式错误")
+        if reply.get("tree"):
+            node = RegimeNode(**reply["tree"])
+            return validate_regime_tree(
+                node,
+                observable_features=obs_cols,
+                candidate_ids=candidate_ids,
+                max_depth=budget.max_depth,
+            )
+        groups = reply.get("groups") or []
+        default_cand = reply.get("default_candidate") or base
+        return rules_to_tree(
+            groups,
+            default_candidate=default_cand if default_cand in candidate_ids else base,
+            observable_features=obs_cols,
+            candidate_ids=candidate_ids,
+            max_depth=budget.max_depth,
+        )
+
+    try:
+        if progress:
+            progress("DeepSeek 正在基于可算特征提出动态分群条件与候选算法…")
+        draft = service.preview(payload)
+        if on_request is not None:
+            on_request(draft)
+        reply = service.send(
+            draft, draft.digest, mock, api_key=api_key, on_progress=progress, on_receipt=receipts.append
+        )
+        ds_reason = str(reply.get("reason", ""))[:600]
+        try:
+            proposed_tree = _parse_reply(reply)
+            rule_origin = "simulated_regime" if mock else "deepseek_regime"
+        except (UnobservableConditionError, ValueError, KeyError, TypeError) as err:
+            rule_error = str(err)
+            if not mock:
+                if progress:
+                    progress("检测到分群条件不可在线计算或不符合契约，正在请求 DeepSeek 自动修正…")
+                repair_payload = dict(
+                    payload,
+                    repair_feedback=dict(
+                        error=rule_error,
+                        instruction="只能引用 observable_features 中的可算输入特征和 candidate_algorithms 中的候选 ID，禁止使用误差/真值/留出字段。",
+                    ),
+                )
+                repair_draft = service.preview(repair_payload)
+                if on_request is not None:
+                    on_request(repair_draft)
+                repaired = service.send(
+                    repair_draft, repair_draft.digest, mock, api_key=api_key,
+                    on_progress=progress, on_receipt=receipts.append,
+                )
+                repair_attempted = True
+                ds_reason = str(repaired.get("reason", ds_reason))[:600]
+                proposed_tree = _parse_reply(repaired)
+                rule_origin = "deepseek_regime_repaired"
+                rule_error = None
+    except (ValueError, OSError, TimeoutError, StopIteration) as exc:
+        rule_error = rule_error or str(exc)
+        proposed_tree = None
+        rule_origin = "sklearn_fallback"
+
+    report = run_dynamic_regime_workflow(
+        X_obs[obs_cols],
+        predictions,
+        y_true,
+        block_ids,
+        proposed_tree=proposed_tree,
+        observable_features=obs_cols,
+        fixed_strata=fixed_strata,
+        baseline_id=base,
+        scale_tier=scale_tier,
+        confirmation_mask=confirmation_mask,
+        ledger=ledger,
+        allow_adjustment_reuse=allow_adjustment_reuse,
+        min_relative_gain=min_relative_gain,
+        min_block_win_fraction=min_block_win_fraction,
+        max_boundary_jump_ratio=max_boundary_jump_ratio,
+        respect_explicit_leaves=respect_explicit_leaves,
+        seed=seed,
+    )
+    report.update(
+        task=task_id,
+        variable=variable,
+        rule_origin=rule_origin,
+        rule_repair_attempted=repair_attempted,
+        rule_error=rule_error,
+        deepseek_reason=ds_reason,
+        api_receipts=receipts,
+    )
+    return report
+

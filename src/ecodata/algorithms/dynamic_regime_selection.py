@@ -1,0 +1,1167 @@
+"""Honest dynamic regime partitioning and 3-way sealed confirmation benchmark.
+
+Implements the joint DeepSeek + open-source regime selection design:
+1. Observable-only predicates: split conditions may reference only
+   deployment-time observable features, never errors, residuals, targets, or
+   withheld reference labels.
+2. Scale-aware budgets with strict block independence: statistical support and
+   pruning count independent spatial/temporal units (blocks), not raw pixel
+   counts, separating discovery, honest validation (Athey & Imbens, 2016), and
+   sealed confirmation splits.
+3. Three-way sealed confirmation comparison under equal budgets:
+   ``global_best`` vs ``fixed_stratum`` vs pruned ``dynamic_regime``, plus
+   boundary discontinuity auditing and exposed-holdout guard.
+"""
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+import math
+import re
+from typing import Any, Literal, Sequence
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
+from sklearn.model_selection import GroupShuffleSplit
+from sklearn.neighbors import NearestNeighbors
+from sklearn.tree import DecisionTreeRegressor
+
+
+VERSION = "dynamic_regime_selection_v1_honest_tree"
+
+FORBIDDEN_FEATURE_NAMES = frozenset({
+    "observation",
+    "observations",
+    "obs",
+    "truth",
+    "true_value",
+    "y_true",
+    "target",
+    "reference",
+    "ref",
+    "error",
+    "abs_error",
+    "squared_error",
+    "residual",
+    "residuals",
+    "rmse",
+    "mae",
+    "bias",
+    "loss",
+    "holdout",
+    "confirmation",
+})
+
+_FORBIDDEN_TOKEN_RE = re.compile(
+    r"(^|_)(obs|observation|observations|truth|target|reference|error|residual|residuals|rmse|mae|bias|loss|holdout|confirmation)($|_)",
+    re.IGNORECASE,
+)
+
+SUPPORTED_OPS = ("<=", "<", ">=", ">", "in", "not_in")
+
+SCALE_TIERS: dict[str, dict[str, Any]] = {
+    "small": {
+        "scale_tier": "small",
+        "trial_budget": 4,
+        "min_independent_units": 2,
+        "min_leaf_samples": 6,
+        "max_depth": 2,
+    },
+    "medium": {
+        "scale_tier": "medium",
+        "trial_budget": 8,
+        "min_independent_units": 3,
+        "min_leaf_samples": 16,
+        "max_depth": 3,
+    },
+    "large": {
+        "scale_tier": "large",
+        "trial_budget": 16,
+        "min_independent_units": 4,
+        "min_leaf_samples": 32,
+        "max_depth": 3,
+    },
+}
+
+
+class UnobservableConditionError(ValueError):
+    """Raised when a partition rule references non-deployment targets or errors."""
+
+
+class RegimeCondition(BaseModel):
+    """Deployment-time computable predicate on one observable feature."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    feature: str
+    op: Literal["<=", "<", ">=", ">", "in", "not_in"]
+    threshold: float | list[str | int | float]
+
+
+class RegimeNode(BaseModel):
+    """Recursive binary partition node or leaf policy assignment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    node_id: str
+    condition: RegimeCondition | None = None
+    left: "RegimeNode | None" = None
+    right: "RegimeNode | None" = None
+    candidate_id: str | None = None
+    reason: str = ""
+
+
+RegimeNode.model_rebuild()
+
+
+class SplitBudget(BaseModel):
+    """Scale-aware sampling/trial budget gated strictly by independent units."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scale_tier: Literal["small", "medium", "large"]
+    total_records: int
+    unique_independent_units: int
+    trial_budget: int
+    min_independent_units: int
+    min_leaf_samples: int
+    max_depth: int
+
+
+def resolve_scale_budget(
+    total_records: int,
+    block_ids: Sequence[Any] | np.ndarray,
+    *,
+    scale_tier: str | None = None,
+) -> SplitBudget:
+    """Choose trial budgets by data volume while gating inference by independent blocks."""
+    n = int(total_records)
+    if scale_tier is None:
+        if n < 500:
+            tier = "small"
+        elif n < 50_000:
+            tier = "medium"
+        else:
+            tier = "large"
+    else:
+        if scale_tier not in SCALE_TIERS:
+            raise ValueError(f"Unknown data scale tier: {scale_tier}")
+        tier = scale_tier
+    cfg = SCALE_TIERS[tier]
+    unique_blocks = int(len(np.unique(np.asarray(block_ids, dtype=object))))
+    return SplitBudget(
+        scale_tier=tier,
+        total_records=n,
+        unique_independent_units=unique_blocks,
+        trial_budget=cfg["trial_budget"],
+        min_independent_units=cfg["min_independent_units"],
+        min_leaf_samples=cfg["min_leaf_samples"],
+        max_depth=cfg["max_depth"],
+    )
+
+
+def validate_observable_feature(
+    feature: str,
+    observable_features: Sequence[str] | None = None,
+) -> None:
+    """Enforce Rule 1: reject target, error, residual, or non-declared features."""
+    if not isinstance(feature, str) or not feature.strip():
+        raise UnobservableConditionError("Partition condition requires a non-empty feature name")
+    lowered = feature.strip().casefold()
+    if lowered in FORBIDDEN_FEATURE_NAMES or _FORBIDDEN_TOKEN_RE.search(lowered):
+        raise UnobservableConditionError(
+            f"Forbidden unobservable condition feature '{feature}': cannot split on truth, observation, error, or holdout"
+        )
+    if observable_features is not None and feature not in observable_features:
+        raise UnobservableConditionError(
+            f"Feature '{feature}' is not in declared deployment-observable features {list(observable_features)}"
+        )
+
+
+def validate_regime_tree(
+    node: RegimeNode,
+    *,
+    observable_features: Sequence[str] | None = None,
+    candidate_ids: Sequence[str] | None = None,
+    max_depth: int = 4,
+    _depth: int = 0,
+) -> RegimeNode:
+    """Validate structure, depth, candidate whitelist, and deployment observability."""
+    if _depth > max_depth:
+        raise ValueError(f"Regime tree depth {_depth} exceeds budget max_depth={max_depth}")
+    if node.condition is None:
+        if node.left is not None or node.right is not None:
+            raise ValueError(f"Leaf node '{node.node_id}' cannot have children")
+        if node.candidate_id is not None and candidate_ids is not None and node.candidate_id not in candidate_ids:
+            raise ValueError(f"Unknown candidate '{node.candidate_id}' at leaf '{node.node_id}'")
+        return node
+    if node.left is None or node.right is None:
+        raise ValueError(f"Split node '{node.node_id}' must provide both 'left' and 'right' children")
+    validate_observable_feature(node.condition.feature, observable_features)
+    op = node.condition.op
+    thresh = node.condition.threshold
+    if op in {"<=", "<", ">=", ">"}:
+        if isinstance(thresh, (bool, list)) or not math.isfinite(float(thresh)):
+            raise ValueError(f"Numeric threshold required for op '{op}' on feature '{node.condition.feature}'")
+    elif not isinstance(thresh, list) or not thresh:
+        raise ValueError(f"Non-empty value list required for op '{op}' on feature '{node.condition.feature}'")
+    validate_regime_tree(
+        node.left,
+        observable_features=observable_features,
+        candidate_ids=candidate_ids,
+        max_depth=max_depth,
+        _depth=_depth + 1,
+    )
+    validate_regime_tree(
+        node.right,
+        observable_features=observable_features,
+        candidate_ids=candidate_ids,
+        max_depth=max_depth,
+        _depth=_depth + 1,
+    )
+    return node
+
+
+def rules_to_tree(
+    rules: Sequence[dict[str, Any]],
+    *,
+    default_candidate: str | None = None,
+    observable_features: Sequence[str] | None = None,
+    candidate_ids: Sequence[str] | None = None,
+    max_depth: int = 4,
+) -> RegimeNode:
+    """Convert ordered flat regime rules into a right-leaning decision tree."""
+    if not rules:
+        return RegimeNode(node_id="root", candidate_id=default_candidate, reason="global_default")
+    if len(rules) > max_depth:
+        rules = list(rules[:max_depth])
+
+    def build(idx: int) -> RegimeNode:
+        if idx >= len(rules):
+            return RegimeNode(
+                node_id=f"leaf_default_{idx}",
+                candidate_id=default_candidate,
+                reason="fallback_regime",
+            )
+        rule = rules[idx]
+        when = rule.get("when") or rule
+        cond = RegimeCondition(
+            feature=str(when["feature"]),
+            op=when["op"],
+            threshold=when["threshold"],
+        )
+        left = RegimeNode(
+            node_id=f"leaf_{rule.get('name', idx)}",
+            candidate_id=rule.get("candidate_id") or rule.get("candidate") or default_candidate,
+            reason=str(rule.get("reason", ""))[:300],
+        )
+        return RegimeNode(
+            node_id=f"split_{idx}",
+            condition=cond,
+            left=left,
+            right=build(idx + 1),
+            candidate_id=default_candidate,
+            reason=str(rule.get("reason", ""))[:300],
+        )
+
+    return validate_regime_tree(
+        build(0),
+        observable_features=observable_features,
+        candidate_ids=candidate_ids,
+        max_depth=max_depth,
+    )
+
+
+def evaluate_condition(X_obs: pd.DataFrame, cond: RegimeCondition) -> np.ndarray:
+    """Evaluate one observable predicate row-wise without touching targets."""
+    values = X_obs[cond.feature]
+    if cond.op == "<=":
+        return (values.to_numpy(dtype=float) <= float(cond.threshold))
+    if cond.op == "<":
+        return (values.to_numpy(dtype=float) < float(cond.threshold))
+    if cond.op == ">=":
+        return (values.to_numpy(dtype=float) >= float(cond.threshold))
+    if cond.op == ">":
+        return (values.to_numpy(dtype=float) > float(cond.threshold))
+    if cond.op == "in":
+        return values.isin(list(cond.threshold)).to_numpy(dtype=bool)
+    if cond.op == "not_in":
+        return (~values.isin(list(cond.threshold))).to_numpy(dtype=bool)
+    raise ValueError(f"Unsupported operator: {cond.op}")
+
+
+def assign_tree_candidates(
+    tree: RegimeNode,
+    X_obs: pd.DataFrame,
+    *,
+    mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-row assigned (candidate_id, leaf_id) under a frozen tree."""
+    n = len(X_obs)
+    active = np.ones(n, dtype=bool) if mask is None else np.asarray(mask, dtype=bool)
+    cands = np.empty(n, dtype=object)
+    leaves = np.empty(n, dtype=object)
+
+    def walk(node: RegimeNode, sub_mask: np.ndarray) -> None:
+        if not np.any(sub_mask):
+            return
+        if node.condition is None:
+            cands[sub_mask] = node.candidate_id
+            leaves[sub_mask] = node.node_id
+            return
+        go_left = evaluate_condition(X_obs, node.condition)
+        walk(node.left, sub_mask & go_left)
+        walk(node.right, sub_mask & (~go_left))
+
+    walk(tree, active)
+    return cands, leaves
+
+
+def split_honest_blocks(
+    block_ids: Sequence[Any] | np.ndarray,
+    *,
+    discovery_fraction: float = 0.4,
+    validation_fraction: float = 0.3,
+    confirmation_fraction: float = 0.3,
+    seed: int = 20261205,
+    confirmation_mask: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Disjoint 3-way split strictly by independent block_ids (Athey & Imbens, 2016)."""
+    blocks = np.asarray(block_ids, dtype=object)
+    n = len(blocks)
+    if n == 0:
+        raise ValueError("Cannot split empty dataset")
+    if confirmation_mask is not None:
+        confirm = np.asarray(confirmation_mask, dtype=bool)
+        if confirm.shape != (n,):
+            raise ValueError("confirmation_mask shape mismatch")
+        if not np.any(confirm) or np.all(confirm):
+            raise ValueError("Both non-confirmation and confirmation partitions must be non-empty")
+        train_blocks = set(blocks[~confirm].tolist())
+        conf_blocks = set(blocks[confirm].tolist())
+        if train_blocks & conf_blocks:
+            raise ValueError("Independent blocks overlap between training and confirmation splits")
+        non_confirm_idx = np.flatnonzero(~confirm)
+        rel_val = validation_fraction / max(1e-9, discovery_fraction + validation_fraction)
+        gss = GroupShuffleSplit(n_splits=1, test_size=rel_val, random_state=int(seed))
+        disc_rel, val_rel = next(gss.split(non_confirm_idx, groups=blocks[non_confirm_idx]))
+        disc_mask = np.zeros(n, dtype=bool)
+        val_mask = np.zeros(n, dtype=bool)
+        disc_mask[non_confirm_idx[disc_rel]] = True
+        val_mask[non_confirm_idx[val_rel]] = True
+        conf_mask = confirm
+    else:
+        unique_blocks = np.unique(blocks)
+        if len(unique_blocks) < 3:
+            raise ValueError(
+                f"Honest 3-way split requires at least 3 independent blocks; found {len(unique_blocks)}"
+            )
+        all_idx = np.arange(n)
+        gss1 = GroupShuffleSplit(n_splits=1, test_size=float(confirmation_fraction), random_state=int(seed))
+        train_idx, conf_idx = next(gss1.split(all_idx, groups=blocks))
+        rel_val = validation_fraction / max(1e-9, discovery_fraction + validation_fraction)
+        gss2 = GroupShuffleSplit(n_splits=1, test_size=float(rel_val), random_state=int(seed) + 1)
+        disc_rel, val_rel = next(gss2.split(train_idx, groups=blocks[train_idx]))
+        disc_mask = np.zeros(n, dtype=bool)
+        val_mask = np.zeros(n, dtype=bool)
+        conf_mask = np.zeros(n, dtype=bool)
+        disc_mask[train_idx[disc_rel]] = True
+        val_mask[train_idx[val_rel]] = True
+        conf_mask[conf_idx] = True
+
+    for a, b, name in (
+        (disc_mask, val_mask, "discovery/honest_validation"),
+        (disc_mask, conf_mask, "discovery/confirmation"),
+        (val_mask, conf_mask, "honest_validation/confirmation"),
+    ):
+        overlap = set(blocks[a].tolist()) & set(blocks[b].tolist())
+        if overlap:
+            raise ValueError(f"Independent blocks leaked across {name}: {sorted(overlap)[:5]}")
+
+    conf_indices = np.flatnonzero(conf_mask).tolist()
+    conf_blocks = sorted(set(str(x) for x in blocks[conf_mask].tolist()))
+    conf_fingerprint = sha256(
+        json.dumps({"blocks": conf_blocks, "indices": conf_indices}, sort_keys=True).encode()
+    ).hexdigest()
+    return {
+        "discovery": disc_mask,
+        "honest_validation": val_mask,
+        "confirmation": conf_mask,
+        "block_counts": {
+            "discovery": int(len(np.unique(blocks[disc_mask]))),
+            "honest_validation": int(len(np.unique(blocks[val_mask]))),
+            "confirmation": int(len(conf_blocks)),
+        },
+        "confirmation_fingerprint": conf_fingerprint,
+    }
+
+
+def _metrics_from_errors(pred: np.ndarray, y_true: np.ndarray, mask: np.ndarray) -> dict[str, Any]:
+    sub_p = np.asarray(pred[mask], dtype=float)
+    sub_y = np.asarray(y_true[mask], dtype=float)
+    valid = np.isfinite(sub_p) & np.isfinite(sub_y)
+    if not np.any(valid):
+        return {"count": 0, "RMSE": float("inf"), "MAE": float("inf"), "Bias": float("nan")}
+    diff = sub_p[valid] - sub_y[valid]
+    return {
+        "count": int(valid.sum()),
+        "RMSE": float(np.sqrt(np.mean(diff ** 2))),
+        "MAE": float(np.mean(np.abs(diff))),
+        "Bias": float(np.mean(diff)),
+    }
+
+
+def _best_candidate_on_mask(
+    predictions: dict[str, np.ndarray],
+    y_true: np.ndarray,
+    mask: np.ndarray,
+    candidate_order: Sequence[str],
+    *,
+    baseline_id: str | None = None,
+    tie_tolerance: float = 1e-6,
+) -> tuple[str, dict[str, dict[str, Any]]]:
+    scores = {cid: _metrics_from_errors(predictions[cid], y_true, mask) for cid in candidate_order}
+    best_id = min(candidate_order, key=lambda cid: (scores[cid]["RMSE"], candidate_order.index(cid)))
+    if baseline_id is not None and baseline_id in scores:
+        if scores[baseline_id]["RMSE"] - scores[best_id]["RMSE"] <= tie_tolerance:
+            best_id = baseline_id
+    return best_id, scores
+
+
+def propose_honest_sklearn_tree(
+    X_obs: pd.DataFrame,
+    predictions: dict[str, np.ndarray],
+    y_true: np.ndarray,
+    discovery_mask: np.ndarray,
+    *,
+    observable_features: Sequence[str] | None = None,
+    baseline_id: str | None = None,
+    budget: SplitBudget,
+    seed: int = 20261205,
+) -> RegimeNode:
+    """Fit a shallow scikit-learn DecisionTreeRegressor on discovery gain only.
+
+    Target predicted by the tree is ``L(baseline) - min_{c != baseline} L(c)``
+    (squared-error advantage), computed strictly inside ``discovery_mask``.
+    Extracted splits are pure deployment-observable predicates.
+    """
+    cols = list(observable_features) if observable_features is not None else list(X_obs.columns)
+    for col in cols:
+        validate_observable_feature(col, cols)
+    numeric_cols = [c for c in cols if pd.api.types.is_numeric_dtype(X_obs[c])]
+    candidate_order = list(predictions.keys())
+    base = baseline_id or candidate_order[0]
+    if not numeric_cols or len(candidate_order) < 2:
+        return RegimeNode(node_id="sk_root", candidate_id=base, reason="sklearn_single_regime")
+
+    idx = np.flatnonzero(discovery_mask)
+    x_disc = X_obs.iloc[idx][numeric_cols].to_numpy(dtype=float)
+    y_disc = np.asarray(y_true[idx], dtype=float)
+    base_err = (np.asarray(predictions[base][idx], dtype=float) - y_disc) ** 2
+    alt_errs = np.stack(
+        [(np.asarray(predictions[cid][idx], dtype=float) - y_disc) ** 2 for cid in candidate_order if cid != base],
+        axis=1,
+    )
+    gain = base_err - np.min(alt_errs, axis=1)
+    finite = np.isfinite(gain) & np.all(np.isfinite(x_disc), axis=1)
+    if finite.sum() < max(4, budget.min_leaf_samples * 2):
+        best, _ = _best_candidate_on_mask(predictions, y_true, discovery_mask, candidate_order, baseline_id=base)
+        return RegimeNode(node_id="sk_root", candidate_id=best, reason="sklearn_insufficient_discovery_points")
+
+    regressor = DecisionTreeRegressor(
+        max_depth=budget.max_depth,
+        min_samples_leaf=max(2, budget.min_leaf_samples),
+        random_state=int(seed),
+    )
+    regressor.fit(x_disc[finite], gain[finite])
+    tree_ = regressor.tree_
+
+    def to_node(node_idx: int, sub_mask: np.ndarray) -> RegimeNode:
+        feat_idx = int(tree_.feature[node_idx])
+        if feat_idx < 0 or tree_.children_left[node_idx] == tree_.children_right[node_idx]:
+            best, _ = _best_candidate_on_mask(predictions, y_true, sub_mask, candidate_order, baseline_id=base)
+            return RegimeNode(
+                node_id=f"sk_leaf_{node_idx}",
+                candidate_id=best,
+                reason="sklearn_discovery_leaf_winner",
+            )
+        feat_name = numeric_cols[feat_idx]
+        thresh = float(tree_.threshold[node_idx])
+        go_left = X_obs[feat_name].to_numpy(dtype=float) <= thresh
+        return RegimeNode(
+            node_id=f"sk_split_{node_idx}",
+            condition=RegimeCondition(feature=feat_name, op="<=", threshold=thresh),
+            left=to_node(int(tree_.children_left[node_idx]), sub_mask & go_left),
+            right=to_node(int(tree_.children_right[node_idx]), sub_mask & (~go_left)),
+            reason=f"sklearn_gain_split({feat_name}<={thresh:.4g})",
+        )
+
+    return validate_regime_tree(
+        to_node(0, discovery_mask),
+        observable_features=cols,
+        candidate_ids=candidate_order,
+        max_depth=budget.max_depth,
+    )
+
+
+def fit_discovery_leaf_candidates(
+    tree: RegimeNode,
+    X_obs: pd.DataFrame,
+    predictions: dict[str, np.ndarray],
+    y_true: np.ndarray,
+    discovery_mask: np.ndarray,
+    candidate_order: Sequence[str],
+    *,
+    baseline_id: str | None = None,
+    respect_explicit_leaves: bool = False,
+) -> RegimeNode:
+    """Assign each node/leaf's candidate strictly using discovery samples."""
+    base = baseline_id or candidate_order[0]
+
+    def fit(node: RegimeNode, mask: np.ndarray) -> RegimeNode:
+        parent_best, _ = _best_candidate_on_mask(predictions, y_true, mask, candidate_order, baseline_id=base)
+        if node.condition is None:
+            chosen = node.candidate_id if (respect_explicit_leaves and node.candidate_id in predictions) else parent_best
+            return RegimeNode(node_id=node.node_id, candidate_id=chosen, reason=node.reason)
+        go_left = evaluate_condition(X_obs, node.condition)
+        return RegimeNode(
+            node_id=node.node_id,
+            condition=node.condition,
+            left=fit(node.left, mask & go_left),
+            right=fit(node.right, mask & (~go_left)),
+            candidate_id=parent_best,
+            reason=node.reason,
+        )
+
+    return fit(tree, discovery_mask)
+
+
+def audit_boundary_jumps(
+    X_obs: pd.DataFrame,
+    policy_preds: np.ndarray,
+    leaf_labels: np.ndarray,
+    baseline_preds: np.ndarray,
+    mask: np.ndarray,
+    *,
+    max_boundary_jump_ratio: float = 2.0,
+) -> dict[str, Any]:
+    """Check whether regime switching introduces sharp boundary discontinuities."""
+    idx = np.flatnonzero(mask)
+    if len(idx) < 4 or len(set(leaf_labels[idx].tolist())) < 2:
+        return {
+            "status": "NO_BOUNDARY",
+            "straddling_pairs": 0,
+            "policy_jump_p95": 0.0,
+            "baseline_jump_p95": 0.0,
+            "jump_ratio": 1.0,
+            "excessive": False,
+        }
+    num_cols = [c for c in X_obs.columns if pd.api.types.is_numeric_dtype(X_obs[c])]
+    if not num_cols:
+        return {
+            "status": "NO_NUMERIC_COORDINATES",
+            "straddling_pairs": 0,
+            "policy_jump_p95": 0.0,
+            "baseline_jump_p95": 0.0,
+            "jump_ratio": 1.0,
+            "excessive": False,
+        }
+    coords = X_obs.iloc[idx][num_cols].to_numpy(dtype=float)
+    finite = np.all(np.isfinite(coords), axis=1) & np.isfinite(policy_preds[idx]) & np.isfinite(baseline_preds[idx])
+    if finite.sum() < 4:
+        return {
+            "status": "INSUFFICIENT_FINITE",
+            "straddling_pairs": 0,
+            "policy_jump_p95": 0.0,
+            "baseline_jump_p95": 0.0,
+            "jump_ratio": 1.0,
+            "excessive": False,
+        }
+    sub_idx = idx[finite]
+    coords = coords[finite]
+    std = np.std(coords, axis=0)
+    std[std == 0] = 1.0
+    norm_coords = (coords - np.mean(coords, axis=0)) / std
+    k = min(4, len(sub_idx))
+    nn = NearestNeighbors(n_neighbors=k).fit(norm_coords)
+    _, nbrs = nn.kneighbors(norm_coords)
+    pol_jumps, base_jumps = [], []
+    sub_leaves = leaf_labels[sub_idx]
+    for pos in range(len(sub_idx)):
+        for npos in nbrs[pos, 1:]:
+            if sub_leaves[pos] != sub_leaves[npos]:
+                pol_jumps.append(abs(float(policy_preds[sub_idx[pos]] - policy_preds[sub_idx[npos]])))
+                base_jumps.append(abs(float(baseline_preds[sub_idx[pos]] - baseline_preds[sub_idx[npos]])))
+    if not pol_jumps:
+        return {
+            "status": "NO_CROSS_BOUNDARY_NEIGHBORS",
+            "straddling_pairs": 0,
+            "policy_jump_p95": 0.0,
+            "baseline_jump_p95": 0.0,
+            "jump_ratio": 1.0,
+            "excessive": False,
+        }
+    pol_p95 = float(np.percentile(pol_jumps, 95))
+    base_p95 = float(np.percentile(base_jumps, 95))
+    scale = max(1e-6, base_p95, float(np.std(baseline_preds[sub_idx])) * 0.25)
+    ratio = pol_p95 / scale
+    excessive = bool(pol_p95 > scale * max_boundary_jump_ratio)
+    return {
+        "status": "EXCESSIVE_JUMP" if excessive else "SMOOTH",
+        "straddling_pairs": int(len(pol_jumps)),
+        "policy_jump_p95": pol_p95,
+        "baseline_jump_p95": base_p95,
+        "jump_ratio": float(ratio),
+        "excessive": excessive,
+    }
+
+
+def _policy_predictions(
+    tree: RegimeNode,
+    X_obs: pd.DataFrame,
+    predictions: dict[str, np.ndarray],
+    mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    cands, leaves = assign_tree_candidates(tree, X_obs, mask=mask)
+    out = np.full(len(X_obs), np.nan, dtype=float)
+    for idx in np.flatnonzero(mask):
+        cid = cands[idx]
+        if cid is not None and cid in predictions:
+            out[idx] = predictions[cid][idx]
+    return out, cands, leaves
+
+
+def prune_honest_tree(
+    tree: RegimeNode,
+    X_obs: pd.DataFrame,
+    predictions: dict[str, np.ndarray],
+    y_true: np.ndarray,
+    block_ids: Sequence[Any] | np.ndarray,
+    validation_mask: np.ndarray,
+    *,
+    budget: SplitBudget,
+    min_relative_gain: float = 0.01,
+    min_block_win_fraction: float = 0.5,
+    max_boundary_jump_ratio: float = 2.0,
+    prune_on_boundary_jump: bool = True,
+) -> tuple[RegimeNode, list[dict[str, Any]]]:
+    """Bottom-up Athey & Imbens (2016) honest pruning on disjoint validation blocks."""
+    blocks = np.asarray(block_ids, dtype=object)
+    pruned_log: list[dict[str, Any]] = []
+
+    def distinct_leaf_candidates(node: RegimeNode) -> set[str | None]:
+        if node.condition is None:
+            return {node.candidate_id}
+        return distinct_leaf_candidates(node.left) | distinct_leaf_candidates(node.right)
+
+    def prune_node(node: RegimeNode, mask: np.ndarray) -> RegimeNode:
+        if node.condition is None:
+            return node
+        go_left = evaluate_condition(X_obs, node.condition)
+        left_pruned = prune_node(node.left, mask & go_left)
+        right_pruned = prune_node(node.right, mask & (~go_left))
+
+        parent_id = node.candidate_id or next(iter(distinct_leaf_candidates(left_pruned)))
+        if parent_id not in predictions:
+            parent_id = next(iter(predictions))
+
+        def collapse(why: str, details: dict[str, Any] | None = None) -> RegimeNode:
+            pruned_log.append({"node_id": node.node_id, "reason": why, "details": details or {}})
+            return RegimeNode(
+                node_id=node.node_id,
+                candidate_id=parent_id,
+                reason=f"pruned_to_parent({why})",
+            )
+
+        left_mask = mask & go_left
+        right_mask = mask & (~go_left)
+        left_blocks = int(len(np.unique(blocks[left_mask]))) if np.any(left_mask) else 0
+        right_blocks = int(len(np.unique(blocks[right_mask]))) if np.any(right_mask) else 0
+        if (
+            left_blocks < budget.min_independent_units
+            or right_blocks < budget.min_independent_units
+            or int(left_mask.sum()) < budget.min_leaf_samples
+            or int(right_mask.sum()) < budget.min_leaf_samples
+        ):
+            return collapse(
+                "insufficient_independent_units",
+                {
+                    "left_blocks": left_blocks,
+                    "right_blocks": right_blocks,
+                    "required_blocks": budget.min_independent_units,
+                    "left_samples": int(left_mask.sum()),
+                    "right_samples": int(right_mask.sum()),
+                },
+            )
+
+        left_cands = distinct_leaf_candidates(left_pruned)
+        right_cands = distinct_leaf_candidates(right_pruned)
+        if len(left_cands | right_cands) <= 1:
+            return collapse("same_winner_no_split_need", {"winner": next(iter(left_cands | right_cands))})
+
+        cand_tree = RegimeNode(
+            node_id=node.node_id,
+            condition=node.condition,
+            left=left_pruned,
+            right=right_pruned,
+            candidate_id=parent_id,
+            reason=node.reason,
+        )
+        split_pred, _, split_leaves = _policy_predictions(cand_tree, X_obs, predictions, mask)
+        parent_pred = predictions[parent_id]
+        split_m = _metrics_from_errors(split_pred, y_true, mask)
+        parent_m = _metrics_from_errors(parent_pred, y_true, mask)
+        if not math.isfinite(split_m["RMSE"]) or not math.isfinite(parent_m["RMSE"]):
+            return collapse("non_finite_validation_metrics")
+
+        rel_gain = (parent_m["RMSE"] - split_m["RMSE"]) / max(1e-9, parent_m["RMSE"])
+        if rel_gain < min_relative_gain:
+            return collapse(
+                "unrepeatable_honest_gain",
+                {"parent_rmse": parent_m["RMSE"], "split_rmse": split_m["RMSE"], "rel_gain": rel_gain},
+            )
+
+        # Check block-level repeatability across independent validation blocks.
+        block_wins = 0
+        evaluated_blocks = 0
+        for blk in np.unique(blocks[mask]):
+            bmask = mask & (blocks == blk)
+            if not (np.any(bmask & go_left) and np.any(bmask & (~go_left))):
+                # Only count blocks that genuinely support or contrast the parent, or check per-block RMSE change.
+                pass
+            bm_split = _metrics_from_errors(split_pred, y_true, bmask)
+            bm_parent = _metrics_from_errors(parent_pred, y_true, bmask)
+            if bm_split["count"] > 0 and bm_parent["count"] > 0:
+                evaluated_blocks += 1
+                if bm_split["RMSE"] <= bm_parent["RMSE"]:
+                    block_wins += 1
+        win_frac = block_wins / max(1, evaluated_blocks)
+        if evaluated_blocks < budget.min_independent_units or win_frac < min_block_win_fraction:
+            return collapse(
+                "unrepeatable_across_blocks",
+                {"block_wins": block_wins, "evaluated_blocks": evaluated_blocks, "win_frac": win_frac},
+            )
+
+        jump_audit = audit_boundary_jumps(
+            X_obs,
+            split_pred,
+            split_leaves,
+            parent_pred,
+            mask,
+            max_boundary_jump_ratio=max_boundary_jump_ratio,
+        )
+        if prune_on_boundary_jump and jump_audit["excessive"]:
+            return collapse("excessive_boundary_jump", jump_audit)
+
+        return cand_tree
+
+    return prune_node(tree, validation_mask), pruned_log
+
+
+def fit_fixed_stratum_policy(
+    strata_labels: Sequence[Any] | np.ndarray,
+    predictions: dict[str, np.ndarray],
+    y_true: np.ndarray,
+    discovery_mask: np.ndarray,
+    validation_mask: np.ndarray,
+    block_ids: Sequence[Any] | np.ndarray,
+    candidate_order: Sequence[str],
+    *,
+    budget: SplitBudget,
+    baseline_id: str | None = None,
+) -> dict[str, Any]:
+    """Fixed stratum policy baseline (traditional spatiotemporal stratification)."""
+    strata = np.asarray(strata_labels, dtype=object)
+    blocks = np.asarray(block_ids, dtype=object)
+    base = baseline_id or candidate_order[0]
+    global_best, _ = _best_candidate_on_mask(
+        predictions, y_true, discovery_mask | validation_mask, candidate_order, baseline_id=base
+    )
+    mapping: dict[Any, str] = {}
+    for s in np.unique(strata):
+        smask = discovery_mask & (strata == s)
+        vmask = validation_mask & (strata == s)
+        val_blocks = int(len(np.unique(blocks[vmask]))) if np.any(vmask) else 0
+        if smask.sum() >= budget.min_leaf_samples and val_blocks >= max(1, budget.min_independent_units - 1):
+            chosen, _ = _best_candidate_on_mask(predictions, y_true, smask, candidate_order, baseline_id=base)
+            # Prune back to global_best if it hurts honest validation inside this stratum.
+            c_val = _metrics_from_errors(predictions[chosen], y_true, vmask)
+            g_val = _metrics_from_errors(predictions[global_best], y_true, vmask)
+            mapping[s] = chosen if c_val["RMSE"] < g_val["RMSE"] else global_best
+        else:
+            mapping[s] = global_best
+    return {"default_candidate": global_best, "stratum_mapping": mapping}
+
+
+def derive_default_fixed_strata(X_obs: pd.DataFrame, block_ids: Sequence[Any] | np.ndarray) -> np.ndarray:
+    """Derive traditional static spatial/temporal strata when not explicitly supplied."""
+    if {"longitude", "latitude"} <= set(X_obs.columns) or {"lon", "lat"} <= set(X_obs.columns):
+        from ecodata.algorithms.spatial_selection_protocol import spatial_blocks
+
+        lon_col = "longitude" if "longitude" in X_obs.columns else "lon"
+        lat_col = "latitude" if "latitude" in X_obs.columns else "lat"
+        meta = pd.DataFrame({"longitude": X_obs[lon_col].to_numpy(float), "latitude": X_obs[lat_col].to_numpy(float)})
+        if len(meta) >= 6:
+            return np.asarray([f"spatial_stratum_{int(c)}" for c in spatial_blocks(meta)], dtype=object)
+    blocks = np.asarray(block_ids, dtype=object)
+    uniq = sorted(set(blocks.tolist()), key=str)
+    half = max(1, len(uniq) // 2)
+    early = set(uniq[:half])
+    return np.asarray(["fixed_stratum_0" if b in early else "fixed_stratum_1" for b in blocks], dtype=object)
+
+
+class ConfirmationLedger:
+    """Tracks sealed confirmation usage so adjusted rules always require fresh holdouts."""
+
+    def __init__(self) -> None:
+        self._exposed_fingerprints: set[str] = set()
+
+    def assert_unexposed(self, confirmation_fingerprint: str) -> None:
+        if confirmation_fingerprint in self._exposed_fingerprints:
+            raise ValueError(
+                f"Confirmation split {confirmation_fingerprint[:12]} was already exposed for adjustment; "
+                "reserve and supply a fresh independent confirmation split."
+            )
+
+    def mark_exposed(self, confirmation_fingerprint: str) -> None:
+        self._exposed_fingerprints.add(confirmation_fingerprint)
+
+
+def _cluster_paired_rmse_ci(
+    diff_sq_a: np.ndarray,
+    diff_sq_b: np.ndarray,
+    block_ids: np.ndarray,
+    *,
+    resamples: int = 999,
+    seed: int = 20261125,
+) -> dict[str, Any]:
+    """Paired cluster bootstrap on block RMSE differences (RMSE(A) - RMSE(B))."""
+    uniq = np.unique(block_ids)
+    if len(uniq) < 2:
+        return {"resamples": 0, "ci95": None, "status": "INSUFFICIENT_BLOCKS"}
+    rng = np.random.default_rng(int(seed))
+    idx_by_blk = [np.flatnonzero(block_ids == b) for b in uniq]
+    deltas = np.empty(resamples, dtype=float)
+    n_blk = len(uniq)
+    for r in range(resamples):
+        picked = rng.integers(0, n_blk, size=n_blk)
+        sel = np.concatenate([idx_by_blk[i] for i in picked])
+        deltas[r] = float(np.sqrt(np.mean(diff_sq_a[sel])) - np.sqrt(np.mean(diff_sq_b[sel])))
+    return {
+        "resamples": int(resamples),
+        "ci95": [float(np.percentile(deltas, 2.5)), float(np.percentile(deltas, 97.5))],
+        "status": "COMPUTED",
+    }
+
+
+def run_dynamic_regime_workflow(
+    X_obs: pd.DataFrame,
+    predictions: dict[str, np.ndarray],
+    y_true: Sequence[float] | np.ndarray,
+    block_ids: Sequence[Any] | np.ndarray,
+    *,
+    proposed_tree: RegimeNode | None = None,
+    proposed_rules: Sequence[dict[str, Any]] | None = None,
+    observable_features: Sequence[str] | None = None,
+    fixed_strata: Sequence[Any] | np.ndarray | None = None,
+    baseline_id: str | None = None,
+    scale_tier: str | None = None,
+    confirmation_mask: np.ndarray | None = None,
+    ledger: ConfirmationLedger | None = None,
+    allow_adjustment_reuse: bool = False,
+    min_relative_gain: float = 0.01,
+    min_block_win_fraction: float = 0.5,
+    max_boundary_jump_ratio: float = 2.0,
+    prune_on_boundary_jump: bool = True,
+    respect_explicit_leaves: bool = False,
+    seed: int = 20261205,
+) -> dict[str, Any]:
+    """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
+    if not predictions:
+        raise ValueError("At least one candidate algorithm prediction array is required")
+    n = len(X_obs)
+    y_arr = np.asarray(y_true, dtype=float)
+    blocks = np.asarray(block_ids, dtype=object)
+    if y_arr.shape != (n,) or blocks.shape != (n,):
+        raise ValueError("X_obs, y_true, and block_ids must share identical length")
+    for cid, pred in predictions.items():
+        if np.asarray(pred).shape != (n,):
+            raise ValueError(f"Prediction array for '{cid}' must have shape ({n},)")
+
+    obs_cols = list(observable_features) if observable_features is not None else list(X_obs.columns)
+    for col in obs_cols:
+        validate_observable_feature(col, obs_cols)
+
+    candidate_order = list(predictions.keys())
+    base = baseline_id or candidate_order[0]
+    budget = resolve_scale_budget(n, blocks, scale_tier=scale_tier)
+    splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
+    conf_fp = splits["confirmation_fingerprint"]
+    if ledger is not None and not allow_adjustment_reuse:
+        ledger.assert_unexposed(conf_fp)
+
+    disc_mask = splits["discovery"]
+    val_mask = splits["honest_validation"]
+    conf_mask = splits["confirmation"]
+
+    # Build/validate dynamic candidate tree using ONLY observable features + discovery split.
+    if proposed_tree is not None:
+        raw_tree = validate_regime_tree(
+            proposed_tree,
+            observable_features=obs_cols,
+            candidate_ids=candidate_order,
+            max_depth=budget.max_depth,
+        )
+        proposer_origin = "explicit_tree"
+    elif proposed_rules is not None:
+        raw_tree = rules_to_tree(
+            proposed_rules,
+            default_candidate=base,
+            observable_features=obs_cols,
+            candidate_ids=candidate_order,
+            max_depth=budget.max_depth,
+        )
+        proposer_origin = "explicit_rules"
+    else:
+        raw_tree = propose_honest_sklearn_tree(
+            X_obs,
+            predictions,
+            y_arr,
+            disc_mask,
+            observable_features=obs_cols,
+            baseline_id=base,
+            budget=budget,
+            seed=seed,
+        )
+        proposer_origin = "sklearn_honest_tree"
+
+    fitted_tree = fit_discovery_leaf_candidates(
+        raw_tree,
+        X_obs,
+        predictions,
+        y_arr,
+        disc_mask,
+        candidate_order,
+        baseline_id=base,
+        respect_explicit_leaves=respect_explicit_leaves,
+    )
+    pruned_tree, pruned_log = prune_honest_tree(
+        fitted_tree,
+        X_obs,
+        predictions,
+        y_arr,
+        blocks,
+        val_mask,
+        budget=budget,
+        min_relative_gain=min_relative_gain,
+        min_block_win_fraction=min_block_win_fraction,
+        max_boundary_jump_ratio=max_boundary_jump_ratio,
+        prune_on_boundary_jump=prune_on_boundary_jump,
+    )
+
+    # Also compute open-source sklearn baseline comparator when caller supplied external rules/tree.
+    sklearn_tree_fitted = propose_honest_sklearn_tree(
+        X_obs,
+        predictions,
+        y_arr,
+        disc_mask,
+        observable_features=obs_cols,
+        baseline_id=base,
+        budget=budget,
+        seed=seed,
+    )
+    sklearn_pruned, _ = prune_honest_tree(
+        sklearn_tree_fitted,
+        X_obs,
+        predictions,
+        y_arr,
+        blocks,
+        val_mask,
+        budget=budget,
+        min_relative_gain=min_relative_gain,
+        min_block_win_fraction=min_block_win_fraction,
+        max_boundary_jump_ratio=max_boundary_jump_ratio,
+        prune_on_boundary_jump=prune_on_boundary_jump,
+    )
+
+    # 1. Policy: Global Best (frozen on discovery + honest_validation).
+    global_best_id, _ = _best_candidate_on_mask(
+        predictions, y_arr, disc_mask | val_mask, candidate_order, baseline_id=base
+    )
+    global_conf_pred = predictions[global_best_id]
+
+    # 2. Policy: Fixed Spatiotemporal Stratum (frozen on discovery + honest_validation).
+    strata = (
+        np.asarray(fixed_strata, dtype=object)
+        if fixed_strata is not None
+        else derive_default_fixed_strata(X_obs, blocks)
+    )
+    fixed_policy = fit_fixed_stratum_policy(
+        strata,
+        predictions,
+        y_arr,
+        disc_mask,
+        val_mask,
+        blocks,
+        candidate_order,
+        budget=budget,
+        baseline_id=base,
+    )
+    fixed_conf_pred = np.full(n, np.nan, dtype=float)
+    for idx in np.flatnonzero(conf_mask):
+        cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
+        fixed_conf_pred[idx] = predictions[cid][idx]
+
+    # 3. Policy: Frozen Pruned Dynamic Regime Policy.
+    dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
+    sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
+
+    global_metrics = _metrics_from_errors(global_conf_pred, y_arr, conf_mask)
+    fixed_metrics = _metrics_from_errors(fixed_conf_pred, y_arr, conf_mask)
+    dynamic_metrics = _metrics_from_errors(dyn_conf_pred, y_arr, conf_mask)
+    sklearn_metrics = _metrics_from_errors(sk_conf_pred, y_arr, conf_mask)
+
+    boundary_audit = audit_boundary_jumps(
+        X_obs,
+        dyn_conf_pred,
+        dyn_leaves,
+        global_conf_pred,
+        conf_mask,
+        max_boundary_jump_ratio=max_boundary_jump_ratio,
+    )
+
+    conf_idx = np.flatnonzero(conf_mask)
+    bootstrap_vs_global = _cluster_paired_rmse_ci(
+        (dyn_conf_pred[conf_idx] - y_arr[conf_idx]) ** 2,
+        (global_conf_pred[conf_idx] - y_arr[conf_idx]) ** 2,
+        blocks[conf_idx],
+    )
+    bootstrap_vs_fixed = _cluster_paired_rmse_ci(
+        (dyn_conf_pred[conf_idx] - y_arr[conf_idx]) ** 2,
+        (fixed_conf_pred[conf_idx] - y_arr[conf_idx]) ** 2,
+        blocks[conf_idx],
+    )
+
+    # Confirm block-level wins of dynamic_regime over global_best and fixed_stratum.
+    conf_blocks = np.unique(blocks[conf_mask])
+    wins_global, wins_fixed = 0, 0
+    for blk in conf_blocks:
+        bm = conf_mask & (blocks == blk)
+        r_dyn = _metrics_from_errors(dyn_conf_pred, y_arr, bm)["RMSE"]
+        r_glob = _metrics_from_errors(global_conf_pred, y_arr, bm)["RMSE"]
+        r_fix = _metrics_from_errors(fixed_conf_pred, y_arr, bm)["RMSE"]
+        if r_dyn < r_glob:
+            wins_global += 1
+        if r_dyn < r_fix:
+            wins_fixed += 1
+
+    active_candidates = sorted({str(c) for c in dyn_cands[conf_mask] if c is not None})
+    is_collapsed_to_single = len(active_candidates) <= 1 or pruned_tree.condition is None
+
+    if is_collapsed_to_single:
+        verdict = "PRUNED_TO_GLOBAL"
+    elif (
+        dynamic_metrics["RMSE"] < global_metrics["RMSE"]
+        and dynamic_metrics["RMSE"] <= fixed_metrics["RMSE"]
+        and not boundary_audit["excessive"]
+    ):
+        verdict = "DYNAMIC_VALIDATED"
+    elif fixed_metrics["RMSE"] < dynamic_metrics["RMSE"] and fixed_metrics["RMSE"] < global_metrics["RMSE"]:
+        verdict = "FIXED_STRATUM_BETTER"
+    else:
+        verdict = "KEEP_GLOBAL_DEFAULT"
+
+    return {
+        "version": VERSION,
+        "proposer_origin": proposer_origin,
+        "budget": budget.model_dump(),
+        "split_blocks": splits["block_counts"],
+        "confirmation_fingerprint": conf_fp,
+        "pruned_log": pruned_log,
+        "frozen_tree": pruned_tree.model_dump(),
+        "active_candidates_on_confirmation": active_candidates,
+        "global_best_candidate": global_best_id,
+        "fixed_stratum_mapping": {str(k): v for k, v in fixed_policy["stratum_mapping"].items()},
+        "three_way_confirmation": {
+            "equal_sample_count": int(conf_mask.sum()),
+            "equal_independent_blocks": int(len(conf_blocks)),
+            "global_best": global_metrics,
+            "fixed_stratum": fixed_metrics,
+            "dynamic_regime": dynamic_metrics,
+            "sklearn_honest_tree": sklearn_metrics,
+            "dynamic_block_wins_vs_global": f"{wins_global}/{len(conf_blocks)}",
+            "dynamic_block_wins_vs_fixed": f"{wins_fixed}/{len(conf_blocks)}",
+            "bootstrap_rmse_diff_vs_global": bootstrap_vs_global,
+            "bootstrap_rmse_diff_vs_fixed": bootstrap_vs_fixed,
+            "boundary_audit": boundary_audit,
+        },
+        "verdict": verdict,
+    }
+
+
+def build_observable_pair_frame(
+    source_0: Sequence[float] | np.ndarray,
+    source_1: Sequence[float] | np.ndarray,
+    *,
+    extra: dict[str, Sequence[Any] | np.ndarray] | None = None,
+) -> pd.DataFrame:
+    """Build strictly deployment-observable features from two aligned sources."""
+    a = np.asarray(source_0, dtype=float)
+    b = np.asarray(source_1, dtype=float)
+    if a.shape != b.shape or a.ndim != 1:
+        raise ValueError("source_0 and source_1 must be 1D arrays of equal length")
+    data: dict[str, Any] = {
+        "source_0": a,
+        "source_1": b,
+        "abs_diff": np.abs(a - b),
+        "pair_mean": 0.5 * (a + b),
+        "pair_max": np.maximum(a, b),
+    }
+    if extra:
+        for key, vals in extra.items():
+            validate_observable_feature(key)
+            arr = np.asarray(vals)
+            if arr.shape != (len(a),):
+                raise ValueError(f"Observable feature '{key}' must have length {len(a)}")
+            data[key] = arr
+    return pd.DataFrame(data)
+
+
+def summarize_observable_features(X_obs: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    """Summarize visible observable features safely without exposing targets or errors."""
+    out: dict[str, dict[str, Any]] = {}
+    for col in X_obs.columns:
+        validate_observable_feature(str(col))
+        if pd.api.types.is_numeric_dtype(X_obs[col]):
+            vals = X_obs[col].to_numpy(dtype=float)
+            fin = vals[np.isfinite(vals)]
+            if fin.size:
+                out[str(col)] = {
+                    "type": "numeric",
+                    "min": float(np.min(fin)),
+                    "p25": float(np.percentile(fin, 25)),
+                    "median": float(np.median(fin)),
+                    "p75": float(np.percentile(fin, 75)),
+                    "max": float(np.max(fin)),
+                }
+        else:
+            out[str(col)] = {
+                "type": "categorical",
+                "unique_values": sorted({str(v) for v in X_obs[col].dropna().tolist()})[:16],
+            }
+    return out
+
+
+def apply_frozen_policy(
+    frozen_tree: RegimeNode | dict[str, Any],
+    X_obs: pd.DataFrame,
+    predictions: dict[str, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Deploy a frozen honest-pruned regime tree using only observable inputs."""
+    node = frozen_tree if isinstance(frozen_tree, RegimeNode) else RegimeNode(**frozen_tree)
+    validate_regime_tree(node, observable_features=list(X_obs.columns), candidate_ids=list(predictions.keys()))
+    mask = np.ones(len(X_obs), dtype=bool)
+    out, cands, _ = _policy_predictions(node, X_obs, predictions, mask)
+    return out, cands
+
