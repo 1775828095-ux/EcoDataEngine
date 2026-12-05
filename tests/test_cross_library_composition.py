@@ -397,3 +397,340 @@ def test_desktop_alignment_and_fusion_routes_emit_graph_protocol_and_execute(tmp
     with xr.open_dataset(io.BytesIO(result["files"][0][1])) as out_ds:
         # 10 degC = 283.15 K; 0.75*283.15 + 0.25*293.15 = 285.65 K
         np.testing.assert_allclose(out_ds["air_temperature"].values, 285.65, rtol=1e-6)
+
+
+def test_alignment_graph_passes_review_holdouts_and_release_gate(tmp_path):
+    from ecodata.desktop import discovery, recommendations, release_gate
+    from ecodata.desktop.scan import inventory
+
+    lat = np.linspace(30.0, 31.0, 4)
+    lon = np.linspace(110.0, 111.0, 4)
+    times = pd.date_range("2024-01-01", periods=3, freq="D")
+    ds_a = xr.Dataset(
+        {
+            "air_temperature": (
+                ("time", "lat", "lon"),
+                np.full((3, 4, 4), 285.0),
+                dict(units="K", physical_variable="air_temperature", data_kind="continuous",
+                     spatial_semantics="cell_mean", temporal_semantics="instantaneous"),
+            )
+        },
+        coords={"time": times, "lat": lat, "lon": lon},
+        attrs={"crs": "EPSG:4326", "source_id": "a"},
+    )
+    ds_b = xr.Dataset(
+        {
+            "air_temperature": (
+                ("time", "lat", "lon"),
+                np.full((3, 6, 6), 290.0),
+                dict(units="K", physical_variable="air_temperature", data_kind="continuous",
+                     spatial_semantics="cell_mean", temporal_semantics="instantaneous"),
+            )
+        },
+        coords={"time": times, "lat": np.linspace(30.0, 31.0, 6), "lon": np.linspace(110.0, 111.0, 6)},
+        attrs={"crs": "EPSG:4326", "source_id": "b"},
+    )
+    p_a, p_b = tmp_path / "a.nc", tmp_path / "b.nc"
+    ds_a.to_netcdf(p_a, engine="scipy")
+    ds_b.to_netcdf(p_b, engine="scipy")
+    from ecodata.desktop.file_agent import FileTools
+
+    tools = FileTools(tmp_path)
+    tools.call("read_header", {"path": "a.nc"})
+    tools.call("read_header", {"path": "b.nc"})
+    scan = tools.scan()
+    tools.close()
+
+    approved, candidates = discovery.discover(scan, "data_only")
+    checked, gated = discovery.check(
+        scan,
+        candidates,
+        dict(decisions=[dict(candidate="C1", action="align_space", goal="grid_comparison", physical_quantity="air_temperature", reason="align")]),
+        approved,
+        sampled_workflow=True,
+    ) if candidates else ([], {})
+    # Build C1 directly when catalog_first=True returned empty candidates list
+    if not candidates:
+        from ecodata.desktop import catalog_decision
+        originals, details = catalog_decision.local_fields(scan, approved)
+        fids = [f["id"] for s in approved["sources"] for f in s["fields"] if not f.get("axis")]
+        candidates, approved, _ = catalog_decision.materialize(
+            scan, approved, originals, details, [(set(originals), dict(decisions=[dict(fields=fids[:2], action="align_space", goal="grid_comparison", physical_quantity="air_temperature", reason="align")], questions=[]))],
+            ask_implicit=False,
+        )
+        checked, gated = discovery.check(
+            scan, candidates,
+            dict(decisions=[dict(candidate="C1", action="align_space", goal="grid_comparison", physical_quantity="air_temperature", reason="align")]),
+            approved, sampled_workflow=True,
+        )
+
+    plan = recommendations.make_request(scan, approved, checked, gated, include_samples=False)
+    align_task = next(t for t in plan["tasks"] if t["operation"] == "align_space")
+    assert align_task.get("graph_protocol", {}).get("mode") == "alignment_graph"
+
+    rows = recommendations.validate(
+        {
+            "recommendations": [
+                {
+                    "task": align_task["id"],
+                    "recipe": "generated_graph",
+                    "reason": "Cross-grid weighted average",
+                    "graph": {
+                        "nodes": [
+                            {"id": "regrid", "algorithm": "spatial.regrid.bilinear", "parents": ["source:1"], "parameters": {}},
+                            {"id": "fuse", "algorithm": "fusion.primary_weighted_mean", "parents": ["source:0", "regrid"], "parameters": {"primary_index": 0, "primary_share": 0.75}},
+                        ],
+                        "output": "fuse",
+                    },
+                }
+            ]
+        },
+        plan,
+    )
+    recommendations.review_holdouts(scan, approved, plan, rows, gated)
+    assert release_gate.allowed(rows[0]) is True
+    assert release_gate.selectable(rows[0]) is True
+    release_gate.require([rows[0]], allow_search=True)
+
+
+def test_validate_graph_option_auto_repairs_bridges_and_recommend_plan_self_repairs(monkeypatch):
+    from ecodata.desktop import recommendations, service
+
+    comps = recommendations.alignment_graph_components(api.platform_registry())
+    protocol = {
+        "version": "registered_graph_v1",
+        "mode": "alignment_graph",
+        "source_count": 2,
+        "variable": "air_temperature",
+        "source_states": [
+            PortState(kind=KIND_RECTILINEAR, dims=("lat", "lon"), unit="K", crs="EPSG:4326").model_dump(),
+            PortState(kind=KIND_RECTILINEAR, dims=("lat", "lon"), unit="degC", crs="EPSG:4326").model_dump(),
+        ],
+        "resources": [],
+        "components": comps,
+    }
+    # Missing units.harmonize between source:1 (degC) and fusion.primary_weighted_mean (expects matching unit K).
+    option = recommendations.validate_graph_option(
+        {
+            "task": "C1:align_space",
+            "recipe": "generated_graph",
+            "graph": {
+                "nodes": [
+                    {
+                        "id": "fuse",
+                        "algorithm": "fusion.primary_weighted_mean",
+                        "parents": ["source:0", "source:1"],
+                        "parameters": {"primary_index": 0, "primary_share": 0.75},
+                    }
+                ],
+                "output": "fuse",
+            },
+        },
+        protocol,
+    )
+    assert option.get("auto_repaired") is True
+    assert "units.harmonize" in option["steps"]
+
+    # Test 1-turn DS repair loop when first reply omits a required parameter (`primary_share`).
+    seen_payloads = []
+    replies = iter(
+        [
+            {
+                "recommendations": [
+                    {
+                        "task": "C1:align_space",
+                        "recipe": "generated_graph",
+                        "reason": "Forgot primary_share",
+                        "graph": {
+                            "nodes": [
+                                {"id": "fuse", "algorithm": "fusion.primary_weighted_mean", "parents": ["source:0", "source:1"], "parameters": {"primary_index": 0}},
+                            ],
+                            "output": "fuse",
+                        },
+                    }
+                ]
+            },
+            {
+                "recommendations": [
+                    {
+                        "task": "C1:align_space",
+                        "recipe": "generated_graph",
+                        "reason": "Fixed with primary_share=0.75",
+                        "graph": {
+                            "nodes": [
+                                {"id": "fuse", "algorithm": "fusion.primary_weighted_mean", "parents": ["source:0", "source:1"], "parameters": {"primary_index": 0, "primary_share": 0.75}},
+                            ],
+                            "output": "fuse",
+                        },
+                    }
+                ]
+            },
+        ]
+    )
+    monkeypatch.setattr(service, "preview", lambda payload: type("P", (), {"summary": json.dumps(payload, default=str), "digest": "d1"})())
+    monkeypatch.setattr(service, "send", lambda draft, digest, mock, **kw: seen_payloads.append(json.loads(draft.summary)) or next(replies))
+
+    plan = {
+        "stage": "recommendation",
+        "tasks": [
+            {
+                "id": "C1:align_space",
+                "operation": "align_space",
+                "route": "pair_processing",
+                "allowed_recipes": [{"id": "R1", "steps": ["spatial.regrid.bilinear"]}],
+                "context": {"fields": [{"id": "D1.F1", "physical_family": "air_temperature"}, {"id": "D2.F1", "physical_family": "air_temperature"}]},
+                "graph_protocol": protocol,
+            }
+        ],
+        "shared_algorithm_catalogue": recommendations.shared_algorithm_catalogue(),
+    }
+    rows, receipt = recommendations.recommend_plan(plan, [], api_key="test-key")
+    assert receipt["status"] == "COMPLETED"
+    assert receipt.get("graph_repair_attempted") is True
+    assert "repair_feedback" in seen_payloads[1]
+    assert rows[0]["graph"]["nodes"][0]["parameters"]["primary_share"] == 0.75
+
+
+def test_mock_file_agent_and_single_source_end_to_end(tmp_path):
+    from ecodata.desktop import file_agent, recommendations, release_gate, selected_processing, three_phase
+
+    lat = np.linspace(30.0, 31.0, 5)
+    lon = np.linspace(110.0, 111.0, 5)
+    times = pd.date_range("2024-01-01", periods=3, freq="D")
+    ds = xr.Dataset(
+        {
+            "air_temperature": (
+                ("time", "lat", "lon"),
+                np.full((3, 5, 5), 288.0),
+                dict(units="K", physical_variable="air_temperature", data_kind="continuous",
+                     spatial_semantics="cell_mean", temporal_semantics="instantaneous"),
+            )
+        },
+        coords={"time": times, "lat": lat, "lon": lon},
+        attrs={"crs": "EPSG:4326", "source_id": "single"},
+    )
+    in_dir = tmp_path / "inputs"
+    in_dir.mkdir()
+    nc_path = in_dir / "single.nc"
+    ds.to_netcdf(nc_path, engine="scipy")
+
+    scan, _ = file_agent.scan_index(in_dir, model="data_only")
+    summary = {
+        "stage": "decision",
+        "catalog_first": True,
+        "target_model": {"id": "data_only", "name": "仅数据处理（融合/对齐，不生成模型工程）"},
+        "sources": [],
+        "candidates": [],
+        "engineering_documents": [],
+        "engineering_inventory": [],
+    }
+    reply, checked, gated, candidates, approved, full_scan = three_phase.run(
+        scan, summary, {}, mock=True, key="", progress=lambda _: None, feedback=lambda _: None
+    )
+    assert reply["mode"] == "模拟；真实 API 未调用"
+    assert not reply["failures"]
+    assert any(c["status"] == "通过" for c in checked)
+
+    plan = recommendations.make_request(full_scan, approved, checked, gated, include_samples=False)
+    single_task = plan["tasks"][0]
+    assert single_task.get("graph_protocol", {}).get("source_count") == 1
+
+    rows = recommendations.validate(
+        {
+            "recommendations": [
+                {
+                    "task": single_task["id"],
+                    "recipe": "generated_graph",
+                    "reason": "Single source unit conversion K -> degC",
+                    "graph": {
+                        "nodes": [
+                            {"id": "to_c", "algorithm": "units.harmonize", "parents": ["source:0"], "parameters": {"target_unit": "degC"}},
+                        ],
+                        "output": "to_c",
+                    },
+                }
+            ]
+        },
+        plan,
+    )
+    recommendations.review_holdouts(full_scan, approved, plan, rows, gated)
+    assert release_gate.selectable(rows[0]) is True
+    exec_task = dict(
+        gated[(single_task["candidate"], single_task["operation"])],
+        recipes=[],
+        recommended_graphs=[{"id": rows[0]["id"], "graph": rows[0]["graph"], "scope": rows[0]["scope"]}],
+    )
+    out = selected_processing.run(full_scan, [(rows[0]["task"], exec_task)], tmp_path / "single_out", mock=True)
+    assert out["processing_completed"] is True
+    assert len(out["files"]) == 1
+
+
+def test_independent_alignment_executes_recommended_graphs(monkeypatch, tmp_path):
+    from ecodata.desktop import independent_alignment
+
+    lat = np.linspace(20.0, 21.0, 5)
+    lon = np.linspace(110.0, 111.0, 5)
+    t0 = pd.Timestamp("2025-01-01")
+    times = pd.date_range(t0, periods=2, freq="D")
+    bnds = np.column_stack([times.to_numpy(), (times + pd.Timedelta(days=1)).to_numpy()])
+    def make_ds(val, sid):
+        ds = xr.Dataset(
+            {
+                "precipitation": (
+                    ("time", "lat", "lon"),
+                    np.full((2, 5, 5), val),
+                    dict(units="mm", physical_variable="precipitation", data_kind="continuous",
+                         spatial_semantics="cell_mean", temporal_semantics="accumulation"),
+                ),
+                "time_bounds": (("time", "bounds"), bnds),
+            },
+            coords={"time": times, "lat": lat, "lon": lon},
+            attrs={"crs": "EPSG:4326", "source_id": sid},
+        )
+        ds.time.attrs["bounds"] = "time_bounds"
+        return ds
+
+    ds0, ds1 = make_ds(4.0, "s0"), make_ds(8.0, "s1")
+    target = xr.Dataset(coords={"lat": lat, "lon": lon}, attrs={"crs": "EPSG:4326"})
+    monkeypatch.setattr(independent_alignment, "assert_current", lambda _: None)
+    monkeypatch.setattr(
+        independent_alignment,
+        "prepare",
+        lambda *args: (
+            [{"product": "p0", "dataset": ds0}, {"product": "p1", "dataset": ds1}],
+            [],
+            [ds0, ds1],
+            [ds0, ds1],
+            target,
+            {"method": "conservative"},
+            0,
+            times.to_numpy(),
+            times.to_numpy(),
+        ),
+    )
+    task = {
+        "route": "independent_alignment",
+        "recommended_graphs": [
+            {
+                "id": "g1",
+                "graph": {
+                    "nodes": [
+                        {
+                            "id": "blend",
+                            "algorithm": "fusion.primary_weighted_mean",
+                            "parents": ["source:0", "source:1"],
+                            "parameters": {"primary_index": 0, "primary_share": 0.75},
+                        }
+                    ],
+                    "output": "blend",
+                },
+            }
+        ],
+    }
+    res = independent_alignment.run({"rows": [{"format": "NetCDF"}, {"format": "NetCDF"}]}, [("C1:align_space", task)], tmp_path)
+    assert res["original_report"][0]["gap_filling"]["graph_execution"] is True
+    assert len(res["files"]) == 1
+    import io
+    with xr.open_dataset(io.BytesIO(res["files"][0][1])) as out_ds:
+        # 0.75 * 4.0 + 0.25 * 8.0 = 5.0 mm
+        np.testing.assert_allclose(out_ds["precipitation"].values, 5.0, rtol=1e-6)

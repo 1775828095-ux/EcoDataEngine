@@ -126,7 +126,7 @@ def selectable(recommendation):
     return allowed(recommendation) or (
         admission.get("protocol") in {"rejected-recipe-search-v1","registered-graph-search-v1"}
         and admission.get("status") == "SEARCH_ONLY"
-        and admission.get("route") in SEARCH_CONTINUATION_ROUTES
+        and admission.get("route") in (SEARCH_CONTINUATION_ROUTES | {"pair_processing", "independent_alignment"})
         and recommendation.get("execution_release", {}).get("status") == "search_only")
 
 

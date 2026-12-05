@@ -350,28 +350,57 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
         target_spec = task.get("target_grid")
         has_gaps = any(not np.isfinite(ds.precipitation).all() for ds in aligned)
         fusion_requested = task.get("route") == "independent_grid_search"
-        gap_report = None
-        fallback_only = (not task.get("search_after_rejection")
-                         and not task.get("autonomous_recommendation")
-                         and not task.get("recommended_graphs")
-                         and not any("spatial.blend" in recipe for recipe in task.get("recipes", ())))
-        if fusion_requested and (has_gaps or fallback_only):
-            output, gap_report = fill(aligned, primary, "precipitation")
-            outputs = (("filled-primary", output),)
+        graphs = task.get("recommended_graphs") or []
+        if not fusion_requested and graphs:
+            from ecodata.algorithms.contracts import AlgorithmContext
+            from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
+            from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.core.schemas import EcoDataBundle
+
+            pipeline = UnifiedAlgorithmPipeline(platform_registry())
+            delivery_inputs = grids if target_spec else aligned
+            bundles = tuple(EcoDataBundle(ds) for ds in delivery_inputs)
+            tlat = tuple(float(v) for v in target.lat.values)
+            tlon = tuple(float(v) for v in target.lon.values)
+            ctx = AlgorithmContext(bundles, "precipitation", "continuous", target_lat=tlat, target_lon=tlon,
+                                   model_constraints=dict(unit="mm", nonnegative=True))
+            executed_outputs = []
+            graph_reports = []
+            for g_idx, g_item in enumerate(graphs, 1):
+                res = pipeline.run_graph(ctx, g_item["graph"], auto_bridge=True)
+                ds = res.data.dataset.copy()
+                ds.attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds.attrs.items()}
+                for var in ds.data_vars:
+                    ds[var].attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds[var].attrs.items()}
+                executed_outputs.append((f"graph-{g_idx}", ds))
+                graph_reports.append(res.report.get("graph"))
+            outputs = tuple(executed_outputs)
+            gap_report = dict(graph_execution=True, executed_graphs=graph_reports)
+            can_search = False
+            search = None
         else:
-            delivery_inputs = grids if target_spec and fusion_requested else aligned
-            outputs = tuple((adapted[i]["product"], delivery_inputs[i]) for i in (1 - primary, primary))
-        if progress:
-            progress("已完成保守重网格对齐；" + ("已保留原值并用备用源填补可用缺测" if gap_report else "已核对各源有效覆盖"))
-        paired = aligned[0].time.where(
-            np.isfinite(aligned[0].precipitation).all(("lat", "lon"))
-            & np.isfinite(aligned[1].precipitation).all(("lat", "lon")), drop=True)
-        can_search = fusion_requested and not fallback_only and (not has_gaps or len(paired) >= 3)
-        search = None
-        if fusion_requested and not fallback_only and not can_search:
-            gap_report["fusion_status"] = "没有足够的双源完整日，保留补位结果"
-        if task.get("search_after_rejection") and not can_search:
-            raise ValueError("合法候选搜索缺少足够双源支持；未执行被拒推荐")
+            gap_report = None
+            fallback_only = (not task.get("search_after_rejection")
+                             and not task.get("autonomous_recommendation")
+                             and not graphs
+                             and not any("spatial.blend" in recipe for recipe in task.get("recipes", ())))
+            if fusion_requested and (has_gaps or fallback_only):
+                output, gap_report = fill(aligned, primary, "precipitation")
+                outputs = (("filled-primary", output),)
+            else:
+                delivery_inputs = grids if target_spec and fusion_requested else aligned
+                outputs = tuple((adapted[i]["product"], delivery_inputs[i]) for i in (1 - primary, primary))
+            if progress:
+                progress("已完成保守重网格对齐；" + ("已保留原值并用备用源填补可用缺测" if gap_report else "已核对各源有效覆盖"))
+            paired = aligned[0].time.where(
+                np.isfinite(aligned[0].precipitation).all(("lat", "lon"))
+                & np.isfinite(aligned[1].precipitation).all(("lat", "lon")), drop=True)
+            can_search = fusion_requested and not fallback_only and (not has_gaps or len(paired) >= 3)
+            search = None
+            if fusion_requested and not fallback_only and not can_search:
+                gap_report["fusion_status"] = "没有足够的双源完整日，保留补位结果"
+            if task.get("search_after_rejection") and not can_search:
+                raise ValueError("合法候选搜索缺少足够双源支持；未执行被拒推荐")
         if can_search:
             from ecodata.algorithms.platform_search import SearchInput
             from .local_search import pareto_comparison, submit

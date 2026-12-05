@@ -286,7 +286,8 @@ def methods(datasets, task):
     if action == "align_time":
         if all(ds[variable].ndim==1 and "time" not in ds[variable].dims for ds in datasets):
             return table_time_plan(datasets,variable)[1]
-        return time_plan(datasets, variable)[1]
+        task['target_time_frequency'], options=time_plan(datasets, variable)
+        return options
     if action == "align_space":
         grids, _ = grid_coordinates(datasets)
         return spatial_methods(grids, variable)
@@ -407,6 +408,78 @@ def artifact(ds, name, variable):
                             units={key:val.attrs["units"] for key,val in ds.data_vars.items() if "units" in val.attrs})
 
 
+def alignment_mutations(graphs,registry,components,allow_interpolation=False):
+    from copy import deepcopy
+    for item in graphs:
+        edits=0
+        for index,node in enumerate(item['graph']['nodes']):
+            if node['algorithm'] not in components:continue
+            category=registry.get(node['algorithm']).spec.category
+            for op,contract in components.items():
+                if op==node['algorithm'] or registry.get(op).spec.category!=category:continue
+                child=deepcopy(item['graph']);child['nodes'][index]['algorithm']=op
+                yield child;edits+=1
+                if edits>=4:break
+            if edits>=4:break
+            if allow_interpolation and 'temporal_interpolation' in components[node['algorithm']]['parameter_domains']:
+                child=deepcopy(item['graph'])
+                params=child['nodes'][index].setdefault('parameters',{})
+                params['temporal_interpolation']='nearest' if params.get('temporal_interpolation','linear')=='linear' else 'linear'
+                yield child;edits+=1
+            if edits>=4:break
+
+
+def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
+    from ecodata.core.exceptions import EcoDataError
+    from ecodata.algorithms.contracts import AlgorithmContext
+    from .recommendations import alignment_graph_components, validate_graph_option
+
+    variable=task['quantity']
+    frequency,methods=time_plan(datasets,variable)
+    baseline,_=apply_time(datasets,variable,methods[0])
+    times=clock(baseline[0])
+    components=alignment_graph_components(pipeline.registry,per_source_time=True)
+    protocol=dict(components=components,source_count=1,variable=variable)
+    trials=[]; best=None; best_score=-1.
+    def evaluate(graph,origin):
+        nonlocal best,best_score
+        try:
+            checked=validate_graph_option(dict(graph=graph),protocol)['graph']
+            products=[];traces=[]
+            for source,target in zip(datasets,baseline,strict=True):
+                ctx=AlgorithmContext((EcoDataBundle(source),),variable,'continuous',
+                    model_constraints=dict(unit=task['unit']),parameters=dict(target_time_frequency=frequency))
+                result=pipeline.run_graph(ctx,checked)
+                ds=result.data.dataset
+                if not clock(ds.sel(time=slice(times[0],times[-1]))).equals(times):
+                    raise ValueError('Output timestamps differ from required target grid')
+                ds=ds.sel(time=times)
+                reference=target[variable]
+                xr.align(ds[variable],reference,join='exact')
+                if (set(ds[variable].dims)!=set(reference.dims) or ds[variable].attrs.get('units')!=task['unit']
+                        or ds[variable].attrs.get('temporal_semantics')!=reference.attrs.get('temporal_semantics')):
+                    raise ValueError('Output field conflicts with alignment contract')
+                if 'time_bounds' in target and ('time_bounds' not in ds or not ds.time_bounds.equals(target.time_bounds)):
+                    raise ValueError('Output interval bounds differ from alignment contract')
+                products.append(ds);traces.append(result.report['trace'])
+            score=sum(int(np.isfinite(ds[variable]).sum()) for ds in products)
+            trials.append(dict(origin=origin,graph=checked,status='PASS',finite_values=score,traces=traces))
+            if score>best_score:best_score=score;best=products
+        except (EcoDataError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            trials.append(dict(origin=origin,graph=graph,status='REJECTED',reason=str(exc)))
+    for item in graphs:evaluate(item['graph'],'recommendation')
+    for child in alignment_mutations(graphs,pipeline.registry,components,len(methods)>1):evaluate(child,'mutation')
+    if best is None:raise ValueError('No valid time alignment graph: '+str([row.get('reason') for row in trials]))
+    files=[];artifacts=[]
+    for index,ds in enumerate(best,1):
+        file,info=artifact(ds,f'aligned-source-{index}.nc',variable);files.append(file);artifacts.append(info)
+    report=dict(task=task_id,operation='align_time',frequency=frequency,trials=trials,
+                selection='maximum finite coverage on fixed target; first recommendation wins ties')
+    return dict(files=files,local=dict(artifacts=artifacts,native_ready=False,reason='各来源已按共同时间轴回读'),
+                grid_searches={},original_report=[report],search=None,target_format='NetCDF',
+                source_formats=[scan['rows'][i]['format'] for i,_ in task['fields']])
+
+
 def run(scan, task_id, task, folder, model_id, progress):
     from ecodata.algorithms.platform_search import SearchInput, with_frozen_graphs
     from .local_search import pareto_comparison, submit
@@ -436,6 +509,15 @@ def run(scan, task_id, task, folder, model_id, progress):
     files, artifacts, reports, searches = [], [], [], {}
     seeds_by_method = {}
     recipes=task["recipes"]
+    if task['action']=='align_time' and all('time' in ds[variable].dims for ds in datasets):
+        from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
+        from ecodata.algorithms.platform_search import platform_registry
+        if not graphs:
+            graphs=[dict(graph=dict(nodes=[dict(id='aligned',algorithm='temporal.semantic_resample',
+                parents=['source:0'],parameters=dict(temporal_interpolation=TIME[method]))],output='aligned'))
+                for recipe in recipes for method in recipe if method in TIME]
+        if graphs:
+            return run_time_graphs(scan,task_id,task,datasets,graphs,UnifiedAlgorithmPipeline(platform_registry()))
     if graphs:
         if task['action'] in {'align_space','align_time','convert_units'}:
             from ecodata.algorithms.contracts import AlgorithmContext
@@ -452,12 +534,45 @@ def run(scan, task_id, task, folder, model_id, progress):
                     tlat = tuple(float(v) for v in base_g.lat.values)
                     tlon = tuple(float(v) for v in base_g.lon.values)
                 except Exception:
-                    pass
+                    if task['action']=='align_space':raise
+            elif len(raw_prepared) == 1 and {'lat', 'lon'}.issubset(raw_prepared[0].coords):
+                norm_g, _ = normalize_grid_axes(raw_prepared[0])
+                tlat = tuple(float(v) for v in norm_g.lat.values)
+                tlon = tuple(float(v) for v in norm_g.lon.values)
             unit = task.get('unit') or (raw_prepared[0][variable].attrs.get('units') if variable in raw_prepared[0] else None)
             ctx = AlgorithmContext(bundles, variable, 'continuous', target_lat=tlat, target_lon=tlon,
                                    model_constraints={k: v for k, v in (('unit', unit), ('nonnegative', False)) if v is not None})
             for index, item in enumerate(graphs, 1):
-                res = pipeline.run_graph(ctx, item['graph'], auto_bridge=True)
+                from ecodata.core.exceptions import EcoDataError
+                from .recommendations import alignment_graph_components,validate_graph_option
+                components=alignment_graph_components(registry)
+                protocol=dict(components=components,source_count=len(bundles),variable=variable)
+                candidates=[('recommendation',item['graph'])]
+                candidates.extend(('mutation',child) for child in alignment_mutations([item],registry,components))
+                trials=[]; best_score=-1; res=None
+                for origin,graph in candidates:
+                    try:
+                        checked=validate_graph_option(dict(graph=graph),protocol)['graph']
+                        harmonized_targets = [n.get('parameters', {}).get('target_unit') for n in checked.get('nodes', ())
+                                              if n.get('algorithm') == 'units.harmonize' and n.get('parameters', {}).get('target_unit')]
+                        effective_unit = harmonized_targets[-1] if (harmonized_targets and (task.get('single_source') or task['action'] == 'convert_units')) else unit
+                        run_ctx = ctx if effective_unit == unit else AlgorithmContext(
+                            ctx.sources, ctx.variable, ctx.semantic_type, target_lat=ctx.target_lat, target_lon=ctx.target_lon,
+                            model_constraints={**ctx.model_constraints, 'unit': effective_unit},
+                        )
+                        candidate=pipeline.run_graph(run_ctx,checked,auto_bridge=True)
+                        out=candidate.data.dataset
+                        if task['action']=='align_space' and tlat is not None and (
+                            not np.array_equal(out.lat,tlat) or not np.array_equal(out.lon,tlon)):
+                            raise ValueError('Output differs from target spatial grid')
+                        if effective_unit and out[variable].attrs.get('units')!=effective_unit:
+                            raise ValueError('Output unit differs from target unit')
+                        score=float(np.isfinite(out[variable]).mean())
+                        trials.append(dict(origin=origin,graph=checked,status='PASS',coverage=score))
+                        if score>best_score:res=candidate;best_score=score
+                    except (EcoDataError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+                        trials.append(dict(origin=origin,graph=graph,status='REJECTED',reason=str(exc)))
+                if res is None:raise ValueError('No valid alignment graph: '+str(trials))
                 ds = res.data.dataset.copy()
                 ds.attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds.attrs.items()}
                 for var in ds.data_vars:
@@ -467,7 +582,7 @@ def run(scan, task_id, task, folder, model_id, progress):
                 file, info = artifact(ds, f"method-{index}-product-1.nc", variable)
                 files.append(file)
                 artifacts.append(info)
-                reports.append(dict(task=task_id, operation=task["action"], graph=res.report.get("graph"), quality=res.report.get("quality")))
+                reports.append(dict(task=task_id, operation=task["action"], graph=res.report.get("graph"), trials=trials,quality=res.report.get("quality")))
             return dict(files=files, local=dict(artifacts=artifacts, native_ready=False,
                 reason="按 DeepSeek 提交的跨库算子图（含自动形态桥接与质量门控）生成对齐/预处理产物。"),
                 grid_searches=searches, original_report=reports, search=None, target_format="NetCDF",
@@ -509,7 +624,14 @@ def run(scan, task_id, task, folder, model_id, progress):
             from ecodata.evaluation.blocked_confirmation import engineering_review
             process['recommendation_review']=engineering_review(output[0],variable)
         elif method in SPACE:
-            output, report = apply_space(working, variable, method)
+            if len(working) == 1:
+                norm_one, _ = normalize_grid_axes(working[0])
+                output, report = [norm_one], dict(target_source=1, single_source=True)
+            else:
+                output, report = apply_space(working, variable, method)
+            process.update(report)
+        elif method == "units.harmonize" and len(working) == 1:
+            output, report = working, dict(target_source=1, single_source=True, unit=task["unit"])
             process.update(report)
         elif method in TIME:
             output, report = apply_time(datasets, variable, method)

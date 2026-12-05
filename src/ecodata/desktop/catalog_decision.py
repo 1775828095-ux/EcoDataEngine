@@ -106,13 +106,22 @@ def prepare(summary, *, rejected=None):
 
 def simulated_pairs(summary):
     groups=defaultdict(list)
+    numeric=[]
     for field in fields(summary["sources"]):
-        if field.get("physical_family") and not field.get("axis") and not field.get("raw_companion"):
-            groups[field["physical_family"]].append(field["id"])
-    return dict(decisions=[
+        if not field.get("axis") and not field.get("raw_companion"):
+            numeric.append(field)
+            if field.get("physical_family"):
+                groups[field["physical_family"]].append(field["id"])
+    decisions=[
         dict(fields=[a,b],action="fusion",goal="evaluate_gain",reason="模拟：相同物理量")
-        for group in groups.values() for a,b in combinations(group,2) if a.split(".")[0]!=b.split(".")[0]],
-        questions=[])
+        for group in groups.values() for a,b in combinations(group,2) if a.split(".")[0]!=b.split(".")[0]]
+    if not decisions and numeric:
+        decisions=[
+            dict(fields=[f["id"]],action="align_space",goal="unknown",
+                 **({"physical_quantity":f["physical_family"]} if f.get("physical_family") else {}),
+                 reason="模拟：单源空间对齐与构图检查")
+            for f in numeric[:4]]
+    return dict(decisions=decisions,questions=[])
 
 
 def local_fields(scan,summary):
@@ -231,6 +240,7 @@ def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,prog
 
 def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
     evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
+    single_evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     field_groups={}
     for allowed,response in responses:
         for key in ("decisions","questions"):
@@ -241,6 +251,12 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
                 if not isinstance(refs,list) or any(
                     not isinstance(fid,str) or fid not in allowed or fid not in originals for fid in refs
                 ):
+                    continue
+                if len(refs)==1:
+                    if key=="decisions" and item.get("action") in {"align_time","align_space","convert_units","preprocess","quality_screen","direct"}:
+                        single_evidence[refs[0]][key].append(item)
+                    elif key=="questions" and isinstance(item.get("check"),str) and item["check"] in CHECKS:
+                        single_evidence[refs[0]][key].append(item)
                     continue
                 if len(refs)!=2:
                     if key=='decisions' and item.get('action')=='fusion' and len(set(refs))>2:
@@ -273,6 +289,18 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
         if ask_implicit and not questions and (conflict or actions & {"insufficient","pending_goal"}):
             questions=[dict(candidate=cid,check=check) for check in ("metadata","time_coverage")]
         dialogue[cid]=dict(decisions=decisions,questions=questions)
+    for fid,answer in single_evidence.items():
+        if not answer["decisions"]:
+            continue
+        cid=f"C{len(pairs)+1}"
+        decisions=discovery.parse_decisions({"decisions":[dict(item,candidate=cid) for item in answer["decisions"]]})
+        if not decisions:
+            continue
+        pair,local=discovery.describe_single(
+            scan,cid,originals[fid],summary["target_model"]["id"],details)
+        pairs.append(pair)
+        candidates[cid]=local
+        dialogue[cid]=dict(decisions=decisions,questions=[])
     approved=dict(summary,catalog_first=False,candidates=pairs)
     if field_groups:
         approved['field_group_proposals']=list(field_groups.values())

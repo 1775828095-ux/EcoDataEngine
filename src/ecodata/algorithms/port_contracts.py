@@ -497,29 +497,40 @@ def apply_output_transform(
 
 def _component_contract(algorithm_id: str, comp: dict[str, Any]) -> NodeContractSchema:
     in_ports = {
-        name: PortSpec(
-            name=name,
-            accepted_kinds=(KIND_STATION_TABLE, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE, *GRID_KINDS)
-            if kind in {"spatial_conditioning_matrix", "spatial_covariate_matrix"}
-            else (KIND_PAIRED_ESTIMATE, *GRID_KINDS, KIND_POINT_TABLE),
-            role=name,
+        name: (
+            PortSpec(**kind)
+            if isinstance(kind, dict)
+            else PortSpec(
+                name=name,
+                accepted_kinds=(KIND_STATION_TABLE, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE, *GRID_KINDS)
+                if kind in {"spatial_conditioning_matrix", "spatial_covariate_matrix"}
+                else (KIND_PAIRED_ESTIMATE, *GRID_KINDS, KIND_POINT_TABLE),
+                role=name,
+            )
         )
         for name, kind in (comp.get("input_ports") or {"input": KIND_PAIRED_ESTIMATE}).items()
     }
+    raw_out = comp.get("output_port")
+    out_port = (
+        PortSpec(**raw_out)
+        if isinstance(raw_out, dict)
+        else PortSpec(name="output", accepted_kinds=(raw_out or KIND_PAIRED_ESTIMATE, *GRID_KINDS))
+    )
+    out_kind = out_port.accepted_kinds[0] if isinstance(raw_out, dict) else (raw_out or KIND_PAIRED_ESTIMATE)
     return NodeContractSchema(
         algorithm_id=algorithm_id,
         executable=True,
         category="task_component",
         source_arity=comp.get("source_arity"),
-        min_sources=int(comp.get("source_arity") or 1),
+        min_sources=int(comp.get("min_sources") or comp.get("source_arity") or 1),
         max_sources=comp.get("source_arity"),
         input_ports=in_ports,
-        output_port=PortSpec(name="output", accepted_kinds=(comp.get("output_port") or KIND_PAIRED_ESTIMATE, *GRID_KINDS)),
+        output_port=out_port,
         parameter_domains=dict(comp.get("parameter_domains") or {}),
         requires_parameters=tuple(comp.get("requires_parameters") or ()),
         requires_resources=tuple(comp.get("requires_resources") or ()),
         parameter_json_schema={},
-        output_transform={"kind": comp.get("output_port") or KIND_PAIRED_ESTIMATE, "preserve_unit": True},
+        output_transform={"kind": out_kind, "preserve_unit": True, "updates": ["unit"] if algorithm_id == "units.harmonize" else []},
     )
 
 

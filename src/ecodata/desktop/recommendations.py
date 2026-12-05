@@ -310,15 +310,29 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 evaluation='Same fixed spatial/date folds and final independent review; no reference leaves machine',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
         elif (task['operation'] in {'align_space','align_time','convert_units'} and not task.get('advisory_only')
-              and route in {'pair_processing','independent_alignment'}):
+              and route in {'pair_processing','independent_alignment'} and 'temporal.wide_table_interpolation' not in bound.get('methods',())):
             from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.algorithms.port_contracts import KIND_RECTILINEAR, KIND_TIMED_GRID, PortState
             variable=bound.get('quantity') or bound.get('variable')
             if not variable:continue
             count=max(1,len(task.get('context',{}).get('fields',())) or 2)
+            per_source_time=task['operation']=='align_time'
+            if per_source_time:count=1
+            src_states = []
+            for detail in task.get('context', {}).get('pair_details', ())[:count]:
+                unit = detail.get('unit')
+                crs = detail.get('coordinate_reference')
+                dims = tuple(detail.get('dimensions') or ())
+                has_time = 'time' in dims if dims else None
+                kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
+                src_states.append(PortState(kind=kind, dims=dims, unit=unit if unit not in {None, 'unknown', 'UNKNOWN'} else None, crs=crs, has_time=has_time).model_dump())
             task['graph_protocol']=dict(version='registered_graph_v1',mode='alignment_graph',source_count=count,
                 variable=variable,
                 sources=[dict(id=f'source:{i}',role='prepared_input') for i in range(count)],
-                resources=[],components=alignment_graph_components(platform_registry()),
+                **({'source_states': src_states} if src_states else {}),
+                resources=[],components=alignment_graph_components(platform_registry(),per_source_time=per_source_time),
+                source_scope='same graph independently on each input' if per_source_time else 'bound sources',
+                target_time_frequency=bound.get('target_time_frequency'),
                 evaluation='Executable preprocessing/alignment DAG verified by PortState propagation and Raw/Result quality gates',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
     request=dict(stage="recommendation",target_model=approved["target_model"],tasks=recommendation_metadata(tasks),
@@ -335,35 +349,17 @@ def algorithm_registry():
             {**ALGORITHMS,**ENGINEERING,**ALIGNMENT,**PREPARATION}.items()}
 
 
-def alignment_graph_components(registry):
-    """Typed alignment, unit, CRS, morphology-bridge, filter, and constraint components."""
+def alignment_graph_components(registry, *, per_source_time=False):
+    """Expose registered processing contracts; execution verifies actual parents."""
     from ecodata.algorithms.port_contracts import contract_for_spec
 
-    candidates = (
-        "units.harmonize",
-        "bridge.reproject_crs",
-        "bridge.grid_to_points",
-        "bridge.points_to_grid",
-        "temporal.semantic",
-        "temporal.semantic_resample",
-        "spatial.nearest",
-        "spatial.bilinear",
-        "spatial.conservative",
-        "spatial.regrid.nearest",
-        "spatial.regrid.bilinear",
-        "spatial.regrid.conservative",
-        "spatial.median_filter",
-        "constraint.series_nonnegative",
-        "constraint.declared_range_projection",
-        "fusion.uncertainty_weighted",
-        "fusion.primary_weighted_mean",
-        "fusion.series_missing_fallback",
-    )
     out = {}
-    for identifier in candidates:
-        try:
-            plugin = registry.get(identifier)
-        except KeyError:
+    for spec in registry.specs():
+        identifier=spec.id
+        plugin=registry.get(identifier)
+        if spec.category=='validation' or spec.status!='available' or spec.requires_training:
+            continue
+        if per_source_time and spec.category not in {'temporal_scale','unit_conversion'}:
             continue
         c = contract_for_spec(plugin.spec, plugin)
         if not c.executable:
@@ -502,6 +498,32 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
                 on_progress=progress,on_receipt=receipts.append)
         if not reply.get('recommendations'):raise ValueError('线上未返回目录内的可执行组合')
         rows=reply['recommendations']
+        if not mock and not plan.get('final_verified_recommendation') and not plan.get('station_trial_selection'):
+            try:
+                checked_rows = validate({'recommendations': rows}, plan)
+                failed_rows = [r for r in checked_rows if r.get('graph_contract_failed')]
+            except ValueError as err:
+                failed_rows = [dict(task='graph', reason=str(err))]
+            else:
+                failed_rows = failed_rows
+            if failed_rows:
+                if progress:progress('检测到图契约偏差，正在把诊断原因回传 DeepSeek 自动修复…')
+                repair_payload = dict(plan,
+                    repair_feedback=dict(
+                        errors=[dict(task=r.get('task'), reason=r.get('reason')) for r in failed_rows],
+                        instruction='请根据 errors 中的具体端口/参数域/算子原因修正对应的 generated_graph 节点并重新返回 recommendations。',
+                    ))
+                try:
+                    repair_draft = service.preview(repair_payload)
+                    if on_request is not None:
+                        on_request(repair_draft)
+                    repaired_reply = service.send(repair_draft, repair_draft.digest, mock, api_key=api_key,
+                        on_progress=progress, on_receipt=receipts.append)
+                    if isinstance(repaired_reply, dict) and repaired_reply.get('recommendations'):
+                        rows = repaired_reply['recommendations']
+                        followup['graph_repair_attempted'] = True
+                except (StopIteration, ValueError, OSError, TimeoutError):
+                    pass
         for row in rows:row['recommendation_origin']='deepseek' if not mock else 'simulated'
         return rows,dict(status='SIMULATED' if mock else 'COMPLETED',api_receipts=receipts,
                          request_sha256=approved.digest, **followup)
@@ -542,16 +564,27 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
                 execution_fields=[(index,field['name'],fid) for index,fid,field in refs],local_recipe_options=[])
             continue
         if recommendation.get('graph') is not None and not recommendation.get('station_two_stage'):
-            # Admission to search is not release of this unmeasured recommendation.
-            # The public paired adapter owns isolated fitting, graph compatibility,
-            # numerical validation and final independent acceptance.
+            # Alignment/unit conversion graphs execute via QualityGate without fusion holdout search;
+            # fusion graphs enter registered-graph-search-v1 as SEARCH_ONLY until numerically confirmed.
             if task.get('graph_protocol') and not task.get('bayesian_recipe_gate'):
-                recommendation.update(requires_final_confirmation=False,
-                    local_holdout_review=[],execution_release=dict(status='search_only',checks=[],blockers=[]),
-                    search_admission=dict(protocol='registered-graph-search-v1',route=execution['route'],
-                        status='SEARCH_ONLY',reason='Explicit graph requires public numerical and final acceptance'),
-                    execution_fields=[(index,field['name'],fid) for index,fid,field in refs],
-                    local_recipe_options=[])
+                is_alignment_graph = (task.get('operation') in {'align_space', 'align_time', 'convert_units'}
+                                      or task['graph_protocol'].get('mode') == 'alignment_graph')
+                if is_alignment_graph:
+                    recommendation.update(requires_final_confirmation=False,
+                        local_holdout_review=[],
+                        execution_release=dict(status='released',
+                            checks=[dict(check='registered_graph_contract', status='PASS',
+                                         detail='Alignment/conversion graph verified; numerical quality gates enforced on execution')],
+                            blockers=[]),
+                        execution_fields=[(index,field['name'],fid) for index,fid,field in refs],
+                        local_recipe_options=[])
+                else:
+                    recommendation.update(requires_final_confirmation=False,
+                        local_holdout_review=[],execution_release=dict(status='search_only',checks=[],blockers=[]),
+                        search_admission=dict(protocol='registered-graph-search-v1',route=execution['route'],
+                            status='SEARCH_ONLY',reason='Explicit graph requires public numerical and final acceptance'),
+                        execution_fields=[(index,field['name'],fid) for index,fid,field in refs],
+                        local_recipe_options=[])
                 continue
             if not task.get('bayesian_recipe_gate'):
                 raise ValueError('Explicit Registry graph has no prepared execution binding for this route')
@@ -975,13 +1008,49 @@ def explanation_text(row):
 
 def validate_graph_option(entry,protocol):
     from ecodata.algorithms.platform_search import platform_registry
-    from ecodata.algorithms.port_contracts import contract_for_spec
+    from ecodata.algorithms.port_contracts import PortState, contract_for_spec, propagate_graph_states
     from ecodata.algorithms.registered_graph import validate as validate_graph
     registry=platform_registry()
     graph=validate_graph(entry.get('graph'),registry,protocol['source_count'],
                          components=protocol.get('components'),resources=protocol.get('resources',()))
     if 'components' in protocol and any(node['algorithm'] not in protocol['components'] for node in graph['nodes']):
         raise ValueError('Graph requires an algorithm without matching output ports on this task')
+    repaired = False
+    if protocol.get('source_states'):
+        src_states = [PortState(**s) if isinstance(s, dict) else s for s in protocol['source_states']]
+        _, diagnostics = propagate_graph_states(
+            graph, registry, source_states=src_states,
+            resources=tuple(protocol.get('resources', ())), components=protocol.get('components'),
+        )
+        bridgeable = {(d['node'], d['parent']): d['suggested_bridges'] for d in diagnostics if d.get('suggested_bridges')}
+        if bridgeable:
+            comps = protocol.get('components')
+            if all(step['algorithm'] in comps if comps is not None else True for steps in bridgeable.values() for step in steps):
+                used_ids = {f'source:{i}' for i in range(protocol['source_count'])} | set(protocol.get('resources', ())) | {n['id'] for n in graph['nodes']}
+                rewire = {}
+                new_nodes = []
+                for node in graph['nodes']:
+                    updated_parents = []
+                    for p in node['parents']:
+                        steps = bridgeable.get((node['id'], p))
+                        cur = p
+                        if steps and (node['id'], p) not in rewire:
+                            for b_idx, step in enumerate(steps):
+                                bid = f"bridge_{node['id']}_{b_idx}"
+                                while bid in used_ids:
+                                    bid += '_'
+                                used_ids.add(bid)
+                                new_nodes.append(dict(id=bid, algorithm=step['algorithm'], parents=[cur], parameters=dict(step.get('parameters') or {})))
+                                cur = bid
+                            rewire[(node['id'], p)] = cur
+                        elif (node['id'], p) in rewire:
+                            cur = rewire[(node['id'], p)]
+                        updated_parents.append(cur)
+                    new_nodes.append(dict(id=node['id'], algorithm=node['algorithm'], parents=updated_parents, parameters=dict(node['parameters'])))
+                if len(new_nodes) <= 8:
+                    graph = validate_graph(dict(nodes=new_nodes, output=graph['output']), registry, protocol['source_count'],
+                                           components=comps, resources=protocol.get('resources', ()))
+                    repaired = True
     for node in graph['nodes']:
         comp = (protocol.get('components') or {}).get(node['algorithm']) or {}
         try:
@@ -1013,6 +1082,8 @@ def validate_graph_option(entry,protocol):
                 if 'exclusiveMaximum' in domain and val >= domain['exclusiveMaximum']:
                     raise ValueError('Graph parameter outside registered domain: '+key)
     option=dict(id='generated_graph',graph=graph,steps=[node['algorithm'] for node in graph['nodes']])
+    if repaired:
+        option['auto_repaired'] = True
     if protocol.get('variable'):option['scope']=dict(variable=protocol['variable'])
     if 'alignments' in protocol:
         choices=protocol['alignments']

@@ -401,6 +401,28 @@ def describe_pair(scan,cid,left,right,model_id,details):
                                                note="同一 CAMx 网格的 10 米风分量合成后与站点风速比较")
     return pair,(left,right,actions)
 
+
+def describe_single(scan, cid, item, model_id, details):
+    """Describe a single-source field candidate for standalone alignment/unit/filtering tasks."""
+    ai, af, a = item
+    ar = scan["rows"][ai]
+    actions = ["align_space", "align_time", "convert_units", "preprocess"]
+    unit = a.get("unit")
+    pair = dict(
+        id=cid,
+        fields=[af],
+        possible_actions=actions,
+        target_model=MODELS.get(model_id),
+        pair_details=[dict(details[af], source="A")],
+        match_basis="deepseek_catalog",
+        roles=[ar["roles"]],
+        engineering_reference=bool(ar["evidence"]),
+        unit_check=dict(status="equivalent", source_unit=unit, target_unit=unit),
+        units_equal=True,
+    )
+    return pair, (item, None, actions)
+
+
 def local_overview(scan,candidates):
     return dict(members=len(scan["rows"]), warnings=scan["warnings"],
                 cmaq_grid_checks=scan.get("cmaq_grid_checks",[]),
@@ -420,7 +442,7 @@ def local_overview(scan,candidates):
                          resolution=scan["rows"][i]["resolution"],engineering=scan["rows"][i]["evidence"],
                          native_role=scan.get("candidate_native_roles",{}).get(scan["rows"][i]["name"]),
                          model_input_matches=scan.get("candidate_field_context",{}).get(i,{}).get(f["name"],[]))
-                    for i,_,f in (left,right)]) for k,(left,right,actions) in candidates.items()],
+                    for item in (left,right) if item is not None for i,_,f in (item,)]) for k,(left,right,actions) in candidates.items()],
                 members_needing_inspection=[r["name"] for r in scan["rows"] if r["pending"] and not r["fields"]][:60])
 
 def audit_precipitation(scan,row,field,raw,dataset):
@@ -641,6 +663,38 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
             row["disposition"]="SKIPPED_UNSUPPORTED_PROPOSAL"
             continue
         left,right,detected=candidates[cid]
+        if right is None:
+            if approved.get("fields")!=[left[1]] or action not in detected:
+                row["reason"]="建议的单源字段或操作与本地候选不符"
+                continue
+            ai,_,a=left
+            ar=scan["rows"][ai]
+            if a["axis"]:
+                row.update(block_code="coordinate_field",disposition="SKIPPED_NOT_PROCESSING_VARIABLE",reason="已自动排除坐标字段；坐标仍保留供定位使用")
+                continue
+            try:
+                if ar["bytes"]>64*1024**2:
+                    raise ValueError("核验输入超过 64 MiB，请准备字段子集")
+                ds=read_for_check(ai,a)
+                qa,basis=field_identity(ar,a)
+                qty=(next(iter(proposed_quantities.get(cid,())),None) or qa or a["name"])
+                unit=public_unit(a.get("unit")) or a.get("unit") or "1"
+                if action in {"align_space","align_time","convert_units"}:
+                    if action=="align_time" and "time" not in ds[a["name"]].dims:
+                        raise ValueError("单源时间重采样需要时间维度")
+                    task=dict(action=action,route="pair_processing",fields=[(ai,a["name"])],
+                        quantity=qty,unit=unit,identity_basis=basis or ("deepseek" if qty else None),
+                        field_metadata=[a],single_source=True)
+                    task["methods"]=(["temporal.semantic","temporal.semantic.nearest"] if action=="align_time"
+                                     else ["units.harmonize"] if action=="convert_units"
+                                     else ["raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.regrid.conservative"])
+                    prepared[(cid,action)]=task
+                    row.update(status="通过",reason="已核对单源字段及图处理契约。",algorithm_candidates=task["methods"])
+                else:
+                    row["reason"]="单源输入仅支持空间/时间对齐、单位换算或构图处理，不运行双源融合"
+            except Exception as exc:
+                row["reason"]=str(exc)
+            continue
         if approved.get("fields")!=[left[1],right[1]] or (action not in detected and not delegated):
             row["reason"]="建议的字段或操作与本地候选不符"
             continue

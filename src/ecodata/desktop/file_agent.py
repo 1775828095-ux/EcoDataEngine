@@ -504,16 +504,43 @@ def run(scan,summary,cache,mock,key,progress,feedback):
         return result
 
 
+def _mock_scoped(scan, summary, tools):
+    from . import catalog_decision, discovery
+
+    reply, _, _, _, _, full = inspect_locally(
+        scan, summary, '模拟模式：未调用线上 DeepSeek API，使用本地检查与模拟判断。', tools.progress, tools
+    )
+    catalogue, _ = discovery.discover(full, summary['target_model']['id'], task_goal=summary.get('task_goal', 'auto'))
+    catalogue['task_requirements'] = summary.get('task_requirements', {})
+    originals, details = catalog_decision.local_fields(full, catalogue)
+    simulated = catalog_decision.simulated_pairs(catalogue)
+    candidates, approved, dialogue = catalog_decision.materialize(
+        full, catalogue, originals, details, [(set(originals), simulated)], ask_implicit=False
+    )
+    decisions = [row for item in dialogue.values() for row in item['decisions']]
+    proposals = discovery.workflow_proposals(decisions, approved)
+    checked, gated = discovery.check(full, candidates, dict(decisions=proposals), approved, sampled_workflow=True)
+    mock_reply = dict(
+        reply,
+        mode='模拟；真实 API 未调用',
+        failures=[],
+        decisions=decisions,
+    )
+    return mock_reply, checked, gated, candidates, approved, full
+
+
 def _run_scoped(scan,summary,cache,mock,key,progress,feedback):
     started=time.perf_counter();tools=FileTools(scan['path'],progress)
     try:
-        if scan.get('on_demand') and not key and not mock:
+        if scan.get('on_demand') and mock:
+            result = _mock_scoped(scan, summary, tools)
+        elif scan.get('on_demand') and not key:
             result=inspect_locally(scan,summary,'未配置 DeepSeek，线上判断未运行。',tools.progress,tools)
         else:
             try:
                 result=_run(scan,summary,cache,mock,key,progress,feedback,tools)
             except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
-                if not scan.get('on_demand') or mock:raise
+                if not scan.get('on_demand'):raise
                 result=inspect_locally(scan,summary,str(exc),tools.progress,tools)
     finally:
         tools.close()
