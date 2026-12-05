@@ -484,46 +484,65 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
         approved=service.preview(outbound)
         if on_request is not None:
             on_request(approved)
-        reply=service.send(approved,approved.digest,mock,api_key=api_key,
-            on_progress=progress,on_receipt=receipts.append)
-        if may_request and reply.get("evidence_requests"):
-            if progress:progress('DeepSeek 请求进一步证据，正在按任务范围补充已授权资料…')
-            evidence = requested_evidence(scan, plan, reply["evidence_requests"])
-            next_request = service.preview(dict(plan, recommendation_evidence=evidence))
-            followup = dict(evidence_followup_sha256=next_request.digest,
-                            evidence_followup=json.loads(next_request.summary)["recommendation_evidence"])
-            if on_request is not None:
-                on_request(next_request)
-            reply=service.send(next_request,next_request.digest,mock,api_key=api_key,
+        can_repair = (not mock and not plan.get('final_verified_recommendation')
+                      and not plan.get('station_trial_selection')
+                      and any(t.get('graph_protocol') for t in plan.get('tasks', ())))
+        failed_rows = []
+        reply = None
+        try:
+            reply=service.send(approved,approved.digest,mock,api_key=api_key,
                 on_progress=progress,on_receipt=receipts.append)
-        if not reply.get('recommendations'):raise ValueError('线上未返回目录内的可执行组合')
-        rows=reply['recommendations']
-        if not mock and not plan.get('final_verified_recommendation') and not plan.get('station_trial_selection'):
-            try:
-                checked_rows = validate({'recommendations': rows}, plan)
-                failed_rows = [r for r in checked_rows if r.get('graph_contract_failed')]
-            except ValueError as err:
-                failed_rows = [dict(task='graph', reason=str(err))]
-            else:
-                failed_rows = failed_rows
-            if failed_rows:
-                if progress:progress('检测到图契约偏差，正在把诊断原因回传 DeepSeek 自动修复…')
-                repair_payload = dict(plan,
-                    repair_feedback=dict(
-                        errors=[dict(task=r.get('task'), reason=r.get('reason')) for r in failed_rows],
-                        instruction='请根据 errors 中的具体端口/参数域/算子原因修正对应的 generated_graph 节点并重新返回 recommendations。',
-                    ))
+            if may_request and reply.get("evidence_requests"):
+                if progress:progress('DeepSeek 请求进一步证据，正在按任务范围补充已授权资料…')
+                evidence = requested_evidence(scan, plan, reply["evidence_requests"])
+                next_request = service.preview(dict(plan, recommendation_evidence=evidence))
+                followup = dict(evidence_followup_sha256=next_request.digest,
+                                evidence_followup=json.loads(next_request.summary)["recommendation_evidence"])
+                if on_request is not None:
+                    on_request(next_request)
+                reply=service.send(next_request,next_request.digest,mock,api_key=api_key,
+                    on_progress=progress,on_receipt=receipts.append)
+        except ValueError as err:
+            msg = str(err)
+            if not can_repair or msg.startswith(('请在首页', 'DeepSeek HTTP ')):
+                raise
+            failed_rows = [dict(task='graph', reason=msg)]
+        rows = (reply or {}).get('recommendations') or []
+        if not rows and not failed_rows:
+            raise ValueError('线上未返回目录内的可执行组合')
+        has_raw_recipes = any(isinstance(r, dict) and 'recipe' in r for r in rows)
+        if not failed_rows and not mock and not plan.get('final_verified_recommendation') and not plan.get('station_trial_selection'):
+            if has_raw_recipes:
                 try:
-                    repair_draft = service.preview(repair_payload)
-                    if on_request is not None:
-                        on_request(repair_draft)
-                    repaired_reply = service.send(repair_draft, repair_draft.digest, mock, api_key=api_key,
-                        on_progress=progress, on_receipt=receipts.append)
-                    if isinstance(repaired_reply, dict) and repaired_reply.get('recommendations'):
-                        rows = repaired_reply['recommendations']
-                        followup['graph_repair_attempted'] = True
-                except (StopIteration, ValueError, OSError, TimeoutError):
-                    pass
+                    rows = validate({'recommendations': rows}, plan)
+                except ValueError as err:
+                    failed_rows = [dict(task='graph', reason=str(err))]
+            if not failed_rows:
+                failed_rows = [r for r in rows if isinstance(r, dict) and r.get('graph_contract_failed')]
+        if failed_rows:
+            if progress:progress('检测到图契约偏差，正在把诊断原因回传 DeepSeek 自动修复…')
+            repair_payload = dict(plan,
+                repair_feedback=dict(
+                    errors=[dict(task=r.get('task'), reason=r.get('reason')) for r in failed_rows],
+                    instruction='请根据 errors 中的具体端口/参数域/算子原因修正对应的 generated_graph 节点并重新返回 recommendations。',
+                ))
+            try:
+                repair_draft = service.preview(repair_payload)
+                if on_request is not None:
+                    on_request(repair_draft)
+                repaired_reply = service.send(repair_draft, repair_draft.digest, mock, api_key=api_key,
+                    on_progress=progress, on_receipt=receipts.append)
+                repaired_rows = repaired_reply.get('recommendations') if isinstance(repaired_reply, dict) else None
+                if repaired_rows:
+                    if any(isinstance(r, dict) and 'recipe' in r for r in repaired_rows):
+                        repaired_rows = validate({'recommendations': repaired_rows}, plan)
+                    rows = repaired_rows
+                    followup['graph_repair_attempted'] = True
+            except (StopIteration, ValueError, OSError, TimeoutError):
+                if not rows:
+                    raise ValueError('；'.join(str(r.get('reason') or '') for r in failed_rows) or '线上未返回目录内的可执行组合')
+        if not rows:
+            raise ValueError('线上未返回目录内的可执行组合')
         for row in rows:row['recommendation_origin']='deepseek' if not mock else 'simulated'
         return rows,dict(status='SIMULATED' if mock else 'COMPLETED',api_receipts=receipts,
                          request_sha256=approved.digest, **followup)

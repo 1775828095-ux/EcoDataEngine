@@ -588,7 +588,9 @@ def test_validate_graph_option_auto_repairs_bridges_and_recommend_plan_self_repa
     assert receipt["status"] == "COMPLETED"
     assert receipt.get("graph_repair_attempted") is True
     assert "repair_feedback" in seen_payloads[1]
-    assert rows[0]["graph"]["nodes"][0]["parameters"]["primary_share"] == 0.75
+    fuse_node = next(n for n in rows[0]["graph"]["nodes"] if n["algorithm"] == "fusion.primary_weighted_mean")
+    assert fuse_node["parameters"]["primary_share"] == 0.75
+    assert "units.harmonize" in rows[0]["steps"]
 
 
 def test_mock_file_agent_and_single_source_end_to_end(tmp_path):
