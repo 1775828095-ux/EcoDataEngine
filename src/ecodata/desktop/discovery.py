@@ -588,6 +588,16 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                 result.pop("next_step")
             except (EcoDataError,ValueError,OSError,KeyError,TypeError,RuntimeError) as error:
                 result["reason"]=str(error)
+    from ecodata.temporal.semantic import (
+        SemanticTimeConfig,
+        SemanticTimeResampler,
+        normalize_frequency,
+        recommend_time_frequency,
+    )
+    from ecodata.core.schemas import EcoDataBundle
+
+    raw_req_freq = (approved_summary.get("task_requirements") or {}).get("target_frequency")
+    req_freq = normalize_frequency(raw_req_freq) if raw_req_freq else None
     work=[]
     for proposal in proposals:
         cid,action=proposal["candidate"],proposal["action"]
@@ -685,11 +695,25 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     task=dict(action=action,route="pair_processing",fields=[(ai,a["name"])],
                         quantity=qty,unit=unit,identity_basis=basis or ("deepseek" if qty else None),
                         field_metadata=[a],single_source=True)
+                    if action=="align_time":
+                        if req_freq:
+                            SemanticTimeResampler(SemanticTimeConfig(req_freq, a["name"])).validate_input(EcoDataBundle(ds))
+                            tfreq, torigin, treason = req_freq, "user_specified", f"按用户指定的目标时间分辨率 {req_freq} 输出"
+                        else:
+                            tfreq, treason = recommend_time_frequency([ds], a["name"], physical_quantity=qty)
+                            torigin = "data_recommended"
+                        task.update(target_time_frequency=tfreq, target_frequency=tfreq,
+                                    time_frequency_origin=torigin, time_frequency_reason=treason)
                     task["methods"]=(["temporal.semantic","temporal.semantic.nearest"] if action=="align_time"
                                      else ["units.harmonize"] if action=="convert_units"
                                      else ["raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.regrid.conservative"])
                     prepared[(cid,action)]=task
-                    row.update(status="通过",reason="已核对单源字段及图处理契约。",algorithm_candidates=task["methods"])
+                    row.update(status="通过",
+                               reason=(f"已核对单源时间重采样契约。{task['time_frequency_reason']}" if action=="align_time"
+                                       else "已核对单源字段及图处理契约。"),
+                               algorithm_candidates=task["methods"],
+                               **({"target_time_frequency": task["target_time_frequency"],
+                                   "time_frequency_origin": task["time_frequency_origin"]} if action=="align_time" else {}))
                 else:
                     row["reason"]="单源输入仅支持空间/时间对齐、单位换算或构图处理，不运行双源融合"
             except Exception as exc:
@@ -778,7 +802,9 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     from .pair_processing import time_plan
                     # Determine sampling geometry separately, never rename units.
                     clock_inputs=[d.rename({n:'clock_field'}) for d,n in zip(selected,[a['name'],b['name']])]
-                    frequency,_=time_plan(clock_inputs,'clock_field')
+                    frequency,_=time_plan(clock_inputs,'clock_field',target_frequency=req_freq)
+                elif req_freq:
+                    frequency=req_freq
                 target=approved_summary.get('task_requirements',{}).get('target_grid')
                 _,evidence=align_variables(selected,[a['name'],b['name']],target_grid=target,target_frequency=frequency)
                 prepared[cid,action]=dict(action=action,route='cross_variable_alignment',fields=[(ai,a['name']),(bi,b['name'])],
@@ -884,7 +910,7 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                 if all(indexed_table_recipe.supports(source, field) for source, field in ((ar, a), (br, b))):
                     task["route"] = "indexed_table_recipe"
                     steps = [[indexed_table_recipe.LINEAR]]
-                elif formats <= windowed_grid_recipe.FORMATS and not approved_summary.get("task_requirements", {}).get("target_grid"):
+                elif formats <= windowed_grid_recipe.FORMATS and not approved_summary.get("task_requirements", {}).get("target_grid") and not req_freq:
                     try:
                         steps = windowed_grid_recipe.available(scan, task)
                         task["route"] = "windowed_grid_recipe"
@@ -969,12 +995,15 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                         "observations" in br["roles"] and "background" in ar["roles"]):
                     task=dict(action=action,route="pair_processing",fields=[(ai,a["name"]),(bi,b["name"])],
                         quantity=unit_check["quantity"],unit=unit_check["target_unit"],
-                        identity_basis=unit_check.get("identity_basis"),field_metadata=[a,b])
-                    task["methods"]=pair_processing.methods([read_for_check(ai,a),read_for_check(bi,b)],task)
+                        identity_basis=unit_check.get("identity_basis"),field_metadata=[a,b],
+                        **({"target_time_frequency": req_freq, "target_frequency": req_freq} if req_freq else {}))
+                    task["methods"]=pair_processing.methods([read_for_check(ai,a),read_for_check(bi,b)],task,target_frequency=req_freq)
                     prepared[(cid,action)]=task
                     row.update(status="通过",next_step="alignment_then_fusion",
-                        reason="已核对物理量和空间支持。对齐后以原版变异寻优比较单源与多源。",
-                        algorithm_candidates=task["methods"]+task.get("weighted_methods",[]))
+                        reason="已核对物理量和空间支持。对齐后以原版变异寻优比较单源与多源。" + (f" {task['time_frequency_reason']}" if task.get('time_frequency_reason') else ""),
+                        algorithm_candidates=task["methods"]+task.get("weighted_methods",[]),
+                        **({"target_time_frequency": task["target_time_frequency"], "time_frequency_origin": task["time_frequency_origin"]}
+                           if task.get("target_time_frequency") else {}))
                     continue
                 temporal=a.get("temporal_semantics")
                 if not temporal or temporal!=b.get("temporal_semantics"):
@@ -998,13 +1027,16 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                 from .pair_processing import methods
                 task=dict(action=action,route="pair_processing",fields=[(ai,a["name"]),(bi,b["name"])],
                     quantity=unit_check["quantity"],unit=unit_check["target_unit"],
-                        identity_basis=unit_check.get("identity_basis"),field_metadata=[a,b])
-                task["methods"]=methods([read_for_check(ai,a),read_for_check(bi,b)],task)
+                        identity_basis=unit_check.get("identity_basis"),field_metadata=[a,b],
+                        **({"target_time_frequency": req_freq, "target_frequency": req_freq} if req_freq else {}))
+                task["methods"]=methods([read_for_check(ai,a),read_for_check(bi,b)],task,target_frequency=req_freq)
                 prepared[(cid,action)]=task
-                detail=("时间重采样采用共同覆盖内较粗的原始采样间隔。" if action=="align_time" else
+                detail=(task.get("time_frequency_reason") or "时间重采样采用共同覆盖内较粗的原始采样间隔。" if action=="align_time" else
                         "同坐标系采用共同范围内较粗网格；跨投影映射到第一来源的网格。")
                 row.update(status="通过",reason="已核对原始字段和重采样条件。"+detail,
-                           algorithm_candidates=task["methods"])
+                           algorithm_candidates=task["methods"],
+                           **({"target_time_frequency": task["target_time_frequency"], "time_frequency_origin": task["time_frequency_origin"]}
+                              if task.get("target_time_frequency") else {}))
         except Exception as exc:
             row["reason"]=str(exc)
     assert_current(scan)
@@ -1023,6 +1055,46 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     if (row.get('candidate'),row.get('action'))==key:
                         row['target_grid']=target
                         row['reason']='已声明目标网格硬约束：纬向 '+str(target['latitude_step'])+'°、经向 '+str(target['longitude_step'])+'°；仅在共同覆盖内执行，所有候选先生成目标网格再评价，不按默认粗网格交付。原始粗参考只能验证回聚合代理误差，不能证明细节准确。'
+    if req_freq:
+        import pandas as pd
+        for key, task in prepared.items():
+            route = task.get("route")
+            act = task.get("action")
+            if act in {"convert_units", "convert_format"}:
+                continue
+            if route in {"independent_grid_search", "independent_alignment"}:
+                # Daily accumulation products cannot be disaggregated sub-daily without anchors.
+                try:
+                    is_subdaily = pd.Timedelta(pd.tseries.frequencies.to_offset(req_freq)) < pd.Timedelta("1D")
+                except (ValueError, TypeError):
+                    is_subdaily = False
+                if is_subdaily:
+                    for row in results:
+                        if (row.get("candidate"), row.get("action")) == key:
+                            row.update(status="条件不足", next_step=None, block_code="target_frequency_unsupported",
+                                       reason="日降水产品不支持在无日内锚点时拆分为亚日时间分辨率；请选择 1D 或 7D/1ME 等聚合周期")
+                    continue
+                task["target_frequency"] = req_freq
+                task["target_time_frequency"] = req_freq
+                task["time_frequency_origin"] = "user_specified"
+                for row in results:
+                    if (row.get("candidate"), row.get("action")) == key:
+                        row["target_time_frequency"] = req_freq
+                        row["time_frequency_origin"] = "user_specified"
+                        row["reason"] = row.get("reason", "") + f" 已设置目标时间分辨率 {req_freq}。"
+            elif route in {"pair_processing", "cross_variable_alignment"}:
+                task["target_frequency"] = req_freq
+                task["target_time_frequency"] = req_freq
+                task["time_frequency_origin"] = "user_specified"
+                for row in results:
+                    if (row.get("candidate"), row.get("action")) == key:
+                        row["target_time_frequency"] = req_freq
+                        row["time_frequency_origin"] = "user_specified"
+            elif act in {"align_time", "fusion"}:
+                for row in results:
+                    if (row.get("candidate"), row.get("action")) == key:
+                        row.update(status="条件不足", next_step=None, block_code="target_frequency_unsupported",
+                                   reason="此任务适配器尚未支持覆盖用户自定义目标时间分辨率")
     groups=approved_summary.get('field_group_proposals',())
     if groups:
         from .catalog_decision import local_fields

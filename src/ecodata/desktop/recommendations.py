@@ -333,6 +333,8 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 resources=[],components=alignment_graph_components(platform_registry(),per_source_time=per_source_time),
                 source_scope='same graph independently on each input' if per_source_time else 'bound sources',
                 target_time_frequency=bound.get('target_time_frequency'),
+                time_frequency_origin=bound.get('time_frequency_origin'),
+                time_frequency_reason=bound.get('time_frequency_reason'),
                 evaluation='Executable preprocessing/alignment DAG verified by PortState propagation and Raw/Result quality gates',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
     request=dict(stage="recommendation",target_model=approved["target_model"],tasks=recommendation_metadata(tasks),
@@ -1089,6 +1091,15 @@ def validate_graph_option(entry,protocol):
             val = node['parameters'][key]
             if isinstance(domain,(list,tuple)) and val not in domain:
                 raise ValueError('Graph parameter outside registered domain: '+key)
+            elif isinstance(domain,dict) and domain.get('type')=='string':
+                if not isinstance(val,str) or len(val.strip())<int(domain.get('minLength',0)):
+                    raise ValueError('Graph parameter outside registered domain: '+key)
+                if key=='target_time_frequency':
+                    from ecodata.temporal.semantic import normalize_frequency
+                    try:
+                        node['parameters'][key] = normalize_frequency(val)
+                    except Exception as exc:
+                        raise ValueError('Graph parameter outside registered domain: '+key) from exc
             elif isinstance(domain,dict) and domain.get('type') in {'number','integer'}:
                 if isinstance(val,bool) or not isinstance(val,(int,float)):
                     raise ValueError('Graph parameter outside registered domain: '+key)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -12,6 +13,121 @@ from ecodata.core.schemas import EcoDataBundle, TransformRecord, TransformResult
 
 
 SUPPORTED_SEMANTICS = {"instantaneous", "mean", "accumulation"}
+_ISO_FREQ_ALIASES = {
+    "PT1M": "1min",
+    "PT5M": "5min",
+    "PT10M": "10min",
+    "PT15M": "15min",
+    "PT30M": "30min",
+    "PT1H": "1h",
+    "PT3H": "3h",
+    "PT6H": "6h",
+    "PT12H": "12h",
+    "P1D": "1D",
+    "P7D": "7D",
+    "P1W": "1W",
+    "P1M": "1ME",
+    "P1Y": "1YE",
+}
+_PANDAS_ALIAS_RE = re.compile(r"^(\d*)(H|T|MIN|D|W|M|Y)$", re.IGNORECASE)
+
+
+def normalize_frequency(frequency: str) -> str:
+    """Validate and canonicalize user/ISO/Pandas temporal frequency strings."""
+    if not isinstance(frequency, str) or not frequency.strip():
+        raise SchemaError("Target temporal frequency must be a non-empty string")
+    raw = frequency.strip()
+    upper = raw.upper()
+    if upper in _ISO_FREQ_ALIASES:
+        raw = _ISO_FREQ_ALIASES[upper]
+    else:
+        m = _PANDAS_ALIAS_RE.match(raw)
+        if m:
+            count = m.group(1) or "1"
+            unit = m.group(2).upper()
+            mapped = {"H": "h", "T": "min", "MIN": "min", "D": "D", "W": "W", "M": "ME", "Y": "YE"}[unit]
+            raw = f"{count}{mapped}"
+    try:
+        offset = pd.tseries.frequencies.to_offset(raw)
+    except ValueError as exc:
+        raise SchemaError(f"Invalid target frequency: {frequency}") from exc
+    freqstr = offset.freqstr
+    if offset.n == 1 and freqstr and freqstr[0].isalpha():
+        return f"1{freqstr}"
+    return freqstr
+
+
+def _snap_standard_frequency(seconds: float) -> str:
+    candidates = [
+        (900.0, "15min"),
+        (1800.0, "30min"),
+        (3600.0, "1h"),
+        (10800.0, "3h"),
+        (21600.0, "6h"),
+        (43200.0, "12h"),
+        (86400.0, "1D"),
+        (604800.0, "7D"),
+        (2592000.0, "1ME"),
+    ]
+    best = min(candidates, key=lambda item: abs(item[0] - float(seconds)))
+    return best[1]
+
+
+def recommend_time_frequency(
+    datasets: list[xr.Dataset] | tuple[xr.Dataset, ...],
+    variable: str,
+    *,
+    physical_quantity: str | None = None,
+) -> tuple[str, str]:
+    """Recommend an output temporal frequency from physical variable type & source cadence."""
+    if not datasets:
+        raise ValueError("Cannot recommend temporal frequency without datasets")
+    step_medians_ns: list[int] = []
+    regular_all = True
+    semantics_set: set[str | None] = set()
+    for ds in datasets:
+        semantics_set.add(_semantics(ds, variable) if variable in ds else ds.attrs.get("temporal_semantics"))
+        if "time" not in ds.coords:
+            continue
+        t = pd.DatetimeIndex(ds["time"].values).as_unit("ns")
+        if len(t) < 2:
+            continue
+        diffs = np.diff(t.asi8)
+        if not np.all(diffs == diffs[0]):
+            regular_all = False
+        step_medians_ns.append(int(np.median(diffs)))
+
+    qty = str(
+        physical_quantity
+        or (datasets[0][variable].attrs.get("physical_variable") if variable in datasets[0] else None)
+        or (datasets[0][variable].attrs.get("standard_name") if variable in datasets[0] else None)
+        or variable
+    ).casefold()
+
+    if any(tok in qty for tok in ("precip", "rain", "prcp", "runoff", "prectot")):
+        kind_label = "降水/径流"
+    elif any(tok in qty for tok in ("temp", "t2m", "wind", "ozone", "o3", "pm25", "pm10", "humid", "rh", "solar", "rad")):
+        kind_label = "日变化气象/大气要素"
+    elif any(tok in qty for tok in ("soil", "ndvi", "lai", "veget", "albedo", "swe", "snow")):
+        kind_label = "缓变陆面生态要素"
+    else:
+        kind_label = "通用连续物理量"
+
+    if not step_medians_ns:
+        return "1D", f"未检测到多时刻时间轴，按 {kind_label} 默认推荐 1D"
+
+    target_ns = max(step_medians_ns)
+    if regular_all:
+        freq = normalize_frequency(pd.tseries.frequencies.to_offset(pd.Timedelta(target_ns, unit="ns")).freqstr)
+        if len(datasets) == 1:
+            reason = f"用户未指定时间分辨率；{kind_label}（单源规则采样）推荐保持原生 {freq}，避免无依据插值。"
+        else:
+            reason = f"用户未指定时间分辨率；{kind_label}在多源共同覆盖内推荐采用较粗一致步长 {freq}（{sorted(s or 'unknown' for s in semantics_set)[0]}）。"
+        return freq, reason
+
+    freq = _snap_standard_frequency(target_ns / 1e9)
+    reason = f"用户未指定时间分辨率；输入含不规则采样间隔，按 {kind_label} 中位间隔规整推荐 {freq}。"
+    return freq, reason
 
 
 @dataclass(frozen=True)
@@ -44,9 +160,13 @@ class SemanticTimeResampler:
         if dataset[self.config.variable].attrs.get("data_kind", dataset.attrs.get("data_kind")) != "continuous":
             raise SemanticError("Temporal resampling requires continuous data")
         try:
-            pd.tseries.frequencies.to_offset(self.config.frequency)
-        except ValueError as exc:
-            raise SchemaError(f"Invalid target frequency: {self.config.frequency}") from exc
+            self.config = SemanticTimeConfig(
+                normalize_frequency(self.config.frequency),
+                self.config.variable,
+                self.config.interpolation,
+            )
+        except SchemaError:
+            raise
         if semantics != "instantaneous":
             _validated_bounds(dataset)
 
@@ -103,9 +223,34 @@ class SemanticTimeResampler:
         source_bounds = _validated_bounds(dataset)
         start = pd.Timestamp(source_bounds[0, 0])
         end = pd.Timestamp(source_bounds[-1, 1])
-        edges = pd.date_range(start, end, freq=self.config.frequency)
+        freq = normalize_frequency(self.config.frequency)
+        edges = pd.date_range(start, end, freq=freq)
         if len(edges) < 2 or edges[-1] != end:
-            raise SchemaError("Target frequency must exactly cover the source interval")
+            # Build maximal fully-covered calendar/tick intervals inside [start, end].
+            offset = pd.tseries.frequencies.to_offset(freq)
+            prefix = freq.upper()
+            if prefix.endswith(("ME", "MS")):
+                anchor = start.normalize().replace(day=1)
+                count = int(getattr(offset, "n", 1))
+                cand = pd.date_range(anchor, end + pd.Timedelta(days=32 * count), freq=f"{count}MS")
+                cand = cand[(cand >= start) & (cand <= end)]
+                edges = cand
+            elif prefix.endswith(("YE", "YS")):
+                anchor = start.normalize().replace(month=1, day=1)
+                count = int(getattr(offset, "n", 1))
+                cand = pd.date_range(anchor, end + pd.Timedelta(days=370 * count), freq=f"{count}YS")
+                cand = cand[(cand >= start) & (cand <= end)]
+                edges = cand
+            else:
+                try:
+                    aligned_start = start.ceil(freq)
+                    edges = pd.date_range(aligned_start, end, freq=freq)
+                except ValueError:
+                    edges = pd.date_range(start, end, freq=freq)
+            if len(edges) < 2:
+                raise SchemaError(
+                    f"Source interval [{start.isoformat()}, {end.isoformat()}] does not cover any complete '{freq}' interval"
+                )
         target_bounds = np.column_stack(
             [edges[:-1].to_numpy(dtype="datetime64[ns]"), edges[1:].to_numpy(dtype="datetime64[ns]")]
         )

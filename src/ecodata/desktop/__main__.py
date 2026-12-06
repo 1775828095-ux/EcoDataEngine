@@ -318,6 +318,20 @@ class Window(QMainWindow):
         target_layout.addWidget(self.target_grid_input,1)
         inputs.addWidget(self.target_grid_row)
         self.target_grid_row.hide()
+        self.target_time_row=QWidget()
+        time_target_layout=QHBoxLayout(self.target_time_row)
+        time_target_layout.setContentsMargins(0,0,0,0)
+        time_target_layout.addWidget(QLabel('目标时间分辨率'))
+        self.target_time_input=QComboBox()
+        self.target_time_input.setEditable(True)
+        self.target_time_input.addItems(['','1h','3h','6h','12h','1D','7D','1ME'])
+        if self.target_time_input.lineEdit() is not None:
+            self.target_time_input.lineEdit().setPlaceholderText('可选；留空按数据类型自动推荐，例如 1h、6h、1D、1ME')
+        self.target_time_input.currentTextChanged.connect(self.reset_presentation)
+        self.target_time_input.currentTextChanged.connect(self.reset_target)
+        time_target_layout.addWidget(self.target_time_input,1)
+        inputs.addWidget(self.target_time_row)
+        self.target_time_row.hide()
         scanbox.addWidget(input_card)
         hint=QLabel('选择本地数据与目标模型，平台将评估并生成处理方案。')
         hint.setObjectName('inputHint')
@@ -1392,6 +1406,7 @@ class Window(QMainWindow):
         self.reset_presentation()
         self.decision_model=model_id
         self.target_grid_row.setVisible(model_id=='data_only')
+        self.target_time_row.setVisible(model_id=='data_only')
         self.model_button.setText(f"目标模型 · {discovery.MODELS[model_id]}")
         self.model.setCurrentIndex(self.model.findData(model_id))
         if self.scan is not None:
@@ -1412,6 +1427,7 @@ class Window(QMainWindow):
             self.decision_model=None
             self.model_button.setText('选择转换目标模型')
         self.target_grid_row.setVisible(not checked and self.decision_model=='data_only')
+        self.target_time_row.setVisible(not checked and self.decision_model=='data_only')
 
     def show_conversion_scan(self,value):
         self.scan,self.scan_metrics=value
@@ -1470,11 +1486,21 @@ class Window(QMainWindow):
         self.work(scan_job,self.show_scan)
 
     def task_requirements(self):
-        if self.decision_model!='data_only' or not self.target_grid_input.text().strip():return {}
-        from ecodata.spatial.regridding import target_grid_spec
-        parts=re.split(r'[,，×x\s]+',self.target_grid_input.text().strip())
-        if len(parts)!=2:raise ValueError('目标网格请填写纬度和经度两个间距，例如0.1,0.1；单位为度')
-        return dict(target_grid=target_grid_spec(dict(crs='EPSG:4326',latitude_step=float(parts[0]),longitude_step=float(parts[1]),extent='intersection')))
+        if self.decision_model!='data_only':return {}
+        requirements={}
+        if self.target_grid_input.text().strip():
+            from ecodata.spatial.regridding import target_grid_spec
+            parts=re.split(r'[,，×x\s]+',self.target_grid_input.text().strip())
+            if len(parts)!=2:raise ValueError('目标网格请填写纬度和经度两个间距，例如0.1,0.1；单位为度')
+            requirements['target_grid']=target_grid_spec(dict(crs='EPSG:4326',latitude_step=float(parts[0]),longitude_step=float(parts[1]),extent='intersection'))
+        time_text=self.target_time_input.currentText().strip()
+        if time_text:
+            from ecodata.temporal.semantic import normalize_frequency
+            try:
+                requirements['target_frequency']=normalize_frequency(time_text)
+            except Exception as exc:
+                raise ValueError('目标时间分辨率请填写合法频率，例如 1h、6h、1D、1ME') from exc
+        return requirements
 
     def show_scan(self,value):
         scan,self.scan_metrics,summary,candidates=value

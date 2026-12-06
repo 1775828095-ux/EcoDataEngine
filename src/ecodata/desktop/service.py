@@ -385,6 +385,7 @@ def preview(summary, file=None, *, local_evidence=None):
             prompt += ("具有graph_protocol的任务优先自行组合真实算法，不受allowed_recipes限制；该字段仅保留旧示例。"
                        "从shared_algorithm_catalogue的实际能力、executable标识、input_ports/output_port端口契约和parameter_domains选择，不以算法名称猜能力。"
                        "当两源单位、CRS、时间口径或网格/站点形态不一致时，可在上游接入units.harmonize、bridge.reproject_crs、bridge.grid_to_points、bridge.points_to_grid或temporal.semantic等桥接算子，再连接fusion.*、station.*或constraint.*。"
+                       "若任务或graph_protocol提供了target_time_frequency（含用户指定user_specified或按数据类型自动推荐data_recommended），时间重采样节点temporal.semantic应显式使用该target_time_frequency参数。"
                        "返回recipe=generated_graph及graph={nodes:[{id,algorithm,parents,parameters}],output:节点id}。"
                        "节点按拓扑排列，parents明确引用source:N、已声明resources或前面节点id，禁止未使用分支。"
                        "最多8个算法节点；无需处理可返回空nodes及source:N输出；只用已登记parameter_domains或requires_parameters参数，不传状态、参考或代码。"

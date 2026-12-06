@@ -483,13 +483,23 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
                 confirmed_initial=search["confirmed_initial"],selected_graph=search.get("delivered_graph") or search["selected_graph"],
                 rankings=rankings,pareto_comparison=pareto_comparison(rankings),
                 portrait_strategy=search.get("portrait_strategy"),soft_guidance=search["soft_guidance"])
+        req_freq = task.get("target_frequency") or task.get("target_time_frequency")
         for label,ds in outputs:
             export=ds.copy(deep=True)
             if "time_bounds" not in export:
                 export["time_bounds"] = grids[primary].time_bounds
             from ecodata.spatial.regridding import require_target_grid
             if target_spec:require_target_grid(export,target,"precipitation")
-            export["precipitation"]=ds.precipitation.transpose("time","lat","lon")
+            export["precipitation"]=export.precipitation.transpose("time","lat","lon")
+            export["precipitation"].attrs.setdefault("temporal_semantics", "accumulation")
+            export["precipitation"].attrs.setdefault("data_kind", "continuous")
+            if req_freq:
+                from ecodata.core.schemas import EcoDataBundle
+                from ecodata.temporal.semantic import SemanticTimeConfig, SemanticTimeResampler, normalize_frequency
+                norm_freq = normalize_frequency(req_freq)
+                if norm_freq != "1D":
+                    export = SemanticTimeResampler(SemanticTimeConfig(norm_freq, "precipitation")).apply(EcoDataBundle(export)).data.dataset
+                    export["precipitation"] = export.precipitation.transpose("time", "lat", "lon")
             export.attrs.update(product=label,time_basis="UTC")
             export.time.attrs["bounds"] = "time_bounds"
             export.time.encoding["units"] = export.time_bounds.encoding["units"] = "seconds since 1970-01-01"

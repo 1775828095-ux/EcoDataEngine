@@ -10,7 +10,12 @@ from ecodata.core.schemas import EcoDataBundle
 from ecodata.models.alignment_bridge import spatial
 from ecodata.models.scientific_schema import compare_units, convert_matched_field
 from ecodata.spatial.regridding import GridRegridder, RegridConfig, normalize_grid_axes
-from ecodata.temporal.semantic import SemanticTimeConfig, SemanticTimeResampler
+from ecodata.temporal.semantic import (
+    SemanticTimeConfig,
+    SemanticTimeResampler,
+    normalize_frequency,
+    recommend_time_frequency,
+)
 
 from .scan import read_selected
 
@@ -252,23 +257,30 @@ def clock(ds):
     return time
 
 
-def time_plan(datasets, variable):
+def time_plan_info(datasets, variable, *, target_frequency=None, physical_quantity=None):
     times = [clock(ds) for ds in datasets]
     steps = [np.diff(axis.asi8) for axis in times]
-    if not all(len(step) and (step == step[0]).all() for step in steps):
+    if target_frequency is None and not all(len(step) and (step == step[0]).all() for step in steps):
         raise ValueError("自动选择时间分辨率需要规则采样轴")
-    if max(t[0] for t in times) > min(t[-1] for t in times):
+    if len(times) >= 2 and max(t[0] for t in times) > min(t[-1] for t in times):
         raise ValueError("没有共同时间覆盖")
-    frequency = pd.tseries.frequencies.to_offset(pd.Timedelta(max(s[0] for s in steps), unit="ns")).freqstr
+    if target_frequency:
+        frequency = normalize_frequency(target_frequency)
+        origin = "user_specified"
+        reason = f"按用户指定的目标时间分辨率 {frequency} 输出"
+    else:
+        frequency, reason = recommend_time_frequency(datasets, variable, physical_quantity=physical_quantity)
+        origin = "data_recommended"
     semantics = {ds[variable].attrs.get("temporal_semantics") for ds in datasets}
     if semantics == {"instantaneous"}:
         methods = list(TIME)
     elif len(semantics) == 1 and semantics <= {"mean", "accumulation"}:
         methods = ["temporal.semantic"]
-        starts = [pd.Timestamp(ds.time_bounds.values[0,0]) for ds in datasets if "time_bounds" in ds]
-        step = max(s[0] for s in steps)
-        if len(starts) != 2 or (starts[0]-starts[1]).value % step:
-            raise ValueError("均值或累计数据须有一致的目标统计区间边界")
+        if len(datasets) >= 2:
+            starts = [pd.Timestamp(ds.time_bounds.values[0,0]) for ds in datasets if "time_bounds" in ds]
+            step = max(s[0] for s in steps) if all(len(s) for s in steps) else None
+            if len(starts) != 2 or (target_frequency is None and step and (starts[0]-starts[1]).value % step):
+                raise ValueError("均值或累计数据须有一致的目标统计区间边界")
         counts = [len(t) for t in times]
         if any(count * count > 4_000_000 for count in counts):
             raise ValueError("原版有界重采样需要较短的时间子集")
@@ -276,17 +288,30 @@ def time_plan(datasets, variable):
         raise ValueError("两源须有相同且已声明的时间统计语义")
     for ds in datasets:
         SemanticTimeResampler(SemanticTimeConfig(frequency, variable)).validate_input(EcoDataBundle(ds))
+    return frequency, methods, origin, reason
+
+
+def time_plan(datasets, variable, *, target_frequency=None, physical_quantity=None):
+    frequency, methods, _, _ = time_plan_info(
+        datasets, variable, target_frequency=target_frequency, physical_quantity=physical_quantity
+    )
     return frequency, methods
 
 
-def methods(datasets, task):
+def methods(datasets, task, *, target_frequency=None):
     variable = task["quantity"]
     action = task["action"]
     datasets = prepare(datasets, task)
+    req_freq = target_frequency or task.get("target_time_frequency") or task.get("target_frequency")
     if action == "align_time":
         if all(ds[variable].ndim==1 and "time" not in ds[variable].dims for ds in datasets):
             return table_time_plan(datasets,variable)[1]
-        task['target_time_frequency'], options=time_plan(datasets, variable)
+        freq, options, origin, reason = time_plan_info(
+            datasets, variable, target_frequency=req_freq, physical_quantity=task.get("quantity")
+        )
+        task["target_time_frequency"] = freq
+        task["time_frequency_origin"] = origin
+        task["time_frequency_reason"] = reason
         return options
     if action == "align_space":
         grids, _ = grid_coordinates(datasets)
@@ -312,10 +337,26 @@ def methods(datasets, task):
         raise ValueError("原版多源变异评分需要连续物理量")
     if any("time" not in ds[variable].dims for ds in grids):
         raise ValueError("原版变异评分需要已确认的时间轴，静态场可在提供有效 uncertainty 后使用反方差融合")
-    if not common_times(grids).size:
-        frequency, time_methods = time_plan(grids, variable)
+    native_freqs = []
+    for ds in grids:
+        c = clock(ds)
+        diffs = np.diff(c.asi8)
+        if len(diffs) and (diffs == diffs[0]).all():
+            native_freqs.append(normalize_frequency(pd.tseries.frequencies.to_offset(pd.Timedelta(diffs[0], unit="ns")).freqstr))
+        else:
+            native_freqs.append(None)
+    need_time = (not common_times(grids).size) or (
+        req_freq is not None and any(nf != normalize_frequency(req_freq) for nf in native_freqs)
+    )
+    if need_time:
+        frequency, time_methods, origin, reason = time_plan_info(
+            grids, variable, target_frequency=req_freq, physical_quantity=task.get("quantity")
+        )
         if max(clock(ds)[0] for ds in grids).ceil(frequency) > min(clock(ds)[-1] for ds in grids):
             raise ValueError("共同范围内没有目标时间标签")
+        task["target_time_frequency"] = frequency
+        task["time_frequency_origin"] = origin
+        task["time_frequency_reason"] = reason
         task["time_methods"] = time_methods
     rectilinear = all(ds.lat.dims == ("lat",) and ds.lon.dims == ("lon",) for ds in grids)
     if rectilinear:
@@ -385,15 +426,19 @@ def apply_space(datasets, variable, method):
     return out, dict(target_source=target+1, transform=converted.record.as_dict())
 
 
-def apply_time(datasets, variable, method):
-    frequency, _ = time_plan(datasets, variable)
+def apply_time(datasets, variable, method, *, target_frequency=None, physical_quantity=None):
+    frequency, _ = time_plan(
+        datasets, variable, target_frequency=target_frequency, physical_quantity=physical_quantity
+    )
     transformed = [SemanticTimeResampler(SemanticTimeConfig(frequency, variable, TIME[method])).apply(EcoDataBundle(ds))
                    for ds in datasets]
     out = [item.data.dataset for item in transformed]
-    times = common_times(out)
-    if not len(times):
-        raise ValueError("重采样后没有共同时间标签")
-    return [ds.sel(time=times) for ds in out], dict(frequency=frequency,
+    if len(out) >= 2:
+        times = common_times(out)
+        if not len(times):
+            raise ValueError("重采样后没有共同时间标签")
+        out = [ds.sel(time=times) for ds in out]
+    return out, dict(frequency=frequency,
         interpolation=TIME[method], transforms=[item.record.as_dict() for item in transformed])
 
 
@@ -435,8 +480,9 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
     from .recommendations import alignment_graph_components, validate_graph_option
 
     variable=task['quantity']
-    frequency,methods=time_plan(datasets,variable)
-    baseline,_=apply_time(datasets,variable,methods[0])
+    req_freq = task.get('target_time_frequency') or task.get('target_frequency')
+    frequency,methods=time_plan(datasets,variable,target_frequency=req_freq,physical_quantity=variable)
+    baseline,_=apply_time(datasets,variable,methods[0],target_frequency=frequency,physical_quantity=variable)
     times=clock(baseline[0])
     components=alignment_graph_components(pipeline.registry,per_source_time=True)
     protocol=dict(components=components,source_count=1,variable=variable)
@@ -540,7 +586,9 @@ def run(scan, task_id, task, folder, model_id, progress):
                 tlat = tuple(float(v) for v in norm_g.lat.values)
                 tlon = tuple(float(v) for v in norm_g.lon.values)
             unit = task.get('unit') or (raw_prepared[0][variable].attrs.get('units') if variable in raw_prepared[0] else None)
+            ctx_params = {'target_time_frequency': task['target_time_frequency']} if task.get('target_time_frequency') else {}
             ctx = AlgorithmContext(bundles, variable, 'continuous', target_lat=tlat, target_lon=tlon,
+                                   parameters=ctx_params,
                                    model_constraints={k: v for k, v in (('unit', unit), ('nonnegative', False)) if v is not None})
             for index, item in enumerate(graphs, 1):
                 from ecodata.core.exceptions import EcoDataError
@@ -558,6 +606,7 @@ def run(scan, task_id, task, folder, model_id, progress):
                         effective_unit = harmonized_targets[-1] if (harmonized_targets and (task.get('single_source') or task['action'] == 'convert_units')) else unit
                         run_ctx = ctx if effective_unit == unit else AlgorithmContext(
                             ctx.sources, ctx.variable, ctx.semantic_type, target_lat=ctx.target_lat, target_lon=ctx.target_lon,
+                            parameters=ctx.parameters,
                             model_constraints={**ctx.model_constraints, 'unit': effective_unit},
                         )
                         candidate=pipeline.run_graph(run_ctx,checked,auto_bridge=True)
@@ -604,7 +653,11 @@ def run(scan, task_id, task, folder, model_id, progress):
         trial_path=None
         working = datasets
         if len(alignments)>1:
-            working,time_report = apply_time(working,variable,alignments[0])
+            working,time_report = apply_time(
+                working,variable,alignments[0],
+                target_frequency=task.get("target_time_frequency") or task.get("target_frequency"),
+                physical_quantity=variable,
+            )
             process["time_alignment"] = time_report
         if method in WEIGHTED and autonomous:
             # Preserve both actual sources. The public prepared-data service,
@@ -618,7 +671,7 @@ def run(scan, task_id, task, folder, model_id, progress):
             process['deferred_graph_selection']=True
         elif method in WEIGHTED:
             from ecodata.fusion.alignment import align_and_fuse
-            fused,report = align_and_fuse(raw_prepared,variable,method=WEIGHTED[method])
+            fused,report = align_and_fuse(working if len(alignments)>1 else raw_prepared,variable,method=WEIGHTED[method])
             output = [fused.dataset]
             process["transform"] = report
             from ecodata.evaluation.blocked_confirmation import engineering_review
@@ -634,7 +687,11 @@ def run(scan, task_id, task, folder, model_id, progress):
             output, report = working, dict(target_source=1, single_source=True, unit=task["unit"])
             process.update(report)
         elif method in TIME:
-            output, report = apply_time(datasets, variable, method)
+            output, report = apply_time(
+                datasets, variable, method,
+                target_frequency=task.get("target_time_frequency") or task.get("target_frequency"),
+                physical_quantity=variable,
+            )
             process.update(report)
         elif method == "temporal.wide_table_interpolation":
             from ecodata.interface.workflow import TrialRequest,run_wide_table_time_trial

@@ -186,11 +186,11 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
         "noise_multiplier": _param_entry(float, 1.0, {"type": "number", "exclusiveMinimum": 0.0}, "Wavelet sigma multiplier (> 0)"),
     },
     "temporal.semantic_resample": {
-        "target_time_frequency": _param_entry(str, "1D", ["1h", "3h", "6h", "1D", "1ME"], "Target Pandas frequency offset string"),
+        "target_time_frequency": _param_entry(str, "1D", {"type": "string", "minLength": 1}, "Target Pandas/ISO frequency string (e.g. 1h, 3h, 6h, 12h, 1D, 7D, 1ME)"),
         "temporal_interpolation": _param_entry(Literal["linear", "nearest"], "linear", ["linear", "nearest"], "Instantaneous interpolation method"),
     },
     "temporal.semantic": {
-        "target_time_frequency": _param_entry(str, "1D", ["1h", "3h", "6h", "1D", "1ME"], "Target Pandas frequency offset string"),
+        "target_time_frequency": _param_entry(str, "1D", {"type": "string", "minLength": 1}, "Target Pandas/ISO frequency string (e.g. 1h, 3h, 6h, 12h, 1D, 7D, 1ME)"),
         "temporal_interpolation": _param_entry(Literal["linear", "nearest"], "linear", ["linear", "nearest"], "Instantaneous interpolation method"),
     },
     "bias.station_affine": {
