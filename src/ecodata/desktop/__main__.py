@@ -2827,6 +2827,7 @@ class Window(QMainWindow):
                                  for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None],
                              recommendation_origin=next((r.get("recommendation_origin","confirmed_registered_recipe") for r in self.selected_recommendations if r["task"]==task_id),"confirmed_registered_recipe"),
                              verified_recipe_alignment=verified_alignments.get(task_id),
+                             enable_dynamic_regime=self.dynamic_regime_check.isChecked(),
                              runtime_fields=list(dict.fromkeys(
                                  field for row in self.selected_recommendations if row["task"] == task_id
                                  for field in row.get("execution_fields", ())))))

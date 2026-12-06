@@ -54,14 +54,15 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 _,runtime_report,rejected,_=runtime_selection(scan,[contract],folder)
                 if rejected:
                     raise ValueError(rejected[0]['reason'])
+            task_regime_options = regime_options if task.get("enable_dynamic_regime", True) else {}
             if route == "station_grid":
-                result = station_grid.run(scan,task_id,task,stage,model_id,progress, **regime_options)
+                result = station_grid.run(scan,task_id,task,stage,model_id,progress, **task_regime_options)
             elif route == "windowed_grid_recipe":
                 from .windowed_grid_recipe import run as run_grid_recipe
-                result = run_grid_recipe(scan, task_id, task, stage, model_id, progress, **regime_options)
+                result = run_grid_recipe(scan, task_id, task, stage, model_id, progress, **task_regime_options)
             elif route == "indexed_table_recipe":
                 from .indexed_table_recipe import run as run_table_recipe
-                result = run_table_recipe(scan, task_id, task, stage, model_id, progress, **regime_options)
+                result = run_table_recipe(scan, task_id, task, stage, model_id, progress, **task_regime_options)
             elif route == "structure_conversion":
                 result = pair_processing.run_conversion(scan,task_id,task,stage,model_id,progress)
             elif route == "statistical_preprocessing":
@@ -152,6 +153,26 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         processing_completed=bool(files),local=dict(artifacts=artifacts,native_ready=False,
             reason=" ".join(dict.fromkeys(notes)),
             model_input=dict(whole_model_missing=notes if model_id and model_id!='data_only' else [])))
+    import json
+    for rpt in reports:
+        raw_rep = rpt.get("report")
+        if isinstance(raw_rep, list):
+            for entry in raw_rep:
+                if isinstance(entry, dict) and isinstance(entry.get("group_review"), dict) and entry["group_review"].get("three_way_confirmation"):
+                    result["dynamic_regime_report"] = entry["group_review"]
+                    break
+        if "dynamic_regime_report" in result:
+            break
+    if "dynamic_regime_report" not in result:
+        for name, raw_bytes in files:
+            if name.endswith("-group-review.json"):
+                try:
+                    parsed = json.loads(raw_bytes.decode("utf-8"))
+                    if isinstance(parsed, dict) and parsed.get("three_way_confirmation"):
+                        result["dynamic_regime_report"] = parsed
+                        break
+                except Exception:
+                    pass
     if original:
         result["component_archive"] = original["original_archive"]
         result["archive_members"] = original["archive_members"]

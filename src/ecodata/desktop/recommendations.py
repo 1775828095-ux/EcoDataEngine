@@ -1273,8 +1273,8 @@ def classify_development_sample(features, blocks, task, send):
     """Initial classification before algorithm proposals, using authorized development rows."""
     import numpy as np
     from ecodata.algorithms.dynamic_regime_selection import (
-        assign_tree_candidates, representative_rows, resolve_scale_budget,
-        rules_to_tree, summarize_observable_features)
+        UnobservableConditionError, assign_tree_candidates, representative_rows,
+        resolve_scale_budget, rules_to_tree, summarize_observable_features)
     from .sample_values import export_sample
     blocks = np.asarray(blocks)
     budget = resolve_scale_budget(len(features), blocks)
@@ -1286,13 +1286,21 @@ def classify_development_sample(features, blocks, task, send):
         objective=task.get("engineering_note") or task.get("operation","fusion"),
         observable_features=list(features), data_scale=budget.model_dump(),
         feature_summaries=summarize_observable_features(features.iloc[sample]))
+    def _parse_classification(reply):
+        rules = reply.get("groups")
+        if not isinstance(rules, list):
+            raise ValueError("初次分类需要提供可用输入特征上的分组条件")
+        return rules_to_tree([dict(rule, candidate_id="pending") for rule in rules],
+            default_candidate="pending", observable_features=list(features),
+            candidate_ids=["pending"], max_depth=budget.max_depth)
     reply = send("classify_inputs", payload)
-    rules = reply.get("groups")
-    if not isinstance(rules,list):
-        raise ValueError("初次分类需要提供可用输入特征上的分组条件")
-    tree = rules_to_tree([dict(rule,candidate_id="pending") for rule in rules],
-        default_candidate="pending", observable_features=list(features),
-        candidate_ids=["pending"], max_depth=budget.max_depth)
+    try:
+        tree = _parse_classification(reply)
+    except (UnobservableConditionError, ValueError, KeyError, TypeError) as exc:
+        repair = dict(payload, repair_feedback=dict(
+            error=str(exc),
+            instruction="只引用 observable_features 中的字段，每项含 name 和 when={feature,op,threshold}（op 仅限 <,<=,>,>=,==,!=）。"))
+        tree = _parse_classification(send("classify_inputs_repair", repair))
     _, classes = assign_tree_candidates(tree, features)
     profiles = {}
     for label in sorted(set(classes)):

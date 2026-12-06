@@ -497,7 +497,7 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
             raise ValueError("双源物理定义缺失或冲突，不能冒充同变量融合")
         if continuation and not seeds:
             raise ValueError("当前网格变异支持EPSG:4326静态栅格，或至少三个真实共同时间的已声明瞬时量/带日区间累计量；未执行被拒方案")
-        results, shared_times, shared_fields = [], [], []
+        results, shared_times, shared_fields, valid_times = [], [], [], []
         for time in times:
             left, right, affine = read_pair(a, b, window, time, method)
             values = left.copy() if graphs else combine(left, right, task, steps, a.temporal)
@@ -505,6 +505,7 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
             if seeds and np.isfinite(left).all() and np.isfinite(right).all():
                 if a.times is not None:shared_times.append(a.times[time[0]])
                 shared_fields.append((left, right))
+                valid_times.append(time)
         axes = dict(x=affine.c + (np.arange(int(window.width))+.5)*affine.a,
                     y=affine.f + (np.arange(int(window.height))+.5)*affine.e)
         if a.times is None:
@@ -533,26 +534,29 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
             else:ds[variable].loc[dict(time=shared_times)] = updated
             execution["mutation_status"] = decision
         grouped_file = None
-        if regime_key:
+        grouped_details = None
+        if regime_key and graphs and len(shared_fields) >= 6:
             from ecodata.core.exceptions import EcoDataError
             try:
-                review, grouped = grouped_window_product(task, graphs, a, b, affine, times,
+                review, grouped = grouped_window_product(task, graphs, a, b, affine, valid_times,
                     shared_fields, ds, method, api_key=regime_key, progress=progress)
                 if grouped is not None:
-                    grouped_file, _ = artifact(grouped, "grouped-proxy-fusion.nc", variable)
+                    grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review
         file, details = artifact(ds, "aligned-filled-fusion.nc", variable)
     files=[file]
+    artifacts=[details]
     if grouped_file is not None:
         files.append(grouped_file)
+        artifacts.append(grouped_details)
     if search and search.get('candidate_trial_available') and search.get('candidate_product'):
         from pathlib import Path
         files.append(('trial-candidate.nc', Path(search['candidate_product']).read_bytes()))
     return dict(files=files, source_formats=[scan["rows"][index]["format"] for index, _ in task["fields"]],
                 target_format="NetCDF", original_report=[execution], grid_searches={task_id: search} if search else {},
-                local=dict(artifacts=[details], reason="已执行公共网格变异和最终交付检查。" if continuation else "已执行验收通过的网格对齐、备源补位及融合方案。"))
+                local=dict(artifacts=artifacts, reason="已执行公共网格变异和最终交付检查。" if continuation else "已执行验收通过的网格对齐、备源补位及融合方案。"))
 
 
 def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
