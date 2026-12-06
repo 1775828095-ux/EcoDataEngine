@@ -146,6 +146,11 @@ def test_issue4_three_plus_multisource_fusion(tmp_path):
     group_rows = [r for r in results if r.get("status") == "通过" and len(r.get("fields", [])) == 3]
     assert group_rows, results
     cid = group_rows[0]["candidate"]
+    from ecodata.desktop import recommendations
+    plan = recommendations.make_request(scan, summary, results, gated)
+    group_task = next(t for t in plan["tasks"] if t["candidate"] == cid)
+    assert group_task["graph_protocol"]["source_count"] == 3
+    assert len(group_task["graph_protocol"]["sources"]) == 3
     task = dict(gated[(cid, "fusion")], recipes=[["raster_task.spatial.bilinear", "spatial.blend"]])
     assert len(task["fields"]) == 3
     res = selected_processing.run(scan, [(f"{cid}:fusion", task)], tmp_path / "out_multi", model_id="data_only")

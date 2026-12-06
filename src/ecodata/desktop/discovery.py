@@ -1156,8 +1156,16 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                         **({'target_time_frequency':req_freq,'target_frequency':req_freq} if req_freq else {}))
                     task['methods']=_pp.methods(ds_list,task,target_frequency=req_freq)
                     prepared[cid,'fusion']=task
+                    group_context=dict(id=cid,fields=list(fields),possible_actions=['fusion'],
+                        target_model=MODELS.get(model_id),
+                        roles=[scan['rows'][idx]['roles'] for idx,_,_ in resolved],
+                        pair_details=[dict(details[fid],source=f'S{i}') for i,fid in enumerate(fields,1)],
+                        unit_check=public_unit_report(unit_checks[0]),
+                        units_equal=all(uc['status']=='equivalent' for uc in unit_checks),
+                        match_basis='multisource_grid_group')
                     results.append(dict(candidate=cid,action='fusion',fields=fields,status='通过',
                         next_step='alignment_then_fusion',block_code=None,
+                        field_group_context=group_context,
                         algorithm_candidates=task['methods']+task.get('weighted_methods',[]),
                         **({'target_grid':target} if target else {}),
                         **({'target_time_frequency':task['target_time_frequency']} if task.get('target_time_frequency') else {}),

@@ -2858,10 +2858,23 @@ class Window(QMainWindow):
             self.result_cards.reset("正在执行已核验方案并生成结果，请稍候…",processing=True)
             self.record_step('本地处理','正在执行已核验的处理方案')
             self.report_milestone('正在本地处理…')
-        self.work(lambda log:record_scoped_blocks(
-                      run(scan,tasks,folder,progress=log,model_id=model_id,api_key=key,mock=mock,
-                          **({'runtime_exclusions':exclusions} if exclusions else {})),blocks),
-                  lambda value:self.show_result(value,model_id))
+        enable_regime=self.dynamic_regime_check.isChecked()
+        def perform(log):
+            result=record_scoped_blocks(
+                run(scan,tasks,folder,progress=log,model_id=model_id,api_key=key,mock=mock,
+                    **({'runtime_exclusions':exclusions} if exclusions else {})),blocks)
+            if enable_regime and isinstance(result,dict) and not result.get('dynamic_regime_report'):
+                extracted=self._extract_regime_inputs_from_result(result)
+                if extracted is not None:
+                    try:
+                        X_obs,predictions,y_true,block_ids=extracted
+                        result['dynamic_regime_report']=self.run_dynamic_regime_on_arrays(
+                            X_obs,predictions,y_true,block_ids,
+                            variable=result.get('variable','target'),progress=log)
+                    except Exception as exc:
+                        result['dynamic_regime_note']=f'动态条件分群未触发：{exc}'
+            return result
+        self.work(perform, lambda value:self.show_result(value,model_id))
 
     def execute_original(self):
         from .release_gate import blocked_inputs, require, record_scoped_blocks, runtime_selection, scoped_blocks
@@ -3043,16 +3056,6 @@ class Window(QMainWindow):
         self.report_milestone('已取得本地执行结果，正在核对输出。')
         if self.scan and self.scan.get('file_agent_audit'):
             result['file_inspection'] = self.scan['file_agent_audit']
-        if self.dynamic_regime_check.isChecked() and not result.get('dynamic_regime_report'):
-            extracted = self._extract_regime_inputs_from_result(result)
-            if extracted is not None:
-                try:
-                    X_obs, predictions, y_true, block_ids = extracted
-                    result['dynamic_regime_report'] = self.run_dynamic_regime_on_arrays(
-                        X_obs, predictions, y_true, block_ids, variable=result.get('variable', 'target')
-                    )
-                except Exception as exc:
-                    result['dynamic_regime_note'] = f'动态条件分群未触发：{exc}'
         self.result=result
         from .issues import output
         self.present_issues(output(result))

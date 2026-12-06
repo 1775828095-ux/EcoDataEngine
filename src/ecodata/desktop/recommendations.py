@@ -297,7 +297,8 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                or (route=='pair_processing' and (bound.get('methods') or bound.get('time_methods'))))):
             from ecodata.algorithms.platform_search import platform_registry
             from ecodata.algorithms.spatial_fusion_task import graph_components
-            roles=['prepared_primary','prepared_background']
+            n_sources=len(bound.get('fields',()))
+            roles=['prepared_primary', *(['prepared_background'] * max(1, n_sources - 1))]
             if route=='observation_gap_search':roles=['prepared_background']
             variable='precipitation' if route=='independent_grid_search' else bound.get('variable') or bound.get('quantity')
             if not variable:continue
