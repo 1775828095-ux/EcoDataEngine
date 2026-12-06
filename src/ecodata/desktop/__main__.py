@@ -332,6 +332,22 @@ class Window(QMainWindow):
         time_target_layout.addWidget(self.target_time_input,1)
         inputs.addWidget(self.target_time_row)
         self.target_time_row.hide()
+        self.target_fmt_row=QWidget()
+        fmt_target_layout=QHBoxLayout(self.target_fmt_row)
+        fmt_target_layout.setContentsMargins(0,0,0,0)
+        fmt_target_layout.addWidget(QLabel('目标输出格式'))
+        self.target_fmt_input=QComboBox()
+        self.target_fmt_input.addItem('自动（按路由默认 NetCDF / 模型原生）','')
+        for fmt_name in ('NetCDF','GeoTIFF','CSV','TSV','Parquet','Excel','JSON','HDF5-NetCDF'):
+            self.target_fmt_input.addItem(fmt_name,fmt_name)
+        self.target_fmt_input.currentIndexChanged.connect(self.reset_presentation)
+        self.target_fmt_input.currentIndexChanged.connect(self.reset_target)
+        fmt_target_layout.addWidget(self.target_fmt_input,1)
+        self.dynamic_regime_check=QCheckBox('启用动态条件分群三方对照（DeepSeek + 诚实剪枝）')
+        self.dynamic_regime_check.setChecked(True)
+        fmt_target_layout.addWidget(self.dynamic_regime_check)
+        inputs.addWidget(self.target_fmt_row)
+        self.target_fmt_row.hide()
         scanbox.addWidget(input_card)
         hint=QLabel('选择本地数据与目标模型，平台将评估并生成处理方案。')
         hint.setObjectName('inputHint')
@@ -569,6 +585,7 @@ class Window(QMainWindow):
         rbox.addWidget(self.alg)
         row=QHBoxLayout()
         self.execute_button=self.button(row,"确认并执行本地处理",self.execute_now,primary=True)
+        self.regime_button=self.button(row,"动态条件分群三方对照",self.run_dynamic_regime_tool)
         rbox.addLayout(row)
         self.result_cards=ResultCards()
         rbox.addWidget(self.result_cards,1)
@@ -1405,8 +1422,16 @@ class Window(QMainWindow):
             return
         self.reset_presentation()
         self.decision_model=model_id
-        self.target_grid_row.setVisible(model_id=='data_only')
-        self.target_time_row.setVisible(model_id=='data_only')
+        show_constraints = (not self.conversion_only.isChecked()) and (model_id is not None)
+        self.target_grid_row.setVisible(show_constraints)
+        self.target_time_row.setVisible(show_constraints)
+        self.target_fmt_row.setVisible(show_constraints)
+        grid_hint = '可选，例如 0.1,0.1；填写后作为硬性输出要求' if model_id == 'data_only' else f'可选，留空按 {discovery.MODELS[model_id]} 默认剖面；填写可覆盖中间对齐网格（度）'
+        self.target_grid_input.setPlaceholderText(grid_hint)
+        if self.target_time_input.lineEdit() is not None:
+            time_hint = ('可选；留空按数据类型自动推荐，例如 1h、6h、1D、1ME' if model_id == 'data_only'
+                         else f'可选，留空按 {discovery.MODELS[model_id]} 默认/数据推荐，例如 1h、6h、1D')
+            self.target_time_input.lineEdit().setPlaceholderText(time_hint)
         self.model_button.setText(f"目标模型 · {discovery.MODELS[model_id]}")
         self.model.setCurrentIndex(self.model.findData(model_id))
         if self.scan is not None:
@@ -1426,8 +1451,10 @@ class Window(QMainWindow):
         if checked and self.decision_model=='data_only':
             self.decision_model=None
             self.model_button.setText('选择转换目标模型')
-        self.target_grid_row.setVisible(not checked and self.decision_model=='data_only')
-        self.target_time_row.setVisible(not checked and self.decision_model=='data_only')
+        show_constraints = (not checked) and bool(self.decision_model)
+        self.target_grid_row.setVisible(show_constraints)
+        self.target_time_row.setVisible(show_constraints)
+        self.target_fmt_row.setVisible(show_constraints)
 
     def show_conversion_scan(self,value):
         self.scan,self.scan_metrics=value
@@ -1486,7 +1513,8 @@ class Window(QMainWindow):
         self.work(scan_job,self.show_scan)
 
     def task_requirements(self):
-        if self.decision_model!='data_only':return {}
+        if self.conversion_only.isChecked():
+            return {}
         requirements={}
         if self.target_grid_input.text().strip():
             from ecodata.spatial.regridding import target_grid_spec
@@ -1500,6 +1528,9 @@ class Window(QMainWindow):
                 requirements['target_frequency']=normalize_frequency(time_text)
             except Exception as exc:
                 raise ValueError('目标时间分辨率请填写合法频率，例如 1h、6h、1D、1ME') from exc
+        fmt_choice=self.target_fmt_input.currentData()
+        if fmt_choice:
+            requirements['target_format']=str(fmt_choice)
         return requirements
 
     def show_scan(self,value):
@@ -2868,11 +2899,159 @@ class Window(QMainWindow):
             return record_scoped_blocks(result,[*blocks,*events])
         self.work(perform, lambda value:self.show_result(value,model))
 
+    def _extract_regime_inputs_from_result(self, result):
+        """Build observable feature table, sealed candidate predictions, targets, and blocks from *-evaluation.npz."""
+        if not isinstance(result, dict):
+            return None
+        from io import BytesIO
+        import numpy as np
+        import pandas as pd
+
+        eval_blobs = []
+        for name, raw in result.get("files", []):
+            if name.endswith("-evaluation.npz"):
+                eval_blobs.append((name, raw))
+        if len(eval_blobs) < 2 and self.run_temp is not None:
+            temp_dir = Path(self.run_temp.name)
+            for p in sorted(temp_dir.rglob("*-evaluation.npz")):
+                eval_blobs.append((p.stem, p.read_bytes()))
+        if len(eval_blobs) < 2:
+            return None
+
+        base_ref = None
+        base_coords = None
+        preds = {}
+        for name, raw in eval_blobs:
+            with np.load(BytesIO(raw)) as npz:
+                if "prediction" not in npz or "reference" not in npz or "reference_coordinates" not in npz:
+                    continue
+                pred = np.asarray(npz["prediction"], dtype=float)
+                ref = np.asarray(npz["reference"], dtype=float)
+                coords = np.asarray(npz["reference_coordinates"], dtype=float)
+                test_ids = np.asarray(npz["test_ids"]) if "test_ids" in npz else np.arange(ref.shape[1])
+                if pred.shape != ref.shape or len(test_ids) == 0:
+                    continue
+                if base_ref is None:
+                    base_ref = (ref, coords, test_ids)
+                elif not np.array_equal(coords, base_ref[1]) or pred.shape != base_ref[0].shape:
+                    continue
+                cid = name.rsplit("-evaluation", 1)[0].split("/")[-1]
+                preds[cid] = pred[:, test_ids]
+        if base_ref is None or len(preds) < 2:
+            return None
+        ref, coords, test_ids = base_ref
+        y_mat = ref[:, test_ids]
+        mask = np.isfinite(y_mat)
+        for p_mat in preds.values():
+            mask &= np.isfinite(p_mat)
+        if int(mask.sum()) < 24:
+            return None
+        n_t, n_s = y_mat.shape
+        lat_grid = np.broadcast_to(coords[test_ids, 1][None, :], (n_t, n_s))[mask]
+        lon_grid = np.broadcast_to(coords[test_ids, 0][None, :], (n_t, n_s))[mask]
+        time_grid = np.broadcast_to(np.arange(n_t, dtype=float)[:, None], (n_t, n_s))[mask]
+        flat_preds = {k: v[mask] for k, v in preds.items()}
+        pred_stack = np.vstack(list(flat_preds.values()))
+        X_obs = pd.DataFrame({
+            "latitude": lat_grid,
+            "longitude": lon_grid,
+            "time_step": time_grid,
+            "pred_mean": np.mean(pred_stack, axis=0),
+            "pred_spread": np.std(pred_stack, axis=0),
+        })
+        lat_med = float(np.median(lat_grid))
+        lon_med = float(np.median(lon_grid))
+        t_block = (time_grid >= float(np.median(time_grid))).astype(int)
+        s_block = ((lat_grid >= lat_med).astype(int) * 2) + (lon_grid >= lon_med).astype(int)
+        block_ids = np.array([f"T{tb}_S{sb}" for tb, sb in zip(t_block, s_block)])
+        y_true = y_mat[mask]
+        return X_obs, flat_preds, y_true, block_ids
+
+    def run_dynamic_regime_on_arrays(self, X_obs, predictions, y_true, block_ids, *, variable="precipitation", task_id="regime:partition", progress=None):
+        key = self.effective_api_key()
+        mock = self.mock.isChecked() or not key
+        return recommendations.recommend_regime_plan(
+            X_obs,
+            predictions,
+            y_true,
+            block_ids,
+            task_id=task_id,
+            variable=variable,
+            mock=mock,
+            api_key=key or None,
+            progress=progress,
+        )
+
+    def run_dynamic_regime_tool(self):
+        extracted = self._extract_regime_inputs_from_result(self.result)
+        if extracted is not None:
+            X_obs, predictions, y_true, block_ids = extracted
+            variable = (self.result.get("variable") if isinstance(self.result, dict) else None) or "target"
+            def job(log):
+                return self.run_dynamic_regime_on_arrays(X_obs, predictions, y_true, block_ids, variable=variable, progress=log)
+        else:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "选择包含可算特征、候选预测列与真值列的评估表", "", "Tabular (*.csv *.parquet)"
+            )
+            if not path:
+                return
+            import pandas as pd
+            frame = pd.read_parquet(path) if path.lower().endswith(".parquet") else pd.read_csv(path)
+            if len(frame) < 20 or len(frame.columns) < 4:
+                raise ValueError("评估表至少需要观测特征、真值列、分块列及至少两列候选预测值")
+            cols = list(frame.columns)
+            y_col, ok = QInputDialog.getItem(self, "动态条件分群", "选择真值列（y_true）", cols, 0, False)
+            if not ok:
+                return
+            b_col, ok = QInputDialog.getItem(self, "动态条件分群", "选择独立分块列（block_id）", cols, min(1, len(cols)-1), False)
+            if not ok:
+                return
+            pred_text, ok = QInputDialog.getText(
+                self, "动态条件分群", "输入至少两列候选算法预测列名（逗号分隔）"
+            )
+            if not ok or not pred_text.strip():
+                return
+            pred_cols = [c.strip() for c in re.split(r"[,，\s]+", pred_text.strip()) if c.strip()]
+            if len(pred_cols) < 2 or any(c not in frame.columns for c in pred_cols):
+                raise ValueError("请指定至少两列存在于表中的候选预测列")
+            feat_cols = [c for c in cols if c not in {y_col, b_col, *pred_cols}]
+            if not feat_cols:
+                raise ValueError("除真值、分块和预测列外，至少需要一个可在线计算的观测特征列")
+            X_obs = frame[feat_cols].copy()
+            predictions = {c: frame[c].to_numpy(dtype=float) for c in pred_cols}
+            y_true = frame[y_col].to_numpy(dtype=float)
+            block_ids = frame[b_col].to_numpy()
+            def job(log):
+                return self.run_dynamic_regime_on_arrays(X_obs, predictions, y_true, block_ids, variable=y_col, progress=log)
+
+        def done(report):
+            if isinstance(self.result, dict):
+                self.result["dynamic_regime_report"] = report
+                check = output_review.describe_output(self.result, self.profiles.get(self.decision_model))
+                items = output_review.cards(self.result, check)
+                summaries = output_review.selection_summaries(items, self.result.get("failed_tasks", []), self.selected_recommendations, result=self.result)
+                self.result_cards.render(items, check, summaries=summaries)
+                self.result_cards.update_check(check)
+            self.detail.appendPlainText(s.dump(dict(动态条件分群三方对照=report)))
+            self.show_progress(f"动态条件分群三方对照完成 · 判定：{report.get('verdict')}")
+
+        self.work(job, done)
+
     def show_result(self, result, model_id):
         self.record_step('本地处理','已取得执行结果，正在核对输出与未完成项')
         self.report_milestone('已取得本地执行结果，正在核对输出。')
         if self.scan and self.scan.get('file_agent_audit'):
             result['file_inspection'] = self.scan['file_agent_audit']
+        if self.dynamic_regime_check.isChecked() and not result.get('dynamic_regime_report'):
+            extracted = self._extract_regime_inputs_from_result(result)
+            if extracted is not None:
+                try:
+                    X_obs, predictions, y_true, block_ids = extracted
+                    result['dynamic_regime_report'] = self.run_dynamic_regime_on_arrays(
+                        X_obs, predictions, y_true, block_ids, variable=result.get('variable', 'target')
+                    )
+                except Exception as exc:
+                    result['dynamic_regime_note'] = f'动态条件分群未触发：{exc}'
         self.result=result
         from .issues import output
         self.present_issues(output(result))

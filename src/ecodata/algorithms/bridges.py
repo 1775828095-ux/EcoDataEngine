@@ -166,7 +166,7 @@ class CRSReprojectBridge:
         dy = float(np.median(np.diff(y_vals)))
         dx = float(np.median(np.diff(x_vals)))
         src_north_down = src_ds.isel({y_dim: slice(None, None, -1)})
-        src_transform = Affine.translation(float(x_vals.min()) - dx / 2.0, float(y_vals.max()) + dy / 2.0) * Affine.scale(dx, -dy)
+        src_transform = Affine.translation(float(x_vals.min()) - dx / 2.0, float(y_vals.max()) + dy / 2.0) @ Affine.scale(dx, -dy)
         dst_transform, dst_w, dst_h = calculate_default_transform(
             src_crs, target_crs, len(x_vals), len(y_vals),
             float(x_vals.min()) - dx / 2.0, float(y_vals.min()) - dy / 2.0,
@@ -186,12 +186,32 @@ class CRSReprojectBridge:
         dst_lon = dst_transform.c + (np.arange(dst_w) + 0.5) * dst_transform.a
         dst_lat_desc = dst_transform.f + (np.arange(dst_h) + 0.5) * dst_transform.e
         dst_lat = dst_lat_desc[::-1]
-        coords = {y_dim: dst_lat, x_dim: dst_lon}
+        out_y, out_x = ("lat", "lon") if target_crs.equals(CRS.from_epsg(4326)) else (y_dim, x_dim)
+        coords = {out_y: dst_lat, out_x: dst_lon}
+        if target_crs.equals(CRS.from_epsg(4326)):
+            coords["lat"] = ("lat", dst_lat, {"units": "degrees_north", "standard_name": "latitude"})
+            coords["lon"] = ("lon", dst_lon, {"units": "degrees_east", "standard_name": "longitude"})
         if has_time:
             coords["time"] = src_ds["time"]
-        dims = ("time", y_dim, x_dim) if has_time else (y_dim, x_dim)
+        dims = ("time", out_y, out_x) if has_time else (out_y, out_x)
         data = warped if has_time else warped[0]
-        out = xr.Dataset({context.variable: (dims, data, dict(field.attrs))}, coords=coords, attrs={**src_ds.attrs, "crs": target_crs.to_string()})
+        out_attrs = {**src_ds.attrs, "crs": target_crs.to_string()}
+        if target_crs.equals(CRS.from_epsg(4326)):
+            out_attrs.update(spatial_x="lon", spatial_y="lat")
+        data_vars = {context.variable: (dims, data, dict(field.attrs))}
+        if "time_bounds" in src_ds:
+            data_vars["time_bounds"] = src_ds["time_bounds"]
+        if "uncertainty" in src_ds and set(src_ds["uncertainty"].dims) == set(field.dims):
+            u_field = src_north_down["uncertainty"]
+            u_arr = np.asarray(u_field.transpose("time", y_dim, x_dim).values if has_time else u_field.transpose(y_dim, x_dim).values, dtype=float)
+            u_frames = u_arr if has_time else u_arr[None, ...]
+            u_warped = np.full((u_frames.shape[0], dst_h, dst_w), np.nan, dtype=float)
+            for idx in range(u_frames.shape[0]):
+                reproject(u_frames[idx], u_warped[idx], src_transform=src_transform, src_crs=src_crs, src_nodata=np.nan,
+                          dst_transform=dst_transform, dst_crs=target_crs, dst_nodata=np.nan, resampling=Resampling.bilinear)
+            u_warped = u_warped[:, ::-1, :]
+            data_vars["uncertainty"] = (dims, u_warped if has_time else u_warped[0], dict(u_field.attrs))
+        out = xr.Dataset(data_vars, coords=coords, attrs=out_attrs)
         record = TransformRecord(self.spec.id, {"from_crs": src_crs.to_string(), "to_crs": target_crs.to_string(), "method": method},
                                  int(field.size), int(out[context.variable].size), perf_counter() - started)
         return AlgorithmResult(EcoDataBundle(out, context.sources[0].history + (record,)), self.spec.id, record.parameters)

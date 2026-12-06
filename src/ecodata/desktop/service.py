@@ -321,6 +321,10 @@ def preview(summary, file=None, *, local_evidence=None):
                   "3）最终在封存块上同预算比较全局最优、固定时空分块与动态分区策略。"
                   "返回 JSON 对象：groups（数组，每项含 name、when={feature,op,threshold}、candidate_id、reason）、"
                   "default_candidate（默认回退候选 ID）与 reason（中文说明）；若也可直接提供 tree（嵌套 RegimeNode）。")
+        if summary.get("phase") == "classify_inputs":
+            prompt = ("只根据给出的任务目标、部署期可观测特征和开发样本画像提出初始二分规则，"
+                      "返回 JSON 对象，包含 groups 数组，每项含唯一 name、when={feature,op,threshold}、reason。"
+                      "条件按顺序匹配并保留默认类。此轮不选算法，无依据时返回空数组。")
     if stage == "bayesian_revision":
         prompt = ("根据 bias_evidence 中上一个方案实际初筛的不适配数、候选与基线 RMSE、偏差和失败规则，"
                   "结合 current_development 的分组试跑及 previous_development_trials 的前后对照，"
@@ -343,6 +347,9 @@ def preview(summary, file=None, *, local_evidence=None):
                   "优先比较不同订正思路，别只改时间配对。original_grid 可作为保守候选。"
                   "已有实测始终保留，补缺估计不能替代实测。扰动样本未配对，不能据此推断实测偏差。"
                   "此轮尚无试跑分数。返回 JSON 对象 proposals 数组，每项含 task、time_matching、correction、reason。")
+        if any(t.get("group_profiles") for t in summary.get("tasks", ())):
+            prompt += ("先查看本地已执行的 classification 与各类 group_profiles，按类推荐算法或图，"
+                       "说明适配的类别和依据。多个类别可共享同一候选；后续以本地数值试跑决定是否采用。")
         if any(t.get('graph_protocol') for t in summary.get('tasks',())):
             prompt+=(" 有 graph_protocol 的任务可在任意方案中用 graph 替代 correction，自主连接有契约的算法。"
                      "给出 time_matching、reason 和 graph={nodes:[{id,algorithm,parents,parameters}],output}。"
@@ -1010,6 +1017,10 @@ def run(state, folder, confirmed, progress=None, *, model_id=None):
         from .local_search import pareto_comparison
         audit["pareto_comparison"]=pareto_comparison(rankings)
     audit["files"]=files
+    if mode == "fusion" and fmt and fmt != "NetCDF":
+        from .format_export import convert_result_outputs
+
+        audit = convert_result_outputs(audit, fmt, state.get("variable"))
     # Verify the same packaging path that export will use, before any AI review.
     bundle(audit)
     return audit
@@ -1140,7 +1151,7 @@ def run_original_workbench(scan, model_id, folder, progress=None, *, declared_on
                                            recommendations=recommendations,admission=admission)
         except (ValueError,OSError,EcoDataError) as exc:
             if admission is None:raise
-            assert_current(scan)
+            assert_current(scan, exclude=folder)
             from ecodata.core.continuation import decision,receipt
             reason=str(exc)
             result=dict(mode='selected_operations',files=[],search=None,source_formats=[],target_format='',
@@ -1150,7 +1161,7 @@ def run_original_workbench(scan, model_id, folder, progress=None, *, declared_on
         # The original archive is already wrapped for desktop display. Keep
         # receipts in downloads through the common result envelope as well.
         result=attach(result,folder,recovery)
-        assert_current(scan)
+        assert_current(scan, exclude=folder)
         return result
 
 
@@ -1159,7 +1170,7 @@ def _run_original_workbench(scan, model_id, folder, progress=None, *, declared_o
     from pathlib import Path
     from ecodata.algorithms.automatic_preparation import prepare_uploads
     from ecodata.interface.engineering_upload import LocalUpload
-    assert_current(scan)
+    assert_current(scan, exclude=folder)
     root=scan["path"]
     uploads=[LocalUpload(path.relative_to(root).as_posix() if root.is_dir() else path.name,path)
              for path,*_ in scan["signature"]]
@@ -1186,7 +1197,7 @@ def _run_original_workbench(scan, model_id, folder, progress=None, *, declared_o
         from ecodata.algorithms.platform_search import with_recommendations
         result=prepare_uploads(uploads,model_id,folder,progress=progress,**({'admission':admission} if admission is not None else {}),
                                request_builder=lambda request:with_recommendations(model_request(request,model_id),recommendations))
-    assert_current(scan)
+    assert_current(scan, exclude=folder)
     archive=Path(result["archive"]).resolve(strict=True)
     if not archive.is_relative_to(folder.resolve()):
         raise ValueError("原版流程返回了任务目录之外的输出")

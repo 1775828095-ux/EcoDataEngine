@@ -14,7 +14,7 @@ def run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=F
         result=_run(scan,tasks,folder,progress,model_id=model_id,api_key=api_key,mock=mock,
                     runtime_exclusions=runtime_exclusions)
         result=attach(result,folder,recovery)
-        assert_current(scan)
+        assert_current(scan, exclude=folder)
         return result
 
 
@@ -23,10 +23,11 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
     from ecodata.core.continuation import decision,receipt
     from . import gap_search, independent_alignment, pair_processing, reference_search, station_grid
 
-    assert_current(scan)
+    assert_current(scan, exclude=folder)
     files, artifacts, reports, formats, outputs, notes = [], [], [], [], [], []
     searches, failures = {}, []
     native_updates=[]
+    regime_options = {"regime_key": api_key} if api_key and not mock else {}
     excluded=list(runtime_exclusions)
     for index,(task_id,task) in enumerate(tasks,1):
         stage = folder/f"group-{index}"
@@ -54,13 +55,13 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 if rejected:
                     raise ValueError(rejected[0]['reason'])
             if route == "station_grid":
-                result = station_grid.run(scan,task_id,task,stage,model_id,progress)
+                result = station_grid.run(scan,task_id,task,stage,model_id,progress, **regime_options)
             elif route == "windowed_grid_recipe":
                 from .windowed_grid_recipe import run as run_grid_recipe
-                result = run_grid_recipe(scan, task_id, task, stage, model_id, progress)
+                result = run_grid_recipe(scan, task_id, task, stage, model_id, progress, **regime_options)
             elif route == "indexed_table_recipe":
                 from .indexed_table_recipe import run as run_table_recipe
-                result = run_table_recipe(scan, task_id, task, stage, model_id, progress)
+                result = run_table_recipe(scan, task_id, task, stage, model_id, progress, **regime_options)
             elif route == "structure_conversion":
                 result = pair_processing.run_conversion(scan,task_id,task,stage,model_id,progress)
             elif route == "statistical_preprocessing":
@@ -81,11 +82,15 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 raise ValueError("该任务未绑定可执行入口")
         except Exception as exc:
             from .issues import exception
-            assert_current(scan)
+            assert_current(scan, exclude=folder)
             excluded.extend(rejected or [dict(task_ids=[task_id],execution_fields=task.get('runtime_fields',()),
                                               reason=str(exc))])
             failures.append(dict(task=task_id,reason=str(exc),issues=exception(exc)))
             continue
+        if task.get("target_format"):
+            from .format_export import convert_result_outputs
+
+            result = convert_result_outputs(result, task["target_format"], task.get("quantity"))
         formats.extend(result["source_formats"])
         native_updates.extend(result.get('native_updates',[]))
         outputs.append(result["target_format"])
@@ -131,7 +136,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                     original["research_archive"] = research["original_archive"]
                     original["research_records"] = research["research_records"]
                 return original
-    assert_current(scan)
+    assert_current(scan, exclude=folder)
     if not files and research:
         research["failed_tasks"] = failures
         research['continuation']=receipt([decision('operation',f['task'],f['reason']) for f in failures],['研究附加步骤'])

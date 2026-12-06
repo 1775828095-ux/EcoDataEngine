@@ -622,6 +622,29 @@ def selection_summaries(items, failures, recommendations, *, result=None):
             if summary not in summaries:
                 summaries.append(summary)
     result=result or {}
+    regime=result.get('dynamic_regime_report')
+    if isinstance(regime, dict) and regime.get('verdict'):
+        three_way=regime.get('three_way_confirmation') or {}
+        g_rmse=(three_way.get('global_best') or {}).get('RMSE')
+        f_rmse=(three_way.get('fixed_stratum') or {}).get('RMSE')
+        d_rmse=(three_way.get('dynamic_regime') or {}).get('RMSE')
+        verdict=regime.get('verdict')
+        reason=(
+            f"判定 {verdict}（规则来源 {regime.get('rule_origin', 'unknown')}）。"
+            f"全局 RMSE={g_rmse:.4g}" if isinstance(g_rmse, (int, float)) else f"判定 {verdict}。"
+        )
+        if isinstance(f_rmse, (int, float)) and isinstance(d_rmse, (int, float)):
+            reason += f"，固定分层 RMSE={f_rmse:.4g}，动态条件分群 RMSE={d_rmse:.4g}。"
+        wins=three_way.get('dynamic_block_wins_vs_global')
+        if wins:
+            reason += f" 独立分块胜率（vs全局）{wins}。"
+        summaries.append(dict(
+            task=regime.get('task', 'regime:partition'),
+            title='动态条件分群 · 三方对照结论',
+            performed=True,
+            steps=['regime.dynamic_partition'],
+            reason=reason,
+        ))
     for task,search in searches(result).items():
         evidence=search.get('evidence',{})
         frontier=search.get('reference_frontier') or evidence.get('reference_frontier')

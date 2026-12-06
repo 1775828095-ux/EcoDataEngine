@@ -203,7 +203,37 @@ def contained_cell_grid(source,target):
     return out
 
 
-def common_pair_grid(datasets, variable, conservative):
+def reproject_dataset_to_4326(dataset: xr.Dataset, variable: str, method: str = "bilinear") -> xr.Dataset:
+    """Reproject a rectilinear projected/non-4326 grid dataset to ascending EPSG:4326 lat/lon."""
+    from pyproj import CRS
+    raw_crs = dataset.attrs.get("crs")
+    if not raw_crs:
+        raise SchemaError("空间重投影需要明确声明的 CRS")
+    src_crs = CRS.from_user_input(raw_crs)
+    if src_crs.equals(CRS.from_epsg(4326)) and {"lat", "lon"} <= set(dataset.dims):
+        return normalize_grid_axes(dataset)[0]
+    from ecodata.algorithms.bridges import CRSReprojectBridge
+    from ecodata.algorithms.contracts import AlgorithmContext
+
+    norm_axes = ("lat", "lon") if {"lat", "lon"} <= set(dataset.dims) else ("y", "x")
+    ds_norm, _ = normalize_grid_axes(dataset, axes=norm_axes)
+    kind = ds_norm[variable].attrs.get("data_kind", ds_norm.attrs.get("data_kind", "continuous"))
+    sem_type = "categorical" if kind == "categorical" else "continuous"
+    resampling = "nearest" if (method == "nearest" or sem_type == "categorical") else "bilinear"
+    ctx = AlgorithmContext(
+        sources=(EcoDataBundle(ds_norm),),
+        variable=variable,
+        semantic_type=sem_type,
+        parameters={"target_crs": "EPSG:4326", "resampling": resampling},
+    )
+    out = CRSReprojectBridge().run(ctx).data.dataset
+    out, _ = normalize_grid_axes(out)
+    out.attrs["crs_reprojected_from"] = src_crs.to_string()
+    return out
+
+
+def common_multi_grid(datasets, variable, conservative):
+    """Find common coarsest regular lat/lon grid inside the shared extent of N >= 2 grids."""
     grids = [normalize_grid_axes(ds)[0] for ds in datasets]
     axes = ("lat", "lon")
     if not all(set(axes) <= set(ds[variable].dims) and
@@ -213,17 +243,29 @@ def common_pair_grid(datasets, variable, conservative):
     if not all(np.allclose(step, step[0]) for pair in differences for step in pair):
         raise ValueError("目标分辨率需要规则网格间距")
     steps = [[step[0] for step in pair] for pair in differences]
-    target = next((i for i in (0, 1) if np.all(np.asarray(steps[i]) >= np.asarray(steps[1-i])-1e-10)), None)
+    target = next(
+        (i for i in range(len(grids))
+         if all(np.all(np.asarray(steps[i]) >= np.asarray(steps[j]) - 1e-10) for j in range(len(grids)) if j != i)),
+        None,
+    )
     if target is None:
-        raise ValueError("两个坐标轴粗细交叉，须指定目标网格")
-    base, source = grids[target], grids[1-target]
-    for j, axis in enumerate(axes):
-        half = steps[target][j]/2 if conservative else 0
-        margin = steps[1-target][j]/2 if conservative else 0
-        keep = ((base[axis]-half >= float(source[axis][0])-margin-1e-9) &
-                (base[axis]+half <= float(source[axis][-1])+margin+1e-9))
-        base = base.isel({axis:np.flatnonzero(keep.values)})
-        if base[axis].size < 2:
-            raise ValueError("共同网格覆盖不足两行两列")
-    return base, source, target
+        raise ValueError("多个坐标轴粗细交叉，须指定目标网格")
+    base = grids[target]
+    for idx, source in enumerate(grids):
+        if idx == target:
+            continue
+        for j, axis in enumerate(axes):
+            half = steps[target][j] / 2 if conservative else 0
+            margin = steps[idx][j] / 2 if conservative else 0
+            keep = ((base[axis] - half >= float(source[axis][0]) - margin - 1e-9) &
+                    (base[axis] + half <= float(source[axis][-1]) + margin + 1e-9))
+            base = base.isel({axis: np.flatnonzero(keep.values)})
+            if base[axis].size < 2:
+                raise ValueError("共同网格覆盖不足两行两列")
+    return base, grids, target
+
+
+def common_pair_grid(datasets, variable, conservative):
+    base, grids, target = common_multi_grid(datasets, variable, conservative)
+    return base, grids[1 - target], target
 

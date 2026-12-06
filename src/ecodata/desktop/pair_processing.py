@@ -9,7 +9,15 @@ import xarray as xr
 from ecodata.core.schemas import EcoDataBundle
 from ecodata.models.alignment_bridge import spatial
 from ecodata.models.scientific_schema import compare_units, convert_matched_field
-from ecodata.spatial.regridding import GridRegridder, RegridConfig, normalize_grid_axes
+from ecodata.spatial.regridding import (
+    GridRegridder,
+    RegridConfig,
+    common_multi_grid,
+    normalize_grid_axes,
+    reproject_dataset_to_4326,
+    require_target_grid,
+    resolve_target_grid,
+)
 from ecodata.temporal.semantic import (
     SemanticTimeConfig,
     SemanticTimeResampler,
@@ -194,11 +202,35 @@ def prepare(datasets, task):
     return out
 
 
-def grid_coordinates(datasets):
+def _is_epsg4326(ds):
+    from pyproj import CRS
+    raw = ds.attrs.get("crs")
+    return bool(raw) and CRS.from_user_input(raw).equals(CRS.from_epsg(4326))
+
+
+def _ensure_4326_rectilinear(datasets, variable, *, method="bilinear"):
+    out = []
+    for ds in datasets:
+        dims = set(ds[variable].dims) if variable in ds else set(ds.dims)
+        if not _is_epsg4326(ds) and (
+            ({"y", "x"} <= dims and ds.sizes.get("y", 0) >= 2 and ds.sizes.get("x", 0) >= 2)
+            or ({"lat", "lon"} <= dims and ds.sizes.get("lat", 0) >= 2 and ds.sizes.get("lon", 0) >= 2)
+        ):
+            kind = ds[variable].attrs.get("data_kind", "continuous") if variable in ds else "continuous"
+            resampling = "nearest" if (method == "nearest" or kind == "categorical") else "bilinear"
+            out.append(reproject_dataset_to_4326(ds, variable, method=resampling))
+        else:
+            out.append(ds)
+    return out
+
+
+def grid_coordinates(datasets, *, target_grid=None, variable=None):
     from pyproj import CRS
 
     if any(not ds.attrs.get("crs") for ds in datasets):
         raise ValueError("重采样需要明确 CRS")
+    if target_grid is not None and variable:
+        datasets = _ensure_4326_rectilinear(datasets, variable)
     target_crs = CRS.from_user_input(datasets[0].attrs["crs"])
     grids = []
     for ds in datasets:
@@ -206,22 +238,27 @@ def grid_coordinates(datasets):
         grids.append(renamed.assign_attrs(spatial_x="lon",spatial_y="lat"))
     if not all({"lat","lon"} <= set(ds.dims) for ds in grids):
         raise ValueError("栅格重投影需要可绑定到原版规则轴的坐标")
-    restore = {"lon":"x","lat":"y"} if target_crs.is_projected else {}
+    restore = {"lon":"x","lat":"y"} if target_crs.is_projected and target_grid is None and same_crs(datasets) else {}
     return grids, restore
 
 
 def same_crs(datasets):
     from pyproj import CRS
-    left,right = [CRS.from_user_input(ds.attrs["crs"]) for ds in datasets]
-    return left.equals(right)
+    if not datasets:
+        return True
+    first = CRS.from_user_input(datasets[0].attrs["crs"])
+    return all(first.equals(CRS.from_user_input(ds.attrs["crs"])) for ds in datasets[1:])
 
 
 def grid_plan(datasets, variable, conservative):
+    if len(datasets) > 2:
+        base, _, target = common_multi_grid(datasets, variable, conservative)
+        return base, None, target
     from ecodata.spatial.regridding import common_pair_grid
     return common_pair_grid(datasets,variable,conservative)
 
 
-def spatial_methods(datasets, variable):
+def spatial_methods(datasets, variable, *, target_grid=None):
     supports = {ds[variable].attrs.get("spatial_semantics") for ds in datasets}
     kinds = {ds[variable].attrs.get("data_kind") for ds in datasets}
     if supports <= {"cell_mean", "flux"} and kinds == {"continuous"}:
@@ -234,13 +271,23 @@ def spatial_methods(datasets, variable):
         methods = ["raster_task.spatial.nearest"]
     else:
         raise ValueError("空间支持未声明，或单元均值/通量与点估计不宜按同一种规则重采样")
-    if same_crs(datasets):
-        grid_plan(datasets, variable, methods[0]=="spatial.regrid.conservative")
+    working = datasets
+    if target_grid is not None or not same_crs(datasets):
+        if methods[0] == "spatial.regrid.conservative" or target_grid is not None or len(datasets) > 2:
+            working = _ensure_4326_rectilinear(datasets, variable, method="nearest" if "nearest" in methods[0] else "bilinear")
+    if target_grid is not None:
+        resolve_target_grid(working, target_grid)
+        return methods
+    if same_crs(working):
+        if len(working) >= 2:
+            common_multi_grid(working, variable, methods[0]=="spatial.regrid.conservative")
+        else:
+            normalize_grid_axes(working[0])
     else:
         if methods[0]=="spatial.regrid.conservative":
             raise ValueError("跨投影单元均值或通量需原版守恒适配及明确目标网格")
         from ecodata.io.structures import raster_plane
-        for ds in datasets:
+        for ds in working:
             if set(ds[variable].dims)-{"time","lat","lon"}:
                 raise ValueError("原版跨投影重采样只支持平面或时间序列栅格")
             ds = ds.isel(time=0,drop=True) if "time" in ds[variable].dims else ds
@@ -279,7 +326,7 @@ def time_plan_info(datasets, variable, *, target_frequency=None, physical_quanti
         if len(datasets) >= 2:
             starts = [pd.Timestamp(ds.time_bounds.values[0,0]) for ds in datasets if "time_bounds" in ds]
             step = max(s[0] for s in steps) if all(len(s) for s in steps) else None
-            if len(starts) != 2 or (target_frequency is None and step and (starts[0]-starts[1]).value % step):
+            if len(starts) != len(datasets) or (target_frequency is None and step and any((starts[0]-s).value % step for s in starts[1:])):
                 raise ValueError("均值或累计数据须有一致的目标统计区间边界")
         counts = [len(t) for t in times]
         if any(count * count > 4_000_000 for count in counts):
@@ -313,23 +360,25 @@ def methods(datasets, task, *, target_frequency=None):
         task["time_frequency_origin"] = origin
         task["time_frequency_reason"] = reason
         return options
+    target_grid = task.get("target_grid")
     if action == "align_space":
-        grids, _ = grid_coordinates(datasets)
-        return spatial_methods(grids, variable)
+        grids, _ = grid_coordinates(datasets, target_grid=target_grid, variable=variable)
+        return spatial_methods(grids, variable, target_grid=target_grid)
     static_pair = all("time" not in ds[variable].dims for ds in datasets)
     if static_pair:
         task["static_pair"] = True
-    if all("uncertainty" in ds for ds in datasets):
+    if len(datasets) == 2 and all("uncertainty" in ds for ds in datasets):
         from ecodata.fusion.alignment import fusion_compatibility
         weighted_check = fusion_compatibility(datasets,variable)
         if weighted_check["ready"]:
             task["weighted_methods"] = list(WEIGHTED)
-            if static_pair:
+            if static_pair and target_grid is None:
                 return []
-    grids = [spatial(ds, variable)[0] for ds in datasets]
+    prepared_grids = _ensure_4326_rectilinear(datasets, variable) if (target_grid is not None or not same_crs(datasets) or any(not _is_epsg4326(d) and {"y", "x"} <= set(d[variable].dims) for d in datasets)) else datasets
+    grids = [spatial(ds, variable)[0] for ds in prepared_grids]
     if static_pair and all(set(ds[variable].dims)=={"lat","lon"} and
                            ds[variable].attrs.get("data_kind")=="continuous" for ds in grids):
-        return spatial_methods(grids, variable)
+        return spatial_methods(grids, variable, target_grid=target_grid)
     sem = {ds[variable].attrs.get("temporal_semantics") for ds in grids}
     if sem != {"instantaneous"}:
         raise ValueError("通用空间试跑需要已确认的瞬时口径；日累计降水和合成卫星走各自适配")
@@ -360,7 +409,7 @@ def methods(datasets, task, *, target_frequency=None):
         task["time_methods"] = time_methods
     rectilinear = all(ds.lat.dims == ("lat",) and ds.lon.dims == ("lon",) for ds in grids)
     if rectilinear:
-        return spatial_methods(grids, variable)
+        return spatial_methods(grids, variable, target_grid=target_grid)
     if any(ds[variable].attrs.get("spatial_semantics") not in {"grid_estimate", "point"} for ds in grids):
         raise ValueError("曲线网格试跑需要确认点估计的空间支持")
     from ecodata.algorithms.spatial_fusion_task import positions
@@ -399,31 +448,59 @@ def table_time_plan(datasets, variable):
 
 
 def common_times(datasets):
-    return clock(datasets[0]).intersection(clock(datasets[1]))
+    out = clock(datasets[0])
+    for ds in datasets[1:]:
+        out = out.intersection(clock(ds))
+    return out
 
 
-def apply_space(datasets, variable, method):
+def apply_space(datasets, variable, method, *, target_grid=None):
     method = SPACE[method]
+    if target_grid is not None:
+        working = _ensure_4326_rectilinear(datasets, variable, method=method)
+        target = resolve_target_grid(working, target_grid)
+        cfg = RegridConfig(method, tuple(target.lat.values), tuple(target.lon.values), variable)
+        out = []
+        transforms = []
+        for ds in working:
+            converted = GridRegridder(cfg).apply(EcoDataBundle(ds))
+            aligned = converted.data.dataset
+            if not np.isfinite(aligned[variable]).any():
+                raise ValueError("按目标网格对齐后共同范围没有有效像元")
+            if "time_bounds" in ds:
+                aligned["time_bounds"] = ds.time_bounds
+            require_target_grid(aligned, target, variable)
+            out.append(aligned)
+            transforms.append(converted.record.as_dict())
+        return out, dict(target_source=0, target_grid=target_grid, transforms=transforms)
     if not same_crs(datasets):
-        from ecodata.fusion.alignment import reproject_fields
-        base, source = [normalize_grid_axes(ds)[0] for ds in datasets]
-        aligned, report = reproject_fields(source,base,(variable,),method)
+        if len(datasets) == 2 and method != "conservative":
+            from ecodata.fusion.alignment import reproject_fields
+            base, source = [normalize_grid_axes(ds)[0] for ds in datasets]
+            aligned, report = reproject_fields(source,base,(variable,),method)
+            if not np.isfinite(aligned[variable]).any():
+                raise ValueError("投影转换后没有共同有效像元")
+            if "time_bounds" in source:
+                aligned["time_bounds"] = source.time_bounds
+            return [base,aligned],dict(target_source=1,transform=report,target_policy="first_source_crs")
+        datasets = _ensure_4326_rectilinear(datasets, variable, method=method)
+    base, grids, target = common_multi_grid(datasets, variable, method=="conservative")
+    cfg = RegridConfig(method, tuple(base.lat.values), tuple(base.lon.values), variable)
+    out = []
+    transforms = []
+    for idx, source in enumerate(grids):
+        if idx == target:
+            out.append(base)
+            continue
+        converted = GridRegridder(cfg).apply(EcoDataBundle(source))
+        aligned = converted.data.dataset
         if not np.isfinite(aligned[variable]).any():
-            raise ValueError("投影转换后没有共同有效像元")
+            raise ValueError("对齐后的共同范围没有有效像元")
         if "time_bounds" in source:
             aligned["time_bounds"] = source.time_bounds
-        return [base,aligned],dict(target_source=1,transform=report,target_policy="first_source_crs")
-    base, source, target = grid_plan(datasets, variable, method=="conservative")
-    cfg = RegridConfig(method, tuple(base.lat.values), tuple(base.lon.values), variable)
-    converted = GridRegridder(cfg).apply(EcoDataBundle(source))
-    aligned = converted.data.dataset
-    if not np.isfinite(aligned[variable]).any():
-        raise ValueError("对齐后的共同范围没有有效像元")
-    if "time_bounds" in source:
-        aligned["time_bounds"] = source.time_bounds
-    out = [base, base]
-    out[1-target] = aligned
-    return out, dict(target_source=target+1, transform=converted.record.as_dict())
+        out.append(aligned)
+        transforms.append(converted.record.as_dict())
+    return out, dict(target_source=target+1, transform=transforms[0] if len(transforms)==1 else transforms)
 
 
 def apply_time(datasets, variable, method, *, target_frequency=None, physical_quantity=None):
@@ -535,8 +612,11 @@ def run(scan, task_id, task, folder, model_id, progress):
     datasets, hashes = fields(scan, task)
     variable = task["quantity"]
     datasets = prepare(datasets, task)
-    if task["action"] == "fusion" and hashes[0]==hashes[1]:
-        raise ValueError("同一内容不能作为两个独立来源")
+    if task["action"] == "fusion" and len(set(hashes)) != len(hashes):
+        raise ValueError("同一内容不能作为多个独立来源")
+    target_grid = task.get("target_grid")
+    if target_grid is not None or (task["action"] == "fusion" and any(not _is_epsg4326(d) and {"y", "x"} <= set(d[variable].dims) for d in datasets)):
+        datasets = _ensure_4326_rectilinear(datasets, variable)
     raw_prepared = datasets
     restore_axes = {}
     static_pair = all("time" not in ds[variable].dims for ds in datasets)
@@ -551,7 +631,7 @@ def run(scan, task_id, task, folder, model_id, progress):
     else:
         coordinate_reports = []
         if task["action"] == "align_space":
-            datasets, restore_axes = grid_coordinates(datasets)
+            datasets, restore_axes = grid_coordinates(datasets, target_grid=target_grid, variable=variable)
     files, artifacts, reports, searches = [], [], [], {}
     seeds_by_method = {}
     recipes=task["recipes"]
@@ -574,9 +654,13 @@ def run(scan, task_id, task, folder, model_id, progress):
             pipeline = UnifiedAlgorithmPipeline(registry)
             bundles = tuple(EcoDataBundle(ds) for ds in raw_prepared)
             tlat = tlon = None
-            if len(raw_prepared) >= 2 and all({'lat','lon'}.issubset(d.coords) for d in raw_prepared[:2]) and same_crs(raw_prepared[:2]):
+            if target_grid is not None:
+                tgt = resolve_target_grid(raw_prepared, target_grid)
+                tlat = tuple(float(v) for v in tgt.lat.values)
+                tlon = tuple(float(v) for v in tgt.lon.values)
+            elif len(raw_prepared) >= 2 and all({'lat','lon'}.issubset(d.coords) for d in raw_prepared) and same_crs(raw_prepared):
                 try:
-                    base_g, _, _ = grid_plan(raw_prepared[:2], variable, False)
+                    base_g, _, _ = grid_plan(raw_prepared, variable, False)
                     tlat = tuple(float(v) for v in base_g.lat.values)
                     tlon = tuple(float(v) for v in base_g.lon.values)
                 except Exception:
@@ -671,17 +755,25 @@ def run(scan, task_id, task, folder, model_id, progress):
             process['deferred_graph_selection']=True
         elif method in WEIGHTED:
             from ecodata.fusion.alignment import align_and_fuse
-            fused,report = align_and_fuse(working if len(alignments)>1 else raw_prepared,variable,method=WEIGHTED[method])
+            aligned_working = working if len(alignments)>1 else raw_prepared
+            if target_grid is not None:
+                w_method = "raster_task.spatial.nearest" if WEIGHTED[method] == "nearest" else "raster_task.spatial.bilinear"
+                aligned_working, space_report = apply_space(aligned_working, variable, w_method, target_grid=target_grid)
+                process.update(space_report)
+            fused,report = align_and_fuse(aligned_working,variable,method=WEIGHTED[method])
             output = [fused.dataset]
             process["transform"] = report
             from ecodata.evaluation.blocked_confirmation import engineering_review
             process['recommendation_review']=engineering_review(output[0],variable)
         elif method in SPACE:
             if len(working) == 1:
-                norm_one, _ = normalize_grid_axes(working[0])
-                output, report = [norm_one], dict(target_source=1, single_source=True)
+                if target_grid is not None:
+                    output, report = apply_space(working, variable, method, target_grid=target_grid)
+                else:
+                    norm_one, _ = normalize_grid_axes(working[0])
+                    output, report = [norm_one], dict(target_source=1, single_source=True)
             else:
-                output, report = apply_space(working, variable, method)
+                output, report = apply_space(working, variable, method, target_grid=target_grid)
             process.update(report)
         elif method == "units.harmonize" and len(working) == 1:
             output, report = working, dict(target_source=1, single_source=True, unit=task["unit"])
@@ -713,12 +805,13 @@ def run(scan, task_id, task, folder, model_id, progress):
         if task["action"] == "fusion" and (method not in WEIGHTED or autonomous):
             times = None if static_pair else common_times(output)
             if times is not None and not len(times):
-                raise ValueError("两源没有可比较的共同时间")
+                raise ValueError("多源没有可比较的共同时间")
             inputs = []
             from ecodata.algorithms.spatial_fusion_task import positions
-            # Use the coarser grid as primary when the two sources were mapped to it.
-            primary = 0 if graphs else process.get("target_source",1)-1
-            for k in (primary, 1-primary):
+            # Use the coarser/target grid as primary when sources were aligned to it.
+            primary = 0 if graphs else max(0, process.get("target_source", 1) - 1)
+            order = [primary, *(idx for idx in range(len(output)) if idx != primary)]
+            for k in order:
                 role = "primary" if k == primary else "background"
                 data = output[k] if times is None else output[k].sel(time=times)
                 data = data.assign_attrs(source_id=str(data.attrs.get("source_id") or hashes[k]))

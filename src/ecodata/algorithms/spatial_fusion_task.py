@@ -273,6 +273,12 @@ class SpatialTask:
                 support = ds[variable].attrs.get('spatial_semantics')
                 if support not in {'point','grid_estimate','cell_mean'}:
                     raise ValueError('Unknown spatial support or unsupported cell totals/flux')
+                if (ds.attrs.get('crs')
+                        and not CRS.from_user_input(ds.attrs['crs']).equals(CRS.from_epsg(4326))
+                        and (({'lat', 'lon'} <= set(ds[variable].dims) and ds.sizes.get('lat', 0) >= 2 and ds.sizes.get('lon', 0) >= 2)
+                             or ({'y', 'x'} <= set(ds[variable].dims) and ds.sizes.get('y', 0) >= 2 and ds.sizes.get('x', 0) >= 2))):
+                    from ecodata.spatial.regridding import reproject_dataset_to_4326
+                    ds = reproject_dataset_to_4326(ds, variable, method='nearest' if support == 'point' else 'bilinear')
                 positions(ds)
                 if role=='primary':
                     if primary is not None: raise ValueError('One primary source required')
@@ -301,7 +307,17 @@ class SpatialTask:
         if len(targets)>1: raise ValueError('Ambiguous target geometry')
         if (request.get('target_lat') is None)!=(request.get('target_lon') is None):
             raise ValueError('Both target grid axes are required; use a target dataset for paired positions')
-        if targets: template=targets[0]
+        if targets:
+            t_ds = targets[0]
+            if (t_ds.attrs.get('crs')
+                    and not CRS.from_user_input(t_ds.attrs['crs']).equals(CRS.from_epsg(4326))
+                    and (({'lat', 'lon'} <= set(t_ds.dims) and t_ds.sizes.get('lat', 0) >= 2 and t_ds.sizes.get('lon', 0) >= 2)
+                         or ({'y', 'x'} <= set(t_ds.dims) and t_ds.sizes.get('y', 0) >= 2 and t_ds.sizes.get('x', 0) >= 2))):
+                from ecodata.spatial.regridding import reproject_dataset_to_4326
+                t_var = variable if variable in t_ds.data_vars else next(iter(t_ds.data_vars), None)
+                if t_var:
+                    t_ds = reproject_dataset_to_4326(t_ds, t_var, method='bilinear')
+            template = t_ds
         elif request.get('target_lat') is not None and request.get('target_lon') is not None:
             template=xr.Dataset(coords=dict(lat=request['target_lat'],lon=request['target_lon']),attrs=dict(crs='EPSG:4326'))
         elif primary is not None: template=primary

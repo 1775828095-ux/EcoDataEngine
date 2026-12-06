@@ -38,13 +38,18 @@ def safe(name):
 from ecodata.core.file_revision import revision
 
 
-def inventory(path):
+def inventory(path, exclude=None, keep=()):
     result = []
+    excl = Path(exclude).resolve() if exclude is not None else None
+    kept = {Path(p).resolve() for p in keep}
     paths = (Path(folder)/name for folder, _, files in os.walk(path, followlinks=False)
              for name in sorted(files)) if path.is_dir() else [path]
     for p in paths:
         if p.is_symlink() or not p.is_file(): continue
-        if not p.resolve().is_relative_to(path if path.is_dir() else path.parent): continue
+        resolved = p.resolve()
+        if not resolved.is_relative_to(path if path.is_dir() else path.parent): continue
+        if excl is not None and resolved.is_relative_to(excl) and resolved not in kept:
+            continue
         result.append((p,*revision(p)))
     return sorted(result)
 
@@ -1011,8 +1016,9 @@ def mark_engineering_netcdf(rows, docs):
             row["engineering_probe"]=True
 
 
-def assert_current(scan):
-    if tuple(inventory(scan["path"]))!=scan["signature"]:
+def assert_current(scan, exclude=None):
+    kept = () if exclude is None else [p for p, *_ in scan["signature"]]
+    if tuple(inventory(scan["path"], exclude=exclude, keep=kept))!=scan["signature"]:
         raise ValueError("原文件已变化，旧预览与授权已失效。请重新扫描。")
 
 @contextmanager

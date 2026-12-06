@@ -1045,15 +1045,29 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
         from ecodata.spatial.regridding import target_grid_spec
         target=target_grid_spec(target)
         for key,task in prepared.items():
-            if task.get('route') not in {'independent_grid_search','independent_alignment','cross_variable_alignment'}:
+            if task.get('route') not in {'independent_grid_search','independent_alignment','cross_variable_alignment','pair_processing'}:
                 for row in results:
                     if (row.get('candidate'),row.get('action'))==key:
                         row.update(status='条件不足',next_step=None,block_code='target_grid_unsupported',reason='此任务适配器尚未消费目标网格硬约束，不能按默认网格继续')
             else:
-                task['target_grid']=target
+                if task.get('route')=='pair_processing' and task.get('action') in {'fusion','align_space'}:
+                    try:
+                        from . import pair_processing as _pp
+                        ds_list=[read_for_check(idx, fld) for (idx, _), fld in zip(task['fields'], task['field_metadata'])]
+                        task['target_grid']=target
+                        task['methods']=_pp.methods(ds_list, task, target_frequency=task.get('target_time_frequency') or req_freq)
+                    except Exception as exc:
+                        for row in results:
+                            if (row.get('candidate'),row.get('action'))==key:
+                                row.update(status='条件不足',next_step=None,block_code='target_grid_unsupported',reason=str(exc))
+                        continue
+                else:
+                    task['target_grid']=target
                 for row in results:
                     if (row.get('candidate'),row.get('action'))==key:
                         row['target_grid']=target
+                        if task.get('methods'):
+                            row['algorithm_candidates']=task['methods']+task.get('weighted_methods',[])
                         row['reason']='已声明目标网格硬约束：纬向 '+str(target['latitude_step'])+'°、经向 '+str(target['longitude_step'])+'°；仅在共同覆盖内执行，所有候选先生成目标网格再评价，不按默认粗网格交付。原始粗参考只能验证回聚合代理误差，不能证明细节准确。'
     if req_freq:
         import pandas as pd
@@ -1099,6 +1113,7 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
     if groups:
         from .catalog_decision import local_fields
         from .station_group import bind
+        from . import pair_processing as _pp
         originals,details=local_fields(scan,approved_summary)
         unsupported=[]
         def charge(size):
@@ -1109,7 +1124,51 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
         reviewed_station_fields={fid for (pair_id,action),paired in prepared.items()
             if action=='fusion' and paired.get('route')=='station_grid' and pair_id in allowed
             for fid in allowed[pair_id]['fields'] if originals[fid][0]==paired['table_index']}
+        grid_group_formats={"NetCDF","GeoTIFF","HDF5","HDF5-NetCDF"}
         for number,fields in enumerate(groups,1):
+            cid=f"C{len(approved_summary['candidates'])+number}"
+            resolved=[originals[fid] for fid in fields if fid in originals]
+            all_grids=(len(resolved)==len(fields) and len(fields)>=3
+                       and all(scan['rows'][idx]['format'] in grid_group_formats for idx,_,_ in resolved)
+                       and len({idx for idx,_,_ in resolved})==len(resolved))
+            if all_grids:
+                try:
+                    total_bytes=sum(scan['rows'][idx]['bytes'] for idx,_,_ in resolved)
+                    charge(total_bytes)
+                    base_idx,_,base_fld=resolved[0]
+                    base_row=scan['rows'][base_idx]
+                    unit_checks=[pair_units(base_row,base_fld,scan['rows'][idx],fld) for idx,_,fld in resolved[1:]]
+                    if any(uc['status'] not in {'equivalent','convertible'} or not uc.get('quantity') for uc in unit_checks):
+                        raise ValueError('多源物理量或单位无法统一为同一目标物理量')
+                    quantities={uc['quantity'] for uc in unit_checks}
+                    if len(quantities)!=1:
+                        raise ValueError('多源融合组包含不一致的物理量')
+                    target_qty=next(iter(quantities))
+                    target_unit=unit_checks[0]['target_unit']
+                    meta=[dict(fld) for _,_,fld in resolved]
+                    ds_list=[read_for_check(idx,fld) for idx,_,fld in resolved]
+                    task=dict(action='fusion',route='pair_processing',
+                        fields=[(idx,fld['name']) for idx,_,fld in resolved],
+                        quantity=target_qty,unit=target_unit,
+                        identity_basis=unit_checks[0].get('identity_basis'),
+                        field_metadata=meta,
+                        **({'target_grid':target} if target else {}),
+                        **({'target_time_frequency':req_freq,'target_frequency':req_freq} if req_freq else {}))
+                    task['methods']=_pp.methods(ds_list,task,target_frequency=req_freq)
+                    prepared[cid,'fusion']=task
+                    results.append(dict(candidate=cid,action='fusion',fields=fields,status='通过',
+                        next_step='alignment_then_fusion',block_code=None,
+                        algorithm_candidates=task['methods']+task.get('weighted_methods',[]),
+                        **({'target_grid':target} if target else {}),
+                        **({'target_time_frequency':task['target_time_frequency']} if task.get('target_time_frequency') else {}),
+                        reason=f"已核对 {len(fields)} 个网格来源的同物理量、单位、时间与空间支持，进入多源协同对齐与空间变异寻优。"))
+                    continue
+                except (ValueError,KeyError,IndexError,TypeError,OSError,RuntimeError,EcoDataError) as exc:
+                    unsupported.append(fields)
+                    results.append(dict(candidate=' + '.join(fields),action='fusion',fields=fields,status='当前入口未适配',
+                        block_code='scope',disposition='SKIPPED_UNSUPPORTED_PROPOSAL',
+                        reason=f'此项联合建议含 {len(fields)} 个网格字段，未生成联合图。{exc}'))
+                    continue
             try:
                 if target:
                     raise ValueError('此三方入口以已声明的主背景网格为目标，尚未绑定另行指定的目标网格。')
@@ -1122,13 +1181,31 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     block_code='scope',disposition='SKIPPED_UNSUPPORTED_PROPOSAL',
                     reason=f'此项联合建议含 {len(fields)} 个字段，未生成联合图。{exc}'))
                 continue
-            cid=f"C{len(approved_summary['candidates'])+number}"
             prepared[cid,'fusion']=task
             support=task['state']['station_group_support']
             results.append(dict(candidate=cid,action='fusion',fields=fields,status='通过',block_code=None,
                 field_group_context=dict(context,id=cid),station_group_support=support,
                 reason=f"主背景、第二背景与站点观测表通过公共空间输入核验。共 {support['observed_rows']} 条站点记录，其中 {support['within_both_extents']} 条有值且位于共同范围。保留完整站表，候选仍须实跑并接受留出复核。"))
         approved_summary['unsupported_fusion_groups']=unsupported
+    req_fmt=(approved_summary.get('task_requirements') or {}).get('target_format')
+    if req_fmt:
+        from .format_export import SUPPORTED_OUTPUT_FORMATS
+        if req_fmt not in SUPPORTED_OUTPUT_FORMATS:
+            raise ValueError(f'不支持的目标输出格式：{req_fmt}')
+        for key,task in prepared.items():
+            route=task.get('route')
+            if route in {'pair_processing','independent_alignment','independent_grid_search',
+                         'cross_variable_alignment','windowed_grid_recipe','station_grid','native_reference_search'}:
+                if req_fmt=='GeoTIFF' and route=='station_grid':
+                    for row in results:
+                        if (row.get('candidate'),row.get('action'))==key:
+                            row.update(status='条件不足',next_step=None,block_code='target_format_unsupported',
+                                       reason='站点表输出结果不含规则二维网格，不支持直接输出为 GeoTIFF；请选择 CSV/Parquet/Excel/NetCDF')
+                    continue
+                task['target_format']=req_fmt
+                for row in results:
+                    if (row.get('candidate'),row.get('action'))==key:
+                        row['target_format']=req_fmt
     return results,prepared
 
 
