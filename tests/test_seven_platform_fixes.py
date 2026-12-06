@@ -265,3 +265,142 @@ def test_issue7_dynamic_regime_gui_controls_and_cards(tmp_path, monkeypatch):
     summaries = output_review.selection_summaries([], [], [], result=fake_result)
     assert any(s.get("title") == "动态条件分群 · 三方对照结论" for s in summaries)
     win.close()
+
+
+def test_markdown_fenced_and_prose_json_reply_does_not_abort_service(monkeypatch):
+    from ecodata.desktop import deepseek_transport, service
+
+    monkeypatch.setattr(
+        deepseek_transport,
+        "fetch",
+        lambda *a, **kw: {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "好的，结果如下：\n```json\n{\"groups\": [], \"default_candidate\": \"a\"}\n```"},
+                }
+            ]
+        },
+    )
+    draft = service.preview({"stage": "regime_partition", "task": "t1", "observable_features": ["x"]})
+    out = service.send(draft, draft.digest, False, api_key="test-key")
+    assert out["groups"] == [] and out["default_candidate"] == "a"
+
+
+def test_refine_groups_ask_repairs_invalid_rule_instead_of_dropping_leaf(monkeypatch):
+    from ecodata.desktop import recommendations, service
+
+    rng = np.random.default_rng(19)
+    n = 360
+    blocks = np.repeat([f"b{i}" for i in range(9)], 40)
+    x = rng.uniform(0.0, 20.0, n)
+    # Orthogonal to block means so dynamic rule strictly outperforms both global & fixed
+    for i in range(9):
+        x[i * 40 : i * 40 + 20] = rng.uniform(0.0, 6.0, 20)
+        x[i * 40 + 20 : (i + 1) * 40] = rng.uniform(14.0, 20.0, 20)
+    y = x + rng.normal(0, 0.2, n)
+    c0 = np.where(x <= 10.0, y + rng.normal(0, 0.15, n), y + 3.0)
+    c1 = np.where(x > 10.0, y + rng.normal(0, 0.15, n), y + 3.0)
+    X_obs = pd.DataFrame({"signal": x})
+    preds = {"c0": c0, "c1": c1}
+
+    calls = []
+    replies = iter([
+        {"groups": [], "default_candidate": "c0"},  # Initial tree root
+        {"groups": [{"feature": "residual", "op": ">", "threshold": 1.0, "candidate": "c1"}], "default_candidate": "c0"},  # Invalid ask()
+        {"groups": [{"feature": "signal", "op": ">", "threshold": 10.0, "candidate": "c1"}], "default_candidate": "c0"},  # Repaired ask()
+    ])
+    monkeypatch.setattr(service, "preview", lambda payload: type("P", (), {"summary": json.dumps(payload, default=str), "digest": f"d-{len(calls)}"})())
+
+    def fake_send(draft, digest, mock=False, **kw):
+        calls.append(json.loads(draft.summary))
+        return next(replies, {"groups": [], "default_candidate": "c0"})
+
+    monkeypatch.setattr(service, "send", fake_send)
+    report = recommendations.recommend_regime_plan(X_obs, preds, y, blocks, refine_groups=True, api_key="test-key")
+    assert any("repair_feedback" in c for c in calls), calls
+    assert report["verdict"] == "DYNAMIC_VALIDATED"
+    assert report["three_way_confirmation"]["dynamic_regime"]["RMSE"] < report["three_way_confirmation"]["global_best"]["RMSE"]
+
+
+def test_recommend_regime_plan_rescues_valid_sklearn_tree_when_ds_rule_collapses(monkeypatch):
+    from ecodata.desktop import recommendations, service
+
+    rng = np.random.default_rng(23)
+    n = 360
+    blocks = np.repeat([f"b{i}" for i in range(9)], 40)
+    x = np.zeros(n)
+    for i in range(9):
+        x[i * 40 : i * 40 + 20] = rng.uniform(0.0, 5.0, 20)
+        x[i * 40 + 20 : (i + 1) * 40] = rng.uniform(15.0, 20.0, 20)
+    noise = rng.uniform(0.0, 10.0, n)
+    y = x + rng.normal(0, 0.2, n)
+    c0 = np.where(x <= 10.0, y + rng.normal(0, 0.15, n), y + 3.0)
+    c1 = np.where(x > 10.0, y + rng.normal(0, 0.15, n), y + 3.0)
+    X_obs = pd.DataFrame({"signal": x, "noise": noise})
+    preds = {"c0": c0, "c1": c1}
+
+    monkeypatch.setattr(service, "preview", lambda payload: type("P", (), {"summary": "s", "digest": "d"})())
+    # DS guesses completely useless split on noise -> gets pruned on val_mask -> honest sklearn rescues
+    monkeypatch.setattr(
+        service,
+        "send",
+        lambda *a, **kw: {
+            "groups": [{"feature": "noise", "op": ">", "threshold": 5.0, "candidate": "c1"}],
+            "default_candidate": "c0",
+        },
+    )
+    report = recommendations.recommend_regime_plan(X_obs, preds, y, blocks, api_key="test-key")
+    assert report["proposer_origin"].endswith("sklearn_honest_rescue")
+    assert report["verdict"] == "DYNAMIC_VALIDATED"
+    assert report["three_way_confirmation"]["dynamic_regime"]["RMSE"] < report["three_way_confirmation"]["global_best"]["RMSE"]
+
+
+def test_grouped_proposals_repairs_bad_group_and_isolates_failed_subgroup():
+    from ecodata.desktop.station_recommendation import grouped_proposals
+
+    profiles = {"dry": {"count": 12}, "storm": {"count": 10}}
+    task = dict(
+        id="daily",
+        group_profiles=profiles,
+        executable_components={"time_matching": {"exact": "exact"}, "correction": {"offset": "offset", "ratio": "ratio"}},
+    )
+    phases = []
+
+    def send(phase, payload):
+        phases.append(phase)
+        if phase == "proposal:daily:dry":
+            return {"proposals": [{"task": "daily", "time_matching": "exact", "correction": "bogus_bad"}]}
+        if phase == "proposal_repair:daily:dry":
+            return {"proposals": [{"task": "daily", "time_matching": "exact", "correction": "offset"}]}
+        # storm subgroup fails permanently -> isolated without aborting dry
+        raise ValueError("storm transient failure")
+
+    state = {"daily": {}}
+    options = grouped_proposals({}, [task], state, send, None, None, {})["daily"]
+    assert "proposal_repair:daily:dry" in phases
+    assert len(options) == 1 and options[0]["correction"] == "offset"
+    assert "storm" in state["daily"]["group_proposal_failures"]
+
+
+def test_selected_processing_format_conversion_failure_keeps_native_product(tmp_path):
+    from ecodata.desktop import format_export
+
+    _make_temp_grid(tmp_path / "a.nc", lat=np.arange(30.0, 31.1, 0.25), lon=np.arange(110.0, 111.1, 0.25), offset=0.0)
+    _make_temp_grid(tmp_path / "b.nc", lat=np.arange(30.0, 31.1, 0.25), lon=np.arange(110.0, 111.1, 0.25), offset=0.1)
+    scan, summary, candidates, decisions = _discover_all_pairs(tmp_path)
+    results, gated = discovery.check(scan, candidates, {"decisions": decisions}, summary)
+    task = dict(
+        gated[("C1", "fusion")],
+        recipes=[["raster_task.spatial.bilinear", "spatial.blend"]],
+        target_format="GeoTIFF",
+    )
+    orig_convert = format_export.convert_result_outputs
+    try:
+        format_export.convert_result_outputs = lambda *a, **kw: (_ for _ in ()).throw(ValueError("simulated format issue"))
+        res = selected_processing.run(scan, [("C1:fusion", task)], tmp_path / "out_safe", model_id="data_only")
+        assert res["processing_completed"] and not res["failed_tasks"]
+        assert any(n.endswith(".nc") for n, _ in res["files"])
+        assert "保留原格式" in res["local"]["reason"]
+    finally:
+        format_export.convert_result_outputs = orig_convert

@@ -534,6 +534,14 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
                     on_request(repair_draft)
                 repaired_reply = service.send(repair_draft, repair_draft.digest, mock, api_key=api_key,
                     on_progress=progress, on_receipt=receipts.append)
+                if may_request and isinstance(repaired_reply, dict) and repaired_reply.get("evidence_requests"):
+                    evidence = requested_evidence(scan, plan, repaired_reply["evidence_requests"])
+                    repaired_ev_draft = service.preview(dict(repair_payload, recommendation_evidence=evidence,
+                                                             can_request_recommendation_evidence=False))
+                    if on_request is not None:
+                        on_request(repaired_ev_draft)
+                    repaired_reply = service.send(repaired_ev_draft, repaired_ev_draft.digest, mock, api_key=api_key,
+                        on_progress=progress, on_receipt=receipts.append)
                 repaired_rows = repaired_reply.get('recommendations') if isinstance(repaired_reply, dict) else None
                 if repaired_rows:
                     if any(isinstance(r, dict) and 'recipe' in r for r in repaired_rows):
@@ -1478,7 +1486,21 @@ def recommend_regime_plan(
                 on_request(draft)
             reply = service.send(draft, draft.digest, mock, api_key=api_key,
                                  on_progress=progress, on_receipt=receipts.append)
-            return _parse_reply(reply)
+            try:
+                return _parse_reply(reply)
+            except (UnobservableConditionError, ValueError, KeyError, TypeError) as err:
+                if mock:
+                    raise
+                repair_req = dict(followup, repair_feedback=dict(
+                    error=str(err),
+                    instruction="只能引用 observable_features 中的可算字段（如 background/month/hour/abs_diff/pair_mean）和 candidate_algorithms 中的候选 ID，禁止使用未声明字段或非法运算符。",
+                ))
+                repair_draft = service.preview(repair_req)
+                if on_request is not None:
+                    on_request(repair_draft)
+                repaired = service.send(repair_draft, repair_draft.digest, mock, api_key=api_key,
+                                        on_progress=progress, on_receipt=receipts.append)
+                return _parse_reply(repaired)
         from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
         _, labels = assign_tree_candidates(proposed_tree, X_obs[obs_cols], mask=discover)
         for leaf in set(labels[discover]):
@@ -1504,6 +1526,7 @@ def recommend_regime_plan(
         min_block_win_fraction=min_block_win_fraction,
         max_boundary_jump_ratio=max_boundary_jump_ratio,
         respect_explicit_leaves=respect_explicit_leaves,
+        fallback_to_honest_sklearn_on_collapse=not respect_explicit_leaves,
         discovery_sample=sampled_fit, seed=seed,
     )
     report.update(

@@ -982,6 +982,7 @@ def run_dynamic_regime_workflow(
     max_boundary_jump_ratio: float = 2.0,
     prune_on_boundary_jump: bool = True,
     respect_explicit_leaves: bool = False,
+    fallback_to_honest_sklearn_on_collapse: bool = False,
     discovery_sample=None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
@@ -1127,6 +1128,18 @@ def run_dynamic_regime_workflow(
         fixed_conf_pred[idx] = predictions[cid][idx]
 
     # 3. Policy: Frozen Pruned Dynamic Regime Policy.
+    if fallback_to_honest_sklearn_on_collapse and sklearn_pruned.condition is not None:
+        # Strict validation-only comparison (never inspect conf_mask for selection).
+        use_rescue = pruned_tree.condition is None
+        if not use_rescue:
+            v_ds, _, _ = _policy_predictions(pruned_tree, X_obs, predictions, val_mask)
+            v_sk, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, val_mask)
+            r_ds = _metrics_from_errors(v_ds, y_arr, val_mask)["RMSE"]
+            r_sk = _metrics_from_errors(v_sk, y_arr, val_mask)["RMSE"]
+            use_rescue = math.isfinite(r_sk) and (not math.isfinite(r_ds) or r_sk < 0.90 * r_ds)
+        if use_rescue:
+            pruned_tree = sklearn_pruned
+            proposer_origin = f"{proposer_origin}->sklearn_honest_rescue"
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 

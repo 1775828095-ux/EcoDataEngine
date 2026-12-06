@@ -90,8 +90,15 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
             continue
         if task.get("target_format"):
             from .format_export import convert_result_outputs
-
-            result = convert_result_outputs(result, task["target_format"], task.get("quantity"))
+            try:
+                result = convert_result_outputs(result, task["target_format"], task.get("quantity"))
+            except (EcoDataError, ValueError, TypeError, OSError, KeyError) as fmt_exc:
+                # Preserve the validated native product instead of aborting the run batch.
+                result = dict(result)
+                local_meta = dict(result.get("local", {}))
+                local_meta["reason"] = f"{local_meta.get('reason', '')} 目标格式 {task['target_format']} 转换跳过（保留原格式）：{fmt_exc}".strip()
+                result["local"] = local_meta
+                notes.append(f"{task_id} 格式转换回退原格式：{fmt_exc}")
         formats.extend(result["source_formats"])
         native_updates.extend(result.get('native_updates',[]))
         outputs.append(result["target_format"])

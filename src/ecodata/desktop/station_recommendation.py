@@ -495,23 +495,43 @@ def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections)
         tid = task["id"]
         profiles = task.get("group_profiles") or {"all": {}}
         by_identity = {}
+        group_failures = {}
         for label, profile in profiles.items():
             local_task = dict(task, group_profiles={label:profile}, requested_group=label)
             query = dict(outbound, tasks=[local_task])
-            reply = send("proposal:"+tid+":"+label, query)
-            if reply.get("evidence_requests"):
-                evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
-                reply = send("group_evidence:"+tid+":"+label,dict(query,
-                    can_request_recommendation_evidence=False,recommendation_evidence=evidence))
-            choices = proposals(reply, [local_task], rejections=rejections)[tid]
-            for option in choices:
-                key = (option["time_matching"], graph_signature(option["graph"])
-                       if option.get("graph") else option["correction"])
-                if key not in by_identity:
-                    by_identity[key] = dict(option, id=f"DS{len(by_identity)+1}", proposed_groups=[])
-                by_identity[key]["proposed_groups"].append(label)
+            try:
+                reply = send("proposal:"+tid+":"+label, query)
+                if reply.get("evidence_requests"):
+                    evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
+                    reply = send("group_evidence:"+tid+":"+label,dict(query,
+                        can_request_recommendation_evidence=False,recommendation_evidence=evidence))
+                local_rejections = {}
+                choices = proposals(reply, [local_task], rejections=local_rejections).get(tid, [])
+                if not choices:
+                    reason = "；".join(local_rejections.get(tid, ())) or "未提供满足契约的候选方案"
+                    repair_query = dict(query, repair_feedback=dict(
+                        error=reason,
+                        instruction="请严格从 executable_components 或 graph_protocol 支持的算子重新返回 proposals。",
+                    ))
+                    retry_reply = send("proposal_repair:"+tid+":"+label, repair_query)
+                    local_rejections = {}
+                    choices = proposals(retry_reply, [local_task], rejections=local_rejections).get(tid, [])
+                    for k, v in local_rejections.items():
+                        rejections.setdefault(k, []).extend(v)
+                for option in choices:
+                    key = (option["time_matching"], graph_signature(option["graph"])
+                           if option.get("graph") else option["correction"])
+                    if key not in by_identity:
+                        by_identity[key] = dict(option, id=f"DS{len(by_identity)+1}", proposed_groups=[])
+                    by_identity[key]["proposed_groups"].append(label)
+            except (ValueError, KeyError, TypeError, OSError, TimeoutError) as exc:
+                group_failures[label] = str(exc)
+        if not by_identity and group_failures:
+            raise ValueError("；".join(f"{k}: {v}" for k, v in group_failures.items()))
         options[tid] = list(by_identity.values())
         executions[tid]["regime_candidates"] = options[tid]
+        if group_failures:
+            executions[tid]["group_proposal_failures"] = group_failures
     return options
 
 

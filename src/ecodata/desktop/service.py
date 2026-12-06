@@ -799,7 +799,24 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             raise ValueError("DeepSeek 未返回可核验的联网阈值声明。")
         return dict(output, citations=message.get("annotations",[]),
                     server_tool_calls=message.get("server_tool_calls",[]))
-    output=json.loads(message["content"])
+    raw_content = message.get("content")
+    if not isinstance(raw_content, str) or not raw_content.strip():
+        raise ValueError("DeepSeek 未返回有效的 JSON 内容")
+    cleaned = raw_content.strip()
+    if cleaned.startswith("```"):
+        fence_lines = cleaned.splitlines()
+        if len(fence_lines) >= 3 and fence_lines[-1].strip().startswith("```"):
+            cleaned = "\n".join(fence_lines[1:-1]).strip()
+    try:
+        output = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError("DeepSeek 返回内容不是合法 JSON 对象") from None
+        try:
+            output = json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"DeepSeek 返回的 JSON 无法解析：{exc}") from exc
     if approved.stage == "wrf_station_gap_recommendation":
         if not isinstance(output,dict):
             raise ValueError("DeepSeek 未返回 WRF 候选对象。")
