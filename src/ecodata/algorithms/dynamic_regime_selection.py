@@ -862,6 +862,106 @@ def _cluster_paired_rmse_ci(
     }
 
 
+def representative_rows(mask, blocks, budget, seed):
+    """Take a repeatable, balanced sample of independent units within one class."""
+    rng = np.random.default_rng(seed)
+    indices = np.flatnonzero(mask)
+    if not len(indices):
+        return indices
+    units = np.asarray(blocks)[indices]
+    # Sort once, then shuffle within each unit and visit units in random order.
+    order = np.argsort(units, kind="stable")
+    cuts = np.flatnonzero(units[order][1:] != units[order][:-1]) + 1
+    groups = [rng.permutation(indices[group]) for group in np.split(order, cuts)]
+    if budget.scale_tier == "small":
+        rng.shuffle(groups)
+    else:
+        # Preserve coverage across the ordered block domain. Sample one block
+        # from each band; large runs expand the same nested panel in stages.
+        bands = np.array_split(np.arange(len(groups)), min(len(groups), budget.trial_budget * 2))
+        groups = [groups[int(rng.choice(band))] for band in bands]
+    per_unit = {"small": 4, "medium": 8, "large": 16}[budget.scale_tier]
+    limit = min(len(groups), budget.trial_budget * 2)
+    selected = []
+    for depth in range(per_unit):
+        # Expand independent block coverage first on large inputs.
+        for group in groups[:limit]:
+            if len(group) > depth:
+                selected.append(int(group[depth]))
+    return np.array(selected, dtype=int)
+
+
+def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, budget,
+                           ask, *, seed, baseline):
+    """One bounded visit per discovery leaf. Confirmation never enters feedback."""
+    log = []
+    remaining = budget.trial_budget
+    def leaf_count(node):
+        return 1 if node.condition is None else leaf_count(node.left) + leaf_count(node.right)
+
+    def visit(node, active, depth, pending):
+        nonlocal remaining
+        if node.condition is not None:
+            part = evaluate_condition(features, node.condition)
+            return node.model_copy(update={
+                "left": visit(node.left, active & part, depth + 1, pending + leaf_count(node.right)),
+                "right": visit(node.right, active & ~part, depth + 1, pending)})
+        if not active.any() or remaining == 0:
+            return node
+        ix = representative_rows(active, blocks, budget, seed + len(log))
+        losses = {cid: (np.asarray(values)[ix] - truth[ix]) ** 2
+                  for cid, values in predictions.items()}
+        matrix = np.column_stack(list(losses.values()))
+        # Tied candidates provide no evidence for separating the observations.
+        winners = np.argmin(matrix, axis=1)
+        distinct = np.partition(matrix, 1, axis=1)[:, 1] > matrix.min(axis=1)
+        can_split = (remaining >= pending + 3 and depth < budget.max_depth and len(ix) >= 2 * budget.min_leaf_samples
+                     and len(np.unique(winners[distinct])) >= 2)
+        evidence = dict(node=node.node_id, depth=depth, samples=len(ix),
+                        units=len(np.unique(blocks[ix])), can_split=bool(can_split),
+                        feature_summaries=summarize_observable_features(features.iloc[ix]),
+                        rmse={cid: float(np.sqrt(loss.mean())) for cid, loss in losses.items()})
+        if budget.scale_tier == "large":
+            # Nested panels expose changes in the winner as the discovery budget expands.
+            panels = [ix[:max(1,len(ix)//4)], ix[:max(1,len(ix)//2)], ix]
+        elif budget.scale_tier == "small" and len(np.unique(blocks[ix])) >= 2:
+            panels = [ix[blocks[ix] != unit] for unit in np.unique(blocks[ix])]
+        else:
+            panels = [ix[blocks[ix] == unit] for unit in np.unique(blocks[ix])]
+        evidence["sample_checks"] = [
+            {"rows": len(panel), "winner": min(predictions, key=lambda key: float(np.mean(
+                (np.asarray(predictions[key])[panel] - truth[panel])**2)))}
+            for panel in panels if len(panel)]
+        evidence["winner_profiles"] = {
+            cid: summarize_observable_features(features.iloc[ix[distinct & (winners == j)]])
+            for j, cid in enumerate(predictions) if np.any(distinct & (winners == j))}
+        remaining -= 1
+        log.append(evidence)
+        try:
+            proposed = ask(evidence)
+        except (ValueError, OSError, TimeoutError, StopIteration, TypeError, KeyError) as exc:
+            evidence["rejected"] = str(exc)
+            return node
+        choice = proposed.candidate_id or node.candidate_id or baseline
+        leaf = node.model_copy(update={"candidate_id": choice})
+        evidence["recommended"] = choice
+        if not can_split or proposed.condition is None:
+            return leaf
+        part = evaluate_condition(features, proposed.condition)
+        sides = (active & part, active & ~part)
+        if any(side.sum() < budget.min_leaf_samples or
+               len(np.unique(blocks[side])) < budget.min_independent_units for side in sides):
+            evidence["rejected"] = "insufficient independent development support"
+            return leaf
+        children = [RegimeNode(node_id=node.node_id + suffix,
+                               candidate_id=child.candidate_id or choice)
+                    for suffix, child in ((".L", proposed.left), (".R", proposed.right))]
+        return RegimeNode(node_id=node.node_id, condition=proposed.condition, candidate_id=choice,
+                          left=visit(children[0], sides[0], depth+1, pending+1),
+                          right=visit(children[1], sides[1], depth+1, pending))
+    return visit(tree, mask, 0, 0), log
+
+
 def run_dynamic_regime_workflow(
     X_obs: pd.DataFrame,
     predictions: dict[str, np.ndarray],
@@ -882,6 +982,7 @@ def run_dynamic_regime_workflow(
     max_boundary_jump_ratio: float = 2.0,
     prune_on_boundary_jump: bool = True,
     respect_explicit_leaves: bool = False,
+    discovery_sample=None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
@@ -909,6 +1010,11 @@ def run_dynamic_regime_workflow(
         ledger.assert_unexposed(conf_fp)
 
     disc_mask = splits["discovery"]
+    if discovery_sample is not None:
+        sampled_mask = np.asarray(discovery_sample, dtype=bool)
+        if sampled_mask.shape != disc_mask.shape or not sampled_mask.any() or np.any(sampled_mask & ~disc_mask):
+            raise ValueError("Development sample must stay inside discovery blocks")
+        disc_mask = sampled_mask
     val_mask = splits["honest_validation"]
     conf_mask = splits["confirmation"]
 
@@ -1079,11 +1185,14 @@ def run_dynamic_regime_workflow(
     else:
         verdict = "KEEP_GLOBAL_DEFAULT"
 
+    if ledger is not None:
+        ledger.mark_exposed(conf_fp)
     return {
         "version": VERSION,
         "proposer_origin": proposer_origin,
         "budget": budget.model_dump(),
         "split_blocks": splits["block_counts"],
+        "discovery_fit_rows": int(disc_mask.sum()),
         "confirmation_fingerprint": conf_fp,
         "pruned_log": pruned_log,
         "frozen_tree": pruned_tree.model_dump(),

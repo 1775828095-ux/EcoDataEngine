@@ -486,6 +486,35 @@ def review_revisions(rows, selection_tasks, trials, requests, target, send, prog
     return [replacements.get(row["task"], row) for row in rows]
 
 
+def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections):
+    """Ask separately for each local class and keep its validated algorithm bindings."""
+    from . import recommendations
+    from ecodata.algorithms.registered_graph import graph_signature
+    options = {}
+    for task in tasks:
+        tid = task["id"]
+        profiles = task.get("group_profiles") or {"all": {}}
+        by_identity = {}
+        for label, profile in profiles.items():
+            local_task = dict(task, group_profiles={label:profile}, requested_group=label)
+            query = dict(outbound, tasks=[local_task])
+            reply = send("proposal:"+tid+":"+label, query)
+            if reply.get("evidence_requests"):
+                evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
+                reply = send("group_evidence:"+tid+":"+label,dict(query,
+                    can_request_recommendation_evidence=False,recommendation_evidence=evidence))
+            choices = proposals(reply, [local_task], rejections=rejections)[tid]
+            for option in choices:
+                key = (option["time_matching"], graph_signature(option["graph"])
+                       if option.get("graph") else option["correction"])
+                if key not in by_identity:
+                    by_identity[key] = dict(option, id=f"DS{len(by_identity)+1}", proposed_groups=[])
+                by_identity[key]["proposed_groups"].append(label)
+        options[tid] = list(by_identity.values())
+        executions[tid]["regime_candidates"] = options[tid]
+    return options
+
+
 def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     from . import recommendations, service
 
@@ -520,6 +549,20 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     if not proposal_tasks:
         return [advisory(tasks[key], value) for key, value in outcomes.items()], dict(
             status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests)
+    if api_key and not mock:
+        for proposal in proposal_tasks:
+            tid = proposal["id"]
+            training = trials[tid].training
+            clock = pd.DatetimeIndex(training.grid_time)
+            features = pd.DataFrame(dict(background=training.background.to_numpy(),
+                                         month=clock.month, hour=clock.hour))
+            try:
+                profile = recommendations.classify_development_sample(
+                    features, clock.strftime("%Y-%m-%d"), proposal, send)
+                proposal.update(profile)
+                executions[tid]["initial_classification"] = profile["classification"]
+            except (ValueError, KeyError, OSError, TypeError) as exc:
+                proposal["classification_unavailable"] = str(exc)
     outbound = dict(plan, stage="station_proposal", tasks=proposal_tasks, can_request_recommendation_evidence=True)
     if not any(task.get("graph_protocol") for task in proposal_tasks):
         outbound.pop("shared_algorithm_catalogue", None)
@@ -528,13 +571,16 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     try:
         if progress:
             progress("DeepSeek 正在根据资料组合站点与网格的试跑方案…")
-        reply = send("proposals", outbound)
-        if isinstance(reply.get("evidence_requests"), list) and reply["evidence_requests"]:
-            evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
-            outbound.pop("can_request_recommendation_evidence")
-            reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
-        rejections={}
-        options = proposals(reply, proposal_tasks, mock=mock,rejections=rejections)
+        rejections = {}
+        if not mock and any(t.get("group_profiles") for t in proposal_tasks):
+            options = grouped_proposals(outbound, proposal_tasks, executions, send, scan, plan, rejections)
+        else:
+            reply = send("proposals", outbound)
+            if isinstance(reply.get("evidence_requests"), list) and reply["evidence_requests"]:
+                evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
+                outbound.pop("can_request_recommendation_evidence")
+                reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
+            options = proposals(reply, proposal_tasks, mock=mock,rejections=rejections)
         revision_components = {task["id"]: task["executable_components"] for task in proposal_tasks}
         if progress:
             progress("正在用相同的时间块和可配对站点试跑 DeepSeek 提出的方案…")

@@ -1,0 +1,131 @@
+"""Dispatch a frozen block-validated policy on the paired desktop output support."""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy
+from ecodata.algorithms.platform_search import BlockedSearchValidation
+from ecodata.evaluation.blocked_confirmation import apply_recommendation_isolation, review
+from .recommendations import recommend_regime_plan
+
+
+def evaluate(frame, station, request, directory, *, api_key, progress=None):
+    protocol = station["paired_protocol"]
+    variable = request["variable"]
+    if request.get("temporal_semantics", "instantaneous") not in ("instantaneous", "accumulation", "mean"):
+        raise ValueError("Undefined time support")
+    isolation = request.get("recommendation_isolation")
+    if isolation and isolation.get("status") != "RESERVED":
+        raise ValueError("Recommendation and confirmation lack an independent reserve")
+    candidate = station.get("candidate_product")
+    if not candidate or not station.get("candidate_frozen_before_confirmation"):
+        raise ValueError("No candidate frozen on development data")
+    if not station.get("best") or station["best"]["quality"]["status"] != "PASS":
+        raise ValueError("Candidate has no passed numerical quality check")
+    with xr.open_dataset(directory / "application_input.nc") as source, xr.open_dataset(candidate) as other:
+        a, b = xr.align(source[variable], other[variable], join="exact")
+        if a.dims != b.dims or a.size != a.sizes["time"] or a.attrs["units"] != b.attrs["units"]:
+            raise ValueError("Candidate differs from point-series contract")
+        base = source.load()
+        bg, pred = a.values.reshape(-1).copy(), b.values.reshape(-1).copy()
+    clock = pd.DatetimeIndex(base.time.values)
+    rows = frame.loc[frame.station.astype(str) == str(station["station"])].copy()
+    rows["grid_time"] = pd.to_datetime(rows.grid_time)
+    obs = rows.set_index("grid_time").observed.reindex(clock).to_numpy(float)
+    days = clock.strftime("%Y-%m-%d").to_numpy()
+    sealed = clock.isin(pd.to_datetime(protocol["test_times"]))
+    if len(np.unique(days[~sealed])) < 4 or len(np.unique(days[sealed])) < 2:
+        raise ValueError("Too few independent dates for discovery, pruning and confirmation")
+    if set(days[~sealed]) & set(days[sealed]):
+        # The frozen cut may bisect a day. Retire the entire day from inference.
+        eligible = ~np.isin(days, list(set(days[~sealed]) & set(days[sealed])))
+    else:
+        eligible = np.ones(len(clock), dtype=bool)
+    features = pd.DataFrame(dict(background=bg, month=clock.month, hour=clock.hour))
+    cid = str(station["best"]["key"])
+    predictions = {"original_background": bg, cid: pred}
+    if cid == "original_background" or np.array_equal(bg, pred):
+        predictions = {"original_background": bg}
+    rejected = {}
+    training = rows[rows.grid_time.isin(pd.to_datetime(protocol["train_times"]))]
+    from ecodata.algorithms.paired_station_search import correction_coefficients
+    from .station_recommendation import RATIO
+    from .station_grid import BIAS
+    offset, ratio = correction_coefficients(training)
+    original_choices = request.get("regime_candidates", ())
+    descriptions = {"original_background":"Unmodified model background",cid:station["best"].get("steps",cid)}
+    for option in original_choices:
+        correction = option.get("correction")
+        if correction == BIAS:
+            vals = bg + offset
+        elif correction == RATIO and np.isfinite(ratio) and ratio >= 0 and (bg >= 0).all() and (training.observed >= 0).all() and (training.background >= 0).all():
+            vals = bg * ratio
+        else:
+            continue
+        if request.get("nonnegative") and np.any(vals < 0):
+            rejected[correction] = "negative output"
+            continue
+        if not any(np.array_equal(vals, v) for v in predictions.values()):
+            predictions[correction] = vals
+            descriptions[correction] = dict(groups=option["proposed_groups"],steps=option["steps"])
+    if request.get("temporal_semantics", "instantaneous") == "instantaneous":
+        from ecodata.algorithms.paired_station_search import predict_partition
+        from ecodata.algorithms.registered_graph import graph_signature
+        from ecodata.core.exceptions import EcoDataError
+        columns = ["station","grid_time","background"] + [c for c in ("latitude","longitude") if c in rows]
+        query = rows.set_index("grid_time").loc[clock].rename_axis("grid_time").reset_index()[columns]
+        keys = pd.MultiIndex.from_frame(query[["station","grid_time"]])
+        for option in [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]:
+            graph = option["graph"]
+            key = graph_signature(graph)
+            try:
+                values = predict_partition(graph, training, query, variable,
+                                           request["unit"]).reindex(keys).to_numpy(float)
+                if request.get("nonnegative") and np.any(values < 0):
+                    raise ValueError("Negative output violates declared contract")
+                if not np.isfinite(values).all():
+                    raise ValueError("Incomplete application coverage")
+                if not any(np.array_equal(values, old) for old in predictions.values()):
+                    predictions[key] = values
+                    descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
+            except (ValueError, KeyError, EcoDataError) as exc:
+                rejected[key] = str(exc)
+    if len(predictions) < 2:
+        raise ValueError("No distinct complete frozen candidates on this cohort")
+    scored = {k: v[eligible] for k, v in predictions.items()}
+    report = recommend_regime_plan(
+        features.loc[eligible].reset_index(drop=True), scored, obs[eligible], days[eligible],
+        confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
+        variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
+        candidate_descriptions={k:descriptions[k] for k in predictions},
+        initial_classification=request.get("initial_classification"),
+        baseline_id="original_background", refine_groups=True, api_key=api_key, progress=progress)
+    report["candidate_graph_key"] = cid
+    report["excluded_graphs"] = rejected
+    report["reference_basis"] = request.get("reference_basis", "held_out_station_measurements")
+    report["deployment_scope"] = "observed station locations and application timestamps only"
+    product = None
+    if report["verdict"] == "DYNAMIC_VALIDATED":
+        values, _ = apply_frozen_policy(report["frozen_tree"], features, predictions)
+        output = base.copy(deep=True)
+        output[variable].values[:] = values.reshape(output[variable].shape)
+        metrics = []
+        for mask in (eligible & ~sealed, eligible & sealed):
+            truth = base[variable].isel(time=mask).copy(deep=True)
+            truth.values[:] = obs[mask].reshape(truth.shape)
+            truth.attrs["split"] = "search_validation"
+            scorer = BlockedSearchValidation(truth, variable)
+            metrics.extend([scorer(output.sel(time=truth.time)), scorer(base.sel(time=truth.time))])
+        gate = review(*metrics, quality_pass=bool(np.isfinite(values).all()),
+                      risk_limits=request.get("review_risk_limits"))
+        apply_recommendation_isolation(gate, isolation)
+        report["delivery_review"] = gate
+        if gate["recommended"]:
+            path = directory / "regime_product.nc"
+            output.to_netcdf(path, engine="h5netcdf")
+            with xr.open_dataset(path) as reread:
+                xr.testing.assert_allclose(output, reread)
+            product = str(path)
+    return report, product

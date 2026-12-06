@@ -67,7 +67,7 @@ def pareto_comparison(rankings):
                 objectives=objectives, candidates=[rankings[int(index)] for index in front])
 
 
-def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *, source_indices):
+def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *, source_indices, regime_key=None):
     """Common real paired-series mutation and product export, no selection policy."""
     from pathlib import Path
     import json
@@ -87,6 +87,21 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
                 and station.get('delivery_status') != 'BASELINE_RETAINED'):
             raise ValueError('变异产物未获最终验收，且没有可交付的质量基线')
         product=station.get('product')
+        if product and regime_key:
+            from .paired_regimes import evaluate
+            from ecodata.core.exceptions import EcoDataError
+            local = folder / "mutation" / f"station-{index}"
+            try:
+                report, grouped = evaluate(frame, station, request, local, api_key=regime_key, progress=progress)
+            except (ValueError, OSError, KeyError, EcoDataError) as exc:
+                report, grouped = dict(verdict="UNAVAILABLE", reason=str(exc)), None
+            station["regime_decision"] = report["verdict"]
+            files.append((f"station-{index}-group-review.json", json.dumps(
+                report, ensure_ascii=False, default=str).encode()))
+            if grouped:
+                product = grouped
+                station.update(product=grouped, delivery_status="GROUP_POLICY_ACCEPTED",
+                               previous_delivery=station.get("product"))
         if product:
             path=Path(product);name=f'station-{index}-product.nc';files.append((name,path.read_bytes()))
             import xarray as xr

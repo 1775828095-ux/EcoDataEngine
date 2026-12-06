@@ -568,7 +568,7 @@ def run_fixed(scan,task_id,task,folder,model_id,progress):
 
 
 
-def run(scan,task_id,task,folder,model_id,progress):
+def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
     """Station correction reaches mutation; verified baseline uses fixed pairing."""
     if task['action']!='fusion' or task.get("station_baseline"):
         return run_fixed(scan,task_id,task,folder,model_id,progress)
@@ -588,6 +588,9 @@ def run(scan,task_id,task,folder,model_id,progress):
             origin=task.get('recommendation_origin','confirmed_registered_recipe')))
     request=dict(task='temporal',adapter='paired_station_calibration',variable=task['quantity'],unit=task['unit'],
         recommended_recipes=recipes,evaluation_protocol=task.get('evaluation_protocol','blocked_confirmation_v1'))
+    if task.get("initial_classification"):
+        request["initial_classification"] = task["initial_classification"]
+        request["regime_candidates"] = [o for o in task.get("regime_candidates", ()) if o["time_matching"] in methods]
     if task.get('recommended_graphs'):request['recommended_graphs']=task['recommended_graphs']
     if task.get("station_two_stage"):
         request["station_two_stage"] = True
@@ -600,4 +603,4 @@ def run(scan,task_id,task,folder,model_id,progress):
             status='INSUFFICIENT', reason='No prospective separate recommendation/mutation reserve'))
     from .local_search import run_paired
     return run_paired(scan, task_id, task, frame, request, folder, progress, queues,
-                      source_indices=(task['grid_index'], task['table_index']))
+                      source_indices=(task['grid_index'], task['table_index']), **({'regime_key':regime_key} if regime_key else {}))

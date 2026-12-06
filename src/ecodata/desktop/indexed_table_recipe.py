@@ -370,11 +370,11 @@ def review(scan, task, steps, *, independent=False):
         return result
 
 
-def run(scan, task_id, task, folder, model_id, progress):
+def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     from ecodata.io.structures import export_structure, table_dataset
 
     if task.get("search_after_rejection") or task.get('recommended_graphs'):
-        return run_search(scan, task_id, task, folder, progress)
+        return run_search(scan, task_id, task, folder, progress, regime_key=regime_key)
     steps, = task["recipes"]
     with ExitStack() as stack:
         left, right = pair(stack, scan, task)
@@ -392,7 +392,7 @@ def run(scan, task_id, task, folder, model_id, progress):
                 local=dict(artifacts=[artifact], reason="已输出按真实键对齐、补缺和融合的观测表。"))
 
 
-def run_search(scan, task_id, task, folder, progress):
+def run_search(scan, task_id, task, folder, progress, *, regime_key=None):
     from .local_search import run_paired
 
     with ExitStack() as stack:
@@ -428,4 +428,4 @@ def run_search(scan, task_id, task, folder, progress):
                       dict(excluded_recommendation_groups=[] if reused_development else sorted(held),
                            recommendation_groups_reused_for_development=reused_development, paired_records=len(frame),
                            reference="primary-series proxy, not independent measurement truth"),
-                      source_indices=[index for index, _ in task["fields"]])
+                      source_indices=[index for index, _ in task["fields"]], **({"regime_key":regime_key} if regime_key else {}))

@@ -1269,6 +1269,40 @@ def validate(raw, summary):
     return recommendations
 
 
+def classify_development_sample(features, blocks, task, send):
+    """Initial classification before algorithm proposals, using authorized development rows."""
+    import numpy as np
+    from ecodata.algorithms.dynamic_regime_selection import (
+        assign_tree_candidates, representative_rows, resolve_scale_budget,
+        rules_to_tree, summarize_observable_features)
+    from .sample_values import export_sample
+    blocks = np.asarray(blocks)
+    budget = resolve_scale_budget(len(features), blocks)
+    all_rows = np.ones(len(features), dtype=bool)
+    sample = representative_rows(all_rows, blocks, budget, 11)
+    if len(np.unique(blocks[sample])) < budget.min_independent_units:
+        raise ValueError("分类开发样本缺少独立分块")
+    payload = dict(stage="regime_partition", phase="classify_inputs", task=task["id"],
+        objective=task.get("engineering_note") or task.get("operation","fusion"),
+        observable_features=list(features), data_scale=budget.model_dump(),
+        feature_summaries=summarize_observable_features(features.iloc[sample]))
+    reply = send("classify_inputs", payload)
+    rules = reply.get("groups")
+    if not isinstance(rules,list):
+        raise ValueError("初次分类需要提供可用输入特征上的分组条件")
+    tree = rules_to_tree([dict(rule,candidate_id="pending") for rule in rules],
+        default_candidate="pending", observable_features=list(features),
+        candidate_ids=["pending"], max_depth=budget.max_depth)
+    _, classes = assign_tree_candidates(tree, features)
+    profiles = {}
+    for label in sorted(set(classes)):
+        ix = representative_rows(classes == label, blocks, budget, 11)
+        profiles[label] = dict(count=int((classes == label).sum()), sampled_units=len(np.unique(blocks[ix])),
+            field_samples={col:export_sample(features.iloc[ix][col], limit=4)["perturbed_samples"]
+                           for col in features})
+    return dict(classification=tree.model_dump(), group_profiles=profiles)
+
+
 def recommend_regime_plan(
     X_obs,
     predictions,
@@ -1292,11 +1326,15 @@ def recommend_regime_plan(
     min_relative_gain=0.01,
     min_block_win_fraction=0.5,
     max_boundary_jump_ratio=2.0,
+    refine_groups=False,
+    task_goal=None,
+    candidate_descriptions=None,
+    initial_classification=None,
     seed=20261205,
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
     from ecodata.algorithms.dynamic_regime_selection import (
-        RegimeNode,
+        RegimeNode, split_honest_blocks, representative_rows, refine_proposed_groups,
         UnobservableConditionError,
         resolve_scale_budget,
         rules_to_tree,
@@ -1313,16 +1351,28 @@ def recommend_regime_plan(
     candidate_ids = list(predictions.keys())
     base = baseline_id or candidate_ids[0]
     budget = resolve_scale_budget(len(X_obs), block_ids, scale_tier=scale_tier)
-    summaries = summarize_observable_features(X_obs[obs_cols])
+    import numpy as np
+    blocks = np.asarray(block_ids)
+    splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
+    discover = splits["discovery"]
+    sample = representative_rows(discover, blocks, budget, seed) if refine_groups else np.flatnonzero(discover)
+    summaries = summarize_observable_features(X_obs[obs_cols].iloc[sample])
+    if refine_groups and (len(predictions) < 2 or
+            any(not np.isfinite(np.asarray(p)).all() for p in predictions.values())
+            or not np.isfinite(np.asarray(y_true)).all()):
+        raise ValueError("Group comparison requires two complete predictions on the same finite cohort")
+    group_log = []
 
     payload = {
         "stage": "regime_partition",
         "task": task_id,
+        "objective": task_goal or "Minimize RMSE on comparable observations",
         "variable": variable,
         "data_scale": budget.model_dump(),
         "observable_features": obs_cols,
         "feature_summaries": summaries,
         "candidate_algorithms": candidate_ids,
+        "candidate_descriptions": candidate_descriptions or {},
         "baseline_id": base,
     }
     receipts = []
@@ -1353,47 +1403,81 @@ def recommend_regime_plan(
             max_depth=budget.max_depth,
         )
 
-    try:
-        if progress:
-            progress("DeepSeek 正在基于可算特征提出动态分群条件与候选算法…")
-        draft = service.preview(payload)
-        if on_request is not None:
-            on_request(draft)
-        reply = service.send(
-            draft, draft.digest, mock, api_key=api_key, on_progress=progress, on_receipt=receipts.append
-        )
-        ds_reason = str(reply.get("reason", ""))[:600]
+    if initial_classification is not None:
+        def bind(node):
+            return node.model_copy(update={"candidate_id":base,
+                "left":bind(node.left) if node.left else None,
+                "right":bind(node.right) if node.right else None})
+        proposed_tree = validate_regime_tree(bind(RegimeNode(**initial_classification)),
+            observable_features=obs_cols,candidate_ids=candidate_ids,max_depth=budget.max_depth)
+        rule_origin = "deepseek_initial_classification"
+    else:
         try:
-            proposed_tree = _parse_reply(reply)
-            rule_origin = "simulated_regime" if mock else "deepseek_regime"
-        except (UnobservableConditionError, ValueError, KeyError, TypeError) as err:
-            rule_error = str(err)
-            if not mock:
-                if progress:
-                    progress("检测到分群条件不可在线计算或不符合契约，正在请求 DeepSeek 自动修正…")
-                repair_payload = dict(
-                    payload,
-                    repair_feedback=dict(
-                        error=rule_error,
-                        instruction="只能引用 observable_features 中的可算输入特征和 candidate_algorithms 中的候选 ID，禁止使用误差/真值/留出字段。",
-                    ),
-                )
-                repair_draft = service.preview(repair_payload)
-                if on_request is not None:
-                    on_request(repair_draft)
-                repaired = service.send(
-                    repair_draft, repair_draft.digest, mock, api_key=api_key,
-                    on_progress=progress, on_receipt=receipts.append,
-                )
-                repair_attempted = True
-                ds_reason = str(repaired.get("reason", ds_reason))[:600]
-                proposed_tree = _parse_reply(repaired)
-                rule_origin = "deepseek_regime_repaired"
-                rule_error = None
-    except (ValueError, OSError, TimeoutError, StopIteration) as exc:
-        rule_error = rule_error or str(exc)
-        proposed_tree = None
-        rule_origin = "sklearn_fallback"
+            if progress:
+                progress("DeepSeek 正在基于可算特征提出动态分群条件与候选算法…")
+            draft = service.preview(payload)
+            if on_request is not None:
+                on_request(draft)
+            reply = service.send(
+                draft, draft.digest, mock, api_key=api_key, on_progress=progress, on_receipt=receipts.append
+            )
+            ds_reason = str(reply.get("reason", ""))[:600]
+            try:
+                proposed_tree = _parse_reply(reply)
+                rule_origin = "simulated_regime" if mock else "deepseek_regime"
+            except (UnobservableConditionError, ValueError, KeyError, TypeError) as err:
+                rule_error = str(err)
+                if not mock:
+                    if progress:
+                        progress("检测到分群条件不可在线计算或不符合契约，正在请求 DeepSeek 自动修正…")
+                    repair_payload = dict(
+                        payload,
+                        repair_feedback=dict(
+                            error=rule_error,
+                            instruction="只能引用 observable_features 中的可算输入特征和 candidate_algorithms 中的候选 ID，禁止使用误差/真值/留出字段。",
+                        ),
+                    )
+                    repair_draft = service.preview(repair_payload)
+                    if on_request is not None:
+                        on_request(repair_draft)
+                    repaired = service.send(
+                        repair_draft, repair_draft.digest, mock, api_key=api_key,
+                        on_progress=progress, on_receipt=receipts.append,
+                    )
+                    repair_attempted = True
+                    ds_reason = str(repaired.get("reason", ds_reason))[:600]
+                    proposed_tree = _parse_reply(repaired)
+                    rule_origin = "deepseek_regime_repaired"
+                    rule_error = None
+        except (ValueError, OSError, TimeoutError, StopIteration) as exc:
+            rule_error = rule_error or str(exc)
+            proposed_tree = None
+            rule_origin = "sklearn_fallback"
+
+    sampled_fit = None
+    if refine_groups:
+        sampled_fit = np.zeros(len(discover), dtype=bool)
+        sampled_fit[sample] = True
+    if refine_groups and proposed_tree is not None:
+        def ask(evidence):
+            followup = dict(payload, phase="group_recommendation",
+                            group_evidence=evidence,
+                            instruction="Choose a default_candidate for this group. Return at most one binary split "
+                                        "only when can_split and repeatable differences suggest different winners. "
+                                        "Use groups=[] to keep one candidate.")
+            draft = service.preview(followup)
+            if on_request is not None:
+                on_request(draft)
+            reply = service.send(draft, draft.digest, mock, api_key=api_key,
+                                 on_progress=progress, on_receipt=receipts.append)
+            return _parse_reply(reply)
+        from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
+        _, labels = assign_tree_candidates(proposed_tree, X_obs[obs_cols], mask=discover)
+        for leaf in set(labels[discover]):
+            sampled_fit[representative_rows(discover & (labels == leaf), blocks, budget, seed)] = True
+        proposed_tree, group_log = refine_proposed_groups(
+            proposed_tree, X_obs[obs_cols], predictions, np.asarray(y_true), blocks, sampled_fit,
+            budget, ask, seed=seed, baseline=base)
 
     report = run_dynamic_regime_workflow(
         X_obs[obs_cols],
@@ -1412,9 +1496,10 @@ def recommend_regime_plan(
         min_block_win_fraction=min_block_win_fraction,
         max_boundary_jump_ratio=max_boundary_jump_ratio,
         respect_explicit_leaves=respect_explicit_leaves,
-        seed=seed,
+        discovery_sample=sampled_fit, seed=seed,
     )
     report.update(
+        group_trials=group_log, discovery_profile_rows=len(sample),
         task=task_id,
         variable=variable,
         rule_origin=rule_origin,

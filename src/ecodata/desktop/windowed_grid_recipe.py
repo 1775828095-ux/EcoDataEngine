@@ -394,7 +394,81 @@ def review(scan, task, steps, *, independent=False):
         return report
 
 
-def run(scan, task_id, task, folder, model_id, progress):
+def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *, api_key, progress):
+    """Use the previously reserved dates and the existing reduced-scale evaluator."""
+    import pandas as pd
+    from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
+    from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.registered_graph import graph_signature
+    from .recommendations import recommend_regime_plan
+    registry = platform_registry()
+    if a.times is None or not graphs or len(times) != len(pairs):
+        raise ValueError("分组复核需要冻结的候选图和完整的多日期配对网格")
+    if task.get("mutation_reservation", {}).get("status") != "RESERVED":
+        raise ValueError("当前网格没有与推荐隔离的封存日期")
+    reserved = set(pd.to_datetime(task.get("mutation_confirmation_times", ())))
+    stamps = pd.DatetimeIndex([a.times[t] for t, _ in times])
+    sealed = stamps.isin(reserved)
+    days = stamps.normalize()
+    if (len(set(days[~sealed])) < 4 or len(set(days[sealed])) < 2 or
+            set(days[~sealed]) & set(days[sealed])):
+        raise ValueError("需要互不重叠的开发日期与封存日期，不能用同一天的像元代替")
+    candidates = {graph_signature(o["graph"]): o["graph"] for o in graphs}
+    def predict(t, left, right, needed):
+        outputs = {"primary_grid": left, "secondary_grid": right}
+        for key, graph in candidates.items():
+            if key in needed:
+                outputs[key], _ = window_algorithm_graph(
+                    registry, graph, task, a, affine, t, left, right, other_grid=b)
+        return outputs
+    rows, references, predictions, dates, seals = [], [], {}, [], []
+    for index, ((t, _), (left, right)) in enumerate(zip(times, pairs, strict=True)):
+        inputs = [reconstruction_grid_input(x, affine, a.crs, method) for x in (left, right)]
+        # Deterministic area-spread panel with a random location in every band.
+        rng = np.random.default_rng(index)
+        size = min(64, left.size)
+        positions = rng.integers(np.arange(size)*left.size//size, np.arange(1,size+1)*left.size//size)
+        selected = np.isfinite(left.flat[positions])
+        positions = positions[selected]
+        if not len(positions):
+            raise ValueError("缩尺度参考样本不足")
+        first, second = inputs
+        rows.append(build_observable_pair_frame(first.flat[positions], second.flat[positions]))
+        references.extend(left.flat[positions])
+        dates.extend([days[index].isoformat()] * len(positions))
+        seals.extend([sealed[index]] * len(positions))
+        for key, product in predict(t, first, second, candidates).items():
+            predictions.setdefault(key, []).extend(product.flat[positions])
+    preds = {key: np.asarray(v) for key, v in predictions.items()}
+    report = recommend_regime_plan(pd.concat(rows, ignore_index=True), preds, references, dates,
+        confirmation_mask=np.asarray(seals), fixed_strata=pd.DatetimeIndex(dates).quarter,
+        variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
+        candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
+        task_goal="在共同网格上恢复原始产品空间结构，评价为缩尺度重建代理误差",
+        refine_groups=True, api_key=api_key, progress=progress)
+    report["reference_basis"] = "reduced_scale_grid_proxy"
+    report["candidate_graphs"] = candidates
+    if report["verdict"] != "DYNAMIC_VALIDATED":
+        return report, None
+    from ecodata.algorithms.dynamic_regime_selection import RegimeNode, assign_tree_candidates
+    tree = RegimeNode(**report["frozen_tree"])
+    out = template.copy(deep=True)
+    for index, ((t,_), (left,right)) in enumerate(zip(times,pairs,strict=True)):
+        features = build_observable_pair_frame(left.ravel(), right.ravel())
+        assigned, _ = assign_tree_candidates(tree, features)
+        vals = predict(t, left, right, set(assigned))
+        values = np.empty(left.size, dtype=float)
+        for key in set(assigned):
+            selected = assigned == key
+            values[selected] = vals[key].ravel()[selected]
+        if not np.isfinite(values).all():
+            raise ValueError("分组产品缺少有效输出")
+        out[task["quantity"]].values[index] = values.reshape(left.shape)
+    out.attrs["evaluation_basis"] = "reduced_scale_grid_proxy"
+    return report, out
+
+
+def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     from .pair_processing import artifact
 
     search = None
@@ -458,8 +532,21 @@ def run(scan, task_id, task, folder, model_id, progress):
             if a.times is None:ds[variable] = updated
             else:ds[variable].loc[dict(time=shared_times)] = updated
             execution["mutation_status"] = decision
+        grouped_file = None
+        if regime_key:
+            from ecodata.core.exceptions import EcoDataError
+            try:
+                review, grouped = grouped_window_product(task, graphs, a, b, affine, times,
+                    shared_fields, ds, method, api_key=regime_key, progress=progress)
+                if grouped is not None:
+                    grouped_file, _ = artifact(grouped, "grouped-proxy-fusion.nc", variable)
+            except (ValueError, KeyError, OSError, EcoDataError) as exc:
+                review = dict(verdict="UNAVAILABLE", reason=str(exc))
+            execution["group_review"] = review
         file, details = artifact(ds, "aligned-filled-fusion.nc", variable)
     files=[file]
+    if grouped_file is not None:
+        files.append(grouped_file)
     if search and search.get('candidate_trial_available') and search.get('candidate_product'):
         from pathlib import Path
         files.append(('trial-candidate.nc', Path(search['candidate_product']).read_bytes()))
