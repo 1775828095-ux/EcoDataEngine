@@ -34,6 +34,7 @@ class Table:
     station: int | None
     scale: float
     offset: float
+    read_groups: object = None
 
 
 def supports(row, field):
@@ -181,17 +182,30 @@ def parquet_frame(stack, row, field):
                     if key(row[key_name]) == group:
                         yield [row[name] for name in header]
 
-    return header, groups, set(groups) - outbound, read
+    def read_groups(requested):
+        requested = tuple(requested)
+        rows = {group: [] for group in requested}
+        indexes = sorted({index for group in rows for index in groups[group]})
+        for batch in parquet.iter_batches(row_groups=indexes, batch_size=4096):
+            for record in batch.to_pylist():
+                group = key(record[key_name])
+                if group in rows:
+                    rows[group].append([record[name] for name in header])
+        for group in requested:
+            yield from rows[group]
+
+    return header, groups, set(groups) - outbound, read, read_groups
 
 
 def table(stack, row, field, unit):
     if row["format"] in {"NetCDF", "HDF5"}:
         return cf_series(stack, row, field, unit)
     scale, offset = UnitEngine().affine(field.get("unit"), unit)
+    read_groups = None
     if row["format"] == "Excel":
         header, groups, months, read = workbook_frame(stack, row, field)
     elif row["format"] == "Parquet":
-        header, groups, withheld, read = parquet_frame(stack, row, field)
+        header, groups, withheld, read, read_groups = parquet_frame(stack, row, field)
     else:
         header, groups, months, read = indexed_csv(stack, row, field)
     value, time, station = columns(header, field)
@@ -208,7 +222,7 @@ def table(stack, row, field, unit):
     else:
         held = set()
     return Table(header, groups, "station" if station is not None else "month", held, read,
-                 value, time, station, scale, offset)
+                 value, time, station, scale, offset, read_groups)
 
 
 def rows_for(source, group):

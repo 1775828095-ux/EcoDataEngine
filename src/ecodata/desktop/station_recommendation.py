@@ -246,8 +246,10 @@ def matched_rows(scan, execution):
         source = indexed_table_recipe.table(stack, row, field, execution["obs_unit"])
         if station_grid.station_holdout(scan, execution, source, field) != definition:
             raise ValueError("锁定的站点留出范围与当前外发记录不一致。")
-        table = pd.DataFrame((record for group in definition["groups"] for record in source.read(group)),
-                             columns=source.header)
+        groups = definition["groups"]
+        records = (source.read_groups(groups) if source.read_groups is not None
+                   else (record for group in groups for record in source.read(group)))
+        table = pd.DataFrame(records, columns=source.header)
     if table.empty:
         frame = pd.DataFrame(columns=["station", "grid_time", "observed", "background", "matched_observations"], dtype=float)
         return dict.fromkeys(TIME_METHODS, frame)
@@ -551,6 +553,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
 
     proposal_tasks, trials = [], {}
     for task_id, task in tasks.items():
+        if progress is not None:
+            progress("正在本地匹配站点与网格，准备留出评分样本")
         try:
             trial, methods = reserve_trial(scan, executions[task_id])
         except READ_ERRORS as error:

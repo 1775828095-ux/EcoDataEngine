@@ -164,6 +164,52 @@ def matching_tolerance(times):
     return pd.Timedelta(int(np.min(np.diff(clock.asi8))),unit='ns')/2 if len(clock)>1 else pd.Timedelta(0)
 
 
+def read_matched_cells(variable, times, y, x, center):
+    """Read bounded spatial tiles and retain the original observation order."""
+    result = np.empty(len(times), dtype=float)
+    if not len(times):
+        return result
+    tile_size = 128
+    tile_y, tile_x = y // tile_size, x // tile_size
+    order = np.lexsort((tile_x, tile_y, times))
+    t, ty, tx = times[order], tile_y[order], tile_x[order]
+    boundaries = np.flatnonzero((t[1:] != t[:-1]) | (ty[1:] != ty[:-1]) |
+                                (tx[1:] != tx[:-1])) + 1
+    for positions in np.split(order, boundaries):
+        ys, xs = y[positions], x[positions]
+        ymin, ymax = int(ys.min()), int(ys.max())
+        xmin, xmax = int(xs.min()), int(xs.max())
+        tile = variable[int(times[positions[0]]), *center,
+                        slice(ymin, ymax + 1), slice(xmin, xmax + 1)]
+        values = np.ma.asarray(tile[ys - ymin, xs - xmin], dtype=float)
+        result[positions] = values.filled(np.nan)
+    return result
+
+
+def read_station_parquet(path, observation_name, fallback_header):
+    from pyarrow.parquet import ParquetFile
+
+    with path.open("rb") as stream:
+        parquet = ParquetFile(stream)
+        names = parquet.schema_arrow.names
+        if len(set(names)) != len(names):
+            raise ValueError("站点表列名重复，无法安全配对")
+        by_name = {name.casefold(): name for name in names}
+        columns = []
+        for aliases in (("station_id", "station", "site_no", "site_id"),
+                        ("time_utc", "date", "time", "timestamp", "datetime"),
+                        ("longitude", "lon"), ("latitude", "lat")):
+            column = next((by_name[name] for name in aliases if name in by_name), None)
+            if column is None:
+                raise ValueError("站点表缺少配对字段：" + "/".join(aliases))
+            columns.append(column)
+        value = observation_name if observation_name in names else fallback_header
+        if value not in names:
+            raise ValueError("站点表缺少观测字段：" + str(value))
+        columns = list(dict.fromkeys([*columns, value]))
+        return parquet.read(columns=columns).to_pandas()
+
+
 def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0):
     from netCDF4 import Dataset
     from ecodata.io.structures import read_structure, table_frame
@@ -173,7 +219,10 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
     rows=scan["rows"]
     grid_name,obs_name=task["grid_name"],task["table_name"]
     duplicate_columns = []
-    if table_data is None:
+    if table_data is None and rows[table_idx].get("format") == "Parquet":
+        with local_member(rows[table_idx]) as source:
+            data = read_station_parquet(source, obs_name, task.get("table_header"))
+    elif table_data is None:
         with local_member(rows[table_idx]) as source:
             with read_structure(rows[table_idx]["name"],source.read_bytes(),record_read_source=False) as table:
                 data=table_frame(table)
@@ -264,10 +313,9 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
             frame['native_y']=yy[keep]+offsets[0]
             frame['native_x']=xx[keep]+offsets[1]
             center=(0,)*(var.ndim-3)
-            points = [(int(indices[i]), *center, int(yy[i])+offsets[0], int(xx[i])+offsets[1]) for i in keep]
             def values(variable):
-                return np.array([float(value) if not np.ma.is_masked(value) else np.nan
-                                 for value in (variable[point] for point in points)])
+                return read_matched_cells(variable, indices[keep], yy[keep]+offsets[0],
+                                          xx[keep]+offsets[1], center)
 
             background = values(var)
             if task.get("wind_components"):
