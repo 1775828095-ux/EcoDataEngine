@@ -201,7 +201,7 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 continue
             covered_requirements.add(cid)
         methods={**ALGORITHMS,**ENGINEERING,**ALIGNMENT,**PREPARATION}
-        options=[dict(id=f"R{number}",name=recipe_name(steps),steps=steps,description=" → ".join(methods[k] for k in steps))
+        options=[dict(id=f"R{number}",name=recipe_name(steps),steps=steps,description=" → ".join(methods.get(k, ALGORITHM_NAMES.get(k, k)) for k in steps))
                  for number,steps in enumerate(recipes,1)]
         tasks.append(dict(id=f"{cid}:{action}",candidate=cid,operation=action,context=pair,
                           route=task.get("route","original_engineering" if original else "local"),allowed_recipes=options,
