@@ -131,3 +131,59 @@ class UnifiedAlgorithmPipeline:
         }
         return AlgorithmResult(output_bundle, sink_algo, report, quality["metrics"])
 
+    def compose(self, context: AlgorithmContext, steps_or_graph, *, auto_bridge: bool = True) -> AlgorithmResult:
+        """Compose any sequence or explicit DAG of registered algorithms with auto-bridging."""
+        graph = build_composition_graph(self.registry, context, steps_or_graph)
+        return self.run_graph(context, graph, auto_bridge=auto_bridge)
+
+
+def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmContext, steps_or_graph) -> dict:
+    """Normalize a DAG dict, step sequence, or arrow string into an executable registered_graph."""
+    if isinstance(steps_or_graph, dict) and {"nodes", "output"} <= set(steps_or_graph):
+        return steps_or_graph
+    if isinstance(steps_or_graph, str):
+        raw_steps = [s.strip() for s in steps_or_graph.replace("→", "->").split("->") if s.strip()]
+    else:
+        raw_steps = list(steps_or_graph)
+    if not raw_steps:
+        return {"nodes": [], "output": "source:0"}
+
+    from ecodata.algorithms.port_contracts import contract_for_spec
+
+    nodes = []
+    current = "source:0"
+    next_source = 1
+    for idx, entry in enumerate(raw_steps):
+        if isinstance(entry, str):
+            algo_id, params = entry, {}
+        elif isinstance(entry, dict):
+            if "id" in entry and "parents" in entry:
+                nodes.append(dict(entry))
+                current = entry["id"]
+                continue
+            algo_id = entry["algorithm"]
+            params = dict(entry.get("parameters") or {})
+        else:
+            algo_id, params = entry[0], dict(entry[1] or {})
+        plugin = registry.get(algo_id)
+        contract = contract_for_spec(plugin.spec, plugin)
+        arity = contract.source_arity or contract.min_sources or 1
+        parents = [current]
+        while len(parents) < arity and next_source < len(context.sources):
+            parents.append(f"source:{next_source}")
+            next_source += 1
+        while len(parents) < arity and len(context.sources) > 1:
+            parents.append("source:1")
+        nid = f"step_{idx}"
+        nodes.append({"id": nid, "algorithm": algo_id, "parents": parents, "parameters": params})
+        current = nid
+    return {"nodes": nodes, "output": current}
+
+
+def compose_pipeline(context: AlgorithmContext, steps_or_graph, *, registry: AlgorithmRegistry | None = None, auto_bridge: bool = True) -> AlgorithmResult:
+    """Public one-call entry to freely compose any registered algorithms with quality gates."""
+    if registry is None:
+        from ecodata.algorithms.platform_search import platform_registry
+        registry = platform_registry()
+    return UnifiedAlgorithmPipeline(registry).compose(context, steps_or_graph, auto_bridge=auto_bridge)
+

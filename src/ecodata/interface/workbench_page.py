@@ -74,8 +74,20 @@ def render_workbench(root, version):
                     st.error(input_error)
             model = st.selectbox("目标模型", list(MODELS))
             st.caption("按照模型已有输入契约准备数据。")
+            with st.expander("自由算法组合（可选 · 调用全库可执行算子）", expanded=False):
+                from ecodata.algorithms.platform_search import platform_registry
+                from ecodata.algorithms.port_contracts import is_executable_plugin
+
+                _reg = platform_registry()
+                _exec_opts = [s.id for s in _reg.specs() if s.category != "validation" and is_executable_plugin(s, _reg.get(s.id))]
+                custom_chain = st.multiselect(
+                    "按执行顺序勾选要串联的算法算子（留空则走全自动判断）",
+                    options=_exec_opts,
+                    default=[],
+                    key="workbench_custom_chain",
+                )
             try:
-                identity = input_identity(uploads, model)
+                identity = input_identity(uploads, model) + "|" + ",".join(custom_chain)
             except (OSError, ValueError):
                 identity = "unreadable"
                 input_error = "文件已移动或无法读取，请检查本地路径。"
@@ -101,11 +113,46 @@ def render_workbench(root, version):
                     from ecodata.algorithms.automatic_preparation import prepare_uploads
                     folder = Path(root) / "output" / "workbench" / uuid.uuid4().hex
                     with st.status("正在识别数据并自动处理…", expanded=True) as status:
-                        data = prepare_uploads(uploads, MODELS[model], folder,
-                            progress=lambda message: status.update(label=message if isinstance(message, str) else "正在真实执行候选组合并检验质量…"))
-                        inventory_only=data['manifest']['status']=='ENGINEERING_INSPECTED'
-                        status.update(label="工程核验完成；尚未生成融合交付、未写回或运行模型" if inventory_only else "本阶段处理完成，请核对下方执行状态",
-                            state="complete", expanded=False)
+                        if custom_chain:
+                            import zipfile as _zf, json as _json
+                            from ecodata.algorithms.contracts import AlgorithmContext
+                            from ecodata.algorithms.pipeline import compose_pipeline
+                            from ecodata.core.schemas import EcoDataBundle
+                            from ecodata.recognition import recognise_file
+
+                            bundles = []
+                            for up in uploads:
+                                ds_up, _ = recognise_file(up.name, up.getvalue(), record_read_source=False)
+                                bundles.append(EcoDataBundle(ds_up))
+                            var_name = next(iter(bundles[0].dataset.data_vars))
+                            unit_val = bundles[0].dataset[var_name].attrs.get("units")
+                            lat_v = tuple(float(v) for v in bundles[0].dataset.lat.values) if "lat" in bundles[0].dataset.coords else None
+                            lon_v = tuple(float(v) for v in bundles[0].dataset.lon.values) if "lon" in bundles[0].dataset.coords else None
+                            ctx_wb = AlgorithmContext(
+                                tuple(bundles), var_name, "continuous",
+                                target_lat=lat_v, target_lon=lon_v,
+                                parameters={"target_unit": unit_val} if unit_val else {},
+                                model_constraints={"unit": unit_val} if unit_val else {},
+                            )
+                            comp_res = compose_pipeline(ctx_wb, custom_chain, auto_bridge=True)
+                            folder.mkdir(parents=True, exist_ok=True)
+                            out_nc = folder / "composed_output.nc"
+                            out_nc.write_bytes(comp_res.data.dataset.to_netcdf())
+                            rep_json = folder / "composition_report.json"
+                            rep_json.write_text(_json.dumps(comp_res.report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+                            arc = folder / "composed_handoff.zip"
+                            with _zf.ZipFile(arc, "w", _zf.ZIP_DEFLATED) as zf:
+                                zf.write(out_nc, "composed_output.nc")
+                                zf.write(rep_json, "composition_report.json")
+                            data = {"archive": str(arc), "manifest": {"status": "TASK_PROCESSED", "preparation": {"custom_chain": custom_chain}}}
+                            inventory_only = False
+                            status.update(label="自由算法组合已执行完成，并通过质量检查", state="complete", expanded=False)
+                        else:
+                            data = prepare_uploads(uploads, MODELS[model], folder,
+                                progress=lambda message: status.update(label=message if isinstance(message, str) else "正在真实执行候选组合并检验质量…"))
+                            inventory_only=data['manifest']['status']=='ENGINEERING_INSPECTED'
+                            status.update(label="工程核验完成；尚未生成融合交付、未写回或运行模型" if inventory_only else "本阶段处理完成，请核对下方执行状态",
+                                state="complete", expanded=False)
                     result = dict(identity=identity, data=data, model=model)
                     st.session_state["workbench_result"] = result
                     stages.markdown(stage_strip(data["manifest"]["status"], data['manifest'].get('preparation',{}).get('fusion_decision',{}).get('status')), unsafe_allow_html=True)

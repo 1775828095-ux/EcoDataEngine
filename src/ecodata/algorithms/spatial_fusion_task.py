@@ -55,13 +55,17 @@ def graph_components(registry,*,allow_training=True,has_auxiliary=True):
         'spatial.blend':dict(source_arity=2,parameter_domains=dict(weight=[.25,.5,.75])),
         **{identifier:dict(source_arity=1,parameter_domains=dict(contract_for_spec(spec,registry.get(identifier)).parameter_domains))
            for identifier,spec in obs_ops.items()},
-        **{identifier:dict(source_arity=int(spec.input_contract.get('source_arity') or spec.input_contract.get('min_sources') or 1),
+        **{identifier:dict(source_arity=(2 if (spec.requires_observations and int(spec.input_contract.get('source_arity') or spec.input_contract.get('min_sources') or 1) == 1) else int(spec.input_contract.get('source_arity') or spec.input_contract.get('min_sources') or 1)),
                            parameter_domains=dict(contract_for_spec(spec,registry.get(identifier)).parameter_domains))
            for identifier,spec in fld_ops.items()}}
     for identifier,contract in components.items():
         if identifier in fld_ops:
+            spec_f = fld_ops[identifier]
             arity = contract['source_arity']
-            names = ['left','right'] if arity == 2 else ['input']
+            if spec_f.requires_observations and arity == 2:
+                names = ['field', 'observations']
+            else:
+                names = ['left','right'] if arity == 2 else ['input']
         else:
             names=(['left','right'] if identifier=='spatial.blend' else ['covariate','observations']
                 if identifier=='spatial.aux_affine' else ['field','observations']
@@ -602,6 +606,8 @@ class SpatialGraph:
         if op in self.field_operations:
             spec = self.field_operations[op]
             arity = spec.input_contract.get('source_arity') or spec.input_contract.get('min_sources') or 1
+            if spec.requires_observations and arity == 1:
+                return ['field', 'observations']
             return ['left','right'] if arity == 2 else ['input']
         if op in {'spatial.source','spatial.observations','spatial.auxiliary'}:return []
         if op=='spatial.idw':return ['observations']

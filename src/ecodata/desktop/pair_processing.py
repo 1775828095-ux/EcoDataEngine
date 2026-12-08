@@ -801,7 +801,28 @@ def run(scan, task_id, task, folder, model_id, progress):
         elif method == REGISTERED_SPACE and task["action"] == "fusion":
             output = working
         else:
-            raise ValueError("未登记的对齐算法")
+            from ecodata.algorithms.contracts import AlgorithmContext
+            from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
+            from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.core.schemas import EcoDataBundle
+
+            reg = platform_registry()
+            if method not in {s.id for s in reg.specs()}:
+                raise ValueError(f"未登记的对齐算法: {method}")
+            bundles = tuple(EcoDataBundle(ds) for ds in working)
+            unit = task.get("unit") or (working[0][variable].attrs.get("units") if working and variable in working[0] else None)
+            tlat = tlon = None
+            if working and {"lat", "lon"}.issubset(working[0].coords):
+                tlat = tuple(float(v) for v in working[0].lat.values)
+                tlon = tuple(float(v) for v in working[0].lon.values)
+            ctx_p = AlgorithmContext(
+                bundles, variable, "continuous", target_lat=tlat, target_lon=tlon,
+                parameters=dict(target_unit=unit) if unit else {},
+                model_constraints={k: v for k, v in (("unit", unit), ("nonnegative", False)) if v is not None},
+            )
+            res = UnifiedAlgorithmPipeline(reg).compose(ctx_p, list(alignments) or [method], auto_bridge=True)
+            output = [res.data.dataset]
+            process.update(graph=res.report.get("graph"), quality=res.report.get("quality"))
         if task["action"] == "fusion" and (method not in WEIGHTED or autonomous):
             times = None if static_pair else common_times(output)
             if times is not None and not len(times):

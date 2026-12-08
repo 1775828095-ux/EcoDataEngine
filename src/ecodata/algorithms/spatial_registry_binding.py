@@ -17,22 +17,62 @@ def operations(registry):
 
 
 def field_operations(registry):
-    """Compatible unary/binary field operators that can compose over paired spatial matrices."""
-    candidates = (
-        "constraint.series_nonnegative",
-        "constraint.declared_range_projection",
-        "fusion.primary_weighted_mean",
-        "fusion.series_missing_fallback",
-        "units.harmonize",
-    )
+    """Discover all compatible unary/binary registry field operators dynamically."""
+    from ecodata.algorithms.port_contracts import is_executable_plugin
+
+    excluded_categories = {
+        "validation",
+        "model_preprocessing",
+        "observation_interpolation",
+        "multi_source_feature_extraction",
+        "multi_source_feature_preparation",
+        "learned_reconstruction",
+        "learned_climate_downscaling",
+        "morphology_bridge",
+        "vertical_interpolation",
+    }
+    excluded_ids = {
+        # Requires externally pre-fitted chronological state dictionary.
+        "bias.prior_series_affine",
+        "bias.prior_series_ratio",
+        "bias.prior_series_monthly_ratio",
+        # Explicitly bound grid+station or auxiliary-named adapters handled elsewhere.
+        "fusion.station_grid_affine",
+        "fusion.station_grid_ratio",
+        "fusion.station_grid_monthly_ratio",
+        "fusion.station_rf_background",
+        "fusion.station_rf_weather",
+        "fusion.station_rf_joint",
+        "fusion.residual",
+        "fusion.spatiotemporal_detail",
+        "fusion.visible_anchor_residual",
+        "fusion.starfm",
+        "downscale.qp",
+    }
     out = {}
-    for identifier in candidates:
-        try:
-            spec = registry.get(identifier).spec
-            if spec.status == "available":
-                out[identifier] = spec
-        except KeyError:
-            pass
+    for spec in registry.specs():
+        if spec.category in excluded_categories or spec.id in excluded_ids:
+            continue
+        if "continuous" not in tuple(spec.semantic_types or ()):
+            continue
+        plugin = registry.get(spec.id)
+        if not is_executable_plugin(spec, plugin):
+            continue
+        arity = spec.input_contract.get("source_arity") or spec.input_contract.get("min_sources") or 1
+        if not isinstance(arity, int) or arity not in (1, 2):
+            continue
+        # Only admit operators executable on paired (time, point) or bridgeable grid streams.
+        if spec.category in {
+            "quality_control",
+            "raster_constraint",
+            "unit_conversion",
+            "bias_correction",
+            "multi_source_fusion",
+            "temporal_scale",
+            "temporal_reconstruction",
+            "spatial_filter",
+        }:
+            out[spec.id] = spec
     return out
 
 
@@ -97,14 +137,19 @@ def _execute(plugin, values, cohort, request, *, parameters=None):
 
 
 def execute_field_op(plugin, parent_arrays, cohort, request, *, parameters=None):
-    """Execute a unary or binary registry field plugin over paired (time, point) matrices."""
+    """Execute any unary or binary registry field plugin over paired (time, point) matrices."""
     variable = request['variable']
     unit = request['unit']
     xy = cohort['allxy']
     n_times = parent_arrays[0].shape[0]
     times = pd.date_range('2000-01-01', periods=n_times, freq='D')
+
+    # Separate field inputs vs optional trailing retained observation matrix.
+    expects_obs_edge = bool(plugin.spec.requires_observations and len(parent_arrays) >= 2 and parent_arrays[-1].shape == (n_times, len(cohort.get('sxy', ()))))
+    field_arrays = parent_arrays[:-1] if expects_obs_edge else parent_arrays
+
     sources = []
-    for idx, arr in enumerate(parent_arrays):
+    for idx, arr in enumerate(field_arrays):
         ds = xr.Dataset(
             {variable: (('time', 'point'), np.asarray(arr, dtype=float),
                         dict(units=unit, physical_variable=request.get('physical_variable') or variable,
@@ -113,6 +158,21 @@ def execute_field_op(plugin, parent_arrays, cohort, request, *, parameters=None)
             attrs=dict(crs='EPSG:4326', source_id=f'paired-{idx}'),
         )
         sources.append(EcoDataBundle(ds))
+
+    observations = None
+    if plugin.spec.requires_observations and 'sxy' in cohort and (expects_obs_edge or 'y' in cohort):
+        sxy = cohort['sxy']
+        y_mat = parent_arrays[-1] if expects_obs_edge else cohort['y']
+        mean_y = np.nanmean(np.asarray(y_mat, dtype=float), axis=0)
+        observations = pd.DataFrame({
+            'longitude': sxy[:, 0],
+            'latitude': sxy[:, 1],
+            'value': mean_y,
+            'unit': unit,
+            'split': 'train',
+            'qc_flag': 'VALID',
+        })
+
     constraints = dict(unit=unit, nonnegative=bool(request.get('nonnegative', True)))
     params = dict(parameters or {})
     if plugin.spec.id == 'fusion.primary_weighted_mean':
@@ -120,12 +180,27 @@ def execute_field_op(plugin, parent_arrays, cohort, request, *, parameters=None)
         params.setdefault('primary_share', 0.75)
     elif plugin.spec.id == 'fusion.series_missing_fallback':
         params.setdefault('primary_index', 0)
-    context = AlgorithmContext(tuple(sources), variable, 'continuous', parameters=params, model_constraints=constraints)
+    elif plugin.spec.id == 'units.harmonize':
+        params.setdefault('target_unit', unit)
+    elif plugin.spec.id == 'constraint.declared_range_projection':
+        lo = 0.0 if constraints['nonnegative'] else -1e6
+        params.setdefault('target_valid_range', [lo, 1e6])
+    elif plugin.spec.id in {'temporal.semantic', 'temporal.semantic_resample'}:
+        params.setdefault('target_time_frequency', '1D')
+
+    context = AlgorithmContext(
+        tuple(sources), variable, 'continuous', observations=observations, parameters=params, model_constraints=constraints
+    )
     check = plugin.compatibility(context)
     if not check.eligible:
         raise ValueError(f"Actual paired field contract rejected {plugin.spec.id}: {check.reasons}")
     product = plugin.run(context)
-    out_arr = product.data.dataset[variable].transpose('time', 'point').values
+    out_arr = product.data.dataset[variable]
+    if 'time' in out_arr.dims:
+        out_arr = out_arr.transpose('time', 'point').values
+    else:
+        row = np.asarray(out_arr.transpose('point').values, dtype=float)
+        out_arr = np.broadcast_to(row[None, :], (n_times, len(xy))).copy()
     return np.asarray(out_arr, dtype=float), dict(algorithm=plugin.spec.id, report=product.report, reference_used=False)
 
 

@@ -16,6 +16,42 @@ from .scan import FORMATS, assert_current, read_selected
 ALGORITHMS = {"spatial.idw":"站点反距离权重（单源基线）",
               "spatial.residual_idw":"背景场 + 站点残差的反距离权重",
               "spatial.blend":"两个可比背景场的加权组合"}
+
+
+def registry_algorithms(roles=None, *, mode="fusion"):
+    """Discover all executable registry operators compatible with the task roles."""
+    from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.port_contracts import is_executable_plugin
+    from ecodata.algorithms.spatial_registry_binding import field_operations, operations
+
+    catalog = dict(ALGORITHMS) if mode == "fusion" else {}
+    reg = platform_registry()
+    role_set = set(roles or ())
+    if mode == "fusion":
+        for spec in reg.specs():
+            p = reg.get(spec.id)
+            if not is_executable_plugin(spec, p) or spec.category in {"validation", "model_preprocessing"}:
+                continue
+            if spec.id in catalog or spec.id in operations(reg) or spec.id in field_operations(reg):
+                catalog.setdefault(spec.id, f"{spec.name} ({spec.category})")
+            elif spec.category in {"multi_source_fusion", "single_source_scale", "spatial_filter", "constrained_downscaling"}:
+                catalog.setdefault(spec.id, f"{spec.name} ({spec.category})")
+        filtered = {}
+        for aid, desc in catalog.items():
+            if aid == "spatial.idw" and role_set and "observations" not in role_set:
+                continue
+            if aid == "spatial.residual_idw" and role_set and not ("observations" in role_set and (role_set & {"primary", "background"})):
+                continue
+            if aid == "spatial.blend" and role_set and not ({"primary", "background"} <= role_set):
+                continue
+            filtered[aid] = desc
+        return filtered
+    for spec in reg.specs():
+        p = reg.get(spec.id)
+        if not is_executable_plugin(spec, p) or spec.category in {"validation", "model_preprocessing"}:
+            continue
+        catalog[spec.id] = f"{spec.name} ({spec.category})"
+    return catalog
 EXPORTS = ("NetCDF","CSV","TSV","Parquet","GeoTIFF","Excel","JSON","GeoJSON")
 ROLES = ("primary","observations","background","target","auxiliary")
 DEEPSEEK_CONTEXT_LIMIT = 1_000_000
@@ -82,17 +118,14 @@ def planning_summary(scan, selection, mode, output, requirement=None):
             engineering_evidence="role_hint_present" if row["roles"] else "unknown",
             time_spacing="sampled" if "time_seconds" in row["resolution"] else "unknown",
             spatial_spacing="sampled" if any(k!="time_seconds" for k in row["resolution"]) else "unknown"))
-    catalog=[]
     roles={r for _,r in selection}
-    if mode=="fusion":
-        if "observations" in roles: catalog.append("spatial.idw")
-        if "observations" in roles and roles & {"primary","background"}: catalog.append("spatial.residual_idw")
-        if {"primary","background"}<=roles: catalog.append("spatial.blend")
+    catalog_map = registry_algorithms(roles, mode=mode)
+    catalog = list(catalog_map) if mode == "fusion" else []
     return dict(stage="plan",mode=mode, target_format=output if output in EXPORTS else "native",
                 target_contract=dict(required_field_schema=bool((requirement or {}).get("fields")),
                    temporal_requirement=bool((requirement or {}).get("temporal_resolution")),
                    spatial_requirement=bool((requirement or {}).get("spatial_resolution_km"))),
-                sources=sources,allowed_algorithms=[dict(id=k,purpose=ALGORITHMS[k]) for k in catalog])
+                sources=sources,allowed_algorithms=[dict(id=k,purpose=catalog_map.get(k, ALGORITHMS.get(k, k))) for k in catalog])
 
 def fusion_evidence(search):
     """Expose aggregate comparison evidence without shipping times, locations or traces."""
@@ -923,8 +956,17 @@ def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal,
         if verify_station_group:
             from .station_group import verify_inputs
             state['station_group_support']=verify_inputs(parsed,task,variable)
-        eligible=["spatial.idw","spatial.residual_idw"]
-        if len(task.fields)>1: eligible.append("spatial.blend")
+        roles = {r for _, r, _ in payload}
+        dynamic_map = registry_algorithms(roles, mode="fusion")
+        eligible = []
+        for seed in ("spatial.idw", "spatial.residual_idw"):
+            if seed in dynamic_map:
+                eligible.append(seed)
+        if len(task.fields) > 1 and "spatial.blend" in dynamic_map:
+            eligible.append("spatial.blend")
+        for aid in dynamic_map:
+            if aid not in eligible:
+                eligible.append(aid)
         state.update(items=items,request=request,eligible=eligible,fmt="NetCDF")
         return state,dict(status="通过原版 SpatialTask 输入检查；候选仍须通过留出评分",
                           roles=[r for _,r,_ in payload], allowed_algorithms=eligible, portrait=audit)
@@ -969,10 +1011,54 @@ def run(state, folder, confirmed, progress=None, *, model_id=None):
     check=state.get("match",{})
     if check and not check["ready"]: raise ValueError("模型输入检查未通过")
     if mode=="fusion":
+        from ecodata.algorithms.platform_search import platform_registry, with_frozen_graphs
+        from ecodata.algorithms.port_contracts import is_executable_plugin
+        from ecodata.algorithms.spatial_fusion_task import SpatialGraph
         from .local_search import submit
-        if not set(confirmed)<=set(state["eligible"]): raise ValueError("算法不满足本地执行条件")
-        search=submit(state["items"],dict(state["request"],initial_algorithms=confirmed),
-                      folder/"search",model_id=model_id,progress=progress)
+
+        reg = platform_registry()
+        req = dict(state["request"])
+        custom_graphs = []
+        seed_algos = []
+        spatial_ops = set(ALGORITHMS) | set(SpatialGraph(req, {"objective_limit": 16, "wall_seconds": 5}).components)
+        for item in (confirmed or []):
+            if isinstance(item, dict) and {"nodes", "output"} <= set(item):
+                custom_graphs.append({"id": "user-custom-dag", "graph": item, "scope": {"variable": req.get("variable")}})
+            elif isinstance(item, str) and ("->" in item or "→" in item):
+                chain = [s.strip() for s in item.replace("→", "->").split("->") if s.strip()]
+                for s in chain:
+                    if s not in spatial_ops:
+                        p = reg.get(s)
+                        if not is_executable_plugin(p.spec, p):
+                            raise ValueError(f"算法 {s} 不可执行")
+                nodes = []
+                cur = "source:0"
+                for i, s in enumerate(chain):
+                    nid = f"u_{i}"
+                    parents = [cur]
+                    if s in {"spatial.blend", "fusion.primary_weighted_mean", "fusion.series_missing_fallback"}:
+                        parents.append("source:1")
+                    elif s in {"spatial.residual_idw", "spatial.affine", "spatial.ratio"} or (s in reg._plugins and reg.get(s).spec.requires_observations):
+                        if s not in {"spatial.idw"} and not (s.startswith("station.")):
+                            parents.append("observations")
+                        else:
+                            parents = ["observations"]
+                    nodes.append({"id": nid, "algorithm": s, "parents": parents, "parameters": {}})
+                    cur = nid
+                custom_graphs.append({"id": f"chain-{len(custom_graphs)+1}", "graph": {"nodes": nodes, "output": cur}, "scope": {"variable": req.get("variable")}})
+            elif item in state["eligible"] or item in spatial_ops:
+                seed_algos.append(item)
+            else:
+                p = reg.get(item)
+                if not is_executable_plugin(p.spec, p):
+                    raise ValueError("算法不满足本地执行条件")
+                seed_algos.append(item)
+
+        if custom_graphs:
+            req = with_frozen_graphs(req, custom_graphs)
+        if seed_algos:
+            req["initial_algorithms"] = seed_algos
+        search=submit(state["items"], req, folder/"search", model_id=model_id, progress=progress)
         from .result_summary import ranked_candidates
         rankings=ranked_candidates(folder/"search",search)
         with xr.open_dataset(search["product"]) as ds: ds=ds.load()

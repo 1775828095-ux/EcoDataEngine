@@ -2728,9 +2728,30 @@ class Window(QMainWindow):
         self.check_config()
         if not self.prepared: raise ValueError("请先按需深读并完成本地核验")
         assert_current(self.scan)
-        confirmed=[x.strip() for x in self.alg.text().replace("，",",").split(",") if x.strip()]
-        if not set(confirmed)<=set((self.plan_reply or {}).get("algorithms",[])):
-            raise ValueError("只能确认当前已审核请求返回的推荐编号")
+        raw_alg_text = self.alg.text().strip()
+        if raw_alg_text.startswith("{"):
+            import json
+            confirmed = [json.loads(raw_alg_text)]
+        else:
+            confirmed = [x.strip() for x in raw_alg_text.replace("，", ",").split(",") if x.strip()]
+        allowed_codes = set((self.plan_reply or {}).get("algorithms", [])) | set(state_algos := ((self.prepared or {}).get("eligible") or []))
+        if not set(confirmed) <= allowed_codes:
+            from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.algorithms.port_contracts import is_executable_plugin
+            reg = platform_registry()
+            for entry in confirmed:
+                if isinstance(entry, dict):
+                    continue
+                parts = [p.strip() for p in entry.replace("→", "->").split("->") if p.strip()] if ("->" in entry or "→" in entry) else [entry]
+                for aid in parts:
+                    if aid in allowed_codes or aid in {"spatial.idw", "spatial.residual_idw", "spatial.blend"}:
+                        continue
+                    try:
+                        p = reg.get(aid)
+                    except KeyError as exc:
+                        raise ValueError(f"未知算法 {aid}；请填写已登记的可执行算子或推荐组合") from exc
+                    if not is_executable_plugin(p.spec, p):
+                        raise ValueError(f"算法 {aid} 当前不可执行")
         if self.run_temp is not None: self.run_temp.cleanup()
         self.run_temp=TemporaryDirectory(dir=self.task.name,prefix="run-")
         folder=Path(self.run_temp.name)

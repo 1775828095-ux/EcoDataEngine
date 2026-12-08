@@ -167,11 +167,18 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
             else:
                 recipes=[["engineering.port_binding"]]
             if action=='fusion':
-                # Concrete existing estimators, not workflow verbs pretending
-                # to be numerical nodes. Applicability is checked after binding.
-                from ecodata.algorithms.spatial_fusion_task import COMPONENTS
+                # Concrete existing estimators from the full executable registry,
+                # not hardcoded 3-seed presets. Applicability is checked after binding.
+                from ecodata.algorithms.platform_search import platform_registry
+                from ecodata.algorithms.spatial_fusion_task import COMPONENTS, graph_components
+                from ecodata.algorithms.spatial_registry_binding import field_operations, operations
+                reg = platform_registry()
                 prefix=recipes[0][:-1] if recipes[0][-1]=='engineering.port_search' else recipes[0]
-                recipes=[[*prefix,op] for op in ('spatial.blend','spatial.residual_idw','spatial.idw') if op in COMPONENTS]
+                pool = [op for op in ('spatial.blend', 'spatial.residual_idw', 'spatial.idw') if op in COMPONENTS]
+                for aid in (*operations(reg), *field_operations(reg), *graph_components(reg)):
+                    if aid not in pool and aid not in {'spatial.source', 'spatial.observations', 'spatial.auxiliary'}:
+                        pool.append(aid)
+                recipes=[[*prefix,op] for op in pool]
         elif action=="fusion":
             recipes=[[algorithm] for algorithm in task["state"]["eligible"]]
         elif action=="align_time":
@@ -362,7 +369,15 @@ def alignment_graph_components(registry, *, per_source_time=False):
         plugin=registry.get(identifier)
         if spec.category=='validation' or spec.status!='available' or spec.requires_training:
             continue
-        if per_source_time and spec.category not in {'temporal_scale','unit_conversion'}:
+        if per_source_time and spec.category not in {
+            'temporal_scale',
+            'temporal_reconstruction',
+            'temporal_statistics',
+            'unit_conversion',
+            'quality_control',
+            'raster_constraint',
+            'bias_correction',
+        }:
             continue
         c = contract_for_spec(plugin.spec, plugin)
         if not c.executable:

@@ -40,9 +40,16 @@ def _same_metadata(key,left,right):
 def _coordinate_definition(dataset,variable,key):
     """Only evidence from this field, its own bindings, and the file declaration."""
     field=dataset[variable]
-    facts=[dict(source=source,value=value) for source,value in (
-        (f'{variable}.attrs.{key}',field.attrs.get(key)),(f'dataset.attrs.{key}',dataset.attrs.get(key)))
-        if _known(value)]
+    explicit_field=field.attrs.get(key)
+    explicit_unconfirmed=(
+        explicit_field is not None
+        and str(explicit_field).strip()!=''
+        and not _known(explicit_field)
+    )
+    candidates=[(f'{variable}.attrs.{key}',explicit_field)]
+    if not explicit_unconfirmed:
+        candidates.append((f'dataset.attrs.{key}',dataset.attrs.get(key)))
+    facts=[dict(source=source,value=value) for source,value in candidates if _known(value)]
     if key=='crs':
         from ecodata.models.source_catalog import grid_mapping_evidence
         references={str(attrs['grid_mapping']).strip() for attrs in (field.attrs,field.encoding) if 'grid_mapping' in attrs}
@@ -59,10 +66,14 @@ def _coordinate_definition(dataset,variable,key):
                     facts.append(dict(source=f'{variable}.coords.{name}.attrs.{key}',value=axis.attrs[key]))
     else:
         raise ValueError('unsupported coordinate definition: '+key)
+    if explicit_unconfirmed:
+        first=facts[0].get('value') if facts else None
+        unresolved=any('issue' in f or first is None or not _same_metadata(key,first,f['value']) for f in facts) if facts else False
+        return None,facts,unresolved
     if not facts:return None,[],False
     value=facts[0].get('value')
     # Comparing the first CRS to itself also rejects a lone unparseable CRS.
-    unresolved=any('issue' in f or not _same_metadata(key,value,f['value']) for f in facts)
+    unresolved=any('issue' in f or value is None or not _same_metadata(key,value,f['value']) for f in facts)
     return None if unresolved else value,facts,unresolved
 
 
@@ -275,7 +286,7 @@ def recover(ds,identity,*,docs=(),role='source',peers=(),fill=True):
     groups={}
     for i,f in enumerate(facts):groups.setdefault((f['field'],f['key']),[]).append((i,f))
     needed=any(not _known(out[n].attrs.get(k)) and
-               (k not in {'crs','time_basis'} or not _known(out.attrs.get(k))) for n,k in groups)
+               (k not in {'crs','time_basis'} or not _known(coordinate_value(out,n,k))) for n,k in groups)
     chosen,state,api=current.select(facts) if needed else (None,'NOT_NEEDED',None)
     blocked_fields=set();unresolved=set()
     for name,a in out.data_vars.items():

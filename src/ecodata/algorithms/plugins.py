@@ -344,5 +344,7 @@ def builtin_plugins():
     plugins.extend(raster_complement_plugins())
     from ecodata.algorithms.advanced_complements import plugins as advanced_complement_plugins
     plugins.extend(advanced_complement_plugins())
+    from ecodata.algorithms.composable_plugins import composable_core_plugins
+    plugins.extend(composable_core_plugins())
     return tuple(plugins)
 

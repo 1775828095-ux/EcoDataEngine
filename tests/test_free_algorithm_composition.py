@@ -1,0 +1,190 @@
+"""End-to-end tests proving free cross-library algorithm composition across core & desktop layers."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from ecodata import AlgorithmSelector, UnifiedAlgorithmPipeline, compose_pipeline, create_default_registry
+from ecodata.algorithms.contracts import AlgorithmContext
+from ecodata.algorithms.platform_search import platform_registry
+from ecodata.algorithms.spatial_fusion_task import SpatialGraph
+from ecodata.algorithms.spatial_registry_binding import field_operations
+from ecodata.core.schemas import EcoDataBundle
+from ecodata.desktop import recommendations, service as desktop_service
+
+
+def _sample_grid(vals: np.ndarray, *, unit: str = "degC", crs: str = "EPSG:4326", source_id: str = "g0") -> EcoDataBundle:
+    ny, nx = vals.shape
+    lat = np.linspace(30.0, 32.0, ny)
+    lon = np.linspace(110.0, 112.0, nx)
+    ds = xr.Dataset(
+        {
+            "temperature": (
+                ("lat", "lon"),
+                np.asarray(vals, dtype=float),
+                {
+                    "units": unit,
+                    "physical_variable": "air_temperature",
+                    "data_kind": "continuous",
+                    "spatial_semantics": "cell_mean",
+                    "temporal_semantics": "instantaneous",
+                },
+            )
+        },
+        coords={"lat": lat, "lon": lon},
+        attrs={"crs": crs, "source_id": source_id},
+    )
+    return EcoDataBundle(ds)
+
+
+def _sample_observations(n: int = 24, seed: int = 7) -> tuple[pd.DataFrame, EcoDataBundle]:
+    rng = np.random.default_rng(seed)
+    lons = rng.uniform(110.1, 111.9, size=n)
+    lats = rng.uniform(30.1, 31.9, size=n)
+    lat_axis = np.linspace(30.0, 32.0, 10)
+    lon_axis = np.linspace(110.0, 112.0, 10)
+    elev_2d = np.add.outer(np.linspace(100.0, 1200.0, 10), np.linspace(50.0, 600.0, 10))
+    ds_elev = xr.Dataset(
+        {"elevation": (("lat", "lon"), elev_2d, {"units": "m", "data_kind": "continuous"})},
+        coords={"lat": lat_axis, "lon": lon_axis},
+        attrs={"crs": "EPSG:4326"},
+    )
+    obs_elev = np.asarray(
+        ds_elev["elevation"].interp(lat=xr.DataArray(lats, dims="p"), lon=xr.DataArray(lons, dims="p")).values,
+        dtype=float,
+    )
+    vals = 292.0 - 0.0065 * obs_elev + rng.normal(0.0, 0.15, size=n)
+    df = pd.DataFrame({
+        "station_id": [f"s{i}" for i in range(n)],
+        "longitude": lons,
+        "latitude": lats,
+        "value": vals,
+        "unit": "K",
+        "split": "train",
+        "qc_flag": "VALID",
+    })
+    return df, EcoDataBundle(ds_elev)
+
+
+def test_compose_pipeline_chains_qc_units_edk_ds_and_constraint():
+    rng = np.random.default_rng(42)
+    base_c = np.add.outer(np.linspace(10.0, 14.0, 10), np.linspace(0.0, 4.0, 10))
+    # Inject a corrupted extreme telemetry spike that robust_spike_mask must quarantine.
+    base_c[2, 3] = 9999.0
+    src0 = _sample_grid(base_c, unit="degC", source_id="degc_bg")
+    src1 = _sample_grid(np.full((10, 10), 287.0), unit="K", source_id="k_bg")
+    obs_df, aux_elev = _sample_observations(28)
+
+    ctx = AlgorithmContext(
+        (src0, src1),
+        "temperature",
+        "continuous",
+        observations=obs_df,
+        auxiliaries=(aux_elev.dataset,),
+        target_lat=tuple(float(v) for v in src0.dataset.lat.values),
+        target_lon=tuple(float(v) for v in src0.dataset.lon.values),
+        parameters={"target_unit": "K"},
+        model_constraints={"unit": "K", "nonnegative": True},
+    )
+
+    result = compose_pipeline(
+        ctx,
+        [
+            ("quality.robust_spike_mask", {"k_sigma": 6.0, "clip_mode": "median"}),
+            ("units.harmonize", {"target_unit": "K"}),
+            "fusion.kriging_edk",
+            "bias.dynamic_regime",
+            ("constraint.declared_range_projection", {"target_valid_range": [0.0, 350.0]}),
+        ],
+        auto_bridge=True,
+    )
+    out = result.data.dataset["temperature"]
+    assert out.attrs["units"] == "K"
+    assert np.isfinite(out.values).all()
+    assert float(out.min()) >= 0.0
+    assert float(out.max()) <= 350.0
+    ran_ops = [step["operation"] for step in result.report["trace"] if step["operation"] not in {"source", "resource.context"}]
+    assert ran_ops == [
+        "quality.robust_spike_mask",
+        "units.harmonize",
+        "fusion.kriging_edk",
+        "bias.dynamic_regime",
+        "constraint.declared_range_projection",
+    ]
+
+
+def test_algorithm_selector_discovers_dynamic_multistep_dags():
+    reg = create_default_registry()
+    base = _sample_grid(np.add.outer(np.linspace(280.0, 290.0, 8), np.linspace(0.0, 3.0, 8)), unit="K")
+    alt = _sample_grid(np.full((8, 8), 286.0), unit="K", source_id="g1")
+    obs_df, _ = _sample_observations(20)
+    ctx = AlgorithmContext(
+        (base, alt),
+        "temperature",
+        "continuous",
+        observations=obs_df,
+        target_lat=tuple(float(v) for v in base.dataset.lat.values),
+        target_lon=tuple(float(v) for v in base.dataset.lon.values),
+        model_constraints={"unit": "K", "nonnegative": True},
+    )
+    selector = AlgorithmSelector(reg)
+    plans = selector.recommend(ctx)
+    multistep = [p for p in plans if len(p.steps) >= 2]
+    assert len(multistep) > 3
+    dags = selector.recommend_dags(ctx, limit=12)
+    assert any(len(d["graph"]["nodes"]) >= 2 for d in dags)
+
+
+def test_spatial_graph_and_desktop_expose_full_registry_not_three_presets():
+    reg = platform_registry()
+    fops = field_operations(reg)
+    assert {"quality.robust_spike_mask", "fusion.kriging_edk", "bias.dynamic_regime", "constraint.series_nonnegative"} <= set(fops)
+
+    sg = SpatialGraph({"variable": "precipitation", "unit": "mm", "registry_expansion": True}, {"objective_limit": 32, "wall_seconds": 10})
+    comps, resources = sg.recommendation_ports(0)
+    assert "quality.robust_spike_mask" in comps
+    assert "bias.dynamic_regime" in comps
+    assert "fusion.kriging_edk" in comps
+    assert comps["fusion.kriging_edk"]["input_ports"] == {"field": "spatial_estimate_pair", "observations": "spatial_conditioning_matrix"}
+
+    # Execute composed QC + DynamicRegime inside SpatialGraph over paired arrays
+    rng = np.random.default_rng(11)
+    sxy = rng.uniform(110.0, 111.0, size=(16, 2))
+    qxy = rng.uniform(110.0, 111.0, size=(6, 2))
+    allxy = np.vstack([qxy, sxy])
+    cohort = {
+        "query_count": len(qxy),
+        "allxy": allxy,
+        "sxy": sxy,
+        "sources": [np.tile(np.linspace(1.0, 10.0, len(allxy)), (4, 1))],
+        "y": np.tile(np.linspace(1.5, 11.5, len(sxy)), (4, 1)),
+        "aux": [],
+    }
+    cohort["sources"][0][0, 1] = 5000.0
+    sources = [sg.intern("spatial.source", [], {"index": 0})]
+    key = sg.bind_recommendation(
+        {
+            "nodes": [
+                {"id": "qc", "algorithm": "quality.robust_spike_mask", "parents": ["source:0"], "parameters": {"k_sigma": 6.0, "clip_mode": "median"}},
+                {"id": "ds", "algorithm": "bias.dynamic_regime", "parents": ["qc", "observations"], "parameters": {}},
+                {"id": "nn", "algorithm": "constraint.series_nonnegative", "parents": ["ds"], "parameters": {}},
+            ],
+            "output": "nn",
+        },
+        sources,
+        comps,
+        resources,
+    )
+    out = sg.executor(cohort, "sample_review").run(sg.nodes(key), key)["outputs"]["field"].value
+    assert np.isfinite(out).all() and float(out.max()) < 50.0 and float(out.min()) >= 0.0
+
+    # Desktop catalog / alignment discovery must exceed the legacy 3 algorithms
+    desk_map = desktop_service.registry_algorithms({"primary", "background", "observations"}, mode="fusion")
+    assert len(desk_map) > 10
+    assert {"spatial.idw", "spatial.residual_idw", "spatial.blend", "fusion.kriging_edk", "quality.robust_spike_mask", "bias.dynamic_regime"} <= set(desk_map)
+
+    tcomps = recommendations.alignment_graph_components(reg, per_source_time=True)
+    assert "temporal.semantic_resample" in tcomps
+    assert "quality.robust_spike_mask" in tcomps
+    assert "constraint.series_nonnegative" in tcomps

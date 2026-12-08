@@ -221,6 +221,19 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
         "method": _param_entry(Literal["idw", "linear", "nearest"], "idw", ["idw", "linear", "nearest"], "Point-to-grid gridding kernel"),
         "power": _param_entry(Literal[1.0, 2.0, 3.0], 2.0, [1.0, 2.0, 3.0], "IDW exponent when method == 'idw'"),
     },
+    "quality.robust_spike_mask": {
+        "k_sigma": _param_entry(float, 8.5, [6.0, 8.5, 10.0, 12.0], "Scale-free MAD outlier threshold multiplier"),
+        "clip_mode": _param_entry(Literal["nan", "median"], "nan", ["nan", "median"], "Quarantine replacement mode"),
+    },
+    "fusion.kriging_edk": {
+        "bounded_variogram_fit": _param_entry(bool, True, [True, False], "Enable training-distance bounded variogram optimization"),
+        "minimum_drift_cv_r2": _param_entry(float, 0.05, [0.05, 0.1, 0.25], "Minimum training LOO drift CV R2 threshold"),
+        "observation_crs": _param_entry(str | None, None, {"type": "crs"}, "CRS of point observations"),
+    },
+    "bias.dynamic_regime": {
+        "min_relative_gain": _param_entry(float, 0.01, [0.005, 0.01, 0.03], "Minimum relative confirmation RMSE improvement over global baseline"),
+        "min_block_win_fraction": _param_entry(float, 0.5, [0.45, 0.5, 0.6], "Minimum block win fraction for dynamic regime retention"),
+    },
 }
 
 
@@ -365,6 +378,11 @@ def _infer_ports_and_transform(spec: AlgorithmSpec, input_contract: dict[str, An
                 "source_0": PortSpec(name="source_0", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, requires_uncertainty=(aid == "fusion.uncertainty_weighted"), role="primary"),
                 "source_1": PortSpec(name="source_1", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, requires_uncertainty=(aid == "fusion.uncertainty_weighted"), role="background"),
             }
+        elif aid == "fusion.kriging_edk":
+            in_ports = {"background": PortSpec(name="background", accepted_kinds=FIELD_KINDS, semantic_types=sem, role="background")}
+            out_port = PortSpec(name="output", accepted_kinds=(KIND_RECTILINEAR, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE), semantic_types=sem)
+            xform = {"preserve_kind": True, "preserve_unit": True, "preserve_crs": True}
+            return in_ports, out_port, xform
         elif arity == 1 and requires_obs:
             in_ports = {"background": PortSpec(name="background", accepted_kinds=GRID_KINDS, semantic_types=sem, role="background")}
         else:

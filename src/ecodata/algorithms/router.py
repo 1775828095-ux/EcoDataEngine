@@ -108,12 +108,26 @@ class AlgorithmSelector:
     def recommend(self, context: AlgorithmContext) -> tuple[AlgorithmPlan, ...]:
         if context.input_quality and context.input_quality.get("status") == "BLOCK":
             return ()
+        from ecodata.algorithms.registered_graph import discover
+        from ecodata.algorithms.port_contracts import contract_for_spec, is_executable_plugin
+
         decision = TargetScaleAdvisor().decide(context)
         scale = spatial_scale_factor(context)
+        disc = discover(self.registry, context, max_bindings=8)
+        disc_by_id = {row["id"]: row for row in disc["algorithms"]}
+
         plans = []
+        eligible_singles: list[tuple[str, float, tuple[str, ...]]] = []
         for spec in self.registry.specs():
-            result = self.registry.get(spec.id).compatibility(context)
-            if not result.eligible or not (spec.scale_range[0] <= scale <= spec.scale_range[1]):
+            plugin = self.registry.get(spec.id)
+            if not is_executable_plugin(spec, plugin) or spec.category == "validation":
+                continue
+            result = plugin.compatibility(context)
+            drow = disc_by_id.get(spec.id, {})
+            bridged_steps = tuple(b["algorithm"] for b in drow.get("suggested_bridges", ()))
+            if not result.eligible and not bridged_steps:
+                continue
+            if result.eligible and not (spec.scale_range[0] <= scale <= spec.scale_range[1]):
                 continue
             score = {"low": 4.0, "medium": 2.0, "high": 0.5, "gpu": 0.0}.get(spec.compute, 0.0)
             reasons = [f"输入语义 {context.semantic_type} 与插件声明相容"]
@@ -130,18 +144,73 @@ class AlgorithmSelector:
                 score -= 2
             if context.input_quality and context.input_quality.get("status") == "WARN":
                 reasons.append("输入质量存在警告；结果必须经过第二道质量检查")
-                if spec.id == "fusion.quality_aware":
+                if spec.id in {"fusion.quality_aware", "quality.robust_spike_mask"}:
                     score += 2
-                    reasons.append("存在可靠观测时优先考虑质量感知校正")
-            plans.append(AlgorithmPlan(spec.id, (spec.id,), score, tuple(reasons), decision.warnings + result.warnings))
-        # Generic composition: align the background first, then residual-fuse observations.
+                    reasons.append("存在噪声或质量警告时优先质量感知/异常隔离算子")
+            steps = (*bridged_steps, spec.id) if (not result.eligible and bridged_steps) else (spec.id,)
+            if bridged_steps and not result.eligible:
+                reasons.append("通过形态/单位/CRS 桥接组合可执行")
+                score -= 0.25 * len(bridged_steps)
+            plan_id = "+".join(steps)
+            plans.append(AlgorithmPlan(plan_id, steps, score, tuple(reasons), decision.warnings + result.warnings))
+            if result.eligible:
+                eligible_singles.append((spec.id, score, tuple(reasons)))
+
+        # Dynamic multi-step composition across compatible preprocessors, estimators, and post-constraints.
+        preprocessors = [s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id))
+                         and s.category in {"single_source_scale", "quality_control", "spatial_filter", "temporal_scale", "unit_conversion"}
+                         and s.id in {e[0] for e in eligible_singles}]
+        combiners = [s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id))
+                     and s.category in {"multi_source_fusion", "observation_interpolation", "bias_correction", "constrained_downscaling"}
+                     and s.id in {e[0] for e in eligible_singles}]
+        constraints = [s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id))
+                       and s.category == "raster_constraint" and s.id in {e[0] for e in eligible_singles}]
+
+        seen_ids = {p.id for p in plans}
+        # 2-step scale/QC/filter -> combiner/fusion compositions
+        for pre in preprocessors[:6]:
+            for comb in combiners[:8]:
+                if comb.id == pre.id:
+                    continue
+                pid = f"{pre.id}+{comb.id}"
+                if pid not in seen_ids:
+                    seen_ids.add(pid)
+                    base_bonus = 10.0 if (pre.id == decision.recommended_method and comb.id == "fusion.residual") else 7.5
+                    plans.append(AlgorithmPlan(
+                        pid, (pre.id, comb.id), base_bonus,
+                        ("动态组合多步算子：先前置适配/筛选再执行多源估计与融合",), decision.warnings,
+                    ))
+        # Post-constraint append onto top combiners when nonnegative / physical bounds requested
+        if context.model_constraints.get("nonnegative") or constraints:
+            for comb in combiners[:6]:
+                for post in constraints[:2]:
+                    pid = f"{comb.id}+{post.id}"
+                    if pid not in seen_ids:
+                        seen_ids.add(pid)
+                        plans.append(AlgorithmPlan(
+                            pid, (comb.id, post.id), 6.5,
+                            ("动态附加物理约束后处理节点",), decision.warnings,
+                        ))
+        # Preserve lawful 2-source residual fusion priority when regridding + residual both apply.
         if context.target_lat is not None and context.target_lon is not None and len(context.sources) >= 2:
             regrid = decision.recommended_method
             residual = "fusion.residual"
-            if all(self.registry.get(step).compatibility(context).eligible for step in (regrid, residual)):
+            if f"{regrid}+{residual}" not in seen_ids and all(self.registry.get(step).compatibility(context).eligible for step in (regrid, residual)):
                 plans.append(AlgorithmPlan(f"{regrid}+{residual}", (regrid, residual), 10.0,
                     ("先统一尺度，再进行同变量观测残差融合",), decision.warnings))
         return tuple(sorted(plans, key=lambda item: (-item.score, item.id)))
+
+    def recommend_dags(self, context: AlgorithmContext, *, limit: int = 24) -> tuple[dict, ...]:
+        """Return candidate executable registered_graph DAG dicts from dynamic recommendations."""
+        from ecodata.algorithms.pipeline import build_composition_graph
+        dags = []
+        for plan in self.recommend(context)[:max(1, limit)]:
+            try:
+                dags.append({"id": plan.id, "score": plan.score, "reasons": plan.reasons,
+                             "graph": build_composition_graph(self.registry, context, plan.steps)})
+            except Exception:
+                continue
+        return tuple(dags)
 
     def select(self, context: AlgorithmContext, plans: tuple[AlgorithmPlan, ...] | None = None) -> SelectionResult:
         """Select on explicit validation data, otherwise retain the conservative heuristic order."""
