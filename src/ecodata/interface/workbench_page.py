@@ -117,12 +117,14 @@ def render_workbench(root, version):
                             import zipfile as _zf, json as _json
                             from ecodata.algorithms.contracts import AlgorithmContext
                             from ecodata.algorithms.pipeline import compose_pipeline
+                            from ecodata.core import recovery
                             from ecodata.core.schemas import EcoDataBundle
                             from ecodata.recognition import recognise_file
 
                             bundles = []
                             for up in uploads:
                                 ds_up, _ = recognise_file(up.name, up.getvalue(), record_read_source=False)
+                                ds_up, _ = recovery.recover(ds_up, up.name, role="source", fill=True)
                                 bundles.append(EcoDataBundle(ds_up))
                             var_name = next(iter(bundles[0].dataset.data_vars))
                             unit_val = bundles[0].dataset[var_name].attrs.get("units")

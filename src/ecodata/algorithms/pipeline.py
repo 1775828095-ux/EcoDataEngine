@@ -88,31 +88,43 @@ class UnifiedAlgorithmPipeline:
     def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = False) -> AlgorithmResult:
         """Execute an arbitrary multi-branch registered_graph DAG with quality gates."""
         from ecodata.algorithms.registered_graph import execute_field_graph, resolve_bridges
+        from ecodata.core import recovery
         from ecodata.core.schemas import EcoDataBundle
         from ecodata.evaluation.quality_gates import RawInputQualityGate
 
         started = perf_counter()
         if context.validation_reference is not None and context.validation_role not in {"validation", "independent_validation"}:
             raise ValidationError("精度选型只允许明确 validation 数据；最终 test 继续封存")
-        resolved = resolve_bridges(graph, self.registry, context) if auto_bridge else graph
+        # Preserve automatic metadata/CRS/unit recovery on caller-owned source copies.
+        recovered_sources = []
+        recovery_reports = []
+        for idx, src in enumerate(context.sources):
+            ds_rec, rec_rep = recovery.recover(src.dataset, f"source_{idx}", role="source", fill=False)
+            recovered_sources.append(replace(src, dataset=ds_rec))
+            recovery_reports.append(rec_rep)
+        recovered_context = replace(context, sources=tuple(recovered_sources)) if recovered_sources else context
+        resolved = resolve_bridges(graph, self.registry, recovered_context) if auto_bridge else graph
         harmonizes_unit = any(n.get("algorithm") == "units.harmonize" for n in resolved.get("nodes", ()))
-        input_variable = context.variable if context.sources and context.variable in context.sources[0].dataset else None
-        raw_expected_unit = None if harmonizes_unit else context.model_constraints.get("unit")
-        input_quality = context.input_quality or RawInputQualityGate().validate(
-            context.sources[0].dataset, variable=input_variable, intended_operation="fusion" if len(context.sources) > 1 else "reconstruction",
-            expected_unit=raw_expected_unit, requires_spatial=context.target_lat is not None or len(context.sources) > 1,
+        input_variable = recovered_context.variable if recovered_context.sources and recovered_context.variable in recovered_context.sources[0].dataset else None
+        raw_expected_unit = None if harmonizes_unit else recovered_context.model_constraints.get("unit")
+        input_quality = recovered_context.input_quality or RawInputQualityGate().validate(
+            recovered_context.sources[0].dataset, variable=input_variable, intended_operation="fusion" if len(recovered_context.sources) > 1 else "reconstruction",
+            expected_unit=raw_expected_unit, requires_spatial=recovered_context.target_lat is not None or len(recovered_context.sources) > 1,
         )
         if input_quality["status"] == "BLOCK":
             raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
-        active_context = replace(context, input_quality=input_quality)
+        active_context = replace(recovered_context, input_quality=input_quality)
         output_data, trace = execute_field_graph(resolved, self.registry, active_context)
         output_bundle = output_data if isinstance(output_data, EcoDataBundle) else EcoDataBundle(output_data)
         sink_id = resolved["output"]
         sink_algo = sink_id if sink_id.startswith("source:") else next((n["algorithm"] for n in resolved["nodes"] if n["id"] == sink_id), "graph")
         result_obj = AlgorithmResult(output_bundle, sink_algo, {"trace": trace, "graph": resolved})
         gate_context = active_context
-        if harmonizes_unit and context.model_constraints.get("unit"):
-            gate_context = replace(active_context, model_constraints=dict(active_context.model_constraints, output_unit=context.model_constraints["unit"]))
+        if harmonizes_unit:
+            target_units = [n.get("parameters", {}).get("target_unit") for n in resolved.get("nodes", ()) if n.get("algorithm") == "units.harmonize" and n.get("parameters", {}).get("target_unit")]
+            out_u = target_units[-1] if target_units else context.model_constraints.get("output_unit") or context.model_constraints.get("unit")
+            if out_u:
+                gate_context = replace(active_context, model_constraints=dict(active_context.model_constraints, output_unit=out_u))
         quality = self.quality.validate(gate_context, result_obj)
         if quality["status"] == "BLOCK":
             raise ValidationError(f"算法结果质量检查阻止交付：{[c['message'] for c in quality['checks'] if c['status'] == 'BLOCK']}")

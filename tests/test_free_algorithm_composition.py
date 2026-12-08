@@ -188,3 +188,21 @@ def test_spatial_graph_and_desktop_expose_full_registry_not_three_presets():
     assert "temporal.semantic_resample" in tcomps
     assert "quality.robust_spike_mask" in tcomps
     assert "constraint.series_nonnegative" in tcomps
+
+
+def test_compose_pipeline_recovers_missing_global_crs_without_regression():
+    vals = np.add.outer(np.linspace(280.0, 290.0, 6), np.linspace(0.0, 2.0, 6))
+    bundle = _sample_grid(vals, unit="K", crs="EPSG:4326", source_id="recover_test")
+    # Drop dataset-level CRS and keep CF variable-level grid_mapping / crs attribute
+    bundle.dataset.attrs.pop("crs", None)
+    bundle.dataset["temperature"].attrs["crs"] = "EPSG:4326"
+    ctx = AlgorithmContext(
+        (bundle,),
+        "temperature",
+        "continuous",
+        model_constraints={"unit": "K"},
+    )
+    res = compose_pipeline(ctx, ["quality.robust_spike_mask", ("units.harmonize", {"target_unit": "degC"})], auto_bridge=True)
+    assert res.data.dataset.attrs.get("crs") == "EPSG:4326"
+    assert res.data.dataset["temperature"].attrs.get("units") == "degC"
+
