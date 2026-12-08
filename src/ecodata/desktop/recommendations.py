@@ -137,7 +137,14 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         pair=deepcopy(result['field_group_context'] if 'field_group_context' in result else pairs[cid])
         if reference:
             from .reference_search import ALIGNMENT as REFERENCE_ALIGNMENT
-            recipes=[[REFERENCE_ALIGNMENT,method] for method in ("spatial.blend","spatial.residual_idw","spatial.idw")]
+            from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.algorithms.spatial_registry_binding import field_operations, operations
+            reg_ref = platform_registry()
+            ref_ops = ["spatial.blend", "spatial.residual_idw", "spatial.idw"]
+            for aid in (*operations(reg_ref), *field_operations(reg_ref)):
+                if aid not in ref_ops:
+                    ref_ops.append(aid)
+            recipes=[[REFERENCE_ALIGNMENT,method] for method in ref_ops]
         elif advisory:
             recipes=[]
         elif task.get("recipe_steps"):
@@ -155,7 +162,13 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 prep.append("format.normalize")
             recipes=[[*prep,*recipe] for recipe in recipes]
         elif task.get("route")=="observation_gap_search":
-            recipes=[[seed] for seed in ("spatial.idw","spatial.residual_idw")]
+            from ecodata.algorithms.platform_search import platform_registry
+            from ecodata.algorithms.spatial_registry_binding import operations
+            gap_ops = ["spatial.idw", "spatial.residual_idw"]
+            for aid in operations(platform_registry()):
+                if aid not in gap_ops:
+                    gap_ops.append(aid)
+            recipes=[[seed] for seed in gap_ops]
         elif task.get("route")=="independent_alignment":
             recipes=[["spatial.regrid.conservative"]]
         elif task.get("route")=="independent_grid_search":

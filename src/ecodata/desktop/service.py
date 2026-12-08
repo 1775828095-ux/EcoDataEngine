@@ -790,7 +790,8 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
                     reason="模拟选择每个任务的第一个本地可用方法。",algorithms=algorithms)
     if mock:
         ids=[v["id"] for v in json.loads(approved.summary).get("allowed_algorithms",[])]
-        algs=[k for k in ("spatial.residual_idw","spatial.idw","spatial.blend") if k in ids][:2]
+        preferred = [k for k in ("spatial.residual_idw","spatial.idw","spatial.blend","fusion.kriging_edk","bias.dynamic_regime","quality.robust_spike_mask") if k in ids]
+        algs = preferred[:4] or ids[:4]
         return dict(mode="模拟；真实 API 未调用",decision="可能融合" if algs else "需本地检查",
                     reason="仅按已审核结构和角色演示；以本地验证为准。",algorithms=algs)
     key=(api_key or os.environ.get("DEEPSEEK_API_KEY","")).strip()
@@ -949,9 +950,20 @@ def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal,
         if duplicates:state["skipped_duplicate_sources"]=duplicates
         items=[SearchInput(name,r,content) for name,r,content in payload]
         request=dict(task="multisource",variable=variable,unit=unit,physical_variable=physical_quantity or variable,
-                     semantic_type="continuous",temporal_semantics=temporal,allow_training=True,processing_goal="spatial_fusion")
+                     semantic_type="continuous",temporal_semantics=temporal,allow_training=True,
+                     processing_goal="spatial_fusion",desktop_user_observations=True)
         if source_fields:request['source_fields']=dict(source_fields)
         parsed,audit=parse_inputs(items)
+        if not physical_quantity:
+            from ecodata.models.scientific_schema import declared_quantity
+            for r_role, r_ds in parsed:
+                if r_role in {"primary", "background"} and variable in r_ds.data_vars:
+                    dq = declared_quantity(variable, r_ds[variable].attrs)
+                    if dq:
+                        request["physical_variable"] = dq
+                    if r_ds.attrs.get("crs") and "observation_crs" not in request:
+                        request["observation_crs"] = r_ds.attrs["crs"]
+                    break
         task=SpatialTask.build(parsed,request,audit)
         if verify_station_group:
             from .station_group import verify_inputs

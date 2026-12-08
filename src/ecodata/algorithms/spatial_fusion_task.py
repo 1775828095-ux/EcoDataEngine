@@ -274,6 +274,13 @@ class SpatialTask:
                                                                  verified_quantity=identity_label)})
                 if identity_label and physical_label!=identity_label:
                     ds=ds.assign({variable:ds[variable].assign_attrs(physical_variable=identity_label)})
+                if not ds[variable].attrs.get('physical_definition'):
+                    derived_def = (ds[variable].attrs.get('long_name')
+                                   or ds[variable].attrs.get('standard_name')
+                                   or ds[variable].attrs.get('physical_variable')
+                                   or identity_label)
+                    if derived_def:
+                        ds = ds.assign({variable: ds[variable].assign_attrs(physical_definition=str(derived_def))})
                 support = ds[variable].attrs.get('spatial_semantics')
                 if support not in {'point','grid_estimate','cell_mean'}:
                     raise ValueError('Unknown spatial support or unsupported cell totals/flux')
@@ -398,6 +405,12 @@ class SpatialTask:
                 longitude=np.tile(pxy[:,0],len(times)),latitude=np.tile(pxy[:,1],len(times)),value=values.ravel(),
                 unit=request['unit'],variable=physical,split='train',temporal_semantics=primary[variable].attrs.get('temporal_semantics')))]
         obs=pd.concat(observations,ignore_index=True).copy()
+        if 'variable' not in obs and (physical or requested_quantity):
+            obs['variable'] = physical or requested_quantity
+        if 'temporal_semantics' not in obs and request.get('temporal_semantics'):
+            obs['temporal_semantics'] = request['temporal_semantics']
+        if 'split' not in obs and request.get('desktop_user_observations'):
+            obs['split'] = 'train'
         required={'time','station_id','longitude','latitude','value','unit','variable','split','temporal_semantics'}
         if not required<=set(obs) or not obs.split.isin(['train','test']).all() or not obs.split.eq('train').any():
             raise ValueError('Declared training observations required; only train/test splits are supported, test never enters fitting')
@@ -1415,12 +1428,24 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
     leaves=sorted(search.leaves,key=lambda k:(search.portraits.order_key(k),k)) if search.portraits else search.leaves
     seed_receipt=[]
     requested=request.get('initial_algorithms',[])
-    if not isinstance(requested,list) or any(x not in {'spatial.idw','spatial.residual_idw','spatial.blend'} for x in requested):
+    allowed_initial = {'spatial.idw','spatial.residual_idw','spatial.blend'} | set(search.registry_operations) | set(search.field_operations)
+    if not isinstance(requested,list) or any(x not in allowed_initial for x in requested):
         raise ValueError('Unsupported initial algorithm ID')
     for operation in dict.fromkeys(requested):
         keys=[k for k in [*leaves,*search.comparison_seeds()] if search.records[k]['operation']==operation]
         if operation=='spatial.idw':
             keys=[k for k in keys if search.records[k]['parameters'].get('power')==2. and task.observations is not None and not task.observations.empty]
+        source_keys = [k for k in search.leaves if search.records[k]['operation'] == 'spatial.source']
+        if not keys and operation in search.field_operations and source_keys:
+            spec_f = search.field_operations[operation]
+            arity = spec_f.input_contract.get('source_arity') or spec_f.input_contract.get('min_sources') or 1
+            if spec_f.requires_observations and arity == 1:
+                parents_new = [source_keys[0], search.intern('spatial.observations', [], {})]
+            elif arity == 2 and len(source_keys) >= 2:
+                parents_new = [source_keys[0], source_keys[1]]
+            else:
+                parents_new = [source_keys[0]]
+            keys = [search.intern(operation, parents_new, {})]
         if not keys:raise ValueError('Initial algorithm prerequisites not met: '+operation)
         key=keys[0]
         search.execute(key,'confirmed_initial')

@@ -27,7 +27,7 @@ def _sample_grid(vals: np.ndarray, *, unit: str = "degC", crs: str = "EPSG:4326"
                     "units": unit,
                     "physical_variable": "air_temperature",
                     "data_kind": "continuous",
-                    "spatial_semantics": "cell_mean",
+                    "spatial_semantics": "grid_estimate",
                     "temporal_semantics": "instantaneous",
                 },
             )
@@ -205,4 +205,52 @@ def test_compose_pipeline_recovers_missing_global_crs_without_regression():
     res = compose_pipeline(ctx, ["quality.robust_spike_mask", ("units.harmonize", {"target_unit": "degC"})], auto_bridge=True)
     assert res.data.dataset.attrs.get("crs") == "EPSG:4326"
     assert res.data.dataset["temperature"].attrs.get("units") == "degC"
+
+
+def test_desktop_service_run_accepts_new_registry_single_op_and_chain(tmp_path):
+    from ecodata.desktop.scan import Scanner
+
+    in_dir = tmp_path / "inputs"
+    in_dir.mkdir()
+    times = pd.date_range("2024-01-01", periods=6, freq="D")
+    lat = np.linspace(30.0, 32.0, 6)
+    lon = np.linspace(110.0, 112.0, 6)
+    vals = np.broadcast_to(np.add.outer(np.linspace(280.0, 290.0, 6), np.linspace(0.0, 4.0, 6)), (6, 6, 6)).copy()
+    ds = xr.Dataset(
+        {
+            "temperature": (
+                ("time", "lat", "lon"),
+                vals,
+                {
+                    "units": "K",
+                    "physical_variable": "air_temperature",
+                    "data_kind": "continuous",
+                    "spatial_semantics": "grid_estimate",
+                    "temporal_semantics": "instantaneous",
+                },
+            )
+        },
+        coords={"time": times, "lat": lat, "lon": lon},
+        attrs={"crs": "EPSG:4326", "source_id": "grid_bg"},
+    )
+    ds.to_netcdf(in_dir / "bg.nc", engine="scipy")
+    obs_base, _ = _sample_observations(20)
+    obs_df = pd.concat([obs_base.assign(time=t) for t in times], ignore_index=True)
+    obs_df[["station_id", "time", "longitude", "latitude", "value", "unit", "split", "qc_flag"]].to_csv(in_dir / "obs.csv", index=False)
+
+    scan, _ = Scanner().scan(in_dir)
+    idx_bg = next(i for i, r in enumerate(scan["rows"]) if r["name"].endswith("bg.nc"))
+    idx_obs = next(i for i, r in enumerate(scan["rows"]) if r["name"].endswith("obs.csv"))
+    state, prep_report = desktop_service.prepare(
+        scan, [(idx_bg, "primary"), (idx_obs, "observations")], "fusion", None, "primary", "NetCDF", "temperature", "K", "instantaneous", ""
+    )
+    assert "fusion.kriging_edk" in state["eligible"]
+    assert "quality.robust_spike_mask" in state["eligible"]
+
+    res_single = desktop_service.run(state, tmp_path / "run_single", ["fusion.kriging_edk"])
+    assert res_single["files"] and res_single["search"]["status"] == "PASS"
+
+    res_chain = desktop_service.run(state, tmp_path / "run_chain", ["quality.robust_spike_mask -> bias.dynamic_regime"])
+    assert res_chain["files"] and res_chain["search"]["status"] == "PASS"
+
 
