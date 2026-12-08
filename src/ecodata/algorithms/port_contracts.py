@@ -32,6 +32,8 @@ class PortState(BaseModel):
 
     kind: str = KIND_GRID
     dims: tuple[str, ...] = ()
+    grid_shape: tuple[int, ...] = ()
+    resolution: tuple[float, float] | None = None
     semantic_type: str = "continuous"
     spatial_semantics: str | None = None
     temporal_semantics: str | None = None
@@ -47,20 +49,40 @@ class PortState(BaseModel):
     def from_dataset(cls, dataset: Any, variable: str, *, semantic_type: str = "continuous") -> "PortState":
         if dataset is None or variable not in dataset:
             return cls(semantic_type=semantic_type)
+        import numpy as np
+
         field = dataset[variable]
         dims = tuple(str(d) for d in field.dims)
         has_time = "time" in dims
-        if {"lat", "lon"}.issubset(dims) or {"y", "x"}.issubset(dims):
+        grid_shape: tuple[int, ...] = ()
+        resolution: tuple[float, float] | None = None
+        if {"lat", "lon"}.issubset(dims):
             kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
+            y_ax, x_ax = "lat", "lon"
+        elif {"y", "x"}.issubset(dims):
+            kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
+            y_ax, x_ax = "y", "x"
         elif "station" in dims or "station_id" in dims or "point" in dims:
             kind = KIND_POINT_TABLE
+            y_ax = x_ax = None
         elif has_time:
             kind = KIND_TIME_SERIES
+            y_ax = x_ax = None
         else:
             kind = KIND_GRID
+            y_ax = x_ax = None
+        if y_ax and x_ax and y_ax in dataset.coords and x_ax in dataset.coords:
+            ny, nx = int(dataset.coords[y_ax].size), int(dataset.coords[x_ax].size)
+            grid_shape = (ny, nx)
+            if ny >= 2 and nx >= 2:
+                dy = float(abs(np.median(np.diff(np.asarray(dataset.coords[y_ax].values, dtype=float)))))
+                dx = float(abs(np.median(np.diff(np.asarray(dataset.coords[x_ax].values, dtype=float)))))
+                resolution = (round(dy, 8), round(dx, 8))
         return cls(
             kind=kind,
             dims=dims,
+            grid_shape=grid_shape,
+            resolution=resolution,
             semantic_type=str(field.attrs.get("data_kind", semantic_type)),
             spatial_semantics=field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics")),
             temporal_semantics=field.attrs.get("temporal_semantics", dataset.attrs.get("temporal_semantics")),
@@ -451,30 +473,57 @@ def port_compatible(upstream: PortState, port: PortSpec) -> tuple[bool, tuple[st
     return not reasons, tuple(reasons)
 
 
+def _units_convertible(left: str, right: str) -> bool:
+    """True only when Pint/UnitEngine confirms exact dimensional convertibility."""
+    from ecodata.engines.units import UnitEngine
+
+    try:
+        UnitEngine().affine(left, right)
+        return True
+    except Exception:
+        return False
+
+
+def _grids_misaligned(left: PortState, right: PortState) -> bool:
+    """True when two grid streams differ in CRS, shape, or spatial resolution."""
+    if left.crs and right.crs and left.crs != right.crs:
+        return True
+    if left.grid_shape and right.grid_shape and left.grid_shape != right.grid_shape:
+        return True
+    if left.resolution and right.resolution and left.resolution != right.resolution:
+        return True
+    return False
+
+
 def suggest_bridge_sequence(
     upstream: PortState,
     port: PortSpec,
     *,
     target_unit: str | None = None,
     target_crs: str | None = None,
+    ref_state: PortState | None = None,
+    ref_parent: str | None = None,
+    obs_unit: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Propose ordered bridge operations that adapt upstream morphology to satisfy port."""
+    """Propose ordered bridge operations that adapt upstream morphology, unit, CRS, and grid resolution."""
     bridges: list[dict[str, Any]] = []
-    if target_unit and upstream.unit and upstream.unit != target_unit:
-        bridges.append({"algorithm": "units.harmonize", "parameters": {"target_unit": target_unit}, "reason": f"unit {upstream.unit} -> {target_unit}"})
-    if target_crs and upstream.crs and upstream.crs != target_crs and set(GRID_KINDS) & set(port.accepted_kinds):
-        bridges.append({"algorithm": "bridge.reproject_crs", "parameters": {"target_crs": target_crs}, "reason": f"crs {upstream.crs} -> {target_crs}"})
+    want_unit = target_unit or obs_unit
+    if want_unit and upstream.unit and upstream.unit != want_unit and _units_convertible(upstream.unit, want_unit):
+        bridges.append({"algorithm": "units.harmonize", "parameters": {"target_unit": want_unit}, "reason": f"unit {upstream.unit} -> {want_unit}"})
+    if upstream.kind in GRID_KINDS and set(GRID_KINDS) & set(port.accepted_kinds):
+        if ref_state is not None and ref_state.kind in GRID_KINDS and _grids_misaligned(upstream, ref_state):
+            bridges.append({
+                "algorithm": "bridge.reproject_crs",
+                "parameters": {},
+                **({"parents_extra": [ref_parent]} if ref_parent else {}),
+                "reason": "align CRS and spatial grid coordinates onto reference parent",
+            })
+        elif target_crs and upstream.crs and upstream.crs != target_crs:
+            bridges.append({"algorithm": "bridge.reproject_crs", "parameters": {"target_crs": target_crs}, "reason": f"crs {upstream.crs} -> {target_crs}"})
     if upstream.kind in GRID_KINDS and KIND_GRID not in port.accepted_kinds and set(port.accepted_kinds) <= {KIND_POINT_TABLE, KIND_STATION_TABLE, KIND_PAIRED_ESTIMATE}:
         bridges.append({"algorithm": "bridge.grid_to_points", "parameters": {}, "reason": f"{upstream.kind} -> point_table"})
     elif upstream.kind in {KIND_POINT_TABLE, KIND_STATION_TABLE} and set(port.accepted_kinds).issubset(set(GRID_KINDS)):
         bridges.append({"algorithm": "bridge.points_to_grid", "parameters": {}, "reason": f"{upstream.kind} -> rectilinear_grid"})
-    elif (
-        upstream.kind in GRID_KINDS
-        and port.name in {"source_0", "source_1", "background_field"}
-        and port.requires_crs
-    ):
-        # Cross-source fusion nodes often require identical grid coordinates as well as CRS.
-        pass
     return bridges
 
 
@@ -559,6 +608,8 @@ def propagate_graph_states(
     source_states: list[PortState] | None = None,
     resources: tuple[str, ...] = (),
     components: dict[str, Any] | None = None,
+    target_unit: str | None = None,
+    obs_unit: str | None = None,
 ) -> tuple[dict[str, PortState], list[dict[str, Any]]]:
     """Propagate PortStates through a validated DAG; return states and any bridge diagnostics."""
     states: dict[str, PortState] = {}
@@ -567,8 +618,10 @@ def propagate_graph_states(
     for res in resources:
         states[res] = PortState(kind=KIND_STATION_TABLE if res == "observations" else KIND_GRID, dims=("station",), semantic_type="continuous")
     diagnostics: list[dict[str, Any]] = []
+    skip_grid_align = {"bridge.reproject_crs", "scale.semantic_stack", "spatial.regrid.nearest", "spatial.regrid.bilinear", "spatial.regrid.conservative"}
+    nodes_seq = list(graph.get("nodes", ()))
 
-    for node in graph.get("nodes", ()):
+    for node_idx, node in enumerate(nodes_seq):
         nid = node["id"]
         alg = node["algorithm"]
         if components and alg in components:
@@ -578,25 +631,40 @@ def propagate_graph_states(
             contract = contract_for_spec(plugin.spec, plugin)
         parents = [states.get(pid, PortState(kind=KIND_PAIRED_ESTIMATE if components else KIND_GRID)) for pid in node.get("parents", ())]
         port_list = list(contract.input_ports.values())
+        has_later_harmonize = any(n.get("algorithm") == "units.harmonize" for n in nodes_seq[node_idx + 1:])
         for idx, pstate in enumerate(parents):
             target_port = port_list[min(idx, len(port_list) - 1)] if port_list else PortSpec(name=f"source_{idx}")
             ok, reasons = port_compatible(pstate, target_port)
-            # Check multi-parent unit/CRS alignment when binary+ node joins homogeneous streams.
+            want_unit = None
+            ref_state = parents[0] if len(parents) >= 2 and idx > 0 else None
+            ref_parent = node["parents"][0] if ref_state is not None else None
+            unit_sensitive = bool(
+                target_port.requires_unit
+                or "observations" in getattr(contract, "requires_resources", ())
+                or contract.category in {"multi_source_fusion", "observation_interpolation", "bias_correction", "constrained_downscaling"}
+            )
             if len(parents) >= 2 and idx > 0:
-                ref_state = parents[0]
                 if ref_state.unit and pstate.unit and ref_state.unit != pstate.unit and alg not in {"units.harmonize", "scale.semantic_stack"}:
                     ok = False
-                    reasons = (*reasons, f"unit mismatch between {node['parents'][0]} ({ref_state.unit}) and {node['parents'][idx]} ({pstate.unit})")
-                if ref_state.crs and pstate.crs and ref_state.crs != pstate.crs and alg not in {"bridge.reproject_crs", "scale.semantic_stack"}:
+                    want_unit = ref_state.unit
+                    reasons = (*reasons, f"unit mismatch between {ref_parent} ({ref_state.unit}) and {node['parents'][idx]} ({pstate.unit})")
+                if pstate.kind in GRID_KINDS and ref_state.kind in GRID_KINDS and _grids_misaligned(pstate, ref_state) and alg not in skip_grid_align:
                     ok = False
-                    reasons = (*reasons, f"crs mismatch between {node['parents'][0]} ({ref_state.crs}) and {node['parents'][idx]} ({pstate.crs})")
+                    reasons = (*reasons, f"grid/CRS mismatch between {ref_parent} and {node['parents'][idx]}")
+            elif idx == 0 and alg not in {"units.harmonize", "scale.semantic_stack"} and (unit_sensitive or not has_later_harmonize):
+                want_unit = target_unit or obs_unit
+                if want_unit and pstate.unit and pstate.unit != want_unit and _units_convertible(pstate.unit, want_unit):
+                    ok = False
+                    reasons = (*reasons, f"convertible unit difference between {node['parents'][idx]} ({pstate.unit}) and target ({want_unit})")
             if not ok:
-                ref_state = parents[0] if len(parents) >= 2 and idx > 0 else None
                 bridges = suggest_bridge_sequence(
                     pstate,
                     target_port,
-                    target_unit=ref_state.unit if ref_state else None,
+                    target_unit=want_unit or (ref_state.unit if ref_state else None),
                     target_crs=ref_state.crs if ref_state else None,
+                    ref_state=ref_state,
+                    ref_parent=ref_parent,
+                    obs_unit=obs_unit,
                 )
                 diagnostics.append({"node": nid, "parent": node["parents"][idx], "reasons": list(reasons), "suggested_bridges": bridges})
         states[nid] = apply_output_transform(parents, contract, node.get("parameters"))

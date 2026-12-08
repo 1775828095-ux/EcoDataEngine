@@ -44,7 +44,20 @@ def station_inputs(context, minimum=3):
         raise SchemaError("Insufficient unique training stations or duplicate station positions")
     if not np.isfinite(train[["longitude", "latitude", "value"]].to_numpy(float)).all():
         raise SchemaError("Non-finite station values or coordinates")
-    if train.unit.nunique() != 1 or train.unit.iloc[0] != source[context.variable].attrs.get("units"):
+    src_unit = source[context.variable].attrs.get("units")
+    if train.unit.nunique() != 1:
+        raise SchemaError("Unit mismatch; multiple units in observation batch")
+    obs_unit = str(train.unit.iloc[0])
+    if src_unit and obs_unit != src_unit:
+        from ecodata.engines.units import UnitEngine
+
+        try:
+            scale, offset = UnitEngine().affine(obs_unit, src_unit)
+        except Exception as exc:
+            raise SchemaError("Unit mismatch; use UnitEngine before station interpolation") from exc
+        train["value"] = train["value"].to_numpy(float) * scale + offset
+        train["unit"] = str(src_unit)
+    elif not src_unit:
         raise SchemaError("Unit mismatch; use UnitEngine before station interpolation")
     observation_crs = context.parameters.get("observation_crs")
     if not observation_crs:

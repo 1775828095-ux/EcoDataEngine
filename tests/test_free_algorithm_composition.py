@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 import xarray as xr
 
 from ecodata import AlgorithmSelector, UnifiedAlgorithmPipeline, compose_pipeline, create_default_registry
@@ -252,5 +253,162 @@ def test_desktop_service_run_accepts_new_registry_single_op_and_chain(tmp_path):
 
     res_chain = desktop_service.run(state, tmp_path / "run_chain", ["quality.robust_spike_mask -> bias.dynamic_regime"])
     assert res_chain["files"] and res_chain["search"]["status"] == "PASS"
+
+
+def test_convertible_units_auto_bridge_while_incompatible_units_still_reject():
+    from ecodata.algorithms import UnifiedAlgorithmPipeline
+    from ecodata.algorithms.router import AlgorithmPlan
+    from ecodata.core.exceptions import ValidationError
+
+    reg = platform_registry()
+    grid_k = _sample_grid(np.full((6, 6), 283.15), unit="K")
+    obs_df, _ = _sample_observations(16)
+    obs_c = obs_df.copy()
+    obs_c["value"] = obs_c["value"] - 273.15
+    obs_c["unit"] = "degC"
+
+    # 1. UnifiedAlgorithmPipeline.run auto-harmonizes K -> degC when model requires degC
+    ctx = AlgorithmContext(
+        (grid_k,),
+        "temperature",
+        "continuous",
+        observations=obs_c,
+        target_lat=tuple(float(v) for v in grid_k.dataset.lat.values),
+        target_lon=tuple(float(v) for v in grid_k.dataset.lon.values),
+        parameters={"observation_crs": "EPSG:4326", "unit": "degC"},
+        model_constraints={"unit": "degC"},
+    )
+    res_pipe = UnifiedAlgorithmPipeline(reg).run(ctx, AlgorithmPlan("p_idw", ("fusion.idw",), 1.0, ("test",)))
+    assert res_pipe.data.dataset["temperature"].attrs["units"] == "degC"
+    assert float(res_pipe.data.dataset["temperature"].mean()) < 40.0
+
+    # 2. PyKrige station interpolation also converts K obs <-> degC grid seamlessly
+    grid_c = _sample_grid(np.full((6, 6), 10.0), unit="degC")
+    ctx_k_obs = AlgorithmContext(
+        (grid_c,),
+        "temperature",
+        "continuous",
+        observations=obs_df,  # in K
+        target_lat=tuple(float(v) for v in grid_c.dataset.lat.values),
+        target_lon=tuple(float(v) for v in grid_c.dataset.lon.values),
+        parameters={"observation_crs": "EPSG:4326"},
+        model_constraints={"unit": "degC"},
+    )
+    res_krige = compose_pipeline(ctx_k_obs, ["station.pykrige_ordinary"], registry=reg, auto_bridge=True)
+    assert res_krige.data.dataset["temperature"].attrs["units"] == "degC"
+    assert float(res_krige.data.dataset["temperature"].mean()) < 40.0
+
+    # 3. Dimensionally incompatible units (K vs m) MUST still fail strictly
+    bad_ctx = AlgorithmContext((grid_k,), "temperature", "continuous", model_constraints={"unit": "m"})
+    with pytest.raises((ValidationError, ValueError)):
+        compose_pipeline(bad_ctx, ["quality.robust_spike_mask"], registry=reg, auto_bridge=True)
+
+
+def test_mismatched_grid_resolutions_auto_bridge_before_weighted_fusion():
+    from ecodata.algorithms.registered_graph import discover
+
+    reg = platform_registry()
+    fine = _sample_grid(np.full((6, 6), 12.0), unit="degC", source_id="fine")
+    fine.dataset["uncertainty"] = (("lat", "lon"), np.full((6, 6), 0.5), {"units": "degC"})
+
+    coarse_lat = np.linspace(30.0, 32.0, 3)
+    coarse_lon = np.linspace(110.0, 112.0, 3)
+    coarse_ds = xr.Dataset(
+        {
+            "temperature": (("lat", "lon"), np.full((3, 3), 287.15), dict(fine.dataset["temperature"].attrs, units="K")),
+            "uncertainty": (("lat", "lon"), np.full((3, 3), 0.8), {"units": "K"}),
+        },
+        coords={"lat": coarse_lat, "lon": coarse_lon},
+        attrs={"crs": "EPSG:4326", "source_id": "coarse"},
+    )
+    ctx = AlgorithmContext(
+        (fine, EcoDataBundle(coarse_ds)),
+        "temperature",
+        "continuous",
+        model_constraints={"unit": "degC"},
+    )
+    disc = discover(reg, ctx)
+    uw_row = next(r for r in disc["algorithms"] if r["id"] == "fusion.uncertainty_weighted")
+    assert uw_row["candidate_status"] == "COMPOSABLE_VIA_BRIDGE"
+    bridge_ids = [b["algorithm"] for b in uw_row["suggested_bridges"]]
+    assert "units.harmonize" in bridge_ids and "bridge.reproject_crs" in bridge_ids
+
+    res = compose_pipeline(ctx, ["fusion.uncertainty_weighted"], registry=reg, auto_bridge=True)
+    assert res.report["status"] == "PASS"
+    assert res.data.dataset["temperature"].shape == (6, 6)
+    assert res.data.dataset["temperature"].attrs["units"] == "degC"
+    # 12 degC (w~4) + 14 degC (w~1.56) -> aligned physical value strictly in (12, 14) degC
+    mean_val = float(res.data.dataset["temperature"].mean())
+    assert 12.0 < mean_val < 14.0
+
+
+def test_auxiliary_retains_plain_baselines_and_spatial_mutation_uses_full_registry(tmp_path):
+    from ecodata.algorithms.spatial_fusion_task import SpatialSearch, SpatialTask
+    from ecodata.algorithms.platform_search import SearchInput
+
+    reg = platform_registry()
+    grid_k = _sample_grid(np.add.outer(np.linspace(280.0, 290.0, 6), np.linspace(0.0, 4.0, 6)), unit="K")
+    dem = xr.Dataset(
+        {"dem": (("lat", "lon"), np.add.outer(np.linspace(100.0, 500.0, 6), np.zeros(6)), {"units": "m"})},
+        coords={"lat": grid_k.dataset.lat.values, "lon": grid_k.dataset.lon.values},
+        attrs={"crs": "EPSG:4326"},
+    )
+    obs_df, _ = _sample_observations(16)
+    ctx = AlgorithmContext(
+        (grid_k,),
+        "temperature",
+        "continuous",
+        auxiliaries=(dem,),
+        observations=obs_df,
+        target_lat=tuple(float(v) for v in grid_k.dataset.lat.values),
+        target_lon=tuple(float(v) for v in grid_k.dataset.lon.values),
+        parameters={"observation_crs": "EPSG:4326", "unit": "K"},
+        model_constraints={"unit": "K"},
+    )
+    plans = AlgorithmSelector(reg).recommend(ctx)
+    ids = {p.id for p in plans}
+    # Auxiliary covariates must NOT suppress plain station baselines; full preprocessor x combiner pairs present
+    assert "fusion.kriging_edk" in ids
+    assert "fusion.idw" in ids
+    assert "station.pykrige_ordinary" in ids
+    assert any(p.steps[0] == "units.harmonize" or "quality.robust_spike_mask" in p.steps for p in plans if len(p.steps) >= 2)
+
+    # SpatialSearch mutation must generate non-legacy registry field operations in candidate()
+    times = pd.date_range("2024-01-01", periods=4, freq="D")
+    ds_t = xr.Dataset(
+        {
+            "temperature": (
+                ("time", "lat", "lon"),
+                np.broadcast_to(grid_k.dataset["temperature"].values, (4, 6, 6)).copy(),
+                {
+                    "units": "K",
+                    "physical_variable": "air_temperature",
+                    "physical_definition": "air temp",
+                    "data_kind": "continuous",
+                    "spatial_semantics": "grid_estimate",
+                    "temporal_semantics": "instantaneous",
+                },
+            )
+        },
+        coords={"time": times, "lat": grid_k.dataset.lat.values, "lon": grid_k.dataset.lon.values},
+        attrs={"crs": "EPSG:4326", "source_id": "g0"},
+    )
+    obs_t = pd.concat([obs_df.assign(time=t, temporal_semantics="instantaneous", variable="air_temperature") for t in times], ignore_index=True)
+    task = SpatialTask(
+        fields=[ds_t],
+        auxiliary=[],
+        observations=obs_t,
+        template=ds_t,
+        times=times,
+        request={"task": "multisource", "variable": "temperature", "unit": "K", "allow_training": True, "registry_expansion": True},
+        audit={},
+        self_reference=False,
+    )
+    search = SpatialSearch(task, tmp_path / "search", {"objective_limit": 24, "wall_seconds": 10}, 42)
+    rng = np.random.default_rng(7)
+    anchor = search.leaves[0]
+    mutated_ops = {search.records[search.candidate(anchor, "add", rng)]["operation"] for _ in range(80)}
+    assert len(mutated_ops & set(search.field_operations)) >= 3
+
 
 

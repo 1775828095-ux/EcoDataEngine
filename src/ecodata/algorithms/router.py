@@ -147,43 +147,57 @@ class AlgorithmSelector:
                 if spec.id in {"fusion.quality_aware", "quality.robust_spike_mask"}:
                     score += 2
                     reasons.append("存在噪声或质量警告时优先质量感知/异常隔离算子")
-            steps = (*bridged_steps, spec.id) if (not result.eligible and bridged_steps) else (spec.id,)
-            if bridged_steps and not result.eligible:
-                reasons.append("通过形态/单位/CRS 桥接组合可执行")
+            if bridged_steps:
+                unary_bridges = tuple(
+                    b["algorithm"] for b in drow.get("suggested_bridges", ()) if not b.get("parents_extra")
+                )
+                steps = (*unary_bridges, spec.id) if not result.eligible and unary_bridges else (spec.id,)
+                reasons.append("通过形态/单位/CRS/网格对齐桥接组合可执行")
                 score -= 0.25 * len(bridged_steps)
+            else:
+                steps = (spec.id,)
             plan_id = "+".join(steps)
             plans.append(AlgorithmPlan(plan_id, steps, score, tuple(reasons), decision.warnings + result.warnings))
-            if result.eligible:
+            if result.eligible or bridged_steps:
                 eligible_singles.append((spec.id, score, tuple(reasons)))
 
-        # Dynamic multi-step composition across compatible preprocessors, estimators, and post-constraints.
-        preprocessors = [s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id))
-                         and s.category in {"single_source_scale", "quality_control", "spatial_filter", "temporal_scale", "unit_conversion"}
-                         and s.id in {e[0] for e in eligible_singles}]
-        combiners = [s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id))
-                     and s.category in {"multi_source_fusion", "observation_interpolation", "bias_correction", "constrained_downscaling"}
-                     and s.id in {e[0] for e in eligible_singles}]
-        constraints = [s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id))
-                       and s.category == "raster_constraint" and s.id in {e[0] for e in eligible_singles}]
+        # Dynamic multi-step composition across ALL compatible preprocessors, estimators, and post-constraints.
+        eligible_map = {aid: sc for aid, sc, _ in eligible_singles}
+        pre_cats = {"single_source_scale", "quality_control", "spatial_filter", "temporal_scale", "temporal_reconstruction", "unit_conversion"}
+        comb_cats = {"multi_source_fusion", "observation_interpolation", "bias_correction", "constrained_downscaling", "learned_reconstruction"}
+        preprocessors = sorted(
+            (s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id)) and s.category in pre_cats and s.id in eligible_map),
+            key=lambda s: (-eligible_map[s.id], s.id),
+        )
+        combiners = sorted(
+            (s for s in self.registry.specs() if is_executable_plugin(s, self.registry.get(s.id)) and s.category in comb_cats and s.id in eligible_map),
+            key=lambda s: (-eligible_map[s.id], s.id),
+        )
+        constraints = [
+            s for s in self.registry.specs()
+            if is_executable_plugin(s, self.registry.get(s.id)) and s.category == "raster_constraint" and s.id in eligible_map
+        ]
 
         seen_ids = {p.id for p in plans}
-        # 2-step scale/QC/filter -> combiner/fusion compositions
-        for pre in preprocessors[:6]:
-            for comb in combiners[:8]:
+        # 2-step scale/QC/filter/unit/temporal -> combiner/fusion/interpolation compositions (no arbitrary [:6]/[:8] cap)
+        for pre in preprocessors:
+            for comb in combiners:
                 if comb.id == pre.id:
                     continue
                 pid = f"{pre.id}+{comb.id}"
                 if pid not in seen_ids:
                     seen_ids.add(pid)
-                    base_bonus = 10.0 if (pre.id == decision.recommended_method and comb.id == "fusion.residual") else 7.5
+                    base_bonus = 10.0 if (pre.id == decision.recommended_method and comb.id == "fusion.residual") else (
+                        8.0 if comb.id in {"fusion.idw", "fusion.kriging_edk", "bias.dynamic_regime", "fusion.uncertainty_weighted"} else 7.5
+                    )
                     plans.append(AlgorithmPlan(
                         pid, (pre.id, comb.id), base_bonus,
-                        ("动态组合多步算子：先前置适配/筛选再执行多源估计与融合",), decision.warnings,
+                        ("动态组合多步算子：先前置适配/换算/清洗再执行多源估计与融合",), decision.warnings,
                     ))
-        # Post-constraint append onto top combiners when nonnegative / physical bounds requested
+        # Post-constraint append onto compatible combiners
         if context.model_constraints.get("nonnegative") or constraints:
-            for comb in combiners[:6]:
-                for post in constraints[:2]:
+            for comb in combiners:
+                for post in constraints:
                     pid = f"{comb.id}+{post.id}"
                     if pid not in seen_ids:
                         seen_ids.add(pid)

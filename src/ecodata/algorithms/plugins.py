@@ -174,12 +174,29 @@ class IDWPlugin:
         distance = cdist(np.column_stack([px, py]), np.column_stack([sx, sy]))
         from ecodata.fusion.point_weights import inverse_distance_weights
         weights = inverse_distance_weights(distance, float(context.parameters.get("power", 2.0)))
-        values = weights @ train.value.to_numpy(float) / weights.sum(axis=1)
-        output = target.copy(deep=True)
-        output[context.variable] = (('point',) if paired else ("lat", "lon"), values.reshape(lon.shape))
-        unit = context.parameters.get("unit") or (str(train.unit.iloc[0]) if "unit" in train and train.unit.nunique() == 1 else None)
+        values_raw = train.value.to_numpy(float)
+        src_ds = context.sources[0].dataset
+        src_unit = src_ds[context.variable].attrs.get("units") if context.variable in src_ds else None
+        unit = context.parameters.get("unit") or context.model_constraints.get("unit") or (
+            str(train.unit.iloc[0]) if "unit" in train and train.unit.nunique() == 1 else src_unit
+        )
         if not unit:
             raise SchemaError("IDW 输出需要明确单位")
+        if "unit" in train and not train["unit"].dropna().empty:
+            if train["unit"].nunique() != 1:
+                raise SchemaError("IDW 训练观测包含多种单位")
+            obs_u = str(train["unit"].iloc[0])
+            if obs_u != unit:
+                from ecodata.engines.units import UnitEngine
+
+                try:
+                    scale, offset = UnitEngine().affine(obs_u, unit)
+                except Exception as exc:
+                    raise SchemaError(f"IDW 训练观测单位 {obs_u} 与目标单位 {unit} 不兼容") from exc
+                values_raw = values_raw * scale + offset
+        values = weights @ values_raw / weights.sum(axis=1)
+        output = target.copy(deep=True)
+        output[context.variable] = (('point',) if paired else ("lat", "lon"), values.reshape(lon.shape))
         output[context.variable].attrs.update(units=unit, data_kind="continuous", physical_variable=context.variable)
         output.attrs.update(processing_stage="fused", fusion_method="IDW")
         record = TransformRecord("fusion.idw", {"power": context.parameters.get("power", 2.0), "training_count": len(train), "distance_crs": metric_crs.to_string()}, len(train), output[context.variable].size, perf_counter() - started)

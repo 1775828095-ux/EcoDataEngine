@@ -228,17 +228,27 @@ def catalogue(registry):
     return entries
 
 
+def _context_obs_unit(context) -> str | None:
+    obs = getattr(context, "observations", None)
+    if obs is not None and "unit" in obs and not obs["unit"].dropna().empty:
+        units = obs["unit"].dropna().astype(str).unique()
+        if len(units) == 1:
+            return str(units[0])
+    return None
+
+
 def discover(registry, context, *, max_bindings=16):
     """Inspect every registration without executing kernels or seeing labels.
 
     Parent trials are bounded per algorithm, not by a global first-N cutoff.
     UNKNOWN means unproven applicability, never an executable acceptance.
     """
-    from .port_contracts import PortState, contract_for_spec, port_compatible, suggest_bridge_sequence
+    from .port_contracts import PortState, _grids_misaligned, _units_convertible, contract_for_spec, port_compatible, suggest_bridge_sequence
 
     context = replace(context, validation_reference=None, validation_role=None)
     src_states = PortState.from_context(context) if context.sources else []
-    target_unit = context.model_constraints.get('unit') or (src_states[0].unit if src_states else None)
+    obs_unit = _context_obs_unit(context)
+    target_unit = context.model_constraints.get('unit') or obs_unit or (src_states[0].unit if src_states else None)
     target_crs = src_states[0].crs if src_states else None
     rows = []
     for spec in registry.specs():
@@ -274,32 +284,50 @@ def discover(registry, context, *, max_bindings=16):
                     row['root_eligible'] |= check.eligible
                 except (ValueError, KeyError, TypeError, ImportError, RuntimeError) as exc:
                     row['trials'].append(dict(parents=list(parents), eligible=None, reason=str(exc)))
-        if row['root_eligible']:
+
+        bridges = []
+        if src_states:
+            ports = list(contract.input_ports.values())
+            ref_st = src_states[0]
+            for idx, st in enumerate(src_states):
+                p_spec = ports[min(idx, len(ports) - 1)]
+                ok, _ = port_compatible(st, p_spec)
+                need_unit = bool(
+                    target_unit and st.unit and st.unit != target_unit
+                    and _units_convertible(st.unit, target_unit)
+                    and spec.id not in {"units.harmonize", "scale.semantic_stack"}
+                )
+                need_align = bool(
+                    idx > 0 and len(ports) >= 2
+                    and _grids_misaligned(st, ref_st)
+                    and spec.id not in {"bridge.reproject_crs", "scale.semantic_stack"}
+                )
+                if not ok or need_unit or need_align or (not row['root_eligible'] and idx > 0 and st.crs and target_crs and st.crs != target_crs):
+                    bridges.extend(suggest_bridge_sequence(
+                        st, p_spec,
+                        target_unit=target_unit,
+                        target_crs=target_crs,
+                        ref_state=ref_st if idx > 0 else None,
+                        ref_parent="source:0" if idx > 0 else None,
+                        obs_unit=obs_unit,
+                    ))
+        dedup = []
+        seen_b = set()
+        for b in bridges:
+            key = (b['algorithm'], str(sorted((b.get('parameters') or {}).items())))
+            if key not in seen_b:
+                seen_b.add(key)
+                dedup.append(b)
+        if row['root_eligible'] and not dedup:
             row['candidate_status'] = 'ROOT_APPLICABLE'
             row['reason'] = 'Actual root compatibility passed; numerical and final gates still required'
+        elif dedup:
+            row['candidate_status'] = 'COMPOSABLE_VIA_BRIDGE'
+            row['suggested_bridges'] = dedup
+            row['reason'] = 'Composable after morphology/unit/CRS/grid bridge: ' + ', '.join(b['algorithm'] for b in dedup)
         else:
-            bridges = []
-            if src_states:
-                ports = list(contract.input_ports.values())
-                for idx, st in enumerate(src_states):
-                    p_spec = ports[min(idx, len(ports) - 1)]
-                    ok, _ = port_compatible(st, p_spec)
-                    if not ok or (idx > 0 and ((st.unit and target_unit and st.unit != target_unit) or (st.crs and target_crs and st.crs != target_crs))):
-                        bridges.extend(suggest_bridge_sequence(st, p_spec, target_unit=target_unit, target_crs=target_crs))
-            dedup = []
-            seen_b = set()
-            for b in bridges:
-                key = (b['algorithm'], str(sorted((b.get('parameters') or {}).items())))
-                if key not in seen_b:
-                    seen_b.add(key)
-                    dedup.append(b)
-            if dedup:
-                row['candidate_status'] = 'COMPOSABLE_VIA_BRIDGE'
-                row['suggested_bridges'] = dedup
-                row['reason'] = 'Composable after morphology/unit/CRS bridge: ' + ', '.join(b['algorithm'] for b in dedup)
-            else:
-                row['candidate_status'] = 'CONDITIONAL'
-                row['reason'] = 'No proved root binding; upstream products/parameters/resources may be needed'
+            row['candidate_status'] = 'CONDITIONAL'
+            row['reason'] = 'No proved root binding; upstream products/parameters/resources may be needed'
         rows.append(row)
     return dict(version=VERSION, algorithms=rows, inspected=len(rows),
                 complete_registry_scan=True, complete_parent_space=False,
@@ -312,18 +340,20 @@ def suggest_bridges(graph, registry, context, *, components=None, resources=()):
 
     validated = validate(graph, registry, len(context.sources), components=components, resources=resources)
     _, diagnostics = propagate_graph_states(
-        validated, registry, source_states=PortState.from_context(context), resources=tuple(resources), components=components
+        validated, registry, source_states=PortState.from_context(context), resources=tuple(resources), components=components,
+        target_unit=context.model_constraints.get("unit"), obs_unit=_context_obs_unit(context),
     )
     return diagnostics
 
 
 def resolve_bridges(graph, registry, context, *, components=None, resources=()):
-    """Automatically insert required morphology/unit/CRS bridge nodes into a DAG when needed."""
+    """Automatically insert required morphology/unit/CRS/grid-alignment bridge nodes into a DAG when needed."""
     from .port_contracts import PortState, propagate_graph_states
 
     validated = validate(graph, registry, len(context.sources), components=components, resources=resources)
     _, diagnostics = propagate_graph_states(
-        validated, registry, source_states=PortState.from_context(context), resources=tuple(resources), components=components
+        validated, registry, source_states=PortState.from_context(context), resources=tuple(resources), components=components,
+        target_unit=context.model_constraints.get("unit"), obs_unit=_context_obs_unit(context),
     )
     if not diagnostics:
         return validated
@@ -344,19 +374,24 @@ def resolve_bridges(graph, registry, context, *, components=None, resources=()):
                     while bid in used_ids:
                         bid = bid + '_'
                     used_ids.add(bid)
-                    new_nodes.append(dict(id=bid, algorithm=step['algorithm'], parents=[cur], parameters=dict(step.get('parameters') or {})))
+                    step_parents = [cur]
+                    for ep in step.get('parents_extra', ()):
+                        mapped = rewire.get((node['id'], ep), ep)
+                        if mapped not in step_parents:
+                            step_parents.append(mapped)
+                    new_nodes.append(dict(id=bid, algorithm=step['algorithm'], parents=step_parents, parameters=dict(step.get('parameters') or {})))
                     cur = bid
                 rewire[(node['id'], p)] = cur
             elif (node['id'], p) in rewire:
                 cur = rewire[(node['id'], p)]
             updated_parents.append(cur)
         new_nodes.append(dict(id=node['id'], algorithm=node['algorithm'], parents=updated_parents, parameters=dict(node['parameters'])))
-    if len(new_nodes) > 8:
-        raise ValueError('Auto-bridged graph exceeds 8-node limit')
-    return validate(dict(nodes=new_nodes, output=validated['output']), registry, len(context.sources), components=components, resources=resources)
+    if len(new_nodes) > 16:
+        raise ValueError('Auto-bridged graph exceeds 16-node limit')
+    return validate(dict(nodes=new_nodes, output=validated['output']), registry, len(context.sources), components=components, resources=resources, max_nodes=16)
 
 
-def validate(graph, registry, source_count, *, components=None, resources=(), source_states=None, strict_ports=False):
+def validate(graph, registry, source_count, *, components=None, resources=(), source_states=None, strict_ports=False, max_nodes=8):
     """Validate a small explicit DAG, including every node's real source parents.
 
     Sources use source:0, source:1, ... within the prepared public request. No
@@ -367,7 +402,7 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
     if not isinstance(graph, dict) or set(graph) != {'nodes', 'output'}:
         raise ValueError('Graph requires nodes and output only')
     nodes = graph['nodes']
-    if not isinstance(nodes, list) or not 0 <= len(nodes) <= 8:
+    if not isinstance(nodes, list) or not 0 <= len(nodes) <= max_nodes:
         raise ValueError('Recommended graph requires 0..8 algorithm nodes')
     known = {f'source:{i}' for i in range(source_count)} | set(resources)
     normalized = []

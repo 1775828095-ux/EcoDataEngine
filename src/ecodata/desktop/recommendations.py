@@ -163,9 +163,10 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
             recipes=[[*prep,*recipe] for recipe in recipes]
         elif task.get("route")=="observation_gap_search":
             from ecodata.algorithms.platform_search import platform_registry
-            from ecodata.algorithms.spatial_registry_binding import operations
+            from ecodata.algorithms.spatial_registry_binding import field_operations, operations
+            reg_gap = platform_registry()
             gap_ops = ["spatial.idw", "spatial.residual_idw"]
-            for aid in operations(platform_registry()):
+            for aid in (*operations(reg_gap), *field_operations(reg_gap)):
                 if aid not in gap_ops:
                     gap_ops.append(aid)
             recipes=[[seed] for seed in gap_ops]

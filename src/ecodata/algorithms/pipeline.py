@@ -56,26 +56,58 @@ class UnifiedAlgorithmPipeline:
         if context.validation_reference is not None and context.validation_role not in {"validation", "independent_validation"}:
             raise ValidationError("精度选型只允许明确 validation 数据；最终 test 继续封存")
         from ecodata.evaluation.quality_gates import RawInputQualityGate
+        from ecodata.engines.units import UnitEngine
+        from ecodata.algorithms.registered_graph import suggest_bridges
+
+        graph_probe = build_composition_graph(self.registry, context, plan.steps)
+        if suggest_bridges(graph_probe, self.registry, context):
+            bridged = self.compose(context, plan.steps, auto_bridge=True)
+            rep = dict(bridged.report)
+            rep["plan"] = plan.id
+            rep["steps"] = [{"algorithm": s, "compatibility": {"eligible": True}, "report": rep.get("trace")} for s in plan.steps]
+            rep["selection_reasons"] = list(plan.reasons)
+            rep["warnings"] = list(plan.warnings)
+            return AlgorithmResult(bridged.data, plan.id, rep, bridged.metrics)
+
         input_variable = context.variable if context.variable in context.sources[0].dataset else None
+        expected_unit = context.model_constraints.get("unit")
+        src_unit = context.sources[0].dataset[input_variable].attrs.get("units") if input_variable else None
+        can_harmonize = False
+        if expected_unit and src_unit and src_unit != expected_unit:
+            try:
+                UnitEngine().affine(src_unit, expected_unit)
+                can_harmonize = True
+            except Exception:
+                can_harmonize = False
+        steps = tuple(plan.steps)
+        if can_harmonize and "units.harmonize" not in steps:
+            steps = ("units.harmonize", *steps)
+        raw_expected_unit = None if (can_harmonize or "units.harmonize" in steps) else expected_unit
         input_quality = context.input_quality or RawInputQualityGate().validate(
             context.sources[0].dataset, variable=input_variable, intended_operation="fusion" if len(context.sources) > 1 else "reconstruction",
-            expected_unit=context.model_constraints.get("unit"), requires_spatial=context.target_lat is not None or len(context.sources) > 1,
+            expected_unit=raw_expected_unit, requires_spatial=context.target_lat is not None or len(context.sources) > 1,
         )
         if input_quality["status"] == "BLOCK":
             raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
         current = replace(context, input_quality=input_quality)
         step_reports = []
         final = None
-        for algorithm_id in plan.steps:
+        for algorithm_id in steps:
             plugin = self.registry.get(algorithm_id)
-            compatibility = plugin.compatibility(current)
+            step_ctx = current
+            if algorithm_id == "units.harmonize" and expected_unit and not step_ctx.parameters.get("target_unit"):
+                step_ctx = replace(step_ctx, parameters=dict(step_ctx.parameters, target_unit=expected_unit))
+            compatibility = plugin.compatibility(step_ctx)
             if not compatibility.eligible:
                 raise ValidationError(f"{algorithm_id} 不可执行：{'；'.join(compatibility.reasons)}")
-            final = plugin.run(current)
+            final = plugin.run(step_ctx)
             step_reports.append({"algorithm": algorithm_id, "compatibility": asdict(compatibility), "report": final.report})
             current = replace(current, sources=(final.data,) + current.sources[1:],
                 semantic_type=plugin.spec.output_contract.get("semantic_type", current.semantic_type))
-        quality = self.quality.validate(replace(context, semantic_type=current.semantic_type), final)
+        gate_context = replace(context, semantic_type=current.semantic_type)
+        if "units.harmonize" in steps and expected_unit:
+            gate_context = replace(gate_context, model_constraints=dict(gate_context.model_constraints, output_unit=expected_unit))
+        quality = self.quality.validate(gate_context, final)
         if quality["status"] == "BLOCK":
             raise ValidationError(f"算法结果质量检查阻止交付：{[c['message'] for c in quality['checks'] if c['status'] == 'BLOCK']}")
         report = {"status": quality["status"], "plan": plan.id, "steps": step_reports,
@@ -180,6 +212,10 @@ def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmConte
         plugin = registry.get(algo_id)
         contract = contract_for_spec(plugin.spec, plugin)
         arity = contract.source_arity or contract.min_sources or 1
+        if algo_id == "units.harmonize" and "target_unit" not in params:
+            inferred_unit = context.model_constraints.get("output_unit") or context.model_constraints.get("unit")
+            if inferred_unit:
+                params["target_unit"] = inferred_unit
         parents = [current]
         while len(parents) < arity and next_source < len(context.sources):
             parents.append(f"source:{next_source}")

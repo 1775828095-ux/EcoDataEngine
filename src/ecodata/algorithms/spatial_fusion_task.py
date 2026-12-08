@@ -428,7 +428,24 @@ class SpatialTask:
         if (not np.isfinite(station_xy).all() or len(np.unique(station_xy,axis=0))!=len(station_xy)
                 or (abs(station_xy[:,0])>180).any() or (abs(station_xy[:,1])>90).any()):
             raise ValueError('Invalid or duplicate station coordinates')
-        if not obs.unit.eq(request['unit']).all() or obs.variable.isna().any() or obs.variable.nunique()!=1:
+        if obs.unit.isna().any():
+            raise ValueError('Observation quantity/unit unknown or conflicting')
+        if not obs.unit.eq(request['unit']).all():
+            from ecodata.engines.units import UnitEngine
+
+            eng_u = UnitEngine()
+            for u in obs.unit.unique():
+                if str(u).strip().upper() in {'', 'UNKNOWN', 'UNCONFIRMED', 'NONE'}:
+                    raise ValueError('Observation quantity/unit unknown or conflicting')
+                if str(u) != request['unit']:
+                    try:
+                        scale, offset = eng_u.affine(str(u), request['unit'])
+                    except Exception as exc:
+                        raise ValueError('Observation quantity/unit unknown or conflicting') from exc
+                    mask_u = obs.unit.eq(u)
+                    obs.loc[mask_u, 'value'] = obs.loc[mask_u, 'value'].to_numpy(float) * scale + offset
+                    obs.loc[mask_u, 'unit'] = request['unit']
+        if obs.variable.isna().any() or obs.variable.nunique()!=1:
             raise ValueError('Observation quantity/unit unknown or conflicting')
         physical=physical or obs.variable.iloc[0]
         if not obs.variable.eq(physical).all(): raise ValueError('Observation/background physical variable conflict')
@@ -794,11 +811,24 @@ class SpatialSearch(SpatialGraph):
         if self.progress:
             self.progress('评价依据：'+self.evaluation_plan['mode']+'；'+self.evaluation_plan['selection_meaning'])
         save(self.folder/'evaluation_protocol.json',self.evaluation_plan)
-        self.leaves=[self.intern('spatial.source',[],dict(index=i)) for i in range(len(task.fields))]
-        self.leaves += [self.intern('spatial.idw',[],dict(power=p)) for p in (1.,2.,3.)]
-        self.leaves += [self.intern(identifier,[],{}) for identifier in self.registry_operations]
+        source_leaf_keys = [self.intern('spatial.source', [], dict(index=i)) for i in range(len(task.fields))]
+        self.leaves = list(source_leaf_keys)
+        self.leaves += [self.intern('spatial.idw', [], dict(power=p)) for p in (1., 2., 3.)]
+        self.leaves += [self.intern(identifier, [], {}) for identifier in self.registry_operations]
+        obs_leaf = self.intern('spatial.observations', [], {}) if task.observations is not None and not task.observations.empty else None
+        for identifier, spec_f in self.field_operations.items():
+            if spec_f.requires_training and not self.request.get('allow_training'):
+                continue
+            arity = spec_f.input_contract.get('source_arity') or spec_f.input_contract.get('min_sources') or 1
+            if spec_f.requires_observations and arity == 1 and obs_leaf is not None and source_leaf_keys:
+                self.leaves.append(self.intern(identifier, [source_leaf_keys[0], obs_leaf], {}))
+            elif arity == 2 and len(source_leaf_keys) >= 2:
+                self.leaves.append(self.intern(identifier, [source_leaf_keys[0], source_leaf_keys[1]], {}))
+            elif arity == 1 and not spec_f.requires_observations and source_leaf_keys:
+                self.leaves.append(self.intern(identifier, [source_leaf_keys[0]], {}))
         if self.request.get('allow_training'):
-            for i in range(len(self.folds[0]['cohort']['aux'])):self.leaves.append(self.intern('spatial.aux_affine',[],dict(index=i)))
+            for i in range(len(self.folds[0]['cohort']['aux'])):
+                self.leaves.append(self.intern('spatial.aux_affine', [], dict(index=i)))
         self.portraits=None
         if self.request.get('spatial_soft_guidance',False):
             if model is None or not model.get('state_policy'):
@@ -1324,14 +1354,37 @@ class SpatialSearch(SpatialGraph):
             child=self.intern(row['operation'],row['parents'],p)
         else:
             options=['spatial.residual_idw','spatial.blend','delete']
-            if self.request.get('allow_training'):options+=['spatial.affine','spatial.ratio']
+            if self.request.get('allow_training'):
+                options+=['spatial.affine','spatial.ratio']
+            # Admit ALL compatible field operations (QC, bias calibration, filters, fusion, unit/temporal bridges) into graph mutation.
+            dynamic_ops = []
+            for fid, spec_f in self.field_operations.items():
+                if spec_f.requires_training and not self.request.get('allow_training'):
+                    continue
+                arity = spec_f.input_contract.get('source_arity') or spec_f.input_contract.get('min_sources') or 1
+                if arity == 2 and len(self.leaves) < 2:
+                    continue
+                dynamic_ops.append(fid)
+            options.extend(dynamic_ops)
             op=str(rng.choice(options))
             anchor=str(rng.choice([current,*self.leaves]))
             if op=='delete':
                 candidates=[p for p in row['parents'] if self.records[p]['operation'] not in {'spatial.observations','spatial.auxiliary'}]
                 child=str(rng.choice(candidates)) if candidates else current
-            elif op=='spatial.blend':child=self.intern(op,[anchor,str(rng.choice(self.leaves))],dict(weight=float(rng.choice([.25,.5,.75]))))
-            else:child=self.intern(op,[anchor],dict(power=float(rng.choice([1.,2.,3.]))) if op=='spatial.residual_idw' else {})
+            elif op=='spatial.blend':
+                child=self.intern(op,[anchor,str(rng.choice(self.leaves))],dict(weight=float(rng.choice([.25,.5,.75]))))
+            elif op in self.field_operations:
+                spec_f = self.field_operations[op]
+                arity = spec_f.input_contract.get('source_arity') or spec_f.input_contract.get('min_sources') or 1
+                if spec_f.requires_observations and arity == 1:
+                    parents_f = [anchor, self.intern('spatial.observations', [], {})]
+                elif arity == 2:
+                    parents_f = [anchor, str(rng.choice(self.leaves))]
+                else:
+                    parents_f = [anchor]
+                child=self.intern(op, parents_f, {})
+            else:
+                child=self.intern(op,[anchor],dict(power=float(rng.choice([1.,2.,3.]))) if op=='spatial.residual_idw' else {})
         return child
 
     def propose(self,current,family,strategy,rng,destruction=None):
@@ -1458,7 +1511,8 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
         # New Registry neighbours remain reachable in mutation. Do not consume
         # the whole numerical budget evaluating every newly discovered leaf
         # before the first graph edit (legacy comparison seeds stay explicit).
-        if search.records[key]['operation'] in search.registry_operations:continue
+        op_name = search.records[key]['operation']
+        if op_name in search.registry_operations or op_name in search.field_operations:continue
         search.execute(key)
     for key in search.comparison_seeds():
         if search.exhausted():break

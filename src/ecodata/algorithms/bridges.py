@@ -144,13 +144,15 @@ class CRSReprojectBridge:
 
         src_ds, _ = normalize_grid_axes(context.sources[0].dataset.copy(deep=True))
         method = str(context.parameters.get("resampling") or ("nearest" if context.semantic_type == "categorical" else "bilinear"))
-        if len(context.sources) >= 2 and {"lat", "lon"}.issubset(context.sources[1].dataset.coords):
-            from ecodata.fusion.alignment import reproject_fields
+        if len(context.sources) >= 2:
+            ref_ds, _ = normalize_grid_axes(context.sources[1].dataset)
+            if {"lat", "lon"}.issubset(ref_ds.coords):
+                from ecodata.fusion.alignment import reproject_fields
 
-            variables = (context.variable, "uncertainty") if "uncertainty" in src_ds else (context.variable,)
-            aligned, report = reproject_fields(src_ds, context.sources[1].dataset, variables, "nearest" if method == "nearest" else "bilinear")
-            record = TransformRecord(self.spec.id, report or {"method": method}, int(src_ds[context.variable].size), int(aligned[context.variable].size), perf_counter() - started)
-            return AlgorithmResult(EcoDataBundle(aligned, context.sources[0].history + (record,)), self.spec.id, record.parameters)
+                variables = (context.variable, "uncertainty") if "uncertainty" in src_ds and "uncertainty" in ref_ds else (context.variable,)
+                aligned, report = reproject_fields(src_ds, ref_ds, variables, "nearest" if method == "nearest" else "bilinear")
+                record = TransformRecord(self.spec.id, report or {"method": method}, int(src_ds[context.variable].size), int(aligned[context.variable].size), perf_counter() - started)
+                return AlgorithmResult(EcoDataBundle(aligned, context.sources[0].history + (record,)), self.spec.id, record.parameters)
 
         target_crs = CRS.from_user_input(context.parameters.get("target_crs") or "EPSG:4326")
         src_crs = CRS.from_user_input(src_ds.attrs["crs"])
