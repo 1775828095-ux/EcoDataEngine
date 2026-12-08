@@ -1,0 +1,389 @@
+{
+  "passed": true,
+  "native_model_input": false,
+  "scope": "auxiliary_standardization_only",
+  "fields": {
+    "PM25": {
+      "dtype": "float64",
+      "unit": "ug/m3",
+      "dims": [
+        "time",
+        "lat",
+        "lon"
+      ],
+      "nan_ratio": 0.0,
+      "min": 0.0,
+      "max": 48.746678875590106,
+      "negative_count": 0
+    },
+    "temperature": {
+      "dtype": "float64",
+      "unit": "degC",
+      "dims": [
+        "time",
+        "lat",
+        "lon"
+      ],
+      "nan_ratio": 0.0,
+      "min": 2.859850000000023,
+      "max": 17.03842000000003,
+      "negative_count": 0
+    },
+    "wind": {
+      "dtype": "float64",
+      "unit": "m/s",
+      "dims": [
+        "time",
+        "lat",
+        "lon"
+      ],
+      "nan_ratio": 0.0,
+      "min": 0.59653539788326,
+      "max": 4.3556541331259675,
+      "negative_count": 0
+    },
+    "humidity": {
+      "dtype": "float64",
+      "unit": "%",
+      "dims": [
+        "time",
+        "lat",
+        "lon"
+      ],
+      "nan_ratio": 0.0,
+      "min": 37.04181,
+      "max": 97.89525,
+      "negative_count": 0
+    },
+    "elevation": {
+      "dtype": "float64",
+      "unit": "m",
+      "dims": [
+        "lat",
+        "lon"
+      ],
+      "nan_ratio": 0.0,
+      "min": 103.75116196708657,
+      "max": 1238.4331479268997,
+      "negative_count": 0
+    }
+  },
+  "required_variables": [
+    "PM25",
+    "temperature",
+    "wind",
+    "humidity",
+    "elevation"
+  ],
+  "missing_variables": [],
+  "crs": "EPSG:4326",
+  "dimensions": {
+    "time": 8,
+    "lat": 3,
+    "lon": 3,
+    "bnds": 2
+  },
+  "time_range": [
+    "2024-01-01T00:30:00.000000000",
+    "2024-01-02T18:30:00.000000000"
+  ],
+  "negative_fused_cells": 30,
+  "negative_policy": "clip",
+  "maximum_pm25_correction": 47.58118989999964,
+  "warnings": [
+    "原始负浓度保留；截断不证明融合误差降低",
+    "地形/气象仅配套对齐，未参与融合权重或复杂同化",
+    "无独立真值，不报告MAE/RMSE",
+    "背景小时平均场不能冒充三维瞬时初始场"
+  ],
+  "input_dimensions": {
+    "dem.tif": {
+      "y": 128,
+      "x": 128
+    },
+    "geos_cf_meteorology.nc": {
+      "time": 48,
+      "lat": 4,
+      "lon": 5,
+      "bnds": 2
+    },
+    "pm25_background.nc": {
+      "time": 8,
+      "lat": 3,
+      "lon": 3,
+      "bnds": 2
+    },
+    "pm25_station.csv": {
+      "__row__": 16
+    }
+  },
+  "model_input.nc": {
+    "passed": true,
+    "checks": {
+      "nonempty_file": true,
+      "readable": true,
+      "records": true,
+      "variables": true,
+      "values": true,
+      "missing_values": true
+    },
+    "output": {
+      "dimensions": {
+        "time": 8,
+        "lat": 3,
+        "lon": 3,
+        "bnds": 2
+      },
+      "variables": {
+        "temperature": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "degC",
+          "min": 2.859850000000023,
+          "max": 17.03842000000003
+        },
+        "humidity": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "%",
+          "min": 37.04181,
+          "max": 97.89525
+        },
+        "u10m": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "m/s",
+          "min": -3.52963735,
+          "max": 2.12587595
+        },
+        "v10m": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "m/s",
+          "min": -2.55213305,
+          "max": 1.6318944
+        },
+        "wind": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "m/s",
+          "min": 0.59653539788326,
+          "max": 4.3556541331259675
+        },
+        "elevation": {
+          "dtype": "float64",
+          "count": 9,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "m",
+          "min": 103.75116196708657,
+          "max": 1238.4331479268997
+        },
+        "PM25": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "ug/m3",
+          "min": 0.0,
+          "max": 48.746678875590106
+        },
+        "PM25_background": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "ug/m3",
+          "min": 4.3647165,
+          "max": 103.64812
+        },
+        "PM25_raw_fused": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "ug/m3",
+          "min": -47.58118989999964,
+          "max": 48.746678875590106
+        },
+        "PM25_bound_flag": {
+          "dtype": "uint8",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "1",
+          "min": 0.0,
+          "max": 1.0
+        },
+        "time_bnds": {
+          "dtype": "datetime64[ns]",
+          "count": 16,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": null,
+          "min": null,
+          "max": null
+        }
+      },
+      "CRS": "EPSG:4326",
+      "resolution_km": null,
+      "extent": [
+        -118.25,
+        34.0,
+        -117.75,
+        34.5
+      ],
+      "time_resolution": "0 days 06:00:00",
+      "time_range": [
+        "2024-01-01T00:30:00.000000000",
+        "2024-01-02T18:30:00.000000000"
+      ]
+    },
+    "notes": [],
+    "accuracy_metrics": "无独立真值，不计算 MAE/RMSE"
+  },
+  "fused_PM25.nc": {
+    "passed": true,
+    "checks": {
+      "nonempty_file": true,
+      "readable": true,
+      "records": true,
+      "variables": true,
+      "values": true,
+      "missing_values": true
+    },
+    "output": {
+      "dimensions": {
+        "time": 8,
+        "lat": 3,
+        "lon": 3,
+        "bnds": 2
+      },
+      "variables": {
+        "PM25": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "ug/m3",
+          "min": -47.58118989999964,
+          "max": 48.746678875590106
+        },
+        "background_value": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "ug/m3",
+          "min": 4.3647165,
+          "max": 103.64812
+        },
+        "residual_correction": {
+          "dtype": "float64",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "ug/m3",
+          "min": -63.808005513605416,
+          "max": -0.32020971000005716
+        },
+        "qc_flag": {
+          "dtype": "uint8",
+          "count": 72,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": "1",
+          "min": 0.0,
+          "max": 1.0
+        },
+        "time_bnds": {
+          "dtype": "datetime64[ns]",
+          "count": 16,
+          "missing": 0,
+          "NaN_ratio": 0.0,
+          "valid_ratio": 1.0,
+          "unit": null,
+          "min": null,
+          "max": null
+        }
+      },
+      "CRS": "EPSG:4326",
+      "resolution_km": null,
+      "extent": [
+        -118.25,
+        34.0,
+        -117.75,
+        34.5
+      ],
+      "time_resolution": "0 days 06:00:00",
+      "time_range": [
+        "2024-01-01T00:30:00.000000000",
+        "2024-01-02T18:30:00.000000000"
+      ]
+    },
+    "notes": [],
+    "accuracy_metrics": "无独立真值，不计算 MAE/RMSE"
+  },
+  "postcheck": {
+    "complete": true,
+    "missing_roles": [],
+    "roles": [
+      {
+        "role": "background",
+        "passed": true,
+        "issues": []
+      },
+      {
+        "role": "meteorology",
+        "passed": true,
+        "issues": []
+      },
+      {
+        "role": "terrain",
+        "passed": true,
+        "issues": []
+      },
+      {
+        "role": "observation",
+        "passed": true,
+        "issues": []
+      }
+    ]
+  },
+  "completion": {
+    "standardized_preprocessing_completed": true,
+    "model_format_matched": false,
+    "native_model_input_verified": false,
+    "complete_model_input": false,
+    "scope": "configured_preparation_requirements_only",
+    "native_validation": {
+      "verified": false,
+      "reason": "本Adapter未实现对应版本原生读取验收"
+    }
+  }
+}
