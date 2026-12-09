@@ -388,8 +388,13 @@ def preview(summary, file=None, *, local_evidence=None):
         if any(t.get('graph_protocol') for t in summary.get('tasks',())):
             prompt+=(" 有 graph_protocol 的任务可在任意方案中用 graph 替代 correction，自主连接有契约的算法。"
                      "给出 time_matching、reason 和 graph={nodes:[{id,algorithm,parents,parameters}],output}。"
-                     "一个源为已配对的背景，时间校准状态由平台在训练段拟合；开发、正式评分点仅用于评价。"
+                     "优先从任务 graph_protocol.components 中选择实际支持 source:0 的算子（如 bias.xsdba_eqm/dqm/qdm/scaling、"
+                     "bias.prior_series_affine/ratio/monthly_ratio、quality.robust_spike_mask、constraint.series_nonnegative 等），"
+                     "一个源为已配对的背景，时间校准状态与 split=train 训练参考由平台在训练段拟合；开发、正式评分点仅用于评价。"
                      "对齐方式必须来自该任务的 time_matching，节点与父边必须满足 graph_protocol。")
+        if summary.get("repair_feedback"):
+            prompt += (" repair_feedback 给出了上一轮试跑各候选在分块上的真实误差、退化或报错原因。"
+                       "请勿重复已失败或不兼容的算子/参数组合，结合 graph_protocol.components 提出新的有效方案或组合图。")
         if summary.get("can_request_recommendation_evidence"):
             prompt += (" 如果字段、样本或文档证据不足，先返回 evidence_requests 数组，最多四项。"
                        "每项含 task、kind（field_metadata、numeric_samples 或 document_excerpt）、target（字段或文档 ID）。"
@@ -434,8 +439,9 @@ def preview(summary, file=None, *, local_evidence=None):
                        "task的components是已有科学操作的真实任务端口，可与Registry绑定算法组合；不支持的端口不能假装可用。validation由平台自动执行，不能当作处理节点。"
                        "缺依赖、权重、观测或合法状态的算法不能假装适用。推荐只作搜索起点，真实误差与最终复核由本地决定。")
             if any(t.get('route') == 'windowed_grid_recipe' and t.get('graph_protocol') for t in summary['tasks']):
-                prompt += ("双栅格窗口的 generated_graph 推荐，alignment 是枚举值，必须逐字复制该任务 graph_protocol.alignments 中的一个字符串。"
-                           "中文解释、单位和空间范围写在 reason。source:0、source:1 是由所选操作对齐后的两个来源。"
+                prompt += ("双栅格窗口的 generated_graph 推荐，alignment 是枚举值，必须逐字复制该任务 graph_protocol.alignments 中的一个字符串；"
+                           "alignment 是入图前的前置空间对齐步骤，不要把 raster_task.spatial.* 等对齐算子放进 graph.nodes（且它们需要纯 2D 网格，与带 time 维的图节点不兼容）。"
+                           "中文解释、单位和空间范围写在 reason。source:0、source:1 是由所选 alignment 对齐后的两个带 time 维度的 3D 来源，优先在 graph.nodes 组合质控（如 quality.robust_spike_mask）、偏差校正、缺口补齐与多源融合算子。"
                            "若某一步需要前一步产物，请在 parents 中填前一步节点 id。理由中说明各输入怎样进入输出。")
         if summary.get("station_trial_selection"):
             prompt = ("你负责根据自己提出的方案和本地分时段遮点恢复（留出实测对比）试跑结果作推荐。development_trials 中各方案用同一批站点时刻和原网格基线。"
@@ -560,6 +566,7 @@ def preview(summary, file=None, *, local_evidence=None):
 
     output_tokens = {"registered_graph":4096,"recommendation":max(8192, len(loaded.get("tasks", [])) * 900),
                      "station_proposal":max(4096, len(loaded.get("tasks", [])) * 900),
+                     "bayesian_revision":4096,
                      "wrf_station_gap_recommendation":4096,
                      "regime_partition":4096,
                      "output_check":max(1300, 1000 + 500 * len(loaded.get('selected_plans',[]))),

@@ -266,9 +266,11 @@ def request_revision(send, task_id, previous, feedback, options, comparisons, de
         if protocol and 'recipe' in reply and recipe is None:return None
         if protocol and recipe=='generated_graph':
             try:
+                from .recommendations import recipe_name
                 choice=validate_graph_option(reply,protocol)
                 if previous.get('time_matching') and previous.get('correction'):
                     choice.update(time_matching=previous['time_matching'],correction='generated_graph')
+                choice.setdefault('name', recipe_name(choice.get('steps', ())) or 'DS修正图')
                 if revision_key(choice) in tried:raise ValueError('Proposed graph and alignment already evaluated')
             except (ValueError,TypeError,KeyError) as exc:
                 payload['reply_issue']=str(exc)

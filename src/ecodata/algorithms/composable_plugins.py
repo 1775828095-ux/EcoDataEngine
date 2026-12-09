@@ -50,7 +50,7 @@ class RobustSpikeMaskPlugin:
         reasons = []
         if not context.sources or context.variable not in context.sources[0].dataset:
             reasons.append(f"缺少变量 {context.variable}")
-        elif np.asarray(context.sources[0].dataset[context.variable].values).size < 4:
+        elif np.asarray(context.sources[0].dataset[context.variable].values).size < 1:
             reasons.append("有效像元不足，无法计算鲁棒离散度")
         return Compatibility(not reasons, tuple(reasons))
 

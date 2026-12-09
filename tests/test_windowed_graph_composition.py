@@ -88,3 +88,70 @@ def test_window_preparation_is_identical_for_opposite_latitude_storage(method):
     result=reconstruction_grid_input(v,a,crs,windows.ALIGN[method])
     flipped=reconstruction_grid_input(v[::-1],b,crs,windows.ALIGN[method])
     np.testing.assert_allclose(result,flipped[::-1])
+
+
+def test_validate_graph_option_rejects_alignment_inside_graph_nodes():
+    entry = dict(
+        task='C1:fusion',
+        recipe='generated_graph',
+        alignment=ALIGN,
+        graph=dict(
+            nodes=[dict(id='a', algorithm=ALIGN, parents=['source:1'], parameters={})],
+            output='a',
+        ),
+        reason='invalid placement',
+    )
+    with pytest.raises(ValueError, match='Alignment algorithm belongs in alignment'):
+        recommendations.validate_graph_option(entry, PROTOCOL)
+
+
+def test_retry_bayesian_reviews_recovers_joint_grid_holdout_unavailable(tmp_path):
+    import pandas as pd
+    import xarray as xr
+    from ecodata.desktop import catalog_decision, discovery, release_gate
+    from ecodata.desktop.scan import Scanner
+
+    dates = pd.date_range("2024-01-01", periods=10, freq="D")
+    attrs = {"units": "K", "standard_name": "air_temperature", "physical_definition": "air temp",
+             "spatial_semantics": "point", "temporal_semantics": "instantaneous"}
+    xr.Dataset(
+        {"air_temperature": (("time", "lat", "lon"), np.full((10, 16, 8), 285.0), attrs)},
+        coords={"time": dates, "lat": 30.0 + np.arange(16.0) * 0.1, "lon": 110.0 + np.arange(8.0) * 0.1},
+        attrs={"crs": "EPSG:4326"},
+    ).to_netcdf(tmp_path / "grid_a.nc", engine="h5netcdf")
+    xr.Dataset(
+        {"air_temperature": (("time", "lat", "lon"), np.full((10, 8, 4), 287.0), attrs)},
+        coords={"time": dates, "lat": 30.0 + np.arange(8.0) * 0.2, "lon": 110.0 + np.arange(4.0) * 0.2},
+        attrs={"crs": "EPSG:4326"},
+    ).to_netcdf(tmp_path / "grid_b.nc", engine="h5netcdf")
+
+    scan, _ = Scanner().scan(tmp_path)
+    scan["on_demand"] = True
+    summary, _ = discovery.discover(scan, "data_only")
+    fields, detail = catalog_decision.local_fields(scan, summary)
+    temp_fields = [it for it in fields.values() if it[2]["name"] == "air_temperature"]
+    pair, local = discovery.describe_pair(scan, "C1", temp_fields[0], temp_fields[1], "data_only", detail)
+    approved = dict(summary, candidates=[pair])
+    decisions = [dict(candidate="C1", action="fusion", physical_quantity="air_temperature")]
+    checked, gated = discovery.check(scan, {"C1": local}, {"decisions": decisions}, approved, sampled_workflow=True)
+    plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True)
+    bad_graph = dict(
+        nodes=[dict(id='n0', algorithm='fusion.primary_weighted_mean', parents=['source:0', 'source:1'],
+                    parameters=dict(primary_index=9, primary_share=0.8))],
+        output='n0',
+    )
+    row = dict(
+        task='C1:fusion',
+        id='generated_graph',
+        name='weighted',
+        steps=['fusion.primary_weighted_mean'],
+        alignment=ALIGN,
+        graph=bad_graph,
+        recommendation_origin='deepseek',
+    )
+    rows = [row]
+    recommendations.review_holdouts(scan, approved, plan, rows, gated)
+    assert rows[0]['local_holdout_review'][0]['basis'] == 'joint_grid_holdout_unavailable'
+    recommendations.retry_bayesian_reviews(scan, approved, plan, rows, gated, mock=True, api_key='', progress=None)
+    assert any(release_gate.selectable(item) for item in rows)
+    assert any(item.get('search_admission', {}).get('status') == 'SEARCH_ONLY' for item in rows)

@@ -465,3 +465,235 @@ def test_grouped_proposals_recovery_never_collapses_to_station_pending(tmp_path,
     assert receipt["status"] == "COMPLETED"
     assert not row.get("advisory_only")
     assert row.get("allow_grouped_regime_mutation") is True
+
+
+def test_paired_station_bindings_and_partition_unlock_monthly_and_xsdba(tmp_path):
+    import numpy as np
+    import pandas as pd
+    from ecodata.algorithms import paired_station_search
+    from ecodata.desktop import station_recommendation
+
+    dates = pd.date_range("2020-01-01", "2023-06-30", freq="D")
+    records = []
+    for idx in range(11):
+        sid = f"S{idx:02d}"
+        month = dates.month.to_numpy()
+        scale = 1.0 + 0.5 * np.sin(2.0 * np.pi * (month - 1) / 12.0)
+        sim = 5.0 + 2.0 * np.cos(np.arange(len(dates)) / 7.0)
+        obs = np.maximum(0.0, sim * scale + 0.05)
+        for d, o, s in zip(dates, obs, sim):
+            records.append((sid, d, d - pd.Timedelta(days=1), d, 30.0 + idx * 0.2, 110.0 + idx * 0.2, float(o), float(s), 1))
+    # One ultra-sparse station (< 40 training timestamps) must not poison the cohort
+    for d in dates[:6]:
+        records.append(("SPARSE0", d, d - pd.Timedelta(days=1), d, 33.0, 113.0, 1.0, 2.0, 1))
+    frame = pd.DataFrame(
+        records,
+        columns=["station", "grid_time", "interval_start", "interval_end", "lat", "lon", "observed", "background", "matched_observations"],
+    )
+    trial = station_recommendation.partition({"exact": frame})
+    assert "SPARSE0" not in set(trial.training["station"])
+    assert len(set(trial.training["station"])) == 11
+    eval_bg = trial.development.drop(columns=["observed"])
+    for algo in ("bias.prior_series_monthly_ratio", "bias.xsdba_scaling", "bias.xsdba_eqm"):
+        graph = {
+            "nodes": [
+                {"id": "spike", "algorithm": "quality.robust_spike_mask", "parents": ["source:0"], "parameters": {}},
+                {"id": "bias", "algorithm": algo, "parents": ["spike"], "parameters": {}},
+                {"id": "nn", "algorithm": "constraint.series_nonnegative", "parents": ["bias"], "parameters": {}},
+            ],
+            "output": "nn",
+        }
+        res = paired_station_search.predict_partition(
+            graph,
+            trial.training,
+            eval_bg,
+            "precipitation",
+            "mm",
+            nonnegative=True,
+            temporal_semantics="accumulation",
+        )
+        assert len(res) == len(eval_bg)
+        assert bool((res.to_numpy() >= 0.0).all())
+    from ecodata.desktop import recommendations
+    protocol = dict(
+        version="registered_graph_v1",
+        source_count=1,
+        components=recommendations.paired_station_graph_components(nonnegative=True),
+        resources=("fitted_state", "training_observations"),
+    )
+    challengers = station_recommendation._library_challenger_options(
+        {"id": "C1:fusion", "allowed_recipes": []},
+        trial,
+        {"variable": "precipitation", "unit": "mm", "nonnegative": True},
+        protocol,
+        "exact",
+        1,
+    )
+    challenger_algos = {tuple(n["algorithm"] for n in opt["graph"]["nodes"]) for opt in challengers}
+    assert any("bias.prior_series_monthly_ratio" in nodes for nodes in challenger_algos)
+    assert any("bias.xsdba_eqm" in nodes for nodes in challenger_algos)
+
+
+def test_proposal_trial_repair_loop_recovers_from_incompatible_station_graph(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+    from ecodata.desktop import catalog_decision, deepseek_transport, discovery, recommendations
+    from ecodata.desktop.scan import Scanner
+
+    dates = pd.date_range("2024-01-01", periods=160, freq="D")
+    grid_vals = np.broadcast_to((285.0 + np.sin(np.arange(len(dates)) / 10.0))[:, None, None], (len(dates), 4, 4)).copy()
+    attrs = {
+        "units": "K",
+        "standard_name": "air_temperature",
+        "physical_definition": "air temp",
+        "spatial_semantics": "point",
+        "temporal_semantics": "instantaneous",
+    }
+    xr.Dataset(
+        {"air_temperature": (("time", "lat", "lon"), grid_vals, attrs)},
+        coords={"time": dates, "lat": [30.0, 31.0, 32.0, 33.0], "lon": [110.0, 111.0, 112.0, 113.0]},
+        attrs={"crs": "EPSG:4326"},
+    ).to_netcdf(tmp_path / "grid.nc", engine="h5netcdf")
+    rows_csv = []
+    # Include both open-partition stations and at least one reserved-hash station
+    st_names = [next(f"s{k}" for k in range(100) if station_reserved(f"s{k}")), "ST0", "ST1", "ST2"]
+    for s_idx, (sname, lat, lon) in enumerate(zip(st_names, [30.1, 31.1, 32.1, 32.9], [110.1, 111.1, 112.1, 112.9])):
+        for i, d in enumerate(dates):
+            sim = float(grid_vals[i, min(s_idx, 3), min(s_idx, 3)])
+            rows_csv.append({
+                "station_id": sname, "time_utc": d.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "latitude": lat, "longitude": lon,
+                "air_temperature": 0.9 * (sim - 285.0) + 286.0,
+            })
+    pd.DataFrame(rows_csv).to_csv(tmp_path / "stations.csv", index=False)
+
+    scan, _ = Scanner().scan(tmp_path)
+    scan["on_demand"] = True
+    summary, _ = discovery.discover(scan, "data_only")
+    fields, detail = catalog_decision.local_fields(scan, summary)
+    grid, observation = [
+        next(item for item in fields.values() if scan["rows"][item[0]]["format"] == fmt and item[2]["name"] == "air_temperature")
+        for fmt in ("NetCDF", "CSV")
+    ]
+    observation[2]["unit"] = "K"
+    pair, local = discovery.describe_pair(scan, "C1", grid, observation, "data_only", detail)
+    approved = dict(summary, candidates=[pair])
+    decisions = [dict(candidate="C1", action="fusion", physical_quantity="air_temperature")]
+    checked, gated = discovery.check(scan, {"C1": local}, {"decisions": decisions}, approved, sampled_workflow=True)
+    plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True)
+
+    proposal_calls = []
+
+    def fetch(request, opener, stage, digest, progress):
+        payload = json.loads(json.loads(request.data)["messages"][1]["content"])
+        if stage == "regime_partition":
+            return dict(id="r", choices=[dict(message=dict(content=json.dumps({
+                "groups": [{"name": "all", "when": {"feature": "hour", "op": ">=", "threshold": 0}}],
+            })))])
+        task, = payload["tasks"]
+        if stage == "station_proposal":
+            proposal_calls.append(payload.get("repair_feedback"))
+            if len(proposal_calls) == 1:
+                # Impossible algorithm for station_grid -> triggers repair_feedback round
+                reply = dict(proposals=[dict(
+                    id="P_BAD", task=task["id"], time_matching="exact", recipe="generated_graph",
+                    graph={"nodes": [{"id": "n0", "algorithm": "raster_task.spatial.bilinear", "parents": ["source:0"], "parameters": {}}], "output": "n0"},
+                )])
+            else:
+                reply = dict(proposals=[dict(
+                    id="P_GOOD", task=task["id"], time_matching="exact", recipe="generated_graph",
+                    graph={"nodes": [{"id": "n0", "algorithm": "bias.prior_series_affine", "parents": ["source:0"], "parameters": {}}], "output": "n0"},
+                )])
+        else:
+            scored = [t["id"] for t in task.get("development_trials", ()) if t.get("status") == "scored"]
+            reply = dict(recommendations=[dict(task=task["id"], recipe=scored[0] if scored else "retain_grid", reason="按试跑结果选择")])
+        return dict(id="repair", choices=[dict(message=dict(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(deepseek_transport, "fetch", fetch)
+    rows, receipt = recommendations.recommend_plan(plan, decisions, scan=scan, gated=gated, api_key="test-only")
+    assert len(proposal_calls) == 2 and proposal_calls[1] is not None
+    assert receipt["status"] == "COMPLETED"
+    row, = rows
+    assert any(t["status"] == "scored" for t in row["development_trials"])
+
+
+def test_non_uncalibrated_failed_formal_review_admits_grouped_regime_mutation(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+    from ecodata.desktop import catalog_decision, deepseek_transport, discovery, recommendations, release_gate
+    from ecodata.desktop.scan import Scanner
+
+    dates = pd.date_range("2024-01-01", periods=160, freq="D")
+    rng = np.random.default_rng(19)
+    grid_vals = np.broadcast_to((10.0 + 3.0 * np.sin(np.arange(len(dates)) / 12.0))[:, None, None], (len(dates), 4, 4)).copy()
+    attrs = {
+        "units": "mm",
+        "standard_name": "precipitation_amount",
+        "physical_definition": "daily precip",
+        "spatial_semantics": "point",
+        "temporal_semantics": "accumulation",
+    }
+    xr.Dataset(
+        {"precipitation": (("time", "lat", "lon"), grid_vals, attrs)},
+        coords={"time": dates, "lat": [30.0, 31.0, 32.0, 33.0], "lon": [110.0, 111.0, 112.0, 113.0]},
+        attrs={"crs": "EPSG:4326"},
+    ).to_netcdf(tmp_path / "grid.nc", engine="h5netcdf")
+    rows_csv = []
+    st_names = [next(f"s{k}" for k in range(100) if station_reserved(f"s{k}")), "ST0", "ST1", "ST2"]
+    # Development block agrees with a constant scaling factor, but formal block has flipped regime so global formal fails
+    for s_idx, (sname, lat, lon) in enumerate(zip(st_names, [30.1, 31.1, 32.1, 32.9], [110.1, 111.1, 112.1, 112.9])):
+        for i, d in enumerate(dates):
+            g = float(grid_vals[i, min(s_idx, 3), min(s_idx, 3)])
+            val = g * 0.7 + rng.normal(0, 0.05) if i < 110 else g * 1.8 + 5.0
+            rows_csv.append({
+                "station_id": sname, "time_utc": d.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "latitude": lat, "longitude": lon,
+                "precipitation": max(0.0, val),
+            })
+    pd.DataFrame(rows_csv).to_csv(tmp_path / "stations.csv", index=False)
+
+    scan, _ = Scanner().scan(tmp_path)
+    scan["on_demand"] = True
+    summary, _ = discovery.discover(scan, "data_only")
+    fields, detail = catalog_decision.local_fields(scan, summary)
+    grid, observation = [
+        next(item for item in fields.values() if scan["rows"][item[0]]["format"] == fmt and item[2]["name"] == "precipitation")
+        for fmt in ("NetCDF", "CSV")
+    ]
+    observation[2]["unit"] = "mm"
+    pair, local = discovery.describe_pair(scan, "C1", grid, observation, "data_only", detail)
+    approved = dict(summary, candidates=[pair])
+    decisions = [dict(candidate="C1", action="fusion", physical_quantity="precipitation")]
+    checked, gated = discovery.check(scan, {"C1": local}, {"decisions": decisions}, approved, sampled_workflow=True)
+    plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True)
+
+    def fetch(request, opener, stage, digest, progress):
+        payload = json.loads(json.loads(request.data)["messages"][1]["content"])
+        if stage == "regime_partition":
+            return dict(id="r", choices=[dict(message=dict(content=json.dumps({
+                "groups": [{"name": "all", "when": {"feature": "hour", "op": ">=", "threshold": 0}}],
+            })))])
+        task, = payload["tasks"]
+        if stage == "station_proposal":
+            reply = dict(proposals=[dict(
+                id="DS1", task=task["id"], time_matching="exact", recipe="generated_graph",
+                graph={"nodes": [{"id": "n0", "algorithm": "bias.prior_series_ratio", "parents": ["source:0"], "parameters": {}}], "output": "n0"},
+            )])
+        else:
+            scored = [t["id"] for t in task.get("development_trials", ()) if t.get("status") == "scored"]
+            reply = dict(recommendations=[dict(task=task["id"], recipe=scored[0], reason="开发块胜出，进入独立初筛")])
+        return dict(id="formal-reject-admit", choices=[dict(message=dict(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(deepseek_transport, "fetch", fetch)
+    rows, _ = recommendations.recommend_plan(plan, decisions, scan=scan, gated=gated, api_key="test-only")
+    recommendations.review_holdouts(scan, approved, plan, rows, gated)
+    row, = rows
+    assert row["execution_release"]["status"] == "failed"
+    assert row.get("allow_grouped_regime_mutation") is True
+    assert row.get("starting_proposal") is True
+    assert row.get("search_admission", {}).get("status") == "SEARCH_ONLY"
+    assert release_gate.selectable(row) is True

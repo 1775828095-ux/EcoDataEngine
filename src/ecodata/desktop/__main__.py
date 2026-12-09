@@ -1776,7 +1776,7 @@ class Window(QMainWindow):
         steps=recipe["steps"]
         kind="算法组合" if len(steps)>1 else "算法"
         title=QLabel('自动比较合法处理方案' if recipe.get('search_admission') else "融合方案待核验" if private else
-                     recipe["name"] if recipe.get("station_baseline") or recipe.get("advisory_only") or not steps
+                     recipe["name"] if recipe.get("station_baseline") or recipe.get("allow_grouped_regime_mutation") or recipe.get("advisory_only") or not steps
                      else f"{kind} · {recommendations.recipe_name(steps)}")
         title.setObjectName("recommendationTitle")
         title.setTextFormat(Qt.TextFormat.PlainText)
@@ -1890,7 +1890,10 @@ class Window(QMainWindow):
                       else "候选说明：" if row.get("execution_release") and not allowed(row) else "推荐理由：")
             reason_text=row["reason"].strip() or "DeepSeek 未提供理由。"
             if not details:
-                reason_text=reason_text.split('。',1)[0][:200]+'。完整证据可展开查看。'
+                if row.get("allow_grouped_regime_mutation"):
+                    reason_text = "初步统一参数试跑未直接胜出，已自动转入分组与图变异搜索（paired_regimes/mutation），按各分组遮点恢复误差择优。完整证据可展开查看。"
+                else:
+                    reason_text=reason_text.split('。',1)[0][:200]+'。完整证据可展开查看。'
             reason=QLabel(('处理依据：' if not details else prefix) + reason_text)
             reason.setTextFormat(Qt.TextFormat.PlainText)
             reason.setWordWrap(True)
@@ -2840,10 +2843,11 @@ class Window(QMainWindow):
                     break
         tasks=[(task_id,dict(self.gated[tuple(task_id.split(":",1))],recipes=steps,
                              autonomous_recommendation=any(r.get('autonomous_recommendation') for r in self.selected_recommendations if r['task']==task_id),
+                             allow_grouped_regime_mutation=any(r.get('allow_grouped_regime_mutation') for r in self.selected_recommendations if r['task']==task_id),
                              autonomous_variables=[r.get('scope',{}).get('variable') for r in self.selected_recommendations if r['task']==task_id],
                              station_graph_time_matching=list(dict.fromkeys(r['time_matching'] for r in self.selected_recommendations
                                  if r['task']==task_id and r.get('graph') is not None and r.get('time_matching'))),
-                             recommended_graphs=[dict(id=r['id'],graph=r['graph'],scope=r['scope'],reason=r.get('reason',''),
+                             recommended_graphs=[dict(id=r['id'],graph=r['graph'],scope=r.get('scope') or {'variable':self.gated[tuple(task_id.split(":",1))]['quantity']},reason=r.get('reason',''),
                                                       **({'alignment':r['alignment']} if r.get('alignment') else {}))
                                  for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None],
                              recommendation_origin=next((r.get("recommendation_origin","confirmed_registered_recipe") for r in self.selected_recommendations if r["task"]==task_id),"confirmed_registered_recipe"),

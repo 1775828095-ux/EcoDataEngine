@@ -431,7 +431,7 @@ def review(scan, task, steps, *, independent=False):
 def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     from ecodata.io.structures import export_structure, table_dataset
 
-    if task.get("search_after_rejection") or task.get('recommended_graphs'):
+    if task.get("search_after_rejection") or task.get('recommended_graphs') or task.get('allow_grouped_regime_mutation'):
         return run_search(scan, task_id, task, folder, progress, regime_key=regime_key)
     steps, = task["recipes"]
     with ExitStack() as stack:

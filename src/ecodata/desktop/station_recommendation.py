@@ -74,6 +74,21 @@ def training_evidence(task, execution, trial):
         field.update(perturbed_samples=samples, recommendation_sample_basis="station_training_partition",
                      sample_unit=execution["unit"])
         task["source_sample_counts"][fid] = len(samples)
+    if task.get("graph_protocol") and not trial.training.empty:
+        from ecodata.algorithms.paired_station_search import _monthly_prior_vectors
+
+        months_ok = all(
+            np.isfinite(_monthly_prior_vectors(grp)[0]).all()
+            for _, grp in trial.training.groupby("station")
+        )
+        task["graph_protocol"] = dict(
+            task["graph_protocol"],
+            training_summary=dict(
+                min_station_training_samples=int(trial.training.groupby("station").size().min()),
+                months_covered=sorted(int(m) for m in pd.DatetimeIndex(trial.training.grid_time).month.unique()),
+                monthly_ratio_available=bool(months_ok),
+            ),
+        )
     return task
 
 
@@ -109,6 +124,7 @@ def proposals(reply, tasks, *, mock=False,rejections=None):
                 if identity in seen:continue
                 seen.add(identity)
                 parsed[task["id"]].append(dict(option,id=f"DS{len(seen)}",time_matching=time,
+                    scope=option.get("scope") or dict(variable=task["graph_protocol"].get("variable")),
                     name=recipe_name(option["steps"]) or "保留背景",description="使用指定的父边执行站点时间序列图",
                     correction="generated_graph",proposal_reason=str(choice.get("reason",""))[:600]))
                 if len(seen)==4:break
@@ -154,8 +170,11 @@ class Trial:
             if key not in self.predictions:
                 columns=ids+['background']+[axis for axis in ['latitude','longitude'] if axis in partition]
                 try:
-                    self.predictions[key]=predict_partition(option['graph'],self.training,partition[columns],
-                                                            request['variable'],request['unit'])
+                    self.predictions[key]=predict_partition(
+                        option['graph'],self.training,partition[columns],
+                        request['variable'],request['unit'],
+                        nonnegative=request.get('nonnegative'),
+                        temporal_semantics=request.get('temporal_semantics','instantaneous'))
                 except READ_ERRORS as exc:
                     self.predictions[key]=str(exc)
             predicted=self.predictions[key]
@@ -221,7 +240,13 @@ def partition(rows):
     training_length = max(MIN_TRAIN, min(len(clocks) // 3, len(clocks) - MIN_DEVELOPMENT - MIN_FORMAL))
     training = frame[frame.grid_time.isin(clocks[:training_length])]
     trained = training.groupby("station").size()
-    evaluation = frame.loc[~frame.index.isin(training.index) & frame.station.isin(trained[trained >= MIN_TRAIN].index)]
+    min_station_req = MIN_TRAIN
+    if len(clocks) >= 120 and int((trained >= 40).sum()) >= 10:
+        cand_eval = frame.loc[~frame.index.isin(training.index) & frame.station.isin(trained[trained >= 40].index)]
+        if len(cand_eval) >= MIN_DEVELOPMENT + MIN_FORMAL:
+            min_station_req = 40
+            training = training.loc[training.station.isin(trained[trained >= min_station_req].index)]
+    evaluation = frame.loc[~frame.index.isin(training.index) & frame.station.isin(trained[trained >= min_station_req].index)]
     # Put whole timestamps on the same side of each boundary.
     counts_by_time = evaluation.groupby("grid_time", sort=True).size().cumsum()
     cuts = counts_by_time[counts_by_time.ge(MIN_DEVELOPMENT) & counts_by_time.le(len(evaluation) - MIN_FORMAL)]
@@ -286,8 +311,11 @@ def reserve_trial(scan, execution):
 
 
 def score_request(task, target):
+    from ecodata.algorithms.paired_station_search import infer_nonnegative
+
+    nonneg = infer_nonnegative(task["quantity"], unit=task["unit"], explicit=task.get("nonnegative"))
     return model_request(dict(task="multisource", variable=task["quantity"], unit=task["unit"],
-                              semantic_type="continuous"), target)
+                              semantic_type="continuous", nonnegative=nonneg), target)
 
 
 def bias_direction(bias):
@@ -350,17 +378,91 @@ def trial_scores(trial, options, request):
     return summaries
 
 
-def local_fusion_challenger(task, trial, request):
-    """Select a registered correction using development blocks only."""
+def _library_challenger_options(task, trial, request, protocol, time_method, start_index):
+    """Build compatible library graph candidates not yet tried in development_trials."""
+    if not protocol or trial.training.empty:
+        return []
+    from ecodata.algorithms.paired_station_search import _monthly_prior_vectors
+    from ecodata.algorithms.registered_graph import graph_signature
+    from .recommendations import recipe_name, validate_graph_option
+
+    seen_sigs = set()
+    for item in task.get("allowed_recipes", ()):
+        if item.get("graph") is not None:
+            seen_sigs.add((item.get("time_matching"), graph_signature(item["graph"])))
+        else:
+            seen_sigs.add((item.get("time_matching"), tuple(item.get("steps", ()))))
+
+    nonneg = bool(request.get("nonnegative"))
+    min_station_train = int(trial.training.groupby("station").size().min())
+    all_months_ok = all(
+        np.isfinite(_monthly_prior_vectors(grp)[0]).all()
+        for _, grp in trial.training.groupby("station")
+    )
+
+    specs = []
+    if all_months_ok:
+        specs.append([("bias.prior_series_monthly_ratio", {})])
+    if min_station_train >= 12:
+        specs.append([("bias.xsdba_scaling", {"adjustment_kind": "+"})])
+        if nonneg and not (trial.training[["observed", "background"]] <= 0).any().any():
+            specs.append([("bias.xsdba_scaling", {"adjustment_kind": "*"})])
+    if min_station_train >= 20:
+        nq = 20 if min_station_train >= 40 else 10
+        for alg in ("bias.xsdba_eqm", "bias.xsdba_dqm", "bias.xsdba_qdm"):
+            specs.append([(alg, {"adjustment_kind": "+", "nquantiles": nq})])
+        specs.append([("quality.robust_spike_mask", {}), ("bias.xsdba_qdm", {"adjustment_kind": "+", "nquantiles": nq})])
+    elif min_station_train >= 12:
+        specs.append([("quality.robust_spike_mask", {}), ("bias.prior_series_affine", {})])
+
+    options = []
+    for chain in specs:
+        nodes = []
+        parent = "source:0"
+        for idx, (alg, params) in enumerate(chain, 1):
+            nid = f"n{idx}"
+            nodes.append(dict(id=nid, algorithm=alg, parents=[parent], parameters=dict(params)))
+            parent = nid
+        if nonneg and chain[-1][0] != "constraint.series_nonnegative":
+            nid = f"n{len(nodes)+1}"
+            nodes.append(dict(id=nid, algorithm="constraint.series_nonnegative", parents=[parent], parameters={}))
+            parent = nid
+        graph = dict(nodes=nodes, output=parent)
+        try:
+            option = validate_graph_option(dict(graph=graph), protocol)
+        except (KeyError, ValueError, TypeError):
+            continue
+        sig = (time_method, graph_signature(option["graph"]))
+        if sig in seen_sigs:
+            continue
+        seen_sigs.add(sig)
+        idx_num = start_index + len(options)
+        options.append(dict(
+            option,
+            id=f"local-fusion-{idx_num}",
+            time_matching=time_method,
+            scope=option.get("scope") or dict(variable=request.get("variable")),
+            name=recipe_name(option["steps"]) or "融合图方案",
+            description="基于全库兼容算子自动组合的站点时间序列订正图",
+            correction="generated_graph",
+        ))
+    return options
+
+
+def local_fusion_challenger(task, trial, request, *, protocol=None):
+    """Select a registered correction or compatible library graph using development blocks only."""
     available = task["revision_components"]
     proposals_input = [
         dict(task=task["id"], time_matching=method, correction=correction)
         for method in available["time_matching"]
         for correction in available["correction"] if correction != UNCALIBRATED
     ]
-    options = [dict(option, id=f"local-fusion-{index}")
+    options = [dict(option, id=f"local-fusion-{index}",
+                    scope=dict(variable=request.get("variable")))
                for index, option in enumerate(proposals({"proposals": proposals_input},
                                                        [dict(task, executable_components=available)])[task["id"]], 1)]
+    default_time = next(iter(available["time_matching"]))
+    options.extend(_library_challenger_options(task, trial, request, protocol, default_time, len(options) + 1))
     scores = trial_scores(trial, options, request)
     eligible = []
     for option, score in zip(options, scores):
@@ -377,17 +479,19 @@ def local_fusion_challenger(task, trial, request):
     option, score = min(eligible, key=lambda entry: (
         entry[1]["candidate_loss"] - entry[1]["baseline_loss"], entry[0]["id"]))
     comparison = "、".join(f"{block['block']} {block['loss_change']:+.4g}" for block in score["time_blocks"])
-    return dict(option, task=task["id"], reason=f"本地在相同实测点比较已登记的站点订正；各块损失变化为 {comparison}。"
+    return dict(option, task=task["id"], reason=f"本地在相同实测点比较已登记的站点订正与全库兼容算子；各块损失变化为 {comparison}。"
                                "正式抽检和变异后复检仍以本地评分为准。"), scores
 
 
-def revised_option(row, task):
+def revised_option(row, task, *, protocol=None):
     revision = row.get("revision")
     if not isinstance(revision, dict):
         return None
     task_id = task["id"]
-    options = proposals({"proposals": [dict(revision, task=task_id)]},
-                        [{"id": task_id, "executable_components": task["revision_components"]}])[task_id]
+    task_spec = {"id": task_id, "executable_components": task["revision_components"]}
+    if protocol:
+        task_spec["graph_protocol"] = protocol
+    options = proposals({"proposals": [dict(revision, task=task_id)]}, [task_spec])[task_id]
     if not options:
         return None
     option, = options
@@ -462,12 +566,12 @@ def revise_formal_selection(row, report, trial, request, available, send, progre
     return row, report, prior
 
 
-def review_revisions(rows, selection_tasks, trials, requests, target, send, progress):
+def review_revisions(rows, selection_tasks, trials, requests, target, send, progress, *, protocols=None):
     revised_tasks = []
     for row in rows:
         task_id = row["task"]
         task = selection_tasks[task_id]
-        option = revised_option(row, task)
+        option = revised_option(row, task, protocol=(protocols or {}).get(task_id))
         if option is None:
             continue
         score, = trial_scores(trials[task_id], [option], requests[task_id])
@@ -647,6 +751,44 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             execution = executions[task_id]
             request = score_request(execution, plan["target_model"]["id"])
             scores = trial_scores(trial, recipes, request)
+            if (not mock and task_meta.get("graph_protocol")
+                    and (any(str(s.get("failure_reason") or "").startswith("station_graph_incompatible:") for s in scores)
+                         or (not any(s.get("status") == "scored" for s in scores) and len(trial.training) >= 12))):
+                if progress:
+                    progress("检测到初筛试跑报错或未选出得分方案，正在将试跑诊断回传 DeepSeek 改图重选…")
+                repair_task = dict(task_meta, previous_development_trials=scores)
+                repair_outbound = dict(outbound, tasks=[repair_task], can_request_recommendation_evidence=False,
+                                       repair_feedback=dict(
+                                           development_trials=scores,
+                                           instruction="上一轮试跑有方案报错或未打赢原网格，请结合 failure_reason 与分块误差从 graph_protocol.components 返回新的 proposals（优先尝试 bias.xsdba_eqm/dqm/qdm/scaling、bias.prior_series_monthly_ratio 等）。",
+                                       ))
+                try:
+                    repaired_reply = send("proposal_trial_repair:" + task_id, repair_outbound)
+                    repaired_opts = proposals(repaired_reply, [task_meta], rejections=rejections).get(task_id, [])
+                    from ecodata.algorithms.registered_graph import graph_signature
+                    seen_graph_sigs = {
+                        (r.get("time_matching"), graph_signature(r["graph"]))
+                        for r in recipes if r.get("graph") is not None
+                    }
+                    new_opts = []
+                    for opt in repaired_opts:
+                        if opt.get("graph") is not None:
+                            gsig = (opt.get("time_matching"), graph_signature(opt["graph"]))
+                            if gsig in seen_graph_sigs:
+                                continue
+                            seen_graph_sigs.add(gsig)
+                        else:
+                            ssig = (opt.get("time_matching"), tuple(opt.get("steps", ())))
+                            if ssig in seen_steps:
+                                continue
+                            seen_steps.add(ssig)
+                        new_opts.append(dict(opt, id=f"DS_R{len(recipes) + len(new_opts) + 1}"))
+                    if new_opts:
+                        new_scores = trial_scores(trial, new_opts, request)
+                        recipes.extend(new_opts)
+                        scores.extend(new_scores)
+                except READ_ERRORS as rep_err:
+                    rejections.setdefault(task_id, []).append(str(rep_err))
             requests[task_id] = request
             selection_tasks[task_id] = dict(id=task_id, operation="fusion", context={}, unit=execution["unit"],
                                             allowed_recipes=recipes, development_trials=scores,
@@ -677,7 +819,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                         for tid in selection_tasks
                     ])
             final_choices = review_revisions(choice["recommendations"], selection_tasks, trials,
-                                             requests, plan["target_model"], send, progress)
+                                             requests, plan["target_model"], send, progress,
+                                             protocols={tid: tasks[tid].get("graph_protocol") for tid in selection_tasks})
             # Formal points are scored only after initial selection and any revision are finished.
             assert_current(scan)
             for row in final_choices:
@@ -685,7 +828,9 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 trial = trials[task_id]
                 local_scores = []
                 if row["id"] == RETAIN or row.get("correction") == UNCALIBRATED:
-                    challenger, local_scores = local_fusion_challenger(selection_tasks[task_id], trial, requests[task_id])
+                    challenger, local_scores = local_fusion_challenger(
+                        selection_tasks[task_id], trial, requests[task_id],
+                        protocol=tasks[task_id].get("graph_protocol"))
                     if challenger is not None:
                         previous = row
                         row = dict(challenger, previous_recommendation=dict(recipe=previous["id"], reason=previous["reason"]))
@@ -700,28 +845,43 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 row, report, history = revise_formal_selection(row, report, trial, requests[task_id],
                                                                revision_components[task_id], send, progress,
                                                                protocol=tasks[task_id].get("graph_protocol"))
+                if (report["status"] == "failed" and not str(row.get("id", "")).startswith("local-fusion-")
+                        and tasks[task_id].get("graph_protocol") and len(trial.training) >= 12):
+                    alt_challenger, alt_scores = local_fusion_challenger(
+                        selection_tasks[task_id], trial, requests[task_id],
+                        protocol=tasks[task_id].get("graph_protocol"))
+                    if alt_scores:
+                        local_scores.extend(alt_scores)
+                    if alt_challenger is not None:
+                        alt_report = formal_review(trial, alt_challenger, requests[task_id])
+                        if alt_report["status"] == "checked":
+                            previous = row
+                            row = dict(alt_challenger, previous_recommendation=dict(
+                                recipe=previous["id"], reason=previous.get("reason", "")))
+                            report = alt_report
                 if history:
                     row["bayesian_revision_history"] = history
                 if local_scores:
                     row["local_fusion_trials"] = local_scores
                     if row["correction"] == UNCALIBRATED:
                         row["reason"] += " 本地也比较了已登记的订正，未找到至少两个时间块改善且试跑总体通过的方案。"
+                execution = executions[task_id]
+                has_masked_error = (
+                    not trial.formal.empty
+                    and not np.allclose(
+                        trial.formal.observed.to_numpy(float),
+                        trial.formal.background.to_numpy(float),
+                        equal_nan=True,
+                    )
+                )
+                has_grouped_or_graph = bool(
+                    execution.get("initial_classification")
+                    or execution.get("regime_candidates")
+                    or tasks[task_id].get("graph_protocol")
+                )
                 if row["correction"] == UNCALIBRATED:
-                    execution = executions[task_id]
-                    has_masked_error = (
-                        not trial.formal.empty
-                        and not np.allclose(
-                            trial.formal.observed.to_numpy(float),
-                            trial.formal.background.to_numpy(float),
-                            equal_nan=True,
-                        )
-                    )
-                    has_grouped_or_graph = bool(
-                        execution.get("initial_classification")
-                        or execution.get("regime_candidates")
-                        or tasks[task_id].get("graph_protocol")
-                    )
                     if has_masked_error and has_grouped_or_graph:
+                        execution["allow_grouped_regime_mutation"] = True
                         row.update(
                             allow_grouped_regime_mutation=True,
                             name="遮点恢复分组与融合构图搜索",
@@ -736,10 +896,24 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                                    description="基线兜底。保留已有站点实测，缺测处用原网格值；不对原网格做融合订正。")
                         if tasks[task_id].get("engineering_requires_fusion"):
                             row.update(advisory_only=True, baseline_block_reason="工程明确要求完成融合，仍需有通过初筛的融合方案。")
+                elif report["status"] == "failed" and has_masked_error and has_grouped_or_graph:
+                    execution["allow_grouped_regime_mutation"] = True
+                    row.update(
+                        allow_grouped_regime_mutation=True,
+                        starting_proposal=True,
+                        name=row.get("name") or recommendations.recipe_name(row.get("steps", ())) or "遮点恢复分组与融合构图搜索",
+                        search_admission=dict(
+                            protocol="rejected-recipe-search-v1",
+                            route=execution.get("route", "station_grid"),
+                            status="SEARCH_ONLY",
+                            reason="全局单一公式初筛未全通过，保留本方案为起点进入分组与图变异搜索。",
+                        ),
+                    )
                 if report["status"] == "checked" and not row.get("advisory_only"):
                     execution = executions[task_id]
                     if row.get("graph") is None and row["steps"] not in execution["recipe_steps"]:
                         execution["recipe_steps"] = [*execution["recipe_steps"], row["steps"]]
+                row.setdefault("scope", dict(variable=executions[task_id]["quantity"]))
                 row.update(station_two_stage=True, station_report=report,
                            rejected_graph_reasons=rejections.get(task_id,[]),
                            explanation=recommendations.explanation(tasks[task_id], row["reason"]),

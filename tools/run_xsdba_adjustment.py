@@ -7,8 +7,7 @@ import xarray as xr
 from xsdba import adjustment
 
 
-def main():
-    directory = Path(sys.argv[1])
+def _run_folder(directory: Path):
     options = json.loads((directory / "options.json").read_text(encoding="utf-8"))
     arrays = []
     for name in ("ref", "hist", "sim"):
@@ -28,6 +27,24 @@ def main():
         corrected = estimator.adjust(arrays[2], corrected, frac=options["frac"], power=options["power"])
     corrected.to_netcdf(directory / "corrected.nc", engine="h5netcdf")
     (directory / "parameters.json").write_text(json.dumps(list(estimator.ds.data_vars)), encoding="utf-8")
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
+        for raw in sys.stdin:
+            folder = raw.strip()
+            if not folder:
+                continue
+            try:
+                _run_folder(Path(folder))
+                sys.stdout.write("OK\n")
+                sys.stdout.flush()
+            except Exception as exc:
+                msg = f"{type(exc).__name__}: {exc}".replace("\n", " ")[:2000]
+                sys.stdout.write(f"ERR:{msg}\n")
+                sys.stdout.flush()
+        return
+    _run_folder(Path(sys.argv[1]))
 
 
 if __name__ == "__main__":

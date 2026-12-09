@@ -1,9 +1,11 @@
 """Official xsdba train/adjust API with explicit training/application separation."""
 from time import perf_counter
+import atexit
 import json
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +18,65 @@ from ecodata.core.exceptions import SchemaError
 
 
 METHODS = {"eqm": "EmpiricalQuantileMapping", "dqm": "DetrendedQuantileMapping", "qdm": "QuantileDeltaMapping", "extreme": "ExtremeValues", "scaling": "Scaling"}
+
+_WORKER_LOCK = threading.Lock()
+_WORKER_PROC: subprocess.Popen[str] | None = None
+
+
+def _shutdown_worker():
+    global _WORKER_PROC
+    proc = _WORKER_PROC
+    _WORKER_PROC = None
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+atexit.register(_shutdown_worker)
+
+
+def _run_xsdba_isolated(runner: Path, folder: Path) -> None:
+    """Execute xsdba in a persistent isolated subprocess so Pint registries stay separate without repeated cold-import overhead."""
+    global _WORKER_PROC
+    with _WORKER_LOCK:
+        for attempt in range(2):
+            if _WORKER_PROC is None or _WORKER_PROC.poll() is not None:
+                _WORKER_PROC = subprocess.Popen(
+                    [sys.executable, str(runner), "--worker"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            proc = _WORKER_PROC
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(str(folder) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("xsdba worker closed unexpectedly")
+                status = line.strip()
+                if status == "OK":
+                    return
+                if status.startswith("ERR:"):
+                    raise SchemaError("Official xsdba adjustment failed: " + status[4:])
+                raise SchemaError("Official xsdba adjustment failed: " + status)
+            except SchemaError:
+                raise
+            except Exception:
+                _shutdown_worker()
+                if attempt == 1:
+                    process = subprocess.run([sys.executable, str(runner), str(folder)], capture_output=True, text=True, timeout=180)
+                    if process.returncode:
+                        raise SchemaError("Official xsdba adjustment failed: " + process.stderr[-2500:])
+                    return
 
 
 class XsdbaPlugin:
@@ -151,9 +212,7 @@ class XsdbaPlugin:
                                frac=context.parameters.get("frac", 0.25), power=context.parameters.get("power", 1))
             (folder / "options.json").write_text(json.dumps(options), encoding="utf-8")
             runner = Path(__file__).resolve().parents[3] / "tools/run_xsdba_adjustment.py"
-            process = subprocess.run([sys.executable, str(runner), str(folder)], capture_output=True, text=True, timeout=180)
-            if process.returncode:
-                raise SchemaError("Official xsdba adjustment failed: " + process.stderr[-2500:])
+            _run_xsdba_isolated(runner, folder)
             with xr.open_dataarray(folder / "corrected.nc", engine="h5netcdf") as opened:
                 corrected = opened.load()
             xr.align(sim,corrected,join='exact')

@@ -50,7 +50,17 @@ ALGORITHM_NAMES = {
     "spatial.regrid.conservative": "保守重网格",
     "spatial.blend": "加权融合",
     "fusion.series_missing_fallback": "备用源逐缺口补位",
+    "bias.prior_series_affine": "历史实测线性偏差订正",
     "bias.prior_series_ratio": "历史实测比例订正",
+    "bias.prior_series_monthly_ratio": "历史实测分月比例订正",
+    "bias.xsdba_scaling": "xsdba 先验均值/比例校准",
+    "bias.xsdba_eqm": "xsdba 经验分位数映射 (EQM)",
+    "bias.xsdba_dqm": "xsdba 去趋势分位数映射 (DQM)",
+    "bias.xsdba_qdm": "xsdba 分位数增量映射 (QDM)",
+    "bias.xsdba_extreme": "xsdba 极值尾部订正",
+    "quality.robust_spike_mask": "稳健离群尖峰掩膜",
+    "constraint.series_nonnegative": "物理非负约束",
+    "constraint.declared_range_projection": "声明物理值域投影",
     "spatial.idw": "反距离权重插值（IDW）",
     "spatial.residual_idw": "残差反距离权重融合",
     "raster_task.spatial.bilinear": "双线性重采样",
@@ -306,10 +316,14 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 and route in PUBLIC_SEARCH_ROUTES and not task.get('advisory_only')):
             task['prepared_graph_service']=True
         if route in {'station_grid','indexed_table_recipe'} and task['operation']=='fusion' and not task.get('advisory_only'):
+            from ecodata.algorithms.paired_station_search import infer_nonnegative
+            is_nonneg = infer_nonnegative(bound.get('quantity'), unit=bound.get('unit'), explicit=bound.get('nonnegative'))
             task['graph_protocol']=dict(version='registered_graph_v1',source_count=1,
                 variable=bound.get('quantity'),
+                nonnegative=is_nonneg,
                 sources=[dict(id='source:0',role='prepared_station_background')],
-                state='Chronological training state fitted by the public paired adapter; never a supplied parameter',
+                components=paired_station_graph_components(nonnegative=is_nonneg),
+                state='Chronological training state fitted by the public paired adapter (including prior ratios, monthly_ratio when 12 months exist, and split=train training_reference/historical_simulation); never a supplied parameter',
                 evaluation='Disjoint reference remains local; all proposed graphs require actual execution and final review',
                 node_fields=['id','algorithm','parents','parameters'],output='algorithm node id',
                 legacy_recipes='Compatibility examples only; not an algorithm whitelist')
@@ -372,6 +386,35 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
 def algorithm_registry():
     return {key: ALGORITHM_NAMES.get(key,value) for key,value in
             {**ALGORITHMS,**ENGINEERING,**ALIGNMENT,**PREPARATION}.items()}
+
+
+def paired_station_graph_components(*, nonnegative=False):
+    """Expose single-source time-series/bias/QC/constraint contracts executable on paired station cohorts."""
+    from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.port_contracts import contract_for_spec
+
+    registry = platform_registry()
+    allowed_cats = {"bias_correction", "quality_control", "raster_constraint", "temporal_scale", "unit_conversion"}
+    blocked = {"bias.station_affine", "bias.dynamic_regime", "raster_task.nonnegative", "raster_task.coarse_consistency"}
+    out = {}
+    for spec in registry.specs():
+        identifier = spec.id
+        if spec.status != "available" or spec.category not in allowed_cats or identifier in blocked:
+            continue
+        if identifier == "constraint.series_nonnegative" and not nonnegative:
+            continue
+        plugin = registry.get(identifier)
+        c = contract_for_spec(spec, plugin)
+        if not c.executable or c.source_arity != 1:
+            continue
+        out[identifier] = dict(
+            source_arity=c.source_arity,
+            parameter_domains=dict(c.parameter_domains),
+            requires_parameters=list(c.requires_parameters),
+            input_ports={k: v.model_dump() for k, v in c.input_ports.items()},
+            output_port=c.output_port.model_dump(),
+        )
+    return out
 
 
 def alignment_graph_components(registry, *, per_source_time=False):
@@ -734,7 +777,8 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
         for row in rejected:
             reports = row.get("local_holdout_review", ())
             if (after_revision and row.get('graph') is not None and reports and
-                    all(report.get('diagnostic_basis')=='recipe_numeric_rejected' for report in reports)):
+                    all(report.get('diagnostic_basis')=='recipe_numeric_rejected'
+                        or report.get('basis')=='joint_grid_holdout_unavailable' for report in reports)):
                 numeric.append(row)
                 continue
             if any(report.get("acceptance_sampling", {}).get("acceptance_rule") == BAYESIAN_RULE for report in reports):
@@ -815,6 +859,15 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
             if protocol and report.get('diagnostic_sampling'):
                 audit=report['diagnostic_sampling']
                 return dict(report,acceptance_sampling=audit,status=audit['status'],basis=report['diagnostic_basis'])
+            if protocol and row.get('graph') is not None and report.get('basis') == 'joint_grid_holdout_unavailable':
+                audit = dict(
+                    population=1, inspected=1, scored=0, failed=1, unscored=0, unscored_units=[],
+                    inspected_indices=[0], posterior_probability=0.0, posterior_target=0.95,
+                    best_possible_probability=0.0, rejectable_share=0.05, revision_required=True,
+                    remaining_after_review=0, acceptance_rule='graph_execution_contract',
+                    failures=[dict(unit='0/0/0', rule='graph_execution_contract_failed', unscored=False)],
+                )
+                return dict(report, acceptance_sampling=audit, status='failed', basis='graph_execution_contract_failed')
             return report
         report = revision_report(first)
         if first.get("execution_release", {}).get("status") not in {"failed", "pending"} or not recipe_trials.needs_revision(report):
@@ -1083,6 +1136,10 @@ def validate_graph_option(entry,protocol):
                          components=protocol.get('components'),resources=protocol.get('resources',()))
     if 'components' in protocol and any(node['algorithm'] not in protocol['components'] for node in graph['nodes']):
         raise ValueError('Graph requires an algorithm without matching output ports on this task')
+    alignments = set(protocol.get('alignments') or ())
+    if alignments and any(node['algorithm'] in alignments for node in graph['nodes']):
+        bad = next(node['algorithm'] for node in graph['nodes'] if node['algorithm'] in alignments)
+        raise ValueError('Alignment algorithm belongs in alignment, not inside graph.nodes: ' + bad)
     repaired = False
     if protocol.get('source_states'):
         src_states = [PortState(**s) if isinstance(s, dict) else s for s in protocol['source_states']]
