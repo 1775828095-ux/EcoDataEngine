@@ -152,6 +152,8 @@ def indexed_csv(stack, row, field):
 
 
 def parquet_frame(stack, row, field):
+    import pyarrow as pa
+    import pyarrow.compute as pc
     from pyarrow.parquet import ParquetFile
     from .sample_values import PROBE_ROWS
 
@@ -166,31 +168,73 @@ def parquet_frame(stack, row, field):
 
     groups, outbound = {}, set()
     offset = 0
+    large = parquet.metadata.num_rows > 50_000
     for index in range(parquet.num_row_groups):
-        keys = parquet.read_row_group(index, columns=[key_name]).column(0).to_pylist()
-        for local, value in enumerate(keys):
-            if (group := key(value)):
-                groups.setdefault(group, set()).add(index)
-                if offset + local < PROBE_ROWS:
+        col = parquet.read_row_group(index, columns=[key_name]).column(0)
+        if not large:
+            keys = col.to_pylist()
+            for local, value in enumerate(keys):
+                if (group := key(value)):
+                    groups.setdefault(group, set()).add(index)
+                    if offset + local < PROBE_ROWS:
+                        outbound.add(group)
+            offset += len(keys)
+            continue
+        # Ultra-large Parquet fast path: deduplicate keys in C++ via pyarrow.compute
+        n_rg = len(col)
+        if offset < PROBE_ROWS:
+            take_n = min(n_rg, PROBE_ROWS - offset)
+            for value in pc.unique(col.slice(0, take_n)).to_pylist():
+                if (group := key(value)):
                     outbound.add(group)
-        offset += len(keys)
+        if station is not None:
+            uniq_vals = pc.unique(col).to_pylist()
+            for value in uniq_vals:
+                if (group := key(value)):
+                    groups.setdefault(group, set()).add(index)
+        else:
+            for value in pc.unique(col).to_pylist():
+                if (group := key(value)):
+                    groups.setdefault(group, set()).add(index)
+        offset += n_rg
+
+    def _filter_batch(batch, target_set):
+        if not large:
+            for record in batch.to_pylist():
+                group = key(record[key_name])
+                if group in target_set:
+                    yield group, [record[name] for name in header]
+            return
+        if station is not None:
+            col_vals = pc.utf8_trim_whitespace(pc.cast(batch[key_name], pa.string()))
+            mask = pc.is_in(col_vals, value_set=pa.array(sorted(target_set), type=pa.string()))
+            filtered = batch.filter(mask)
+            if filtered.num_rows:
+                for record in filtered.to_pylist():
+                    group = key(record[key_name])
+                    if group in target_set:
+                        yield group, [record[name] for name in header]
+            return
+        for record in batch.to_pylist():
+            group = key(record[key_name])
+            if group in target_set:
+                yield group, [record[name] for name in header]
 
     def read(group):
+        target = {group}
         for index in sorted(groups[group]):
-            for batch in parquet.iter_batches(row_groups=[index], batch_size=4096):
-                for row in batch.to_pylist():
-                    if key(row[key_name]) == group:
-                        yield [row[name] for name in header]
+            for batch in parquet.iter_batches(row_groups=[index], batch_size=65536 if large else 4096):
+                for _, row_vals in _filter_batch(batch, target):
+                    yield row_vals
 
     def read_groups(requested):
         requested = tuple(requested)
         rows = {group: [] for group in requested}
+        target = set(requested)
         indexes = sorted({index for group in rows for index in groups[group]})
-        for batch in parquet.iter_batches(row_groups=indexes, batch_size=4096):
-            for record in batch.to_pylist():
-                group = key(record[key_name])
-                if group in rows:
-                    rows[group].append([record[name] for name in header])
+        for batch in parquet.iter_batches(row_groups=indexes, batch_size=65536 if large else 4096):
+            for group, row_vals in _filter_batch(batch, target):
+                rows[group].append(row_vals)
         for group in requested:
             yield from rows[group]
 

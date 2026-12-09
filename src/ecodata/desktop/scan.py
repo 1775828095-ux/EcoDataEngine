@@ -668,12 +668,15 @@ def scientific(row, path):
     elif fmt=="Parquet":
         import pyarrow.parquet as pq
         row["fields"]=[]
-        for field in pq.read_schema(path):
+        pf = pq.ParquetFile(path)
+        for field in pf.schema_arrow:
             attributes = {name: (field.metadata or {}).get(name.encode(), b"").decode("utf-8", errors="replace")
                           for name in ("units", "physical_variable", "standard_name", "temporal_semantics")}
             row["fields"].append(dict(name=field.name, type=str(field.type), unit=attributes.pop("units"),
                                       axis=field.name.casefold() in AXES, **attributes))
-        row["basis"].append("Parquet 页脚 schema；未读数据行")
+        row["parquet_num_rows"] = int(pf.metadata.num_rows)
+        row["parquet_num_row_groups"] = int(pf.num_row_groups)
+        row["basis"].append(f"Parquet 页脚 schema（{pf.metadata.num_rows:,} 行 / {pf.num_row_groups} 个 row group）；未读全表数据行")
     elif fmt=="HDF5":
         scan_hdf(row,path)
     elif fmt=="DBF":

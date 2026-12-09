@@ -179,7 +179,10 @@ class Trial:
 def sample_development_times(evaluation, times):
     if len(times) <= DEVELOPMENT_TIMESTAMPS:
         return times
-    station_sets = evaluation.loc[evaluation.grid_time.isin(times)].groupby("grid_time").station.agg(set)
+    station_sets = {
+        time: set(group)
+        for time, group in evaluation.loc[evaluation.grid_time.isin(times)].groupby("grid_time").station
+    }
     covered = set()
     sampled = []
     blocks = np.array_split(np.arange(len(times)), MAX_DEVELOPMENT_BLOCKS)
@@ -663,10 +666,35 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                     if row["correction"] == UNCALIBRATED:
                         row["reason"] += " 本地也比较了已登记的订正，未找到至少两个时间块改善且试跑总体通过的方案。"
                 if row["correction"] == UNCALIBRATED:
-                    row.update(station_baseline=True, name="保留原网格并补齐站点缺测",
-                               description="基线兜底。保留已有站点实测，缺测处用原网格值；不对原网格做融合订正。")
-                    if tasks[task_id].get("engineering_requires_fusion"):
-                        row.update(advisory_only=True, baseline_block_reason="工程明确要求完成融合，仍需有通过初筛的融合方案。")
+                    execution = executions[task_id]
+                    has_masked_error = (
+                        not trial.formal.empty
+                        and not np.allclose(
+                            trial.formal.observed.to_numpy(float),
+                            trial.formal.background.to_numpy(float),
+                            equal_nan=True,
+                        )
+                    )
+                    has_grouped_or_graph = bool(
+                        execution.get("initial_classification")
+                        or execution.get("regime_candidates")
+                        or tasks[task_id].get("graph_protocol")
+                    )
+                    if has_masked_error and has_grouped_or_graph:
+                        row.update(
+                            allow_grouped_regime_mutation=True,
+                            name="遮点恢复分组与融合构图搜索",
+                            description="存在真实遮点恢复误差且具备分组/自主构图能力；进入 paired_regimes 与图变异搜索，禁止直接消极退回全样本单源基线。",
+                        )
+                        row["reason"] = (
+                            str(row.get("reason", ""))
+                            + " 已触发分组与变异搜索入口（paired_regimes/mutation），严格按各分组遮点恢复误差决定是否局部或整体启用融合。"
+                        ).strip()
+                    else:
+                        row.update(station_baseline=True, name="保留原网格并补齐站点缺测",
+                                   description="基线兜底。保留已有站点实测，缺测处用原网格值；不对原网格做融合订正。")
+                        if tasks[task_id].get("engineering_requires_fusion"):
+                            row.update(advisory_only=True, baseline_block_reason="工程明确要求完成融合，仍需有通过初筛的融合方案。")
                 if report["status"] == "checked" and not row.get("advisory_only"):
                     execution = executions[task_id]
                     if row.get("graph") is None and row["steps"] not in execution["recipe_steps"]:

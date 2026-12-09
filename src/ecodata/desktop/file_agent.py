@@ -297,7 +297,7 @@ def inspect_locally(scan, summary, reason, progress, tools):
                 controls.append(card)
             else:archive_deferred += 1
         elif suffix in {'.nc','.nc4','.netcdf','.hdf','.hdf5','.h5','.csv','.tsv','.tif','.tiff','.xlsx','.parquet'}:
-            if not archived or streamed_table or card['bytes'] <= 64*1024**2:
+            if not archived or streamed_table or card['bytes'] <= 512*1024**2:
                 headers.append(card)
             else:archive_deferred += 1
     failures = [dict(stage='线上识别',reason=reason,
@@ -326,7 +326,7 @@ def inspect_locally(scan, summary, reason, progress, tools):
         failures=failures,api_receipts=tools.api_receipts,inspected_files=len(full['rows']),
         deferred_files=max(0,len(cards)-len(full['rows'])),all_files_deep_read=False,
         local_budget=dict(controls=4,headers=4,complete_control_bytes=CONTROL_BYTES,archive_controls_staging_bytes=256*1024,
-            archive_header_staging_bytes=64*1024**2,members_deferred_for_staging=archive_deferred))
+            archive_header_staging_bytes=512*1024**2,members_deferred_for_staging=archive_deferred))
     prepare_daily_shards(full)
     if scan.get('saved_input_context'):
         full['saved_input_context'] = scan['saved_input_context']
