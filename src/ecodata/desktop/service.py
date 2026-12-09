@@ -441,9 +441,9 @@ def preview(summary, file=None, *, local_evidence=None):
             prompt = ("你负责根据自己提出的方案和本地分时段遮点恢复（留出实测对比）试跑结果作推荐。development_trials 中各方案用同一批站点时刻和原网格基线。"
                       "逐项比较 time_blocks，说明在哪些时间块改善、在哪些退化，比较候选和原网格的偏差方向、"
                       "点数和站点数。rmse_change、mae_change、loss_change 都是候选减原网格，负数改善、正数退化。"
-                      "严格以遮点恢复真实定量误差为唯一评判准则：禁止因为个别时间块波动或不同季节/强弱工况存在分异而一刀切退回全时段 retain_grid（否则会浪费分组路由收益）。"
-                      "若不同时段或工况各自对应不同最优候选，请在 reason 中指明分组适配策略，并优先从 allowed_recipes 选择综合有效或适合作为后续动态分组/变异起点的融合订正方案；"
-                      "仅当全部融合候选在整体及各个分块遮点恢复上均劣于原网格时，才允许填 retain_grid。"
+                      "严格以遮点恢复真实定量误差为唯一评判准则：禁止因为个别时间块波动或不同季节/强弱工况存在分异而一刀切主观放弃融合。"
+                      "只能从 allowed_recipes 中对应 development_trials 的 status 为 scored 的方案里选择 recipe（可同时给 revision 继续调优）；"
+                      "若某任务中所有候选的 status 均为 failed（即单一固定参数无法在开发块通过），请填写 recipe=\"retain_grid\" 并在 reason 中指明分组适配差异，平台会自动触发局部融合挑战（local_fusion_challenger）与分组/图变异搜索（paired_regimes/mutation），不会直接放弃融合。"
                       "平台随后用另一批实测独立初筛，正式初筛结果尚未产生。"
                       "每项任务返回一条，JSON 对象 recommendations 数组，每项含 task、recipe、reason。")
             if summary.get("station_revision_review"):

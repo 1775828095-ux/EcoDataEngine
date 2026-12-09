@@ -666,9 +666,17 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
                 from ecodata.algorithms.registered_graph import graph_signature
                 trial_steps=[recommendation['alignment']] if recommendation.get('alignment') else recommendation['steps']
                 key=('registered_graph',task['id'],graph_signature(graph),recommendation.get('alignment'))
-            if missing_input and (execution or {}).get('route')=='station_grid':
-                # Missing outbound recommendation samples are not proof that a
-                # native reader cannot build the disjoint local trial queue.
+            if missing_input and (
+                (execution or {}).get('route') == 'station_grid'
+                or (
+                    missing_input == 'initial_recommendation_unavailable'
+                    and (execution or {}).get('route') in {
+                        'windowed_grid_recipe', 'indexed_table_recipe', 'independent_grid_search'
+                    }
+                )
+            ):
+                # Missing outbound recommendation samples or DS fallback are not proof that
+                # the registered local holdout reader cannot score the candidate directly.
                 recommendation['automatic_recovery']=dict(action='registered_local_trial',
                     original_issue=missing_input,reason='Use actual station/native-grid reader; no fabricated samples')
                 missing_input=None

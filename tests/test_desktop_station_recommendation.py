@@ -358,3 +358,110 @@ def test_masked_point_recovery_prompts_and_grouped_regime_escape(tmp_path, monke
     row, = rows
     assert row.get("allow_grouped_regime_mutation") is True
     assert not row.get("station_baseline")
+
+
+def test_station_trial_selection_recovers_when_deepseek_selects_failed_recipe(tmp_path, monkeypatch):
+    from ecodata.desktop import deepseek_transport
+
+    dates = pd.date_range("2024-01-01", periods=96, freq="h")
+    station = next(f"s{i}" for i in range(100) if station_reserved(f"s{i}"))
+    xr.Dataset(
+        {"air_temperature": (("time", "lat", "lon"), np.full((96, 4, 4), 280.0), {"units": "K", "standard_name": "air_temperature"})},
+        coords=dict(time=dates, lat=np.arange(4.0), lon=np.arange(4.0)),
+        attrs={"crs": "EPSG:4326"},
+    ).to_netcdf(tmp_path / "grid.nc", engine="scipy")
+    with (tmp_path / "sites.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("station_id", "time_utc", "longitude", "latitude", "air_temperature"))
+        for i, date in enumerate(dates[-25:]):
+            val = 282.0 if (i < 8 or i % 3 == 0) else 278.0
+            writer.writerow((station, date.strftime("%Y-%m-%dT%H:%M:%SZ"), 1.0, 2.0, val))
+
+    scan, _ = Scanner().scan(tmp_path)
+    scan["on_demand"] = True
+    summary, _ = discovery.discover(scan, "data_only")
+    fields, detail = catalog_decision.local_fields(scan, summary)
+    grid, observation = [next(item for item in fields.values() if scan["rows"][item[0]]["format"] == fmt
+                              and item[2]["name"] == "air_temperature") for fmt in ("NetCDF", "CSV")]
+    observation[2]["unit"] = "K"
+    pair, local = discovery.describe_pair(scan, "C1", grid, observation, "data_only", detail)
+    approved = dict(summary, candidates=[pair])
+    decisions = [dict(candidate="C1", action="fusion", physical_quantity="air_temperature")]
+    checked, gated = discovery.check(scan, {"C1": local}, {"decisions": decisions}, approved, sampled_workflow=True)
+    plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True)
+
+    calls = []
+
+    def fetch(request, opener, stage, digest, progress):
+        calls.append(stage)
+        payload = json.loads(json.loads(request.data)["messages"][1]["content"])
+        if stage == "regime_partition":
+            return dict(id="r", choices=[dict(message=dict(content=json.dumps({"groups": []})))])
+        task, = payload["tasks"]
+        if stage == "station_proposal":
+            method = next(iter(task["executable_components"]["time_matching"]))
+            reply = dict(proposals=[dict(task=task["id"], time_matching=method, correction=station_grid.BIAS)])
+        else:
+            # Simulate DS refusing retain_grid and picking a 'failed' recipe ID twice, which previously triggered STATION_PENDING.
+            reply = dict(recommendations=[dict(task=task["id"], recipe="DS1", reason="坚持尝试融合")])
+        return dict(id="repair-test", choices=[dict(message=dict(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(deepseek_transport, "fetch", fetch)
+    rows, receipt = recommendations.recommend_plan(plan, decisions, scan=scan, gated=gated, api_key="test-only")
+    row, = rows
+    assert receipt["status"] == "COMPLETED"
+    assert not row.get("advisory_only")
+    assert row.get("allow_grouped_regime_mutation") is True
+    assert "recommendation" in calls
+
+
+def test_grouped_proposals_recovery_never_collapses_to_station_pending(tmp_path, monkeypatch):
+    from ecodata.desktop import deepseek_transport
+
+    dates = pd.date_range("2024-01-01", periods=96, freq="h")
+    station = next(f"s{i}" for i in range(100) if station_reserved(f"s{i}"))
+    xr.Dataset(
+        {"air_temperature": (("time", "lat", "lon"), np.full((96, 4, 4), 280.0), {"units": "K", "standard_name": "air_temperature"})},
+        coords=dict(time=dates, lat=np.arange(4.0), lon=np.arange(4.0)),
+        attrs={"crs": "EPSG:4326"},
+    ).to_netcdf(tmp_path / "grid.nc", engine="scipy")
+    with (tmp_path / "sites.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("station_id", "time_utc", "longitude", "latitude", "air_temperature"))
+        for i, date in enumerate(dates[-25:]):
+            val = 282.0 if (i < 8 or i % 3 == 0) else 278.0
+            writer.writerow((station, date.strftime("%Y-%m-%dT%H:%M:%SZ"), 1.0, 2.0, val))
+
+    scan, _ = Scanner().scan(tmp_path)
+    scan["on_demand"] = True
+    summary, _ = discovery.discover(scan, "data_only")
+    fields, detail = catalog_decision.local_fields(scan, summary)
+    grid, observation = [next(item for item in fields.values() if scan["rows"][item[0]]["format"] == fmt
+                              and item[2]["name"] == "air_temperature") for fmt in ("NetCDF", "CSV")]
+    observation[2]["unit"] = "K"
+    pair, local = discovery.describe_pair(scan, "C1", grid, observation, "data_only", detail)
+    approved = dict(summary, candidates=[pair])
+    decisions = [dict(candidate="C1", action="fusion", physical_quantity="air_temperature")]
+    checked, gated = discovery.check(scan, {"C1": local}, {"decisions": decisions}, approved, sampled_workflow=True)
+    plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True)
+
+    def fetch(request, opener, stage, digest, progress):
+        payload = json.loads(json.loads(request.data)["messages"][1]["content"])
+        if stage == "regime_partition":
+            return dict(id="r", choices=[dict(message=dict(content=json.dumps({
+                "groups": [{"name": "early", "when": {"feature": "hour", "op": "<", "threshold": 12}}],
+            })))])
+        task, = payload["tasks"]
+        if stage == "station_proposal":
+            # Force every group proposal + repair to be invalid, exercising grouped fallback recovery.
+            reply = dict(proposals=[dict(task=task["id"], time_matching="invalid_tm", correction="nonexistent_op")])
+        else:
+            reply = dict(recommendations=[dict(task=task["id"], recipe="retain_grid", reason="分组候选由本地继续")])
+        return dict(id="grouped-fallback", choices=[dict(message=dict(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(deepseek_transport, "fetch", fetch)
+    rows, receipt = recommendations.recommend_plan(plan, decisions, scan=scan, gated=gated, api_key="test-only")
+    row, = rows
+    assert receipt["status"] == "COMPLETED"
+    assert not row.get("advisory_only")
+    assert row.get("allow_grouped_regime_mutation") is True

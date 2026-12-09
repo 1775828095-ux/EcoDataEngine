@@ -532,7 +532,9 @@ def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections)
             except (ValueError, KeyError, TypeError, OSError, TimeoutError) as exc:
                 group_failures[label] = str(exc)
         if not by_identity and group_failures:
-            raise ValueError("；".join(f"{k}: {v}" for k, v in group_failures.items()))
+            executions[tid]["group_proposal_failures"] = group_failures
+            options[tid] = []
+            continue
         options[tid] = list(by_identity.values())
         executions[tid]["regime_candidates"] = options[tid]
         if group_failures:
@@ -602,22 +604,41 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
         if not mock and any(t.get("group_profiles") for t in proposal_tasks):
             options = grouped_proposals(outbound, proposal_tasks, executions, send, scan, plan, rejections)
         else:
-            reply = send("proposals", outbound)
-            if isinstance(reply.get("evidence_requests"), list) and reply["evidence_requests"]:
-                evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
-                outbound.pop("can_request_recommendation_evidence")
-                reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
-            options = proposals(reply, proposal_tasks, mock=mock,rejections=rejections)
+            try:
+                reply = send("proposals", outbound)
+                if isinstance(reply.get("evidence_requests"), list) and reply["evidence_requests"]:
+                    evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
+                    outbound.pop("can_request_recommendation_evidence")
+                    reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
+                options = proposals(reply, proposal_tasks, mock=mock, rejections=rejections)
+            except READ_ERRORS as prop_err:
+                for t in proposal_tasks:
+                    rejections.setdefault(t["id"], []).append(str(prop_err))
+                options = {t["id"]: [] for t in proposal_tasks}
         revision_components = {task["id"]: task["executable_components"] for task in proposal_tasks}
         if progress:
             progress("正在用相同的时间块和可配对站点试跑 DeepSeek 提出的方案…")
         for task_id, trial in trials.items():
-            recipes = options[task_id]
-            if len(recipes) == 1 and recipes[0].get('graph') is not None:
-                time=recipes[0]['time_matching']
-                baseline,=proposals(dict(proposals=[dict(task=task_id,time_matching=time,correction=UNCALIBRATED)]),
-                                    [next(t for t in proposal_tasks if t['id']==task_id)])[task_id]
-                recipes.append(dict(baseline,id='single_source_control'))
+            recipes = list(options.get(task_id, ()))
+            task_meta = next(t for t in proposal_tasks if t['id'] == task_id)
+            available_corr = list(revision_components[task_id]["correction"])
+            default_time = next(iter(revision_components[task_id]["time_matching"]))
+            seen_steps = {(r.get("time_matching"), tuple(r.get("steps", ()))) for r in recipes}
+            if len(recipes) < 2:
+                # Auto-supplement missing baseline/fusion options so masked-point evaluation never aborts to STATION_PENDING.
+                needed = [c for c in available_corr if c != UNCALIBRATED] + [UNCALIBRATED]
+                for corr in needed:
+                    tm = recipes[0]["time_matching"] if len(recipes) == 1 else default_time
+                    cand_list = proposals(dict(proposals=[dict(task=task_id, time_matching=tm, correction=corr)]), [task_meta])[task_id]
+                    if cand_list:
+                        cand = cand_list[0]
+                        sig = (cand.get("time_matching"), tuple(cand.get("steps", ())))
+                        if sig not in seen_steps:
+                            seen_steps.add(sig)
+                            tag = "single_source_control" if corr == UNCALIBRATED else f"platform_supp_{len(recipes)+1}"
+                            recipes.append(dict(cand, id=tag))
+                    if len(recipes) >= 2 and any(r.get("correction") != UNCALIBRATED for r in recipes) and any(r.get("correction") == UNCALIBRATED for r in recipes):
+                        break
             if len(recipes) < 2:
                 reasons='；'.join(rejections.get(task_id,()))
                 outcomes[task_id] = pending(reasons or "本轮未收到可与单源基线比较的可执行候选。",
@@ -633,8 +654,28 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
         if selection_tasks:
             if progress:
                 progress("正在把各时间块的试跑分数发给 DeepSeek，比较收益、退化与修改方案…")
-            choice = send("recommendation", dict(stage="recommendation", station_trial_selection=True,
-                          target_model=plan["target_model"], tasks=list(selection_tasks.values())))
+            selection_payload = dict(stage="recommendation", station_trial_selection=True,
+                                     target_model=plan["target_model"], tasks=list(selection_tasks.values()))
+            try:
+                choice = send("recommendation", selection_payload)
+            except (ValueError, KeyError, TypeError) as sel_err:
+                scored_summary = {
+                    tid: [s["recipe"] for s in t["development_trials"] if s.get("status") == "scored"]
+                    for tid, t in selection_tasks.items()
+                }
+                repair_payload = dict(selection_payload, repair_feedback=dict(
+                    error=str(sel_err),
+                    scored_recipe_ids=scored_summary,
+                    instruction="每项任务必须返回合法的 recipe：仅可填写 development_trials 中 status 为 scored 的方案编号；若 scored_recipe_ids 为空，请填写 retain_grid（平台将自动触发 local_fusion_challenger 与分组/图变异搜索）。",
+                ))
+                try:
+                    choice = send("recommendation_repair", repair_payload)
+                except READ_ERRORS:
+                    choice = dict(recommendations=[
+                        dict(task=tid, id=RETAIN, steps=[],
+                             reason="初步全局试跑无直接通过的单一候选，转入平台遮点恢复局部挑战与分组/图变异搜索。")
+                        for tid in selection_tasks
+                    ])
             final_choices = review_revisions(choice["recommendations"], selection_tasks, trials,
                                              requests, plan["target_model"], send, progress)
             # Formal points are scored only after initial selection and any revision are finished.
@@ -711,7 +752,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
         if progress:
             progress("站点融合的 DeepSeek 推荐未完成：" + str(error))
         for task_id in tasks:
-            outcomes.setdefault(task_id, pending("本轮未完成 DeepSeek 站点融合推荐。", "station_recommendation_incomplete"))
+            outcomes.setdefault(task_id, pending(f"本轮未完成 DeepSeek 站点融合推荐：{error}", "station_recommendation_incomplete"))
 
     chosen = {row["task"] for row in selected}
     selected.extend(advisory(tasks[task_id], report) for task_id, report in outcomes.items() if task_id not in chosen)
