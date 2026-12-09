@@ -17,43 +17,21 @@ def operations(registry):
 
 
 def field_operations(registry):
-    """Discover all compatible unary/binary registry field operators dynamically."""
+    """Discover all executable unary/binary registry field operators dynamically without ID whitelists."""
     from ecodata.algorithms.port_contracts import is_executable_plugin
 
     excluded_categories = {
         "validation",
         "model_preprocessing",
         "observation_interpolation",
-        "multi_source_feature_extraction",
-        "multi_source_feature_preparation",
-        "learned_reconstruction",
-        "learned_climate_downscaling",
-        "morphology_bridge",
-        "vertical_interpolation",
-    }
-    excluded_ids = {
-        # Requires externally pre-fitted chronological state dictionary.
-        "bias.prior_series_affine",
-        "bias.prior_series_ratio",
-        "bias.prior_series_monthly_ratio",
-        # Explicitly bound grid+station or auxiliary-named adapters handled elsewhere.
-        "fusion.station_grid_affine",
-        "fusion.station_grid_ratio",
-        "fusion.station_grid_monthly_ratio",
-        "fusion.station_rf_background",
-        "fusion.station_rf_weather",
-        "fusion.station_rf_joint",
-        "fusion.residual",
-        "fusion.spatiotemporal_detail",
-        "fusion.visible_anchor_residual",
-        "fusion.starfm",
-        "downscale.qp",
     }
     out = {}
     for spec in registry.specs():
-        if spec.category in excluded_categories or spec.id in excluded_ids:
+        if spec.category in excluded_categories:
             continue
         if "continuous" not in tuple(spec.semantic_types or ()):
+            continue
+        if spec.input_contract.get("requires_fitted_state"):
             continue
         plugin = registry.get(spec.id)
         if not is_executable_plugin(spec, plugin):
@@ -61,19 +39,110 @@ def field_operations(registry):
         arity = spec.input_contract.get("source_arity") or spec.input_contract.get("min_sources") or 1
         if not isinstance(arity, int) or arity not in (1, 2):
             continue
-        # Only admit operators executable on paired (time, point) or bridgeable grid streams.
-        if spec.category in {
-            "quality_control",
-            "raster_constraint",
-            "unit_conversion",
-            "bias_correction",
-            "multi_source_fusion",
-            "temporal_scale",
-            "temporal_reconstruction",
-            "spatial_filter",
-        }:
-            out[spec.id] = spec
+        out[spec.id] = spec
     return out
+
+
+def _paired_field_context(plugin, parent_arrays, cohort, request, *, parameters=None):
+    variable = request['variable']
+    unit = request['unit']
+    xy = cohort['allxy']
+    n_times = parent_arrays[0].shape[0]
+    times = cohort.get('times')
+    if times is not None:
+        times = pd.DatetimeIndex(times)
+        if len(times) != n_times or times.hasnans or times.has_duplicates or not times.is_monotonic_increasing:
+            raise ValueError('Paired field time coordinates are invalid')
+    if plugin.spec.category in {'temporal_scale', 'temporal_statistics', 'irregular_time', 'temporal_reconstruction'}:
+        if times is None or request.get('temporal_semantics') != 'instantaneous':
+            raise ValueError('Paired temporal processing needs actual timestamps and explicit instantaneous support; interval data need their bound adapter')
+
+    expects_obs_edge = bool(plugin.spec.requires_observations and len(parent_arrays) >= 2 and parent_arrays[-1].shape == (n_times, len(cohort.get('sxy', ()))))
+    field_arrays = parent_arrays[:-1] if expects_obs_edge else parent_arrays
+
+    sources = []
+    for idx, arr in enumerate(field_arrays):
+        ds = xr.Dataset(
+            {variable: (('time', 'point'), np.asarray(arr, dtype=float),
+                        dict(units=unit, physical_variable=request.get('physical_variable') or variable,
+                             data_kind='continuous', spatial_semantics='point', temporal_semantics='instantaneous'))},
+            coords=dict(**({'time': times} if times is not None else {}), point=np.arange(len(xy)), lat=('point', xy[:, 1]), lon=('point', xy[:, 0])),
+            attrs=dict(crs='EPSG:4326', source_id=f'paired-{idx}'),
+        )
+        sources.append(EcoDataBundle(ds))
+
+    observations = None
+    if plugin.spec.requires_observations and 'sxy' in cohort and (expects_obs_edge or 'y' in cohort):
+        sxy = cohort['sxy']
+        y_mat = parent_arrays[-1] if expects_obs_edge else cohort['y']
+        mean_y = np.nanmean(np.asarray(y_mat, dtype=float), axis=0)
+        splits = ['train'] * len(mean_y)
+        if plugin.spec.id == 'fusion.quality_aware' and len(mean_y) >= 6:
+            cut = max(3, int(0.7 * len(mean_y)))
+            splits = ['train' if i < cut else 'validation' for i in range(len(mean_y))]
+        observations = pd.DataFrame({
+            'longitude': sxy[:, 0],
+            'latitude': sxy[:, 1],
+            'value': mean_y,
+            'unit': unit,
+            'split': splits,
+            'qc_flag': 'VALID',
+        })
+
+    constraints = dict(unit=unit, nonnegative=bool(request.get('nonnegative', True)))
+    params = dict(observation_crs='EPSG:4326', paired_target=True, unit=unit)
+    if parameters:
+        params.update(parameters)
+    if plugin.spec.id == 'fusion.primary_weighted_mean':
+        params.setdefault('primary_index', 0)
+        params.setdefault('primary_share', 0.75)
+    elif plugin.spec.id == 'fusion.series_missing_fallback':
+        params.setdefault('primary_index', 0)
+    elif plugin.spec.id == 'units.harmonize':
+        params.setdefault('target_unit', unit)
+    elif plugin.spec.id == 'constraint.declared_range_projection':
+        lo = 0.0 if constraints['nonnegative'] else -1e6
+        params.setdefault('target_valid_range', [lo, 1e6])
+    elif plugin.spec.id in {'temporal.semantic', 'temporal.semantic_resample'}:
+        if not request.get('target_time_frequency'):
+            raise ValueError('Temporal aggregation needs a declared target frequency')
+        params.setdefault('target_time_frequency', request['target_time_frequency'])
+
+    return AlgorithmContext(
+        tuple(sources), variable, 'continuous', observations=observations, parameters=params, model_constraints=constraints
+    )
+
+
+def compatible_field_operations(registry, cohort, request):
+    """Return subset of field_operations whose real plugin.compatibility() passes on this cohort."""
+    fops = field_operations(registry)
+    src_cnt = len(cohort.get('sources') or ())
+    if not src_cnt:
+        return {}
+    s0 = cohort['sources'][0]
+    s1 = cohort['sources'][1] if src_cnt >= 2 else s0
+    compatible = {}
+    for fid, spec in fops.items():
+        from ecodata.algorithms.port_contracts import contract_for_spec, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE
+        contract = contract_for_spec(spec, registry.get(fid))
+        if contract.output_transform.get('kind') not in {None, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE}:
+            # A paired evaluator cannot consume a grid-shaped output. That
+            # operator remains discoverable in the general grid graph service.
+            continue
+        if spec.requires_training and not request.get('allow_training'):
+            continue
+        arity = spec.input_contract.get('source_arity') or spec.input_contract.get('min_sources') or 1
+        if arity == 2 and src_cnt < 2 and not spec.requires_observations:
+            continue
+        parents = [s0, cohort['y']] if (spec.requires_observations and arity == 1 and 'y' in cohort) else ([s0, s1] if arity == 2 else [s0])
+        plugin = registry.get(fid)
+        try:
+            ctx = _paired_field_context(plugin, parents, cohort, request)
+            if plugin.compatibility(ctx).eligible:
+                compatible[fid] = spec
+        except Exception:
+            continue
+    return compatible
 
 
 def execute(plugin, values, cohort, request, *, parameters=None, timeout=None):
@@ -119,10 +188,12 @@ def _execute(plugin, values, cohort, request, *, parameters=None):
             if v is not None:
                 merged_params[k] = v
     result=[];reports=[]
-    for row in values:
+    for frame_index, row in enumerate(values):
         observations=pd.DataFrame(dict(longitude=station[:,0],latitude=station[:,1],value=row,
             unit=request['unit'],split='train'))
         context=AlgorithmContext((EcoDataBundle(template),),request['variable'],'continuous',
+            auxiliaries=tuple(ds.sel(time=cohort['times'][frame_index]) if 'time' in ds.coords else ds
+                              for ds in cohort.get('auxiliary_fields', ())),
             observations=observations,parameters=merged_params,
             model_constraints=dict(unit=request['unit']))
         check=plugin.compatibility(context)
@@ -139,58 +210,9 @@ def _execute(plugin, values, cohort, request, *, parameters=None):
 def execute_field_op(plugin, parent_arrays, cohort, request, *, parameters=None):
     """Execute any unary or binary registry field plugin over paired (time, point) matrices."""
     variable = request['variable']
-    unit = request['unit']
     xy = cohort['allxy']
     n_times = parent_arrays[0].shape[0]
-    times = pd.date_range('2000-01-01', periods=n_times, freq='D')
-
-    # Separate field inputs vs optional trailing retained observation matrix.
-    expects_obs_edge = bool(plugin.spec.requires_observations and len(parent_arrays) >= 2 and parent_arrays[-1].shape == (n_times, len(cohort.get('sxy', ()))))
-    field_arrays = parent_arrays[:-1] if expects_obs_edge else parent_arrays
-
-    sources = []
-    for idx, arr in enumerate(field_arrays):
-        ds = xr.Dataset(
-            {variable: (('time', 'point'), np.asarray(arr, dtype=float),
-                        dict(units=unit, physical_variable=request.get('physical_variable') or variable,
-                             data_kind='continuous', spatial_semantics='point', temporal_semantics='instantaneous'))},
-            coords=dict(time=times, point=np.arange(len(xy)), lat=('point', xy[:, 1]), lon=('point', xy[:, 0])),
-            attrs=dict(crs='EPSG:4326', source_id=f'paired-{idx}'),
-        )
-        sources.append(EcoDataBundle(ds))
-
-    observations = None
-    if plugin.spec.requires_observations and 'sxy' in cohort and (expects_obs_edge or 'y' in cohort):
-        sxy = cohort['sxy']
-        y_mat = parent_arrays[-1] if expects_obs_edge else cohort['y']
-        mean_y = np.nanmean(np.asarray(y_mat, dtype=float), axis=0)
-        observations = pd.DataFrame({
-            'longitude': sxy[:, 0],
-            'latitude': sxy[:, 1],
-            'value': mean_y,
-            'unit': unit,
-            'split': 'train',
-            'qc_flag': 'VALID',
-        })
-
-    constraints = dict(unit=unit, nonnegative=bool(request.get('nonnegative', True)))
-    params = dict(parameters or {})
-    if plugin.spec.id == 'fusion.primary_weighted_mean':
-        params.setdefault('primary_index', 0)
-        params.setdefault('primary_share', 0.75)
-    elif plugin.spec.id == 'fusion.series_missing_fallback':
-        params.setdefault('primary_index', 0)
-    elif plugin.spec.id == 'units.harmonize':
-        params.setdefault('target_unit', unit)
-    elif plugin.spec.id == 'constraint.declared_range_projection':
-        lo = 0.0 if constraints['nonnegative'] else -1e6
-        params.setdefault('target_valid_range', [lo, 1e6])
-    elif plugin.spec.id in {'temporal.semantic', 'temporal.semantic_resample'}:
-        params.setdefault('target_time_frequency', '1D')
-
-    context = AlgorithmContext(
-        tuple(sources), variable, 'continuous', observations=observations, parameters=params, model_constraints=constraints
-    )
+    context = _paired_field_context(plugin, parent_arrays, cohort, request, parameters=parameters)
     check = plugin.compatibility(context)
     if not check.eligible:
         raise ValueError(f"Actual paired field contract rejected {plugin.spec.id}: {check.reasons}")

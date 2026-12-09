@@ -85,9 +85,9 @@ def recommend_and_submit(inputs,request,evaluation,folder,*,provider,budget=None
     return result
 
 FAMILIES={
-    "spatial":{"single_source_scale","constrained_downscaling","learned_reconstruction","learned_climate_downscaling","terrain_downscaling","terrain_weather_downscaling","vertical_interpolation","soil_profile","observation_interpolation","raster_reconstruction","spatial_filter","geometric_alignment","spatiotemporal_reconstruction"},
-    "temporal":{"temporal_scale","temporal_statistics","irregular_time","temporal_reconstruction","spatiotemporal_reconstruction"},
-    "multisource":{"multi_source_fusion","bias_correction","observation_interpolation","multi_source_feature_preparation","multi_source_feature_extraction","spatial_filter","geometric_alignment","spatiotemporal_reconstruction","temporal_reconstruction"},
+    "spatial":{"single_source_scale","constrained_downscaling","learned_reconstruction","learned_climate_downscaling","terrain_downscaling","terrain_weather_downscaling","vertical_interpolation","soil_profile","observation_interpolation","raster_reconstruction","spatial_filter","geometric_alignment","spatiotemporal_reconstruction","quality_control","unit_conversion","temporal_scale","temporal_reconstruction","raster_constraint"},
+    "temporal":{"temporal_scale","temporal_statistics","irregular_time","temporal_reconstruction","spatiotemporal_reconstruction","quality_control","unit_conversion","bias_correction","multi_source_fusion"},
+    "multisource":{"multi_source_fusion","bias_correction","observation_interpolation","multi_source_feature_preparation","multi_source_feature_extraction","spatial_filter","geometric_alignment","spatiotemporal_reconstruction","temporal_reconstruction","temporal_scale","quality_control","unit_conversion","single_source_scale","constrained_downscaling","learned_reconstruction","raster_constraint"},
     "model_preprocessing":{"model_preprocessing"},
     "constraint":{"raster_constraint","validation"},
 }
@@ -368,7 +368,19 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
     for source in sources:
         if input_variable not in source.dataset:raise ValueError("Target/source variable absent")
         a=source.dataset[input_variable]
-        if a.attrs.get("units")!=unit:raise ValueError("Input/request unit conflict")
+        src_u = a.attrs.get("units")
+        if src_u != unit:
+            from ecodata.engines.units import UnitEngine
+
+            if not src_u or str(src_u).strip().upper() in {"", "UNKNOWN", "UNCONFIRMED"}:
+                raise ValueError("Input/request unit conflict")
+            try:
+                converted = UnitEngine().convert(a, unit)
+            except Exception as exc:
+                raise ValueError("Input/request unit conflict") from exc
+            converted.attrs = dict(a.attrs, units=unit)
+            source.dataset[input_variable] = converted
+            a = source.dataset[input_variable]
         if semantic in {'continuous','categorical'}:
             declared=a.attrs.get('data_kind')
             if declared not in {None,'','UNKNOWN',semantic}:raise ValueError('Input data kind conflicts with confirmed request semantics')
@@ -401,7 +413,23 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
         if any(not a.attrs.get("units") for a in ds.data_vars.values()):raise ValueError("Auxiliary variable units must be declared independently of target")
     if observations is not None:
         if "split" not in observations or observations.split.eq("test").any():raise ValueError("Fitting ports may not receive final test labels")
-        if "unit" not in observations or not observations.unit.eq(unit).all():raise ValueError("Observation unit mismatch")
+        if "unit" not in observations or observations.unit.isna().any():raise ValueError("Observation unit mismatch")
+        if not observations.unit.eq(unit).all():
+            from ecodata.engines.units import UnitEngine
+
+            eng_u = UnitEngine()
+            observations = observations.copy()
+            for obs_u in observations.unit.unique():
+                if str(obs_u).strip().upper() in {"", "UNKNOWN", "UNCONFIRMED"}:
+                    raise ValueError("Observation unit mismatch")
+                if str(obs_u) != unit:
+                    try:
+                        scale, offset = eng_u.affine(str(obs_u), unit)
+                    except Exception as exc:
+                        raise ValueError("Observation unit mismatch") from exc
+                    mask_u = observations.unit.eq(obs_u)
+                    observations.loc[mask_u, "value"] = observations.loc[mask_u, "value"].to_numpy(float) * scale + offset
+                    observations.loc[mask_u, "unit"] = unit
     params=dict(request.get("parameters",{}))
     if request.get("_local_problem_mode"):
         params["source_identities"]=[dict(role=role,source_id="role:"+role+":"+str(ds.attrs.get("source_id",request["variable"]))) for role,ds in parsed if role in {"primary","background"}]
@@ -458,7 +486,7 @@ def binding_reason(spec,context,request):
         if request.get("temporal_semantics") in {"mean","interval_mean","accumulation","interval_total"} and spec.category not in {"temporal_scale","temporal_statistics"}:return "No interval-statistic contract for this temporal operator"
     if spec.input_contract.get("requires_fitted_state"):return "Use existing hourly state-bound adapter; this plugin.run does not consume that state"
     if spec.category=="model_preprocessing" and (not request.get("model") or context.parameters.get("model_preprocessing") is not True):return "Explicit model task and preprocessing opt-in required; not a generic evolutionary node"
-    if request["task"]=="multisource" and context.auxiliaries and spec.category=="observation_interpolation" and not context.parameters.get("include_station_only_baselines", False):
+    if request["task"]=="multisource" and context.auxiliaries and spec.category=="observation_interpolation" and context.parameters.get("include_station_only_baselines", True) is False:
         if "external_drift_estimation" not in describe_algorithm(spec).capabilities and "auxiliary_variable_estimation" not in describe_algorithm(spec).capabilities:return "This station operator does not use the declared covariate input"
     return None
 

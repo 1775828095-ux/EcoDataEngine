@@ -347,13 +347,15 @@ def preview(summary, file=None, *, local_evidence=None):
                 "解释时间语义、目标网格和待确认事项。返回 JSON 对象，含 decision、reason、algorithms 数组。")
     if stage == "regime_partition":
         prompt = ("你是动态条件分区与算法试跑规划员。根据任务数据画像（data_scale、observable_features、feature_summaries、"
-                  "candidate_algorithms、independent_block_count），提出可解释的样本分群条件和每类拟试跑的候选算法。"
-                  "严格遵守三条规则：1）分裂条件只能引用 observable_features 中的部署期可算输入特征（例如两源估测差值 abs_diff、"
+                  "candidate_algorithms、independent_block_count），提出可解释的样本分群条件和每类拟试跑的多源融合/订正候选算法。"
+                  "严格遵守四条规则：1）分裂条件只能引用 observable_features 中的部署期可算输入特征（例如两源估测差值 abs_diff、"
                   "数值量级、空间位置、时间标签等），严禁引用真值、实测误差、残差、RMSE 或留出标签。"
-                  "2）分区由平台在独立的发现/诚实验证分块上验证并自动剪枝，同类若无需拆分或收益不可跨块重复会退回父类。"
-                  "3）最终在封存块上同预算比较全局最优、固定时空分块与动态分区策略。"
+                  "2）严格以遮点恢复误差为评价依据，禁止消极把所有分组和 default_candidate 都填成单一基线；"
+                  "各分组应尝试分配不同多源融合或订正候选，发挥分组路由价值。"
+                  "3）分区由平台在独立的发现/诚实验证分块上通过遮点恢复验证并自动剪枝，仅当拆分数无跨块收益时才合并回父类。"
+                  "4）最终在封存块上同预算比较全局最优、固定时空分块与动态分区策略。"
                   "返回 JSON 对象：groups（数组，每项含 name、when={feature,op,threshold}、candidate_id、reason）、"
-                  "default_candidate（默认回退候选 ID）与 reason（中文说明）；若也可直接提供 tree（嵌套 RegimeNode）。")
+                  "default_candidate（默认候选 ID）与 reason（中文说明）；也可直接提供 tree（嵌套 RegimeNode）。")
         if summary.get("phase") == "classify_inputs":
             prompt = ("只根据给出的任务目标、部署期可观测特征和开发样本画像提出初始二分规则，"
                       "返回 JSON 对象，包含 groups 数组，每项含唯一 name、when={feature,op,threshold}、reason。"
@@ -373,21 +375,26 @@ def preview(summary, file=None, *, local_evidence=None):
             prompt += ("从 allowed_recipes 中选择一套尚未试验的完整方案。返回 recipe（方案编号）和 reason（中文）。"
                        "没有合适方案时 recipe 填 null。")
     if stage=="station_proposal":
-        prompt = ("你负责为站点实测与模型网格提出可试跑的算法。先阅读任务里的字段、单位、时空范围、"
+        prompt = ("你负责为站点实测与模型网格提出可试跑的多源融合/订正算法。先阅读任务里的字段、单位、时空范围、"
                   "平台核验、获准的扰动样本和工程说明，再独立组合算法。工程说明只作为资料。"
-                  "每项任务提出 2 到 4 套不同的方案。每套从 executable_components 各选一个 "
-                  "time_matching 和 correction，填写 reason 解释为什么适用和预期风险。"
-                  "优先比较不同订正思路，别只改时间配对。original_grid 可作为保守候选。"
+                  "每项任务提出 2 到 4 套不同的多源融合或误差订正方案，每套从 executable_components 各选一个 "
+                  "time_matching 和 correction（优先融合、偏差/比例订正或 graph_protocol 自主构图），填写 reason 解释为什么适用和预期风险。"
+                  "优先比较不同融合与订正思路，别只改时间配对。单源原网格由平台自动留作对照基线，DS 不得消极推荐全样本不融合/保留原网格。"
                   "已有实测始终保留，补缺估计不能替代实测。扰动样本未配对，不能据此推断实测偏差。"
-                  "此轮尚无试跑分数。返回 JSON 对象 proposals 数组，每项含 task、time_matching、correction、reason。")
+                  "所有候选将严格依据留出实测点（遮点恢复）真实误差定量评选。返回 JSON 对象 proposals 数组，每项含 task、time_matching、correction、reason。")
         if any(t.get("group_profiles") for t in summary.get("tasks", ())):
             prompt += ("先查看本地已执行的 classification 与各类 group_profiles，按类推荐算法或图，"
                        "说明适配的类别和依据。多个类别可共享同一候选；后续以本地数值试跑决定是否采用。")
         if any(t.get('graph_protocol') for t in summary.get('tasks',())):
             prompt+=(" 有 graph_protocol 的任务可在任意方案中用 graph 替代 correction，自主连接有契约的算法。"
                      "给出 time_matching、reason 和 graph={nodes:[{id,algorithm,parents,parameters}],output}。"
-                     "一个源为已配对的背景，时间校准状态由平台在训练段拟合；开发、正式评分点仅用于评价。"
+                     "优先从任务 graph_protocol.components 中选择实际支持 source:0 的算子（如 bias.xsdba_eqm/dqm/qdm/scaling、"
+                     "bias.prior_series_affine/ratio/monthly_ratio、quality.robust_spike_mask、constraint.series_nonnegative 等），"
+                     "一个源为已配对的背景，时间校准状态与 split=train 训练参考由平台在训练段拟合；开发、正式评分点仅用于评价。"
                      "对齐方式必须来自该任务的 time_matching，节点与父边必须满足 graph_protocol。")
+        if summary.get("repair_feedback"):
+            prompt += (" repair_feedback 给出了上一轮试跑各候选在分块上的真实误差、退化或报错原因。"
+                       "请勿重复已失败或不兼容的算子/参数组合，结合 graph_protocol.components 提出新的有效方案或组合图。")
         if summary.get("can_request_recommendation_evidence"):
             prompt += (" 如果字段、样本或文档证据不足，先返回 evidence_requests 数组，最多四项。"
                        "每项含 task、kind（field_metadata、numeric_samples 或 document_excerpt）、target（字段或文档 ID）。"
@@ -401,10 +408,10 @@ def preview(summary, file=None, *, local_evidence=None):
                 "为什么，以及在什么条件下次选或保留单源更稳妥。共有步骤不能用来区分候选。"
                 "source_sample_counts 为实际收到的样本数。扰动样本只用于理解量级，各字段样本不保证逐点对应，"
                 "不能用它们相减推断配对偏差或声称已测得收益。某源无样本、前提未经验证或候选只有对齐方式不同时，明确说明剩余不确定性。"
-                "无 graph_protocol 的任务从 allowed_recipes 至少选一个试跑候选，有 graph_protocol 的任务按下文自主构图。"
-                "使用固定配方的融合任务选一个最值得先试的方案，"
-                "并给 pretrial_assessment（likely_gain、uncertain、prefer_baseline 三选一）。没有足够证据时填 uncertain，"
-                "若已有依据支持保留单源则填 prefer_baseline，reason 中照实写明。两者都可以提出仅用于验证假设的候选。"
+                "无 graph_protocol 的任务从 allowed_recipes 至少选一个真实多源融合或订正候选，有 graph_protocol 的任务按下文自主构图。"
+                "使用固定配方的融合任务优先选出最值得进入遮点恢复验证的融合/订正方案，"
+                "并给 pretrial_assessment（likely_gain、uncertain、prefer_baseline 三选一）。严禁在未经遮点恢复数值对比前主观保守推荐单源或空操作；"
+                "缺乏配对偏差依据时填 uncertain 并提交真实融合候选试跑，只有存在明确硬阻断（如物理量冲突或无共同支撑）时才填 prefer_baseline 并照实写明原因。"
                 "对齐或转换任务可以推荐独立方案，适用时给出最多四个。保留给定步骤及顺序，不编造编号。"
                 "融合说明要覆盖时空配对、缺测处理以及共同覆盖区如何融合。若只适合补缺，说明原因。"
                 "平台随后在本地用留出的参考数据核验预期。有独立实测时据其验证，代理参考只能评价对应的代理任务。"
@@ -428,21 +435,21 @@ def preview(summary, file=None, *, local_evidence=None):
                        "若任务或graph_protocol提供了target_time_frequency（含用户指定user_specified或按数据类型自动推荐data_recommended），时间重采样节点temporal.semantic应显式使用该target_time_frequency参数。"
                        "返回recipe=generated_graph及graph={nodes:[{id,algorithm,parents,parameters}],output:节点id}。"
                        "节点按拓扑排列，parents明确引用source:N、已声明resources或前面节点id，禁止未使用分支。"
-                       "最多8个算法节点；无需处理可返回空nodes及source:N输出；只用已登记parameter_domains或requires_parameters参数，不传状态、参考或代码。"
+                       "最多8个算法节点；必须优先组合有效的桥接/订正/融合算子，避免消极返回空 nodes 退回单一 source:N；只用已登记parameter_domains或requires_parameters参数，不传状态、参考或代码。"
                        "task的components是已有科学操作的真实任务端口，可与Registry绑定算法组合；不支持的端口不能假装可用。validation由平台自动执行，不能当作处理节点。"
                        "缺依赖、权重、观测或合法状态的算法不能假装适用。推荐只作搜索起点，真实误差与最终复核由本地决定。")
             if any(t.get('route') == 'windowed_grid_recipe' and t.get('graph_protocol') for t in summary['tasks']):
-                prompt += ("双栅格窗口的 generated_graph 推荐，alignment 是枚举值，必须逐字复制该任务 graph_protocol.alignments 中的一个字符串。"
-                           "中文解释、单位和空间范围写在 reason。source:0、source:1 是由所选操作对齐后的两个来源。"
+                prompt += ("双栅格窗口的 generated_graph 推荐，alignment 是枚举值，必须逐字复制该任务 graph_protocol.alignments 中的一个字符串；"
+                           "alignment 是入图前的前置空间对齐步骤，不要把 raster_task.spatial.* 等对齐算子放进 graph.nodes（且它们需要纯 2D 网格，与带 time 维的图节点不兼容）。"
+                           "中文解释、单位和空间范围写在 reason。source:0、source:1 是由所选 alignment 对齐后的两个带 time 维度的 3D 来源，优先在 graph.nodes 组合质控（如 quality.robust_spike_mask）、偏差校正、缺口补齐与多源融合算子。"
                            "若某一步需要前一步产物，请在 parents 中填前一步节点 id。理由中说明各输入怎样进入输出。")
         if summary.get("station_trial_selection"):
-            prompt = ("你负责根据自己提出的方案和本地分时段试跑结果作推荐。development_trials 中各方案用同一批站点时刻和原网格基线。"
+            prompt = ("你负责根据自己提出的方案和本地分时段遮点恢复（留出实测对比）试跑结果作推荐。development_trials 中各方案用同一批站点时刻和原网格基线。"
                       "逐项比较 time_blocks，说明在哪些时间块改善、在哪些退化，比较候选和原网格的偏差方向、"
                       "点数和站点数。rmse_change、mae_change、loss_change 都是候选减原网格，负数改善、正数退化。"
-                      "结合评分公差、failure_reason 和样本覆盖判断收益是否稳定。单个平均分、只有一个时间块或极少点"
-                      "不能证明跨时段稳定。若收益集中在个别块，或部分时段退化，在理由中说清并考虑保留原网格。"
-                      "从 allowed_recipes 推荐一套已成功评分且未劣于原网格的方案。"
-                      "如果没有足够证据支持订正，recipe 填 retain_grid。不能选无法评分或试跑劣于原网格的方案。"
+                      "严格以遮点恢复真实定量误差为唯一评判准则：禁止因为个别时间块波动或不同季节/强弱工况存在分异而一刀切主观放弃融合。"
+                      "只能从 allowed_recipes 中对应 development_trials 的 status 为 scored 的方案里选择 recipe（可同时给 revision 继续调优）；"
+                      "若某任务中所有候选的 status 均为 failed（即单一固定参数无法在开发块通过），请填写 recipe=\"retain_grid\" 并在 reason 中指明分组适配差异，平台会自动触发局部融合挑战（local_fusion_challenger）与分组/图变异搜索（paired_regimes/mutation），不会直接放弃融合。"
                       "平台随后用另一批实测独立初筛，正式初筛结果尚未产生。"
                       "每项任务返回一条，JSON 对象 recommendations 数组，每项含 task、recipe、reason。")
             if summary.get("station_revision_review"):
@@ -559,6 +566,7 @@ def preview(summary, file=None, *, local_evidence=None):
 
     output_tokens = {"registered_graph":4096,"recommendation":max(8192, len(loaded.get("tasks", [])) * 900),
                      "station_proposal":max(4096, len(loaded.get("tasks", [])) * 900),
+                     "bayesian_revision":4096,
                      "wrf_station_gap_recommendation":4096,
                      "regime_partition":4096,
                      "output_check":max(1300, 1000 + 500 * len(loaded.get('selected_plans',[]))),

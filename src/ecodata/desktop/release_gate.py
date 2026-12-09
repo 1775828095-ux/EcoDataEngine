@@ -127,7 +127,9 @@ def selectable(recommendation):
         admission.get("protocol") in {"rejected-recipe-search-v1","registered-graph-search-v1"}
         and admission.get("status") == "SEARCH_ONLY"
         and admission.get("route") in (SEARCH_CONTINUATION_ROUTES | {"pair_processing", "independent_alignment"})
-        and recommendation.get("execution_release", {}).get("status") == "search_only")
+        and (recommendation.get("execution_release", {}).get("status") == "search_only"
+             or (recommendation.get("allow_grouped_regime_mutation") is True
+                 and recommendation.get("execution_release", {}).get("status") == "failed")))
 
 
 def has_search_continuation(rows, task_id):

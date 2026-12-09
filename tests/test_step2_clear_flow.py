@@ -64,6 +64,24 @@ def test_one_click_uses_only_visible_admitted_plan(window,monkeypatch):
     assert calls==[['legal']]
 
 
+def test_live_graph_recommendation_without_description_is_visible_and_continues(window,monkeypatch):
+    monkeypatch.setattr(window,'original_background_ready',lambda:False)
+    row=rows()[-1]
+    row.pop('description')
+    row['reason']='真实图已通过初筛，等待独立复检'
+    window.render_recommendations(dict(mode='test',recommendations=[row]))
+    assert window.recommend_cards.count()==1
+    assert window.recommendation_checks[0].isChecked()
+    assert any('真实图已通过初筛' in label.text()
+               for label in window.recommend_cards.itemAt(0).widget().findChildren(QLabel))
+    import ecodata.desktop.__main__ as desktop
+    monkeypatch.setattr(desktop,'assert_current',lambda scan:None)
+    window.scan={};window.gated={('C1','fusion'):dict(route='independent_grid_search')}
+    calls=[];monkeypatch.setattr(window,'execute_now',lambda:calls.append([r['id'] for r in window.selected_recommendations]))
+    window.search_button.click()
+    assert calls==[['legal']]
+
+
 def test_independent_engineering_remains_a_distinct_action(window,monkeypatch):
     monkeypatch.setattr(window,'original_background_ready',lambda:True)
     window.render_recommendations(dict(mode='test',recommendations=[rows()[1]]))

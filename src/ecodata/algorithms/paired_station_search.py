@@ -16,12 +16,73 @@ from ecodata.algorithms.numerical_search import save
 VERSION='paired_station_mutation_v2_blocked_confirmation'
 DEFAULT_BUDGET=dict(objective_limit=80,total_call_limit=120,proposal_limit=256,wall_seconds=30)
 
+_SIGNED_TOKENS = (
+    'temperature', 'temp', 't2m', 'tas', 'u10', 'v10', 'u_wind', 'v_wind',
+    'anomaly', 'bias', 'residual', 'elevation', 'latitude', 'longitude',
+)
+_NONNEGATIVE_TOKENS = (
+    'precip', 'rain', 'snow', 'wind_speed', 'wind', 'humidity', 'rh',
+    'radiation', 'solar', 'runoff', 'discharge', 'streamflow', 'evap',
+    'concentration', 'pm2', 'pm10', 'no2', 'so2', 'o3', 'aqi', 'aod',
+    'lai', 'ndvi', 'pressure', 'moisture', 'depth', 'storage',
+)
+
+
+def infer_nonnegative(variable, *, unit=None, explicit=None):
+    """Determine physical nonnegativity from explicit flag, unit, or variable semantics."""
+    if explicit is not None:
+        return bool(explicit)
+    unit_norm = str(unit or '').strip().casefold()
+    if unit_norm in {'k', 'kelvin'}:
+        return True
+    name = str(variable or '').strip().casefold()
+    if any(tok in name for tok in ('wind_speed', 'ws10', 'windspeed')):
+        return True
+    if any(tok in name for tok in _SIGNED_TOKENS):
+        return False
+    return any(tok in name for tok in _NONNEGATIVE_TOKENS)
+
 
 def correction_coefficients(training):
     offset = float((training.observed - training.background).mean())
     denominator = float(training.background.sum())
     ratio = float(training.observed.sum()) / denominator if denominator else np.nan
     return offset, ratio
+
+
+def _monthly_prior_vectors(training):
+    """Compute strict prior monthly ratio and observed monthly mean across 1..12 without inventing unseen months."""
+    ratios = np.full(12, np.nan, dtype=float)
+    means = np.full(12, np.nan, dtype=float)
+    if 'grid_time' not in training or training.empty:
+        return ratios, means
+    months = pd.DatetimeIndex(training.grid_time).month
+    for m in range(1, 13):
+        sub = training.loc[months == m]
+        if sub.empty:
+            continue
+        obs = sub.observed.to_numpy(float)
+        bg = sub.background.to_numpy(float)
+        valid = np.isfinite(obs) & np.isfinite(bg)
+        if not valid.any():
+            continue
+        means[m - 1] = float(np.mean(obs[valid]))
+        denom = float(np.sum(bg[valid]))
+        if denom > 0 and (obs[valid] >= 0).all() and (bg[valid] >= 0).all():
+            ratios[m - 1] = float(np.sum(obs[valid])) / denom
+    return ratios, means
+
+
+def paired_training_datasets(field, train, variable):
+    """Build split='train' reference and historical simulation datasets bound to field()."""
+    training_end = str(pd.Timestamp(train.grid_time.max()))
+    ref = field(train, 'observed')
+    hist = field(train, 'background')
+    for ds in (ref, hist):
+        ds.attrs['split'] = 'train'
+        ds.attrs['training_end'] = training_end
+        ds[variable].attrs['split'] = 'train'
+    return ref, hist
 
 
 def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneous',unlocated_series=False):
@@ -58,6 +119,11 @@ def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneou
     # Existing ratio alternative is only available where its training statistic
     # is identifiable. Missing monthly coefficients are never fabricated.
     if np.isfinite(ratio):state['mean_ratio']=xr.DataArray(ratio)
+    monthly_ratios, monthly_means = _monthly_prior_vectors(train)
+    if np.isfinite(monthly_ratios).all():
+        state['monthly_ratio'] = xr.DataArray(monthly_ratios, dims=('month',), coords={'month': np.arange(1, 13)})
+    if np.isfinite(monthly_means).all():
+        state['month_mean'] = xr.DataArray(monthly_means, dims=('month',), coords={'month': np.arange(1, 13)})
     return field,state,source_id
 
 
@@ -102,7 +168,7 @@ def prepare(frame,variable,unit,*,temporal_semantics='instantaneous',unlocated_s
     return application,state,field(validation,'observed')[variable],field(test,'observed')[variable],protocol
 
 
-def predict_partition(graph,training,background,variable,unit):
+def predict_partition(graph,training,background,variable,unit,*,nonnegative=None,temporal_semantics='instantaneous'):
     """Replay a proposed graph on one frozen partition; only training contains observations."""
     from ecodata.algorithms.platform_search import make_context,platform_registry
     from ecodata.algorithms.registered_graph import execute_field_graph
@@ -112,6 +178,7 @@ def predict_partition(graph,training,background,variable,unit):
         raise ValueError('Duplicate station and timestamp in graph evaluation')
     if 'observed' in background:
         raise ValueError('Application data may contain background values only')
+    is_nonnegative = infer_nonnegative(variable, unit=unit, explicit=nonnegative)
     registry=platform_registry()
     estimates=[]
     for station,query in background.groupby('station',sort=False):
@@ -123,12 +190,14 @@ def predict_partition(graph,training,background,variable,unit):
         located={'latitude','longitude'}<=set(query.columns)
         if located and any(identity[axis].nunique(dropna=False)!=1 for axis in ['latitude','longitude']):
             raise ValueError('A moving station requires a trajectory contract')
-        field,state,_=paired_bindings(identity,fit,variable,unit,unlocated_series=not located)
+        field,state,source_id=paired_bindings(identity,fit,variable,unit,temporal_semantics=temporal_semantics,unlocated_series=not located)
         data=field(query,'background')
+        ref_ds,hist_ds=paired_training_datasets(field,fit,variable)
         request=dict(task='temporal',variable=variable,unit=unit,semantic_type='continuous',
-                     temporal_semantics='instantaneous',allow_training=True,
+                     temporal_semantics=temporal_semantics,allow_training=True,nonnegative=is_nonnegative,
+                     parameters=dict(calibration_source_id=source_id),
                      target_times=[str(value) for value in data.time.values])
-        context,_,_=make_context([('primary',data),('state',state)],request)
+        context,_,_=make_context([('primary',data),('state',state),('training_reference',ref_ds),('historical_simulation',hist_ds)],request)
         result,_=execute_field_graph(graph,registry,context)
         actual=result[variable]
         wanted=data[variable]
@@ -179,14 +248,22 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
             reference.attrs['split']='search_validation'
             validation=(BlockedSearchValidation if policy=='blocked_confirmation_v1' else SearchValidation)(reference,request['variable'])
             independent=(BlockedReference if policy=='blocked_confirmation_v1' else DatasetReference)(held,request['variable'],role='independent_validation')
+            cut=len(frame[frame.station.astype(str)==station])//2
+            station_sorted=frame[frame.station.astype(str)==station].sort_values('grid_time').reset_index(drop=True)
+            train_slice=station_sorted.iloc[:cut]
+            unlocated=request.get('unlocated_series',False)
+            temporal_sem=request.get('temporal_semantics','instantaneous')
+            field,_,source_id=paired_bindings(station_sorted,train_slice,request['variable'],request['unit'],temporal_semantics=temporal_sem,unlocated_series=unlocated)
+            ref_ds,hist_ds=paired_training_datasets(field,train_slice,request['variable'])
+            is_nonnegative=infer_nonnegative(request['variable'],unit=request['unit'],explicit=request.get('nonnegative'))
             application=dict(task='temporal',variable=request['variable'],unit=request['unit'],semantic_type='continuous',
-                temporal_semantics=request.get('temporal_semantics','instantaneous'),nonnegative=request.get('nonnegative',False),spatial_semantics='point',allow_training=True,soft_guidance=False,
+                temporal_semantics=temporal_sem,nonnegative=is_nonnegative,spatial_semantics='point',allow_training=True,soft_guidance=False,
                 mutation_control='random',require_mutation_execution=True,search_stopping=dict(enabled=False,evidence='Bounded integration; no calibrated stopping threshold'),initial_proposal_limit=min(64,max(1,local_budget['proposal_limit']//2)),
                 target_times=[str(t) for t in data.time.values],
-                parameters=dict(reference_support='fixed_finite_reference',require_complete_output=True),
+                parameters=dict(reference_support='fixed_finite_reference',require_complete_output=True,calibration_source_id=source_id),
                 application_contract=dict(id='paired_station_calibration',version=VERSION,field=request['variable'],
                     unit=request['unit'],semantic_type='continuous',valid_range=None,issues=[],
-                    evidence='Explicit paired units and isolated chronological fitting; unlocated series, no spatial claim' if request.get('unlocated_series') else 'Explicit paired units, real nearest-grid station support and isolated chronological fitting'))
+                    evidence='Explicit paired units and isolated chronological fitting; unlocated series, no spatial claim' if unlocated else 'Explicit paired units, real nearest-grid station support and isolated chronological fitting'))
             if request.get('recommendation_isolation'):
                 application['recommendation_isolation']=request['recommendation_isolation']
             if request.get('review_risk_limits'):
@@ -209,7 +286,9 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
             application_bytes=bytes(data.to_netcdf(engine='h5netcdf'))
             (local/'application_input.nc').write_bytes(application_bytes)
             resources=[SearchInput('background.nc','primary',application_bytes),
-                       SearchInput('fit_state.nc','state',bytes(state.to_netcdf(engine='h5netcdf')))]
+                       SearchInput('fit_state.nc','state',bytes(state.to_netcdf(engine='h5netcdf'))),
+                       SearchInput('training_reference.nc','training_reference',bytes(ref_ds.to_netcdf(engine='h5netcdf'))),
+                       SearchInput('historical_simulation.nc','historical_simulation',bytes(hist_ds.to_netcdf(engine='h5netcdf')))]
             if conditioning:
                 resource=conditioning[0];resources.append(resource)
                 stored=local/('conditioning_input'+Path(resource.filename).suffix)

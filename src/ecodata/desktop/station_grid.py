@@ -186,7 +186,33 @@ def read_matched_cells(variable, times, y, x, center):
     return result
 
 
-def read_station_parquet(path, observation_name, fallback_header):
+def _grid_lon_lat_bbox(row):
+    """Read only coordinate extents from a NetCDF grid without loading data arrays."""
+    from netCDF4 import Dataset
+
+    try:
+        with local_member(row) as source, Dataset(str(source)) as grid:
+            lon_var = next((v for k, v in grid.variables.items()
+                            if k.casefold() in {"lon", "longitude"} or getattr(v, "standard_name", "") == "longitude"), None)
+            lat_var = next((v for k, v in grid.variables.items()
+                            if k.casefold() in {"lat", "latitude"} or getattr(v, "standard_name", "") == "latitude"), None)
+            if lon_var is None or lat_var is None:
+                return None
+            lons = np.ma.asarray(lon_var[:], dtype=float).compressed()
+            lats = np.ma.asarray(lat_var[:], dtype=float).compressed()
+            lons = lons[np.isfinite(lons)]
+            lats = lats[np.isfinite(lats)]
+            if not len(lons) or not len(lats):
+                return None
+            return (float(lons.min()), float(lons.max()), float(lats.min()), float(lats.max()))
+    except Exception:
+        return None
+
+
+def read_station_parquet(path, observation_name, fallback_header, *, grid_bbox=None, max_rows=None, keep_missing=False, audit=None):
+    import zlib
+    import pyarrow as pa
+    import pyarrow.compute as pc
     from pyarrow.parquet import ParquetFile
 
     with path.open("rb") as stream:
@@ -203,11 +229,74 @@ def read_station_parquet(path, observation_name, fallback_header):
             if column is None:
                 raise ValueError("站点表缺少配对字段：" + "/".join(aliases))
             columns.append(column)
+        st_col, _, lon_col, lat_col = columns
         value = observation_name if observation_name in names else fallback_header
         if value not in names:
             raise ValueError("站点表缺少观测字段：" + str(value))
         columns = list(dict.fromkeys([*columns, value]))
-        return parquet.read(columns=columns).to_pandas()
+        num_rows = int(parquet.metadata.num_rows)
+        if num_rows <= 500_000:
+            return parquet.read(columns=columns).to_pandas()
+
+        target_rows = int(max_rows or 60_000)
+        num_rgs = int(parquet.num_row_groups)
+        rg_step = max(1, num_rgs // 120) if num_rgs > 120 else 1
+        rg_indices = list(range(0, num_rgs, rg_step))
+        effective_rows = max(1, num_rows // rg_step)
+        stride = min(max(1, effective_rows // target_rows), 250)
+        chunks = []
+        kept_count = 0
+        kept_stations_cache = {}
+        for batch in parquet.iter_batches(row_groups=rg_indices, batch_size=262_144, columns=columns):
+            mask = pc.and_(pc.is_valid(batch[st_col]), pc.is_valid(batch[lon_col]))
+            mask = pc.and_(mask, pc.is_valid(batch[lat_col]))
+            if not keep_missing:
+                mask = pc.and_(mask, pc.is_valid(batch[value]))
+            if grid_bbox is not None:
+                lon_min, lon_max, lat_min, lat_max = grid_bbox
+                bbox_mask = pc.and_(
+                    pc.and_(pc.greater_equal(batch[lon_col], lon_min - 1.0), pc.less_equal(batch[lon_col], lon_max + 1.0)),
+                    pc.and_(pc.greater_equal(batch[lat_col], lat_min - 1.0), pc.less_equal(batch[lat_col], lat_max + 1.0)),
+                )
+                mask = pc.and_(mask, bbox_mask)
+            filtered = batch.filter(mask)
+            if not filtered.num_rows:
+                continue
+            if stride > 1:
+                uniq = pc.unique(filtered[st_col]).to_pylist()
+                keep_list = []
+                for sid in uniq:
+                    if sid is None:
+                        continue
+                    s_key = str(sid).strip()
+                    flag = kept_stations_cache.get(s_key)
+                    if flag is None:
+                        flag = (zlib.crc32(s_key.encode("utf-8")) % stride) == 0
+                        kept_stations_cache[s_key] = flag
+                    if flag:
+                        keep_list.append(sid)
+                if not keep_list:
+                    continue
+                st_mask = pc.is_in(filtered[st_col], value_set=pa.array(keep_list, type=filtered.schema.field(st_col).type))
+                filtered = filtered.filter(st_mask)
+                if not filtered.num_rows:
+                    continue
+            df_batch = filtered.to_pandas()
+            chunks.append(df_batch)
+            kept_count += len(df_batch)
+            if kept_count >= target_rows * 2:
+                break
+        if audit is not None:
+            audit.update(
+                large_parquet_streaming=True,
+                parquet_num_rows=num_rows,
+                spatial_bbox_filtered=grid_bbox is not None,
+                station_cohort_stride=stride,
+                sampled_cohort_rows=kept_count,
+            )
+        if not chunks:
+            return pd.DataFrame(columns=columns)
+        return pd.concat(chunks, ignore_index=True)
 
 
 def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0):
@@ -219,9 +308,18 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
     rows=scan["rows"]
     grid_name,obs_name=task["grid_name"],task["table_name"]
     duplicate_columns = []
+    parquet_audit = {}
     if table_data is None and rows[table_idx].get("format") == "Parquet":
+        bbox = _grid_lon_lat_bbox(rows[grid_idx])
         with local_member(rows[table_idx]) as source:
-            data = read_station_parquet(source, obs_name, task.get("table_header"))
+            data = read_station_parquet(
+                source,
+                obs_name,
+                task.get("table_header"),
+                grid_bbox=bbox,
+                keep_missing=keep_missing,
+                audit=parquet_audit,
+            )
     elif table_data is None:
         with local_member(rows[table_idx]) as source:
             with read_structure(rows[table_idx]["name"],source.read_bytes(),record_read_source=False) as table:
@@ -254,8 +352,11 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
     if not obs_name.startswith(("TMP.","WND.","SLP.","VIS.")) and "time_utc" not in names:
         zoned=raw_time.str.contains(r"(?:Z|[+-][0-9]{2}:?[0-9]{2})$",regex=True)
         raw_time=raw_time.where(zoned)
+    parsed_time = pd.to_datetime(raw_time, format="ISO8601", utc=True, errors="coerce")
+    if parsed_time.isna().all() and not raw_time.empty:
+        parsed_time = pd.to_datetime(raw_time, format="mixed", utc=True, errors="coerce")
     observation=pd.DataFrame(dict(station=column("station_id","station","site_no","site_id").astype("string").str.strip().replace("",pd.NA),
-        time=pd.to_datetime(raw_time,format="mixed",utc=True,errors="coerce").dt.tz_localize(None),
+        time=parsed_time.dt.tz_localize(None),
         longitude=pd.to_numeric(column("longitude","lon"),errors="coerce"),
         latitude=pd.to_numeric(column("latitude","lat"),errors="coerce"),
         observed=pd.to_numeric(data[obs_name if obs_name in data else task["table_header"]],errors="coerce")))
@@ -340,7 +441,8 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 time_matched_raw_observations=len(keep),missing_background=missing_background,
                 unmatched_observations=len(observation)-len(keep),
                 aggregation='Closest observation per station/model time; same-distance ties averaged and counted',
-                matched_station_times=len(out[method]),tolerance_seconds=float(tolerance.total_seconds()) if method==NEAREST else 0.)
+                matched_station_times=len(out[method]),tolerance_seconds=float(tolerance.total_seconds()) if method==NEAREST else 0.,
+                **parquet_audit)
             if task.get("wind_components"):
                 out[method].attrs["matching_audit"]["wind_speed_components"] = list(task["wind_components"])
     return out
@@ -479,7 +581,48 @@ def station_holdout(scan, task, source, field):
         for item in scan["rows"][table_index]["fields"]:
             if item["name"] == field["source_column"]:
                 table_events.update({("raw", phase): event for phase, event in exposures(scan, table_index, item).items()})
-    return {"groups": sorted(table_groups(source, table_events)),
+    selected_groups = sorted(table_groups(source, table_events))
+    if source.category == "station" and len(selected_groups) > 300 and scan["rows"][table_index].get("format") == "Parquet":
+        bbox = _grid_lon_lat_bbox(grid)
+        if bbox is not None:
+            import pyarrow as pa
+            import pyarrow.compute as pc
+            from pyarrow.parquet import ParquetFile
+
+            lon_min, lon_max, lat_min, lat_max = bbox
+            in_hull = set()
+            table_row = scan["rows"][table_index]
+            with local_member(table_row) as pq_path, pq_path.open("rb") as pq_stream:
+                pf = ParquetFile(pq_stream)
+                names = pf.schema_arrow.names
+                by_name = {n.casefold(): n for n in names}
+                st_c = next(by_name[n] for n in ("station_id", "station", "site_no", "site_id") if n in by_name)
+                lon_c = next(by_name[n] for n in ("longitude", "lon") if n in by_name)
+                lat_c = next(by_name[n] for n in ("latitude", "lat") if n in by_name)
+                candidate_set = set(selected_groups)
+                # Inspect strided row groups quickly to collect up to 150 deterministic in-hull stations.
+                rg_step = max(1, pf.num_row_groups // 40)
+                for rg_idx in range(0, pf.num_row_groups, rg_step):
+                    tbl = pf.read_row_group(rg_idx, columns=[st_c, lon_c, lat_c])
+                    mask = pc.and_(
+                        pc.and_(pc.greater_equal(tbl[lon_c], lon_min), pc.less_equal(tbl[lon_c], lon_max)),
+                        pc.and_(pc.greater_equal(tbl[lat_c], lat_min), pc.less_equal(tbl[lat_c], lat_max)),
+                    )
+                    sub = tbl.filter(mask)
+                    if sub.num_rows:
+                        for sid in pc.unique(sub[st_c]).to_pylist():
+                            if sid is not None:
+                                s_str = str(sid).strip()
+                                if s_str in candidate_set:
+                                    in_hull.add(s_str)
+                    if len(in_hull) >= 150:
+                        break
+            if in_hull:
+                selected_groups = sorted(in_hull)[:120]
+        if len(selected_groups) > 150:
+            step = max(1, len(selected_groups) // 120)
+            selected_groups = selected_groups[::step][:120]
+    return {"groups": selected_groups,
             "minimum_grid_index": minimum}
 
 
@@ -618,7 +761,7 @@ def run_fixed(scan,task_id,task,folder,model_id,progress):
 
 def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
     """Station correction reaches mutation; verified baseline uses fixed pairing."""
-    if task['action']!='fusion' or task.get("station_baseline"):
+    if task['action']!='fusion' or (task.get("station_baseline") and not task.get("allow_grouped_regime_mutation")):
         return run_fixed(scan,task_id,task,folder,model_id,progress)
     rows=load(scan,task)
     matching_recipes = task["recipes"] if task.get("station_two_stage") else task["recipe_steps"]
@@ -628,6 +771,11 @@ def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
     # Same fixed common labels/background values: time-matching options are
     # preparation controls, not distinct new scientific information sources.
     frame=rows[sorted(rows)[0]].copy();frame['unit']=task['unit']
+    if any((queues.get(m, {}).get("matching", {}) or {}).get("large_parquet_streaming") for m in rows) and frame.station.nunique() > 6:
+        top_stations = frame.groupby("station").size().sort_values(ascending=False).head(6).index
+        frame = frame[frame.station.isin(top_stations)].reset_index(drop=True)
+        for q_audit in queues.values():
+            q_audit["large_parquet_station_cohort_cap"] = 6
     recipes=[]
     for index,steps in enumerate([] if task.get('search_after_rejection') else task['recipes']):
         if not steps:continue

@@ -194,6 +194,14 @@ def covariate_arrays(context, train, target, axes, *, allow_masked_queries=False
         if ds.attrs.get("crs") != context.sources[0].dataset.attrs.get("crs"):
             raise SchemaError("Covariate CRS differs from target grid")
         for field in ds.data_vars.values():
+            if axes == ('point',) and {'lat', 'lon'} <= set(field.dims):
+                if field.attrs.get('data_kind') != 'continuous' or not field.attrs.get('units'):
+                    raise SchemaError('Covariate needs confirmed continuous semantics and units')
+                station.append(field.interp(lon=xr.DataArray(station_x,dims='station'),
+                                             lat=xr.DataArray(station_y,dims='station')).values)
+                query.append(field.interp(lon=xr.DataArray(target.lon.values,dims='point'),
+                                           lat=xr.DataArray(target.lat.values,dims='point')).values)
+                continue
             if not set(axes).issubset(field.dims):
                 continue
             if field.attrs.get("data_kind") != "continuous" or not field.attrs.get("units"):

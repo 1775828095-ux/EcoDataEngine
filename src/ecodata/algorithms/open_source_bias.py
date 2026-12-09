@@ -1,9 +1,11 @@
 """Official xsdba train/adjust API with explicit training/application separation."""
 from time import perf_counter
+import atexit
 import json
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +18,65 @@ from ecodata.core.exceptions import SchemaError
 
 
 METHODS = {"eqm": "EmpiricalQuantileMapping", "dqm": "DetrendedQuantileMapping", "qdm": "QuantileDeltaMapping", "extreme": "ExtremeValues", "scaling": "Scaling"}
+
+_WORKER_LOCK = threading.Lock()
+_WORKER_PROC: subprocess.Popen[str] | None = None
+
+
+def _shutdown_worker():
+    global _WORKER_PROC
+    proc = _WORKER_PROC
+    _WORKER_PROC = None
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+atexit.register(_shutdown_worker)
+
+
+def _run_xsdba_isolated(runner: Path, folder: Path) -> None:
+    """Execute xsdba in a persistent isolated subprocess so Pint registries stay separate without repeated cold-import overhead."""
+    global _WORKER_PROC
+    with _WORKER_LOCK:
+        for attempt in range(2):
+            if _WORKER_PROC is None or _WORKER_PROC.poll() is not None:
+                _WORKER_PROC = subprocess.Popen(
+                    [sys.executable, str(runner), "--worker"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            proc = _WORKER_PROC
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(str(folder) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("xsdba worker closed unexpectedly")
+                status = line.strip()
+                if status == "OK":
+                    return
+                if status.startswith("ERR:"):
+                    raise SchemaError("Official xsdba adjustment failed: " + status[4:])
+                raise SchemaError("Official xsdba adjustment failed: " + status)
+            except SchemaError:
+                raise
+            except Exception:
+                _shutdown_worker()
+                if attempt == 1:
+                    process = subprocess.run([sys.executable, str(runner), str(folder)], capture_output=True, text=True, timeout=180)
+                    if process.returncode:
+                        raise SchemaError("Official xsdba adjustment failed: " + process.stderr[-2500:])
+                    return
 
 
 class XsdbaPlugin:
@@ -86,8 +147,19 @@ class XsdbaPlugin:
                 if bool(((counts<2)&support).any()):raise ValueError('At least two paired training observations per application cell required')
                 if kind=='*' and bool(((hist.mean('time')==0)&support).any()):raise ValueError('Multiplicative scaling has zero historical mean')
             except (ValueError,KeyError) as exc:reasons.append(str(exc))
-        if len({a.attrs.get("units") for a in (ref, hist, sim)}) != 1:
-            reasons.append("Units differ; standardize with UnitEngine before fitting")
+        unit_set = {a.attrs.get("units") for a in (ref, hist, sim)}
+        if None in unit_set or "" in unit_set:
+            reasons.append("INPUT_REQUIREMENT_MISSING: units required on reference, historical, and simulation")
+        elif len(unit_set) != 1:
+            from ecodata.engines.units import UnitEngine
+
+            eng_u = UnitEngine()
+            sim_u = str(sim.attrs.get("units"))
+            try:
+                for arr_u in (ref, hist):
+                    eng_u.affine(str(arr_u.attrs.get("units")), sim_u)
+            except Exception:
+                reasons.append("Units differ; standardize with UnitEngine before fitting")
         if self.method == "extreme" and all("time" in a.coords for a in (ref, hist, sim)):
             if not context.parameters.get("cluster_thresh"):
                 reasons.append("INPUT_REQUIREMENT_MISSING: cluster_thresh with explicit units")
@@ -117,6 +189,15 @@ class XsdbaPlugin:
         ref = context.parameters["training_reference"]
         hist = context.parameters["historical_simulation"]
         sim = context.sources[0].dataset[context.variable]
+        sim_u = str(sim.attrs.get("units"))
+        if str(ref.attrs.get("units")) != sim_u or str(hist.attrs.get("units")) != sim_u:
+            from ecodata.engines.units import UnitEngine
+
+            eng_u = UnitEngine()
+            if str(ref.attrs.get("units")) != sim_u:
+                ref = eng_u.convert(ref, sim_u)
+            if str(hist.attrs.get("units")) != sim_u:
+                hist = eng_u.convert(hist, sim_u)
         # xsdba sets Pint's shared application registry force_ndarray_like=False
         # at import. Isolate that upstream process-wide setting from pint-xarray.
         with tempfile.TemporaryDirectory(prefix="ecodata_xsdba_") as directory:
@@ -131,9 +212,7 @@ class XsdbaPlugin:
                                frac=context.parameters.get("frac", 0.25), power=context.parameters.get("power", 1))
             (folder / "options.json").write_text(json.dumps(options), encoding="utf-8")
             runner = Path(__file__).resolve().parents[3] / "tools/run_xsdba_adjustment.py"
-            process = subprocess.run([sys.executable, str(runner), str(folder)], capture_output=True, text=True, timeout=180)
-            if process.returncode:
-                raise SchemaError("Official xsdba adjustment failed: " + process.stderr[-2500:])
+            _run_xsdba_isolated(runner, folder)
             with xr.open_dataarray(folder / "corrected.nc", engine="h5netcdf") as opened:
                 corrected = opened.load()
             xr.align(sim,corrected,join='exact')

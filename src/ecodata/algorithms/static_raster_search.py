@@ -33,8 +33,27 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
     variable=context.variable;primary=context.sources[primary_index].dataset
     if context.semantic_type!='continuous':raise ValueError('Static proxy requires continuous rasters; categorical averaging is forbidden')
     if min(primary.sizes['lat'],primary.sizes['lon'])<4:raise ValueError('Static spatial validation requires at least four real cells per axis')
-    if any(not np.array_equal(s.dataset[axis],primary[axis]) for s in context.sources for axis in ('lat','lon')):
-        raise ValueError('Static proxy requires sources aligned by their declared spatial support first')
+    alignment=[]
+    aligned_sources=[]
+    registry=platform_registry()
+    for index,source in enumerate(context.sources):
+        if any(not np.array_equal(source.dataset[axis],primary[axis]) for axis in ('lat','lon')) or source.dataset.attrs.get('crs')!=primary.attrs.get('crs'):
+            support=source.dataset[variable].attrs.get('spatial_semantics')
+            if support in {'cell_mean','flux','cell_total'}:
+                raise ValueError('Static proxy alignment needs an explicit conservative support contract for cell means, fluxes or totals')
+            bridge=registry.get('bridge.reproject_crs')
+            result=bridge.run(replace(context,sources=(source,context.sources[primary_index])))
+            source=result.data
+            alignment.append(dict(source_index=index,algorithm=bridge.spec.id,report=result.report))
+        aligned_sources.append(source)
+    context=replace(context,sources=tuple(aligned_sources))
+    source_iter=iter(context.sources)
+    parsed=[(role,next(source_iter).dataset if role in {'primary','background'} else ds) for role,ds in parsed]
+    # Downstream degradation and explicit-reference search both consume these
+    # actual prepared fields, not the uploaded pre-conversion bytes.
+    inputs=[SearchInput(item.filename,role,bytes(ds.to_netcdf(engine='h5netcdf')))
+            for item,(role,ds) in zip(inputs,parsed)]
+    save(folder/'input_preparation.json',dict(grid_alignment=alignment,unit=request['unit'],raw_inputs=audit))
     for axis in ('lat','lon'):
         target=request.get('target_'+axis)
         if target is not None and not np.array_equal(np.asarray(target),primary[axis].values):

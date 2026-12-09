@@ -524,7 +524,7 @@ class SpatialTask:
         for ds in self.auxiliary:
             for name in ds.data_vars:
                 if name!='time_bounds': aux.append((name,sample(ds,name,times,allxy),ds[name].attrs['units']))
-        return dict(y=y,query_count=len(query),sources=sources,aux=aux,sxy=sxy,allxy=allxy)
+        return dict(y=y,query_count=len(query),sources=sources,aux=aux,sxy=sxy,allxy=allxy,times=pd.DatetimeIndex(times),auxiliary_fields=self.auxiliary)
 
 
 def development_block_feedback(candidate, baseline, source):
@@ -740,6 +740,8 @@ class SpatialSearch(SpatialGraph):
         self.seed=seed
         self.budget=budget
         super().__init__(self.request,budget)
+        self.registry_operations = {key: spec for key, spec in self.registry_operations.items()
+                                    if not spec.requires_auxiliary or task.auxiliary}
         # Selected graph + fixed single-source comparator require a protected
         # post-selection allowance, in addition to final product deployment.
         self.account.protect_deployment(96,min(30.,budget['wall_seconds']*.2))
@@ -811,14 +813,19 @@ class SpatialSearch(SpatialGraph):
         if self.progress:
             self.progress('评价依据：'+self.evaluation_plan['mode']+'；'+self.evaluation_plan['selection_meaning'])
         save(self.folder/'evaluation_protocol.json',self.evaluation_plan)
+        from ecodata.algorithms.spatial_registry_binding import compatible_field_operations
+
+        self.compatible_field_operations = (
+            compatible_field_operations(self.registry, self.folds[0]['cohort'], self.request)
+            if self.folds and self.request.get('registry_expansion', True)
+            else {}
+        )
         source_leaf_keys = [self.intern('spatial.source', [], dict(index=i)) for i in range(len(task.fields))]
         self.leaves = list(source_leaf_keys)
         self.leaves += [self.intern('spatial.idw', [], dict(power=p)) for p in (1., 2., 3.)]
         self.leaves += [self.intern(identifier, [], {}) for identifier in self.registry_operations]
         obs_leaf = self.intern('spatial.observations', [], {}) if task.observations is not None and not task.observations.empty else None
-        for identifier, spec_f in self.field_operations.items():
-            if spec_f.requires_training and not self.request.get('allow_training'):
-                continue
+        for identifier, spec_f in self.compatible_field_operations.items():
             arity = spec_f.input_contract.get('source_arity') or spec_f.input_contract.get('min_sources') or 1
             if spec_f.requires_observations and arity == 1 and obs_leaf is not None and source_leaf_keys:
                 self.leaves.append(self.intern(identifier, [source_leaf_keys[0], obs_leaf], {}))
@@ -1314,7 +1321,7 @@ class SpatialSearch(SpatialGraph):
         except SearchBudgetExceeded: return
         except Exception as exc:
             if getattr(exc,'details',{}).get('budget_exhausted'):return
-            row.update(status='FAILED',error=str(exc))
+            row.update(status='FAILED',error=str(exc) or type(exc).__name__)
         self.rows.append(row);self.novel_executions+=1
         if self.progress:
             best=self.best()
@@ -1356,9 +1363,10 @@ class SpatialSearch(SpatialGraph):
             options=['spatial.residual_idw','spatial.blend','delete']
             if self.request.get('allow_training'):
                 options+=['spatial.affine','spatial.ratio']
-            # Admit ALL compatible field operations (QC, bias calibration, filters, fusion, unit/temporal bridges) into graph mutation.
+            # Admit ALL truly compatible field operations (QC, bias calibration, filters, fusion, unit/temporal bridges) into graph mutation.
+            pool_fops = getattr(self, 'compatible_field_operations', self.field_operations)
             dynamic_ops = []
-            for fid, spec_f in self.field_operations.items():
+            for fid, spec_f in pool_fops.items():
                 if spec_f.requires_training and not self.request.get('allow_training'):
                     continue
                 arity = spec_f.input_contract.get('source_arity') or spec_f.input_contract.get('min_sources') or 1
@@ -1366,11 +1374,18 @@ class SpatialSearch(SpatialGraph):
                     continue
                 dynamic_ops.append(fid)
             options.extend(dynamic_ops)
+            # Also include non-3d / resource-satisfied observation station estimators in mutation choices.
+            for rid, rspec in self.registry_operations.items():
+                if rid.endswith('3d') or (rspec.requires_auxiliary and not self.folds[0]['cohort']['aux']):
+                    continue
+                options.append(rid)
             op=str(rng.choice(options))
             anchor=str(rng.choice([current,*self.leaves]))
             if op=='delete':
                 candidates=[p for p in row['parents'] if self.records[p]['operation'] not in {'spatial.observations','spatial.auxiliary'}]
                 child=str(rng.choice(candidates)) if candidates else current
+            elif op in self.registry_operations:
+                child=self.intern(op, [], {})
             elif op=='spatial.blend':
                 child=self.intern(op,[anchor,str(rng.choice(self.leaves))],dict(weight=float(rng.choice([.25,.5,.75]))))
             elif op in self.field_operations:
@@ -1379,7 +1394,8 @@ class SpatialSearch(SpatialGraph):
                 if spec_f.requires_observations and arity == 1:
                     parents_f = [anchor, self.intern('spatial.observations', [], {})]
                 elif arity == 2:
-                    parents_f = [anchor, str(rng.choice(self.leaves))]
+                    other_leaves = [k for k in self.leaves if k != anchor] or [anchor]
+                    parents_f = [anchor, str(rng.choice(other_leaves))]
                 else:
                     parents_f = [anchor]
                 child=self.intern(op, parents_f, {})
