@@ -1,8 +1,8 @@
-> 当前协作基准：`main` / `platform-baseline-20261201-wrf-public`。桌面窗口版本：`20261128-wrf-public`。
+> 当前协作基准：`main`。桌面窗口标题中的 `20261128-wrf-public` 是界面版本标识，不是当前代码提交号。
 >
 > 新电脑直接克隆或拉取本仓库即可取得当前代码，不需要另传补丁。Windows 首次参考 `Start_PySide.bat` 建立 Python 3.12 x64 环境；后续使用 `launch_platform.ps1` 或 `python -m ecodata.desktop`。DeepSeek 密钥、真实测试数据、模型程序/权重与 `.venv` 不入库，需要在新电脑分别配置。
 >
-> WRF 已退出独立推荐/选图循环，第二步选择起点、第三步公共变异及候选导出共用平台服务。当前空间路径实际后端为 `random_graph_search`，不冒称官方 GOLEM。真实页面处理函数与线上 API 验收见 [验收摘要](docs/acceptance/wrf_public_bridge_20261128/acceptance.json)、[WRF 当前流程](docs/wrf_station_gap.md)及唯一总交付报告最新章节；人工点击验收、WRF 模型求解尚未完成，增强候选可试用，默认保留基线。
+> WRF 已退出独立推荐/选图循环，第二步选择起点、第三步公共变异及候选导出共用平台服务。当前空间路径实际后端为 `random_graph_search`，不冒称官方 GOLEM。WRF 的验收边界见 [验收摘要](docs/acceptance/wrf_public_bridge_20261128/acceptance.json)和 [WRF 当前流程](docs/wrf_station_gap.md)。SWAT+ 站点与网格案例已从桌面页面完成推荐、变异、复核和下载；原生工程写回仍未完成，详见唯一总交付报告最新章节。
 >
 > 下文保留早期 README；历史 Streamlit、冻结池或仅插值等说明不代表当前全部能力。`verify_handoff.py` 验证的是旧交付冻结清单，不能代替当前版本的定向行为验收。
 
