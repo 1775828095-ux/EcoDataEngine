@@ -194,7 +194,6 @@ class EDKKrigingPlugin:
 
         ox, oy, ovals = _extract_training_observations(context)
         drift_ds, drift_var = _resolve_drift_dataset(context)
-        xaxis, yaxis = spatial_axes(drift_ds)
         src_ds = context.sources[0].dataset
 
         bounded = bool(context.parameters.get("bounded_variogram_fit", True))
@@ -242,8 +241,18 @@ class EDKKrigingPlugin:
         d_ox, d_oy = Transformer.from_crs(obs_crs, drift_crs, always_xy=True).transform(ox, oy)
         d_tx, d_ty = Transformer.from_crs(src_crs, drift_crs, always_xy=True).transform(qx_raw, qy_raw)
 
-        drift_obs = _sample_2d_at(drift_ds[drift_var], xaxis, yaxis, d_ox, d_oy)
-        drift_tgt = _sample_2d_at(drift_ds[drift_var], xaxis, yaxis, d_tx, d_ty)
+        drift_da = drift_ds[drift_var]
+        if "point" in drift_da.dims and "lat" in drift_ds and "lon" in drift_ds:
+            drift_1d = drift_da.mean(dim="time", skipna=True) if "time" in drift_da.dims else drift_da
+            d_lon = np.asarray(drift_ds["lon"].values, dtype=float).ravel()
+            d_lat = np.asarray(drift_ds["lat"].values, dtype=float).ravel()
+            d_vals = np.asarray(drift_1d.transpose("point").values, dtype=float).ravel()
+            drift_obs = _sample_spatial_points(d_lon, d_lat, d_vals, d_ox, d_oy)
+            drift_tgt = _sample_spatial_points(d_lon, d_lat, d_vals, d_tx, d_ty)
+        else:
+            xaxis, yaxis = spatial_axes(drift_ds)
+            drift_obs = _sample_2d_at(drift_da, xaxis, yaxis, d_ox, d_oy)
+            drift_tgt = _sample_2d_at(drift_da, xaxis, yaxis, d_tx, d_ty)
         # Deduplicate overlapping training positions cleanly by averaging exact matches.
         _, uniq_idx = np.unique(np.column_stack([px, py]), axis=0, return_index=True)
         uniq_idx = np.sort(uniq_idx)
@@ -311,7 +320,20 @@ class DynamicRegimeCalibrationPlugin:
         if not context.sources or context.variable not in context.sources[0].dataset:
             reasons.append(f"缺少待校准变量 {context.variable}")
         try:
-            _extract_training_observations(context)
+            ox, oy, observed = _extract_training_observations(context)
+            if context.sources and context.variable in context.sources[0].dataset:
+                ds = context.sources[0].dataset
+                field = ds[context.variable]
+                field = field.mean('time', skipna=True) if 'time' in field.dims else field
+                if {'lat', 'lon'} <= set(ds.dims):
+                    background = _sample_2d_at(field, 'lon', 'lat', ox, oy)
+                elif 'point' in ds.dims and 'lat' in ds and 'lon' in ds:
+                    background = _sample_spatial_points(ds.lon.values, ds.lat.values, field.values, ox, oy)
+                else:
+                    raise SchemaError('动态订正需要可定位的背景场')
+                valid = np.isfinite(background) & np.isfinite(observed)
+                if valid.sum() < 12 or np.std(background[valid]) < 1e-9:
+                    reasons.append('有效训练配对样本不足或背景场恒定，无法执行动态状态选择')
         except SchemaError as exc:
             reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons))

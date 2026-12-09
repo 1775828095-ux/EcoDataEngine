@@ -86,8 +86,19 @@ class XsdbaPlugin:
                 if bool(((counts<2)&support).any()):raise ValueError('At least two paired training observations per application cell required')
                 if kind=='*' and bool(((hist.mean('time')==0)&support).any()):raise ValueError('Multiplicative scaling has zero historical mean')
             except (ValueError,KeyError) as exc:reasons.append(str(exc))
-        if len({a.attrs.get("units") for a in (ref, hist, sim)}) != 1:
-            reasons.append("Units differ; standardize with UnitEngine before fitting")
+        unit_set = {a.attrs.get("units") for a in (ref, hist, sim)}
+        if None in unit_set or "" in unit_set:
+            reasons.append("INPUT_REQUIREMENT_MISSING: units required on reference, historical, and simulation")
+        elif len(unit_set) != 1:
+            from ecodata.engines.units import UnitEngine
+
+            eng_u = UnitEngine()
+            sim_u = str(sim.attrs.get("units"))
+            try:
+                for arr_u in (ref, hist):
+                    eng_u.affine(str(arr_u.attrs.get("units")), sim_u)
+            except Exception:
+                reasons.append("Units differ; standardize with UnitEngine before fitting")
         if self.method == "extreme" and all("time" in a.coords for a in (ref, hist, sim)):
             if not context.parameters.get("cluster_thresh"):
                 reasons.append("INPUT_REQUIREMENT_MISSING: cluster_thresh with explicit units")
@@ -117,6 +128,15 @@ class XsdbaPlugin:
         ref = context.parameters["training_reference"]
         hist = context.parameters["historical_simulation"]
         sim = context.sources[0].dataset[context.variable]
+        sim_u = str(sim.attrs.get("units"))
+        if str(ref.attrs.get("units")) != sim_u or str(hist.attrs.get("units")) != sim_u:
+            from ecodata.engines.units import UnitEngine
+
+            eng_u = UnitEngine()
+            if str(ref.attrs.get("units")) != sim_u:
+                ref = eng_u.convert(ref, sim_u)
+            if str(hist.attrs.get("units")) != sim_u:
+                hist = eng_u.convert(hist, sim_u)
         # xsdba sets Pint's shared application registry force_ndarray_like=False
         # at import. Isolate that upstream process-wide setting from pint-xarray.
         with tempfile.TemporaryDirectory(prefix="ecodata_xsdba_") as directory:

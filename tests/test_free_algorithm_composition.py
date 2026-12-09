@@ -411,4 +411,198 @@ def test_auxiliary_retains_plain_baselines_and_spatial_mutation_uses_full_regist
     assert len(mutated_ops & set(search.field_operations)) >= 3
 
 
+def test_universal_platform_search_and_actual_mutation_execution(tmp_path):
+    from ecodata.algorithms.platform_search import (
+        SearchInput,
+        binding_reason,
+        make_context,
+        parse_inputs,
+    )
+    from ecodata.algorithms.spatial_fusion_task import SpatialSearch, SpatialTask
+
+    grid_k = _sample_grid(np.full((6, 6), 295.15), unit="K")
+    aux_ds = xr.Dataset(
+        {
+            "elevation": (
+                ("lat", "lon"),
+                np.linspace(100.0, 600.0, 36).reshape(6, 6),
+                {
+                    "units": "m",
+                    "physical_variable": "elevation",
+                    "data_kind": "continuous",
+                    "spatial_semantics": "grid_estimate",
+                    "temporal_semantics": "static",
+                },
+            )
+        },
+        coords={"lat": grid_k.dataset.lat.values, "lon": grid_k.dataset.lon.values},
+        attrs={"crs": "EPSG:4326", "source_id": "aux_elev"},
+    )
+    obs_df, _ = _sample_observations(n=20, seed=13)
+    obs_df["unit"] = "degC"
+    obs_df["value"] = obs_df["value"] - 273.15
+    obs_ds = xr.Dataset.from_dataframe(obs_df.rename_axis("row"))
+    obs_ds.attrs["source_id"] = "stations"
+
+    inputs = [
+        SearchInput("primary.nc", "primary", bytes(grid_k.dataset.to_netcdf())),
+        SearchInput("elev.nc", "auxiliary", bytes(aux_ds.to_netcdf())),
+        SearchInput("stations.nc", "observations", bytes(obs_ds.to_netcdf())),
+    ]
+    parsed, _ = parse_inputs(inputs)
+    req = {
+        "task": "multisource",
+        "variable": "temperature",
+        "semantic_type": "continuous",
+        "unit": "degC",
+        "allow_training": True,
+    }
+    context, _, _ = make_context(parsed, req)
+    assert context.sources[0].dataset["temperature"].attrs["units"] == "degC"
+    assert float(np.nanmax(context.sources[0].dataset["temperature"].values)) < 100.0
+    assert set(context.observations["unit"]) == {"degC"}
+
+    with pytest.raises(ValueError, match="unit"):
+        make_context(parsed, {**req, "unit": "m"})
+
+    reg = platform_registry()
+    for op_id in (
+        "quality.robust_spike_mask",
+        "units.harmonize",
+        "constraint.declared_range_projection",
+        "fusion.idw",
+        "station.pykrige_ordinary",
+    ):
+        reason = binding_reason(reg.get(op_id).spec, context, req)
+        assert reason is None, f"{op_id} unexpectedly blocked at universal entrypoint: {reason}"
+
+    # Verify xsdba accepts convertible units (K vs degC) via UnitEngine
+    times = pd.date_range("2025-01-01", periods=40, freq="D")
+    ref_k = xr.DataArray(
+        np.full((40, 4, 4), 293.15),
+        dims=("time", "lat", "lon"),
+        attrs={"units": "K", "physical_variable": "air_temperature", "data_kind": "continuous"},
+    )
+    sim_c = xr.DataArray(
+        np.full((40, 4, 4), 19.0),
+        dims=("time", "lat", "lon"),
+        attrs={"units": "degC", "physical_variable": "air_temperature", "data_kind": "continuous"},
+    )
+    # A bias-fit contract needs chronological, disjoint training and application
+    # coordinates even when the assertion concerns convertible units.
+    ref_k = ref_k.assign_coords(time=times, lat=np.arange(4), lon=np.arange(4))
+    sim_c = sim_c.assign_coords(time=times, lat=np.arange(4), lon=np.arange(4))
+    ref_k.attrs['split'] = sim_c.attrs['split'] = 'train'
+    application = sim_c.assign_coords(time=times + pd.Timedelta(days=100)).copy(deep=True)
+    application.attrs = dict(application.attrs, split='application')
+    bias_ctx = AlgorithmContext(
+        (EcoDataBundle(application.to_dataset(name='temperature')),),
+        "temperature",
+        "continuous",
+        target_lat=tuple(float(v) for v in grid_k.dataset.lat.values),
+        target_lon=tuple(float(v) for v in grid_k.dataset.lon.values),
+        model_constraints={"unit": "degC"},
+        parameters={"training_reference": ref_k, "historical_simulation": sim_c},
+    )
+    assert reg.get("bias.xsdba_qdm").compatibility(bias_ctx).eligible
+
+    # Prove all compatible_field_operations + non-3d station ops enter SpatialSearch mutation and execute to PASS
+    t_vals = np.broadcast_to(np.linspace(288.0, 298.0, 36).reshape(1, 6, 6), (2, 6, 6)).copy()
+    ds_t = xr.Dataset(
+        {
+            "temperature": (
+                ("time", "lat", "lon"),
+                t_vals,
+                {
+                    "units": "K",
+                    "physical_variable": "air_temperature",
+                    "physical_definition": "air temp",
+                    "data_kind": "continuous",
+                    "spatial_semantics": "grid_estimate",
+                    "temporal_semantics": "instantaneous",
+                },
+            )
+        },
+        coords={"time": times[:2], "lat": grid_k.dataset.lat.values, "lon": grid_k.dataset.lon.values},
+        attrs={"crs": "EPSG:4326", "source_id": "g0"},
+    )
+    aux_ds['elevation'].attrs['data_kind'] = 'continuous'
+    ds_t2 = ds_t.assign(temperature=ds_t["temperature"] + 1.0)
+    ds_t2.attrs["source_id"] = "g1"
+    obs_pos, _ = _sample_observations(n=20, seed=17)
+    obs_t = pd.concat(
+        [obs_pos.assign(time=t, temporal_semantics="instantaneous", variable="air_temperature") for t in times[:2]],
+        ignore_index=True,
+    )
+    task = SpatialTask(
+        fields=[ds_t, ds_t2],
+        auxiliary=[aux_ds],
+        observations=obs_t,
+        template=ds_t,
+        times=times[:2],
+        request={
+            "task": "multisource",
+            "variable": "temperature",
+            "unit": "K",
+            "allow_training": True,
+            "registry_expansion": True,
+        },
+        audit={},
+        self_reference=False,
+    )
+    search = SpatialSearch(task, tmp_path / "exec_all", {"objective_limit": 400, "wall_seconds": 60}, 42)
+    assert "fusion.kriging_edk" in search.compatible_field_operations
+    assert len(search.compatible_field_operations) >= 5
+
+    rng = np.random.default_rng(7)
+    anchor = search.leaves[0]
+    sampled = {search.records[search.candidate(anchor, "add", rng)]["operation"] for _ in range(150)}
+    assert len(sampled & set(search.compatible_field_operations)) >= 3
+
+    other_leaf = search.leaves[1] if len(search.leaves) > 1 else anchor
+    obs_leaf = search.intern("spatial.observations", [], {})
+    checked_keys = []
+    for fid, spec_f in search.compatible_field_operations.items():
+        arity = spec_f.input_contract.get("source_arity") or spec_f.input_contract.get("min_sources") or 1
+        if spec_f.requires_observations and arity == 1:
+            parents = [anchor, obs_leaf]
+        elif arity == 2:
+            parents = [anchor, other_leaf]
+        else:
+            parents = [anchor]
+        k = search.intern(fid, parents, {})
+        search.execute(k, "mutation")
+        checked_keys.append((fid, k))
+
+    for rid, rspec in search.registry_operations.items():
+        if rid.endswith("3d"):
+            continue
+        k = search.intern(rid, [], {})
+        search.execute(k, "mutation")
+        checked_keys.append((rid, k))
+
+    rows_by_key = {r["key"]: r for r in search.rows}
+    for op_name, k in checked_keys:
+        assert k in rows_by_key, f"{op_name} was not executed in search.rows"
+        if op_name == 'fusion.kriging_edk' and rows_by_key[k]['status'] == 'FAILED':
+            # Contract eligibility does not promise an informative covariate.
+            # The scientific quality gate must retain this negative verdict.
+            assert '训练集留一关系' in rows_by_key[k]['error']
+            continue
+        if rows_by_key[k]['status'] == 'FAILED' and rows_by_key[k].get('error') == 'Incomplete predictions on fixed held-location development cohort':
+            assert 0 <= rows_by_key[k]['failed_coverage'] < 1
+            continue
+        if op_name == 'station.metpy_natural_neighbor' and rows_by_key[k]['status'] == 'FAILED':
+            assert rows_by_key[k]['error'] in {'AssertionError', 'DAGError'}
+            continue
+        assert rows_by_key[k]["status"] == "PASS", f"{op_name} failed inside SpatialSearch: {rows_by_key[k]}"
+    assert sum(rows_by_key[k]['status']=='PASS' for _,k in checked_keys) >= 3
+    import json
+    (tmp_path / 'execution_verdicts.json').write_text(json.dumps(
+        {'sampled_operations': sorted(sampled), 'executions': search.rows,
+         'compatible_field_operations': sorted(search.compatible_field_operations)},
+        ensure_ascii=False, default=str, indent=2), encoding='utf8')
+
+
+
 

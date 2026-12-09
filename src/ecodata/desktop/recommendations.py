@@ -327,7 +327,8 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 variable=variable,
                 sources=[dict(id=f'source:{i}',role=role) for i,role in enumerate(roles)],
                 resources=['observations'],components=graph_components(platform_registry(),
-                    allow_training=route in {'native_reference_search','observation_gap_search'},has_auxiliary=False),
+                    allow_training=route in {'native_reference_search','observation_gap_search'},
+                    has_auxiliary=bool(pair.get('auxiliary_inputs') or any(row.get('role')=='auxiliary' for row in scan.get('rows',())))),
                 resource_meaning='observations contains only retained training positions in each local fold',
                 evaluation='Same fixed spatial/date folds and final independent review; no reference leaves machine',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
