@@ -44,8 +44,12 @@ def graph_components(registry,*,allow_training=True,has_auxiliary=True):
     """Existing task operations and their actual named-port arities, no rankings."""
     from ecodata.algorithms.port_contracts import contract_for_spec
     from ecodata.algorithms.spatial_registry_binding import field_operations, operations
-    obs_ops = operations(registry)
-    fld_ops = field_operations(registry)
+    from ecodata.algorithms.port_contracts import KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE
+    def bound(spec):
+        return (allow_training or not spec.requires_training) and (has_auxiliary or not spec.requires_auxiliary)
+    obs_ops = {k:s for k,s in operations(registry).items() if bound(s)}
+    fld_ops = {k:s for k,s in field_operations(registry).items() if bound(s) and
+               contract_for_spec(s,registry.get(k)).output_transform.get('kind') in (None,KIND_POINT_TABLE,KIND_PAIRED_ESTIMATE)}
     components={
         'spatial.idw':dict(source_arity=1,parameter_domains=dict(power=[1.,2.,3.])),
         'spatial.affine':dict(source_arity=2,parameter_domains={}),
@@ -154,7 +158,7 @@ def sample(ds, variable, times, query):
     inside = distance < 1e-9
     if len(xy)>=3 and np.linalg.matrix_rank(xy-xy.mean(axis=0))==2:
         inside |= Delaunay(xy).find_simplex(query)>=0
-    result = values[:,index].copy()
+    result = values[:,index].astype(float,copy=True)
     result[:,~inside] = np.nan
     return result
 
@@ -586,6 +590,20 @@ class SpatialGraph:
         contracts=graph_components(self.registry,allow_training=self.request.get('allow_training',False),
                                   has_auxiliary=bool(aux_count))
         components = {name: spec for name, spec in contracts.items() if name in self.components}
+        for name, spec in components.items():
+            if name in self.registry_operations:
+                spec['first_round_eligible'] = name in getattr(self,'compatible_station_operations',())
+                spec['binding_evidence'] = ('Real plugin compatibility passed on first retained observation frame'
+                    if spec['first_round_eligible'] else 'Conditional on station compatibility; no proved native binding')
+            elif name in self.field_operations:
+                spec['first_round_eligible'] = name in getattr(self,'compatible_field_operations',())
+                spec['binding_evidence'] = ('Real plugin compatibility passed on retained field parents'
+                    if spec['first_round_eligible'] else 'Conditional on different parents/parameters; not globally unavailable')
+            else:
+                spec['first_round_eligible'] = True
+                spec['binding_evidence'] = 'Task-native operation with bound resource types; numerical admission still required'
+        if not (self.request.get('parameters') or {}).get('target_valid_range'):
+            components.pop('constraint.declared_range_projection',None)
         resources = {'observations': self.intern('spatial.observations', [], {})}
         for index in range(aux_count):
             resources[f'aux:{index}'] = self.intern('spatial.auxiliary', [], dict(index=index))
@@ -822,6 +840,9 @@ class SpatialSearch(SpatialGraph):
             if self.folds and self.request.get('registry_expansion', True)
             else {}
         )
+        from ecodata.algorithms.spatial_registry_binding import compatible_station_operations
+        self.compatible_station_operations = (compatible_station_operations(self.registry,self.folds[0]['cohort'],
+            self.request,self.registry_operations) if self.folds and self.registry_operations else set())
         source_leaf_keys = [self.intern('spatial.source', [], dict(index=i)) for i in range(len(task.fields))]
         self.leaves = list(source_leaf_keys)
         self.leaves += [self.intern('spatial.idw', [], dict(power=p)) for p in (1., 2., 3.)]

@@ -11,6 +11,7 @@ from time import perf_counter
 from pathlib import Path
 import hashlib
 import json
+from .recommendation_contract import parameter_value, review_manifest, review_receipt
 
 VERSION = 'registered_graph_v1'
 _recommendation_session=ContextVar('ecodata_prepared_recommendation',default=None)
@@ -26,6 +27,26 @@ def recommendation_session(provider,*,variables=None):
 
 def has_recommender():
     return _recommendation_session.get() is not None
+
+
+def _review_space(payload, components=None):
+    if components is not None:
+        ids = [k for k,v in components.items() if v.get('first_round_eligible',True)]
+        scope = ('Task-native operations with required resources and plugins whose retained parent '
+                 'compatibility passed when the adapter provides this check. Actual numerical '
+                 'coverage and accuracy are not proven. Conditional ports are still shown for composition. '
+                 'Named ports take precedence '
+                 'over generic root discovery, which tests unadapted Registry roots only.')
+    else:
+        ids = [r['id'] for r in payload['discovery']['algorithms']
+               if r['candidate_status'] in ('ROOT_APPLICABLE', 'COMPOSABLE_VIA_BRIDGE')]
+        scope = ('Registry roots proven compatible or with a discovered bridge; conditional operators remain '
+                 'in discovery for upstream compositions. Complete numerical graph space is not enumerated.')
+    manifest = review_manifest(ids,scope)
+    if components is not None:
+        manifest['conditional_port_ids'] = sorted(set(components)-set(ids))
+        manifest['exposed_port_count'] = len(components)
+    return manifest
 
 
 def apply_prepared_recommendation(registry,context,request,folder,*,components=None,resources=()):
@@ -46,6 +67,7 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
         payload['resources']['named_ports']=list(resources)
         payload['graph_schema']['parents']='source:N, declared named resource, or preceding node'
         payload['binding_scope']='Paired spatial estimates; only declared component ports can execute here'
+    manifest = payload['first_round_catalogue'] = _review_space(payload, components)
     save(folder/'prepared_recommendation_request.json',payload)
     key=hashlib.sha256(json.dumps(payload,sort_keys=True,default=str).encode()).hexdigest()
     result=dict(request,initial_algorithms=[],recommended_recipes=[],recommended_graphs=[])
@@ -60,13 +82,29 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
                 save(folder/f'prepared_recommendation_response_{attempt+1}.json',proposed)
                 try:
                     graph=validate(proposed.get('graph'),registry,len(context.sources),components=components,resources=resources)
-                    receipt['attempts'].append(dict(status='STRUCTURE_ADMITTED'))
+                    review = review_receipt(manifest, proposed.get('algorithm_review'))
+                    if (not attempt and manifest['count'] and getattr(session['provider'],'requires_catalogue_review',False)
+                            and not review['met']):
+                        # The format repair cannot erase a useful structure or change the evaluation budget.
+                        receipt['first_response_review'] = review
+                        try:
+                            correction = session['provider'](dict(payload, accepted_graph=graph,
+                                catalogue_review_reminder=manifest['instruction']))
+                            save(folder/'prepared_recommendation_review_response.json',correction)
+                            repaired = review_receipt(manifest, correction.get('algorithm_review') if isinstance(correction,dict) else None)
+                            if repaired['declared_reviewed'] > review['declared_reviewed']:
+                                proposed = dict(proposed,algorithm_review=correction['algorithm_review'])
+                                review = repaired
+                        except (ValueError,KeyError,TypeError,OSError,RuntimeError) as exc:
+                            receipt['review_repair_error'] = str(exc)[:400]
+                    receipt['attempts'].append(dict(status='STRUCTURE_ADMITTED', catalogue_review=review))
                     session['cache'][key]=proposed
                     break
                 except (ValueError,KeyError,TypeError) as exc:
                     receipt['attempts'].append(dict(status='REJECTED',reason=str(exc)))
                     if attempt:raise
                     payload=dict(payload,previous_proposal=proposed,contract_failure=str(exc))
+        receipt['catalogue_review'] = review_receipt(manifest, proposed.get('algorithm_review'))
         result['recommended_graphs']=[dict(id='prepared-ds-graph',graph=graph,scope=dict(variable=context.variable),reason=str(proposed.get('reason','')))]
         receipt.update(status='SEARCH_PROPOSAL',numerically_verified=False)
     except (ValueError,KeyError,TypeError,OSError,TimeoutError,RuntimeError) as exc:
@@ -109,13 +147,16 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
                    development_input_summary=evidence.inventory(), budget=budget)
     payload['target'].pop('paired_positions', None)
     payload['resources']['named_ports'] = list(resources)
+    manifest = payload['first_round_catalogue'] = _review_space(payload, components)
+    first_review = accepted_review = None
+    review_reminder = None
     checks, trials, events = [], [], []
     previous_feedback = None
     seen = {}
     provider_seconds = 0.
     stop_reason = 'CALL_BUDGET_EXHAUSTED'
     for turn in range(1, budget['model_calls'] + 1):
-        message = dict(payload, turn=turn, evidence_results=list(checks), development_trials=list(trials),
+        message = dict(payload, turn=turn, **({'catalogue_review_reminder':review_reminder} if review_reminder else {}), evidence_results=list(checks), development_trials=list(trials),
                        previous_feedback=previous_feedback,
                        remaining_budget=dict(model_calls_after_this=budget['model_calls']-turn,
                                              checks=budget['checks']-len(checks), trials=budget['trials']-len(trials)))
@@ -135,6 +176,23 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
             action = response.get('action') or ('propose' if 'graph' in response else None)
             record.update(action=action, reason=str(response.get('reason', ''))[:1200],
                           api_receipts=response.get('api_receipts', []))
+            if accepted_review is None:
+                review = review_receipt(manifest, response.get('algorithm_review'))
+                if first_review is None:
+                    first_review = review
+                record['catalogue_review'] = review
+                if review['met']:
+                    accepted_review = review
+                    review_reminder = None
+                elif (manifest['count'] and getattr(session['provider'], 'requires_catalogue_review', False)
+                      and review_reminder is None):
+                    review_reminder = dict(status='CATALOGUE_REVIEW_INCOMPLETE', reviewed=review['declared_reviewed'],
+                                           minimum=review['minimum'], instruction=manifest['instruction'])
+                    record['review_feedback'] = review_reminder
+                    # Preserve and score valid proposals. If the provider stopped immediately,
+                    # ask for the missing evidence once within the existing call budget.
+                    if action == 'stop' and turn < budget['model_calls']:
+                        continue
             if action == 'stop':
                 stop_reason = 'MODEL_STOPPED'
                 break
@@ -162,10 +220,6 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
                 for node in graph['nodes']:
                     if node['algorithm'] not in components:
                         raise ValueError('Algorithm has no bound execution port: '+node['algorithm'])
-                    for name, value in node['parameters'].items():
-                        domain = components[node['algorithm']]['parameter_domains'].get(name)
-                        if not isinstance(value, (float, int)) or isinstance(value, bool) or domain is None or value not in domain:
-                            raise ValueError('Parameter outside registered domain: '+name)
                 proposal['graph'] = graph
                 signature = graph_signature(graph)
                 if signature in seen:
@@ -196,6 +250,12 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
         row['status'] == 'PASS' for row in trials) else 'RECOMMENDATION_FAILED_OPEN_SEARCH_CONTINUES',
         task=payload['task'], variable=context.variable, sample_count=len(payload['retained_samples']),
         baseline=baseline, available_tools=evidence.spec(), evidence_results=checks, attempts=events,
+        catalogue_coverage=dict(denominator_scope=manifest['scope'], exposed_ids=manifest['algorithm_ids'],
+                                first_response=first_review, admitted_review=accepted_review,
+                                proposed_ids=sorted({n['algorithm'] for t in trials if isinstance(t.get('graph'), dict)
+                                                     and isinstance(t['graph'].get('nodes'), list)
+                                                     for n in t['graph']['nodes'] if isinstance(n, dict) and isinstance(n.get('algorithm'), str)}),
+                                passing_trial_ids=[t['id'] for t in trials if t['status']=='PASS']),
         development_trials=trials, stop_reason=stop_reason, final_holdout_sent=False, provider_seconds=provider_seconds,
         seconds=perf_counter()-started)
     save(Path(folder)/'prepared_recommendation_request.json', payload)
@@ -480,13 +540,13 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         if components and algorithm in components:
             plugin = None
             spec = SimpleNamespace(id=algorithm,status='available',category='task_component',input_contract=components[algorithm])
-            contract_domains = set()
+            contract_domains = dict(spec.input_contract.get('parameter_domains', {}))
         else:
             plugin = registry.get(algorithm)
             spec = plugin.spec
             if not is_executable_plugin(spec, plugin) or spec.category == 'validation':
                 raise ValueError('Algorithm unavailable for processing: ' + spec.id)
-            contract_domains = set(contract_for_spec(spec, plugin).parameter_domains)
+            contract_domains = dict(contract_for_spec(spec, plugin).parameter_domains)
         if spec.status != 'available' or spec.category == 'validation':
             raise ValueError('Algorithm unavailable for processing: ' + spec.id)
         parents = node.get('parents')
@@ -504,9 +564,11 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         # never to a language model's parameter dictionary.
         allowed = (set(spec.input_contract.get('parameter_domains', {}))
                    | set(spec.input_contract.get('requires_parameters', []))
-                   | contract_domains)
+                   | set(contract_domains))
         if set(parameters) - allowed or set(parameters) & set(spec.input_contract.get('requires_resources',())):
             raise ValueError('Undeclared recommended parameters: ' + spec.id)
+        parameters = {name: parameter_value(name, value, contract_domains[name]) if name in contract_domains else value
+                      for name, value in parameters.items()}
         if plugin is not None:
             from .port_contracts import validate_parameter_values
             validate_parameter_values(spec, parameters)
@@ -900,13 +962,19 @@ def proposal_request(registry, context, request):
             splits=sorted(table['split'].astype(str).unique().tolist()) if 'split' in table else [],
             scope='Actual allowed conditioning/training resource only')
     from .port_contracts import PortState
+    target_purpose = {}
+    declared = request.get('delivery_target') or {}
+    if declared.get('kind') == 'wrf_2m_temperature_station_gap' and type(declared.get('gap_count')) is int and declared['gap_count'] >= 0:
+        target_purpose['delivery_target'] = dict(purpose='Fill WRF same-time 2 m air temperature gaps',
+                geometry='paired station locations', gap_count=declared['gap_count'],
+                conditioning='retained training observations only; development and final labels excluded')
     return dict(stage='registered_graph',protocol=VERSION,task=request['task'],
         variable=context.variable,semantic_type=context.semantic_type,
         sources=[dict(id=f'source:{i}',features=value,
             port_state=PortState.from_dataset(context.sources[i].dataset,context.variable,semantic_type=context.semantic_type).model_dump(),
             provenance=context.sources[i].dataset.attrs.get('feature_scope','Actual parsed/isolated input')) for i,value in enumerate(features)],
         requirements=decision,discovery=discovery,algorithms=catalogue(registry),
-        target=dict(latitude=list(context.target_lat) if context.target_lat is not None else None,
+        target=dict(**target_purpose,latitude=list(context.target_lat) if context.target_lat is not None else None,
             longitude=list(context.target_lon) if context.target_lon is not None else None,
             times=request.get('target_times'),unit=context.model_constraints.get('unit'),
             temporal_semantics=request.get('temporal_semantics'),nonnegative=context.model_constraints.get('nonnegative'),

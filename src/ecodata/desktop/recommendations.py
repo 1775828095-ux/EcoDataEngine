@@ -374,6 +374,12 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 time_frequency_reason=bound.get('time_frequency_reason'),
                 evaluation='Executable preprocessing/alignment DAG verified by PortState propagation and Raw/Result quality gates',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
+    from ecodata.algorithms.recommendation_contract import review_manifest
+    for task in tasks:
+        bound_components = (task.get('graph_protocol') or {}).get('components')
+        if bound_components:
+            task['first_round_catalogue'] = review_manifest(bound_components,
+                'Distinct processing ports in the task graph protocol. Data compatibility and numerical quality need separate checks.')
     request=dict(stage="recommendation",target_model=approved["target_model"],tasks=recommendation_metadata(tasks),
                  shared_algorithm_catalogue=shared_algorithm_catalogue(),
                  task_requirements=approved.get('task_requirements',{}),
@@ -1194,29 +1200,8 @@ def validate_graph_option(entry,protocol):
         for key,domain in domains.items():
             if key not in node['parameters']:
                 continue
-            val = node['parameters'][key]
-            if isinstance(domain,(list,tuple)) and val not in domain:
-                raise ValueError('Graph parameter outside registered domain: '+key)
-            elif isinstance(domain,dict) and domain.get('type')=='string':
-                if not isinstance(val,str) or len(val.strip())<int(domain.get('minLength',0)):
-                    raise ValueError('Graph parameter outside registered domain: '+key)
-                if key=='target_time_frequency':
-                    from ecodata.temporal.semantic import normalize_frequency
-                    try:
-                        node['parameters'][key] = normalize_frequency(val)
-                    except Exception as exc:
-                        raise ValueError('Graph parameter outside registered domain: '+key) from exc
-            elif isinstance(domain,dict) and domain.get('type') in {'number','integer'}:
-                if isinstance(val,bool) or not isinstance(val,(int,float)):
-                    raise ValueError('Graph parameter outside registered domain: '+key)
-                if 'minimum' in domain and val < domain['minimum']:
-                    raise ValueError('Graph parameter outside registered domain: '+key)
-                if 'exclusiveMinimum' in domain and val <= domain['exclusiveMinimum']:
-                    raise ValueError('Graph parameter outside registered domain: '+key)
-                if 'maximum' in domain and val > domain['maximum']:
-                    raise ValueError('Graph parameter outside registered domain: '+key)
-                if 'exclusiveMaximum' in domain and val >= domain['exclusiveMaximum']:
-                    raise ValueError('Graph parameter outside registered domain: '+key)
+            from ecodata.algorithms.recommendation_contract import parameter_value
+            node['parameters'][key] = parameter_value(key, node['parameters'][key], domain)
     option=dict(id='generated_graph',graph=graph,steps=[node['algorithm'] for node in graph['nodes']])
     if repaired:
         option['auto_repaired'] = True
@@ -1296,6 +1281,11 @@ def validate(raw, summary):
                 name=recipe_name(steps) or '保留已满足要求的输入来源',
                 description='DS自主构图 · 尚需真实执行与最终复核',scope=dict(variable=variable or next(iter(quantities))),
                 reason=reason,explanation=explanation(task,reason)))
+            if task.get('first_round_catalogue'):
+                from ecodata.algorithms.recommendation_contract import review_receipt
+                reports = raw.get('task_algorithm_reviews')
+                recommendations[-1]['catalogue_review'] = review_receipt(task['first_round_catalogue'],
+                    reports.get(key[0]) if isinstance(reports,dict) else None)
             if task.get('prepared_graph_service'):
                 recommendations[-1]['autonomous_recommendation']=True
             confirmed.add(key[0])

@@ -120,15 +120,23 @@ def test_failed_online_proposal_continues_lawful_search_without_relaxing_quality
     assert result['product'] and not result['recommendation_validation']
 
 
+def _sealed_scan(tmp_path):
+    from ecodata.desktop.scan import inventory
+    source = tmp_path/'source-input'
+    source.mkdir(exist_ok=True)
+    (source/'measurement.csv').write_text('time,value\n2000-01-01,2\n')
+    return dict(path=source,signature=tuple(inventory(source)))
+
+
 def test_selected_workflow_owns_request_local_provider(monkeypatch,tmp_path):
     from ecodata.desktop import selected_processing,service
     provider=lambda payload:None
     monkeypatch.setattr(service,'prepared_graph_provider',lambda *args:provider)
     seen=[]
     monkeypatch.setattr(selected_processing,'_run',lambda *a,**kw:seen.append(has_recommender()) or {})
-    selected_processing.run({},[('C1:fusion',dict(autonomous_recommendation=True))],tmp_path)
+    selected_processing.run(_sealed_scan(tmp_path),[('C1:fusion',dict(autonomous_recommendation=True))],tmp_path)
     assert seen==[True] and not has_recommender()
-    selected_processing.run({},[('C1:fusion',dict(autonomous_recommendation=True))],tmp_path,mock=True)
+    selected_processing.run(_sealed_scan(tmp_path),[('C1:fusion',dict(autonomous_recommendation=True))],tmp_path,mock=True)
     assert seen==[True,False] and not has_recommender()
 
 
@@ -167,7 +175,7 @@ def test_original_workbench_owns_same_request_local_provider(monkeypatch,tmp_pat
     monkeypatch.setattr(service,'prepared_graph_provider',lambda *args:lambda payload:None)
     seen=[]
     monkeypatch.setattr(service,'_run_original_workbench',lambda *a,**kw:seen.append(has_recommender()) or {})
-    service.run_original_workbench({},'swat_plus',tmp_path,recommendations=[dict(autonomous_recommendation=True)])
+    service.run_original_workbench(_sealed_scan(tmp_path),'swat_plus',tmp_path,recommendations=[dict(autonomous_recommendation=True)])
     assert seen==[True] and not has_recommender()
 
 
@@ -334,7 +342,7 @@ def test_desktop_transport_returns_scores_to_graph_only_model_reply(tmp_path, mo
 
     monkeypatch.setattr(deepseek_transport, "fetch", fetch)
     monkeypatch.setattr(selected_processing, "_run", run_backend)
-    result = selected_processing.run({}, [("C1:fusion", dict(autonomous_recommendation=True))],
+    result = selected_processing.run(_sealed_scan(tmp_path), [("C1:fusion", dict(autonomous_recommendation=True))],
                                      tmp_path / "run", api_key="test-key")
     audit = result["fusion_agent_audit"]
     assert len(calls) == 4 and audit["attempts"][-1]["action"] == "stop"

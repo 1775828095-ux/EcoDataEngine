@@ -11,8 +11,9 @@ from ecodata.core.schemas import EcoDataBundle
 
 
 def operations(registry):
+    from ecodata.algorithms.port_contracts import is_executable_plugin
     return {spec.id:spec for spec in registry.specs()
-            if spec.status=='available' and spec.category=='observation_interpolation'
+            if is_executable_plugin(spec,registry.get(spec.id)) and spec.category=='observation_interpolation'
             and spec.requires_observations}
 
 
@@ -101,8 +102,15 @@ def _paired_field_context(plugin, parent_arrays, cohort, request, *, parameters=
     elif plugin.spec.id == 'units.harmonize':
         params.setdefault('target_unit', unit)
     elif plugin.spec.id == 'constraint.declared_range_projection':
-        lo = 0.0 if constraints['nonnegative'] else -1e6
-        params.setdefault('target_valid_range', [lo, 1e6])
+        # A model may use declared physical bounds, never manufacture its own.
+        bounds = (request.get('parameters') or {}).get('target_valid_range')
+        if (not isinstance(bounds, (list,tuple)) or len(bounds) != 2
+                or any(type(x) not in (int,float) or not np.isfinite(x) for x in bounds)
+                or bounds[0] >= bounds[1]):
+            raise ValueError('Range projection requires declared finite physical bounds')
+        if 'target_valid_range' in params and list(params['target_valid_range']) != list(bounds):
+            raise ValueError('Graph bounds differ from the declared physical bounds')
+        params['target_valid_range'] = list(bounds)
     elif plugin.spec.id in {'temporal.semantic', 'temporal.semantic_resample'}:
         if not request.get('target_time_frequency'):
             raise ValueError('Temporal aggregation needs a declared target frequency')
@@ -175,13 +183,44 @@ def execute(plugin, values, cohort, request, *, parameters=None, timeout=None):
         return result,json.loads((folder/'report.json').read_text(encoding='utf8'))
 
 
-def _execute(plugin, values, cohort, request, *, parameters=None):
-    xy=cohort['allxy'];station=cohort['sxy']
-    # Upstream station kernels already evaluate points. Do not expand N paired
-    # queries into an N x N rectangular grid containing unrequested locations.
+def _station_template(cohort,request):
+    xy=cohort['allxy']
+    # Paired queries must never expand into an N-by-N grid.
     template=xr.Dataset({request['variable']:('point',np.full(len(xy),np.nan))},
         coords=dict(point=np.arange(len(xy)),lat=('point',xy[:,1]),lon=('point',xy[:,0])),attrs=dict(crs='EPSG:4326'))
     template[request['variable']].attrs=dict(units=request['unit'],data_kind='continuous',spatial_semantics='point')
+    return template
+
+
+def _station_context(template,cohort,request,frame_index,row,parameters):
+    station=cohort['sxy']
+    observations=pd.DataFrame(dict(longitude=station[:,0],latitude=station[:,1],value=row,
+            unit=request['unit'],split='train'))
+    return AlgorithmContext((EcoDataBundle(template),),request['variable'],'continuous',
+            auxiliaries=tuple(ds.sel(time=cohort['times'][frame_index]) if 'time' in ds.coords else ds
+                              for ds in cohort.get('auxiliary_fields', ())),
+            observations=observations,parameters=parameters,
+            model_constraints=dict(unit=request['unit']))
+
+
+
+def compatible_station_operations(registry,cohort,request,operations):
+    """Compatibility on the first retained frame, not a promised score or finite output."""
+    template=_station_template(cohort,request)
+    context=_station_context(template,cohort,request,0,cohort['y'][0],dict(observation_crs='EPSG:4326',paired_target=True))
+    result=set()
+    for identifier in operations:
+        try:
+            if registry.get(identifier).compatibility(context).eligible:
+                result.add(identifier)
+        except (ValueError,KeyError,TypeError,RuntimeError,ImportError):
+            continue  # Still conditional; do not blacklist alternative bindings.
+    return result
+
+
+def _execute(plugin, values, cohort, request, *, parameters=None):
+    xy=cohort['allxy']
+    template=_station_template(cohort,request)
     merged_params = dict(observation_crs='EPSG:4326', paired_target=True)
     if parameters:
         for k, v in parameters.items():
@@ -189,13 +228,7 @@ def _execute(plugin, values, cohort, request, *, parameters=None):
                 merged_params[k] = v
     result=[];reports=[]
     for frame_index, row in enumerate(values):
-        observations=pd.DataFrame(dict(longitude=station[:,0],latitude=station[:,1],value=row,
-            unit=request['unit'],split='train'))
-        context=AlgorithmContext((EcoDataBundle(template),),request['variable'],'continuous',
-            auxiliaries=tuple(ds.sel(time=cohort['times'][frame_index]) if 'time' in ds.coords else ds
-                              for ds in cohort.get('auxiliary_fields', ())),
-            observations=observations,parameters=merged_params,
-            model_constraints=dict(unit=request['unit']))
+        context = _station_context(template,cohort,request,frame_index,row,merged_params)
         check=plugin.compatibility(context)
         if not check.eligible:raise ValueError('Actual retained station contract: '+str(check.reasons))
         product=plugin.run(context)

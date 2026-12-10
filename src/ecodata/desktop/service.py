@@ -74,6 +74,7 @@ def prepared_graph_provider(api_key=None,progress=None):
         response=send(approved,approved.digest,api_key=api_key or load(),
             on_receipt=receipts.append,on_progress=progress)
         return dict(response,api_receipts=receipts)
+    propose.requires_catalogue_review = True
     return propose
 
 def suggest(scan, profile, role, output_format):
@@ -223,6 +224,17 @@ def budget_recommendation(summary, body, encode, max_tokens):
         if len(body) <= input_budget:
             return reduced, body
 
+    # Registered graph requests use 'algorithms', not 'shared_algorithm_catalogue'.
+    # Keep every ID, typed parameter domain, named port, and first-round manifest;
+    # the generated Pydantic schema repeats the same domain and wastes context.
+    if reduced.get('stage') == 'registered_graph' and isinstance(reduced.get('algorithms'),dict):
+        for entry in reduced['algorithms'].values():
+            if isinstance(entry,dict):
+                entry.pop('parameter_json_schema',None)
+        body=encode(reduced)
+        if len(body) <= input_budget:
+            return reduced,body
+
     fields = []
     for task in reduced.get("tasks", ()):
         counts = task.get("source_sample_counts", task.get("pretrial_evidence", {}).get("source_sample_counts", {}))
@@ -280,6 +292,11 @@ def preview(summary, file=None, *, local_evidence=None):
                 "validation类别由平台自动质量门执行，不能当处理节点加入图。各算法均经过本地发现；CONDITIONAL不代表已经可执行，不得猜测未知单位或语义。"
                 "请说明输入证据、实际父边、所提供能力及限制；不声称未执行的数值收益。")
         prompt+=" components若存在，描述已有任务操作的真实端口，也可用于构图；其他Registry条目若缺此任务端口，不能假装已可执行。"
+    if stage=='registered_graph' and loaded.get('first_round_catalogue'):
+        prompt += (" 首次提名或停止前，须比较 first_round_catalogue 的至少 minimum_review_count 个不同ID。"
+                   "回复 algorithm_review 数组，每组含 decision=shortlist或defer、ids、基于当前输入的具体reason；"
+                   "可以按同一理由分组。defer不等于算法不可用。开发试跑分数而非审阅数量决定最终选择。"
+                   "有components时用实际任务端口判断可提名性，通用discovery的CONDITIONAL不是禁止。")
     if stage=='registered_graph' and loaded.get('agent_mode') == 'development_evidence_v1':
         prompt += (" 多轮协议优先于前述单图响应格式。每轮必须返回 action。根据当前任务的疑点主动请求必要统计：返回 "
                    '{"action":"inspect","checks":[{"id":"工具ID","sources":["左ID","右ID"]}],"reason":"具体疑点"}。'
@@ -388,8 +405,7 @@ def preview(summary, file=None, *, local_evidence=None):
         if any(t.get('graph_protocol') for t in summary.get('tasks',())):
             prompt+=(" 有 graph_protocol 的任务可在任意方案中用 graph 替代 correction，自主连接有契约的算法。"
                      "给出 time_matching、reason 和 graph={nodes:[{id,algorithm,parents,parameters}],output}。"
-                     "优先从任务 graph_protocol.components 中选择实际支持 source:0 的算子（如 bias.xsdba_eqm/dqm/qdm/scaling、"
-                     "bias.prior_series_affine/ratio/monthly_ratio、quality.robust_spike_mask、constraint.series_nonnegative 等），"
+                     "比较 graph_protocol.components 全部任务端口，不把传统配方或算法举例当作可用白名单。"
                      "一个源为已配对的背景，时间校准状态与 split=train 训练参考由平台在训练段拟合；开发、正式评分点仅用于评价。"
                      "对齐方式必须来自该任务的 time_matching，节点与父边必须满足 graph_protocol。")
         if summary.get("repair_feedback"):
@@ -577,6 +593,12 @@ def preview(summary, file=None, *, local_evidence=None):
         output_tokens=8192
     if stage=="file_classification":
         output_tokens=max(4096,min(65536,len(loaded.get("files",[]))*42))
+    if stage in {'station_proposal','recommendation'} and any(t.get('first_round_catalogue') for t in loaded.get('tasks',())):
+        prompt += (" 每个有first_round_catalogue的任务须在首轮比较其中至少minimum_review_count个ID。"
+                   "另返回task_algorithm_reviews对象，以任务id为键；值为含decision=shortlist或defer、ids数组及"
+                   "当前数据具体理由reason的分组数组。没有首选不代表算法不可用；只对合法候选试跑。")
+    if loaded.get('catalogue_review_only') and stage=='station_proposal':
+        prompt += " 已保存可试跑的方案，本次只补齐task_algorithm_reviews，不要改写proposals。"
     effort="high" if stage in {"decision","recommendation","station_proposal","fusion_review","bayesian_revision","regime_partition"} else "low"
     reasoning_tokens=8192 if effort=="high" else 4096
     max_tokens = min(384*1024, output_tokens+reasoning_tokens)

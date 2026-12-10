@@ -43,7 +43,12 @@ def components(execution):
 def proposal_task(task, execution, methods):
     available = components(execution)
     available["time_matching"] = {method: available["time_matching"][method] for method in methods}
-    return {**{key: task[key] for key in ("id", "context", "verified_checks", "engineering_note")},
+    from ecodata.algorithms.recommendation_contract import review_manifest
+    identifiers = (set((task.get('graph_protocol') or {}).get('components') or {}) |
+                   set(available['time_matching']) | (set(available['correction']) - {UNCALIBRATED}))
+    manifest = review_manifest(identifiers, 'Distinct paired-station adapter, time matching and correction ports. '
+                               'Chronological fitting requirements and actual station data still gate trials.')
+    return {'first_round_catalogue':manifest, **{key: task[key] for key in ("id", "context", "verified_checks", "engineering_note")},
             "executable_components": available,
             **({"graph_protocol":task["graph_protocol"]} if task.get("graph_protocol") else {}),
             "source_sample_counts": task["pretrial_evidence"]["source_sample_counts"]}
@@ -652,15 +657,36 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     from . import recommendations, service
 
     receipts, digests, outcomes = [], {}, {}
+    coverage = {}
+    review_retry_used = False
     tasks = {task["id"]: task for task in plan["tasks"]}
 
     def send(phase, summary):
+        nonlocal review_retry_used
         request = service.preview(summary)
         digests[phase] = request.digest
         if on_request is not None:
             on_request(request)
-        return service.send(request, request.digest, mock, api_key=api_key,
-                            on_progress=progress, on_receipt=receipts.append)
+        response = service.send(request, request.digest, mock, api_key=api_key,
+                                on_progress=progress, on_receipt=receipts.append)
+        if summary.get('stage') == 'station_proposal':
+            from ecodata.algorithms.recommendation_contract import review_receipt
+            reports = response.get('task_algorithm_reviews', {}) if isinstance(response,dict) else {}
+            coverage[phase] = {
+                t['id']:review_receipt(t['first_round_catalogue'],
+                          reports.get(t['id']) if isinstance(reports,dict) else None)
+                for t in summary.get('tasks',()) if t.get('first_round_catalogue')}
+            if (not mock and api_key and not review_retry_used and isinstance(response,dict)
+                    and response.get('proposals') and any(row['denominator'] and not row['met'] for row in coverage[phase].values())):
+                # At most one supplementary request across all groups, retaining the original proposed recipes.
+                review_retry_used = True
+                try:
+                    send(phase+':catalogue_review', dict(summary, catalogue_review_only=True,
+                         review_feedback={k:dict(reviewed=v['declared_reviewed'],minimum=v['minimum'])
+                                          for k,v in coverage[phase].items()}))
+                except READ_ERRORS as exc:
+                    coverage[phase+':catalogue_review_error'] = str(exc)[:400]
+        return response
 
     proposal_tasks, trials = [], {}
     for task_id, task in tasks.items():
@@ -683,7 +709,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                                         training_count=len(trial.training), available_formal_count=len(trial.formal))
     if not proposal_tasks:
         return [advisory(tasks[key], value) for key, value in outcomes.items()], dict(
-            status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests)
+            status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests, catalogue_reviews=coverage)
     if api_key and not mock:
         for proposal in proposal_tasks:
             tid = proposal["id"]
@@ -742,7 +768,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                         if sig not in seen_steps:
                             seen_steps.add(sig)
                             tag = "single_source_control" if corr == UNCALIBRATED else f"platform_supp_{len(recipes)+1}"
-                            recipes.append(dict(cand, id=tag))
+                            recipes.append(dict(cand, id=tag, nomination_origin='platform_comparator'))
                     if len(recipes) >= 2 and any(r.get("correction") != UNCALIBRATED for r in recipes) and any(r.get("correction") == UNCALIBRATED for r in recipes):
                         break
             if len(recipes) < 2:
@@ -933,4 +959,4 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     chosen = {row["task"] for row in selected}
     selected.extend(advisory(tasks[task_id], report) for task_id, report in outcomes.items() if task_id not in chosen)
     return selected, dict(status="SIMULATED" if mock else "COMPLETED" if chosen else "STATION_PENDING",
-                          api_receipts=receipts, station_request_sha256=digests)
+                          api_receipts=receipts, station_request_sha256=digests, catalogue_reviews=coverage)

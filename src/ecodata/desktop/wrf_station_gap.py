@@ -480,6 +480,7 @@ def public_inputs(scan, task):
     block_codes={b:i for i,b in enumerate(sorted(set(blocks)))}
     request=dict(task='multisource',variable=variable,physical_variable=variable,unit='K',semantic_type='continuous',
         temporal_semantics='instantaneous',processing_goal='spatial_fusion',observation_crs='EPSG:4326',
+        delivery_target=dict(kind='wrf_2m_temperature_station_gap', gap_count=int((roles=='gap').sum())),
         allow_training=True,mutation_control='random',parameters=dict(target_valid_range=[180,340]),
         spatial_validation=dict(training_ids=ids[roles=='training'].tolist(),development_ids=ids[roles=='development'].tolist(),
             block_by_station={i:block_codes[b] for i,b in zip(ids[usable & visible],blocks[usable & visible])}))
