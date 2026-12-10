@@ -38,6 +38,7 @@ def test_recommended_node_tries_next_parameter_binding(tmp_path, monkeypatch):
     search = engine(tmp_path)
     operation = DeclaredRangeProjection()
     search.registry.register(operation)
+    search.context.parameters['target_valid_range'] = [0, 1]
     monkeypatch.setattr(search, "options", lambda spec, parents: iter([
         {"target_valid_range": [5, 0]}, {"target_valid_range": [0, 1]},
     ]))

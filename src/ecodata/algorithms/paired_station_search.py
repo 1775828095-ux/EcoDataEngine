@@ -16,6 +16,48 @@ from ecodata.algorithms.numerical_search import save
 VERSION='paired_station_mutation_v2_blocked_confirmation'
 DEFAULT_BUDGET=dict(objective_limit=80,total_call_limit=120,proposal_limit=256,wall_seconds=30)
 
+
+def graph_catalogue(*, nonnegative=False):
+    """Inspect every registration against the actual single-field adapter ports.
+
+    Port admission is conditional, not numerical compatibility or an error score.
+    The ordinary executor still validates actual ancestors, states and outputs.
+    """
+    from .platform_search import platform_registry
+    from .contracts import accepts_source_count
+    from .port_contracts import contract_for_spec, is_executable_plugin, KIND_TIMED_GRID, KIND_ANY
+    registry = platform_registry()
+    components, audit = {}, []
+    for spec in registry.specs():
+        plugin = registry.get(spec.id)
+        contract = contract_for_spec(spec, plugin)
+        reasons = []
+        if not is_executable_plugin(spec, plugin):
+            reasons.append('Runtime unavailable: ' + spec.status)
+        if spec.category in {'validation', 'model_preprocessing'}:
+            reasons.append('Separate quality/model contract, not a field-processing node')
+        if spec.requires_observations or spec.requires_auxiliary:
+            reasons.append('Requires resource not exposed by this single-location adapter')
+        if not accepts_source_count(spec.input_contract, 1):
+            reasons.append('Requires multiple actual parent fields')
+        if any(KIND_TIMED_GRID not in port.accepted_kinds and KIND_ANY not in port.accepted_kinds
+               for port in contract.input_ports.values()):
+            reasons.append('Input morphology differs from a timed singleton field')
+        if contract.output_transform.get('kind') in {'embedding', 'feature_stack', 'vertical_profile'}:
+            reasons.append('Output cannot serve as a physical station time-series field')
+        if spec.id == 'constraint.series_nonnegative' and not nonnegative:
+            reasons.append('Nonnegative constraint not declared for this quantity')
+        audit.append(dict(id=spec.id, status='CONDITIONAL' if not reasons else 'NOT_BOUND_ON_THIS_ADAPTER',
+                          reasons=reasons, globally_unavailable=not is_executable_plugin(spec, plugin)))
+        if not reasons:
+            components[spec.id] = dict(source_arity=contract.source_arity, min_sources=contract.min_sources,
+                name=spec.name, capabilities=list(spec.capabilities), required_resources=list(spec.input_contract.get('requires_resources', ())),
+                applicability='CONDITIONAL: validate actual parent data, parameters and chronological state; not an accuracy claim',
+                parameter_domains=dict(contract.parameter_domains), requires_parameters=list(contract.requires_parameters),
+                input_ports={key: port.model_dump() for key, port in contract.input_ports.items()},
+                output_port=contract.output_port.model_dump())
+    return components, audit
+
 _SIGNED_TOKENS = (
     'temperature', 'temp', 't2m', 'tas', 'u10', 'v10', 'u_wind', 'v_wind',
     'anomaly', 'bias', 'residual', 'elevation', 'latitude', 'longitude',
@@ -175,6 +217,26 @@ def prepare(frame,variable,unit,*,temporal_semantics='instantaneous',unlocated_s
     return application,state,field(validation,'observed')[variable],field(test,'observed')[variable],protocol
 
 
+def partition_context(fit, query, variable, unit, *, nonnegative=None, temporal_semantics='instantaneous'):
+    """The same reference-free parent context for discovery and execution."""
+    from .platform_search import make_context
+    if fit.empty or fit.grid_time.max()>=query.grid_time.min():
+        raise ValueError('Station graph requires a separate preceding training block')
+    identity=pd.concat([fit[query.columns],query],ignore_index=True)
+    located={'latitude','longitude'}<=set(query.columns)
+    if located and any(identity[axis].nunique(dropna=False)!=1 for axis in ['latitude','longitude']):
+        raise ValueError('A moving station requires a trajectory contract')
+    field,state,source_id=paired_bindings(identity,fit,variable,unit,temporal_semantics=temporal_semantics,unlocated_series=not located)
+    data=field(query,'background')
+    ref_ds,hist_ds=paired_training_datasets(field,fit,variable)
+    request=dict(task='temporal',variable=variable,unit=unit,semantic_type='continuous',
+                 temporal_semantics=temporal_semantics,allow_training=True,nonnegative=nonnegative,
+                 parameters=dict(calibration_source_id=source_id),
+                 target_times=[str(value) for value in data.time.values])
+    context,_,_=make_context([('primary',data),('state',state),('training_reference',ref_ds),('historical_simulation',hist_ds)],request)
+    return context, data
+
+
 def predict_partition(graph,training,background,variable,unit,*,nonnegative=None,temporal_semantics='instantaneous'):
     """Replay a proposed graph on one frozen partition; only training contains observations."""
     from ecodata.algorithms.platform_search import make_context,platform_registry
@@ -191,20 +253,8 @@ def predict_partition(graph,training,background,variable,unit,*,nonnegative=None
     for station,query in background.groupby('station',sort=False):
         query=query.sort_values('grid_time')
         fit=training[training.station==station].sort_values('grid_time')
-        if fit.empty or fit.grid_time.max()>=query.grid_time.min():
-            raise ValueError('Station graph requires a separate preceding training block')
-        identity=pd.concat([fit[query.columns],query],ignore_index=True)
-        located={'latitude','longitude'}<=set(query.columns)
-        if located and any(identity[axis].nunique(dropna=False)!=1 for axis in ['latitude','longitude']):
-            raise ValueError('A moving station requires a trajectory contract')
-        field,state,source_id=paired_bindings(identity,fit,variable,unit,temporal_semantics=temporal_semantics,unlocated_series=not located)
-        data=field(query,'background')
-        ref_ds,hist_ds=paired_training_datasets(field,fit,variable)
-        request=dict(task='temporal',variable=variable,unit=unit,semantic_type='continuous',
-                     temporal_semantics=temporal_semantics,allow_training=True,nonnegative=is_nonnegative,
-                     parameters=dict(calibration_source_id=source_id),
-                     target_times=[str(value) for value in data.time.values])
-        context,_,_=make_context([('primary',data),('state',state),('training_reference',ref_ds),('historical_simulation',hist_ds)],request)
+        context, data = partition_context(fit, query, variable, unit,
+            nonnegative=is_nonnegative, temporal_semantics=temporal_semantics)
         result,_=execute_field_graph(graph,registry,context,auto_bridge=True)
         actual=result[variable]
         wanted=data[variable]

@@ -45,7 +45,8 @@ class DailyRecovery:
             capabilities=("daily_missing_recovery","retained_observation_protection"),
             input_contract=dict(source_arity=1,deterministic=True,state_complete=True,
                 requires_fitted_state=method=='month_mean',
-                parameter_domains=dict(max_gap_days=dict(source='observed_missing_run_lengths'))),
+                parameter_domains=dict(max_gap_days=dict(type='integer', minimum=1,
+                    source='observed_missing_run_lengths'))),
             backend="Existing reconstruct pandas/SciPy kernels; pandas fitted monthly mean",
             notes="Point series only; no spatial downscaling or daily-total inference from subdaily input")
 

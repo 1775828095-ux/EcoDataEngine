@@ -94,6 +94,25 @@ def training_evidence(task, execution, trial):
                 monthly_ratio_available=bool(months_ok),
             ),
         )
+        from ecodata.algorithms.paired_station_search import partition_context
+        from ecodata.algorithms.platform_search import platform_registry
+        from ecodata.algorithms.registered_graph import discover
+        # Reference labels in development/formal partitions never enter discovery.
+        station = trial.training.station.iloc[0]
+        fit = trial.training[trial.training.station == station].sort_values('grid_time')
+        query = trial.development[trial.development.station == station].sort_values('grid_time')
+        if not query.empty and fit.grid_time.max() < query.grid_time.min():
+            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude') if axis in query]
+            context, _ = partition_context(fit, query[columns], execution['quantity'], execution['unit'],
+                                          nonnegative=task['graph_protocol'].get('nonnegative'))
+            evidence = discover(platform_registry(), context)
+            task['graph_protocol']['input_discovery'] = evidence
+            for entry in evidence['algorithms']:
+                component = task['graph_protocol']['components'].get(entry['id'])
+                if component is not None:
+                    component['root_eligible'] = entry['root_eligible']
+                    component['applicability'] = entry['candidate_status']
+            task['graph_protocol']['discovery_scope'] = 'One actual retained station; root failures are conditional, not global exclusions; every proposed graph is executed on all frozen development samples'
     return task
 
 
@@ -788,7 +807,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 repair_outbound = dict(outbound, tasks=[repair_task], can_request_recommendation_evidence=False,
                                        repair_feedback=dict(
                                            development_trials=scores,
-                                           instruction="上一轮试跑有方案报错或未打赢原网格，请结合 failure_reason 与分块误差从 graph_protocol.components 返回新的 proposals（优先尝试 bias.xsdba_eqm/dqm/qdm/scaling、bias.prior_series_monthly_ratio 等）。",
+                                           instruction="上一轮试跑有方案报错或未优于原网格。请结合 failure_reason、分块误差、实际父边和资源，从 graph_protocol.components 提出不同的合法图；input_discovery 的根节点失败不等于全局不可用。不要凭算法名称预设赢家，不得发明物理边界或训练资料。",
                                        ))
                 try:
                     repaired_reply = send("proposal_trial_repair:" + task_id, repair_outbound)

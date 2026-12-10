@@ -318,11 +318,13 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         if route in {'station_grid','indexed_table_recipe'} and task['operation']=='fusion' and not task.get('advisory_only'):
             from ecodata.algorithms.paired_station_search import infer_nonnegative
             is_nonneg = infer_nonnegative(bound.get('quantity'), unit=bound.get('unit'), explicit=bound.get('nonnegative'))
+            from ecodata.algorithms.paired_station_search import graph_catalogue
+            paired_components, paired_audit = graph_catalogue(nonnegative=is_nonneg)
             task['graph_protocol']=dict(version='registered_graph_v1',source_count=1,
                 variable=bound.get('quantity'),
                 nonnegative=is_nonneg,
                 sources=[dict(id='source:0',role='prepared_station_background')],
-                components=paired_station_graph_components(nonnegative=is_nonneg),
+                components=paired_components, registry_port_audit=paired_audit,
                 state='Chronological training state fitted by the public paired adapter (including prior ratios, monthly_ratio when 12 months exist, and split=train training_reference/historical_simulation); never a supplied parameter',
                 evaluation='Disjoint reference remains local; all proposed graphs require actual execution and final review',
                 node_fields=['id','algorithm','parents','parameters'],output='algorithm node id',
@@ -395,34 +397,8 @@ def algorithm_registry():
 
 
 def paired_station_graph_components(*, nonnegative=False):
-    """Expose single-source time-series/bias/QC/constraint contracts executable on paired station cohorts."""
-    from ecodata.algorithms.platform_search import platform_registry
-    from ecodata.algorithms.contracts import accepts_source_count
-    from ecodata.algorithms.port_contracts import contract_for_spec
-
-    registry = platform_registry()
-    allowed_cats = {"bias_correction", "quality_control", "raster_constraint", "temporal_scale", "unit_conversion"}
-    blocked = {"bias.station_affine", "bias.dynamic_regime", "raster_task.nonnegative", "raster_task.coarse_consistency"}
-    out = {}
-    for spec in registry.specs():
-        identifier = spec.id
-        if spec.status != "available" or spec.category not in allowed_cats or identifier in blocked:
-            continue
-        if identifier == "constraint.series_nonnegative" and not nonnegative:
-            continue
-        plugin = registry.get(identifier)
-        c = contract_for_spec(spec, plugin)
-        if not c.executable or not accepts_source_count(spec.input_contract, 1):
-            continue
-        out[identifier] = dict(
-            source_arity=c.source_arity,
-            min_sources=c.min_sources,
-            parameter_domains=dict(c.parameter_domains),
-            requires_parameters=list(c.requires_parameters),
-            input_ports={k: v.model_dump() for k, v in c.input_ports.items()},
-            output_port=c.output_port.model_dump(),
-        )
-    return out
+    from ecodata.algorithms.paired_station_search import graph_catalogue
+    return graph_catalogue(nonnegative=nonnegative)[0]
 
 
 def alignment_graph_components(registry, *, per_source_time=False):

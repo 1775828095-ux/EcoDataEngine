@@ -111,7 +111,8 @@ class PriorGridForest:
 
 class DeclaredRangeProjection:
     spec=AlgorithmSpec('constraint.declared_range_projection','Explicit task range projection','1','raster_constraint','available',
-        ('rectilinear_grid',),('continuous',),input_contract=dict(source_arity=1),
+        ('rectilinear_grid',),('continuous',),input_contract=dict(source_arity=1,
+            task_bound_parameters=['target_valid_range']),
         capabilities=('physical_range_validation',),backend='NumPy clip using declared task bounds',license='BSD-3-Clause')
     def compatibility(self,context):
         bounds=context.parameters.get('target_valid_range')

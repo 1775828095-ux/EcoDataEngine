@@ -9,6 +9,12 @@ def parameter_value(name, value, domain):
             return any(isinstance(v, bool) == isinstance(option, bool) and v == option for option in schema)
         if not isinstance(schema, dict):
             return False
+        if 'enum' in schema and not accepts(v, schema['enum']):
+            return False
+        if 'anyOf' in schema:
+            return any(accepts(v, option) for option in schema['anyOf'])
+        if 'oneOf' in schema:
+            return sum(accepts(v, option) for option in schema['oneOf']) == 1
         kind = schema.get('type')
         if kind in ('number', 'integer'):
             if type(v) not in ((int, float) if kind == 'number' else (int,)) or not isfinite(v):
@@ -25,12 +31,19 @@ def parameter_value(name, value, domain):
             return (isinstance(v, list) and len(v) >= schema.get('minItems', 0)
                     and len(v) <= schema.get('maxItems', len(v))
                     and ('items' not in schema or all(accepts(item, schema['items']) for item in v)))
+        if kind == 'object':
+            if not isinstance(v, dict) or not set(schema.get('required', ())) <= set(v):
+                return False
+            properties = schema.get('properties', {})
+            if schema.get('additionalProperties') is False and set(v) - set(properties):
+                return False
+            return all(accepts(item, properties[key]) for key, item in v.items() if key in properties)
         if kind == 'any':
             return True
         return False
 
     if not accepts(value, domain):
-        raise ValueError('Graph parameter outside registered domain: '+name)
+        raise ValueError('Invalid parameter value: graph parameter outside registered domain: '+name)
     if name == 'target_time_frequency':
         from ecodata.temporal.semantic import normalize_frequency
         return normalize_frequency(value)

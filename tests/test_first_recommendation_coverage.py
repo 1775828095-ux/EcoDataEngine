@@ -34,6 +34,60 @@ def test_duplicate_unknown_and_unsupported_receipts_do_not_inflate_coverage():
     assert (review['denominator'], review['minimum'],review['declared_reviewed'],review['met'])==(3,2,1,False)
 
 
+def test_daily_dynamic_parameter_has_a_typed_domain():
+    from ecodata.algorithms.registered_graph import validate
+    registry = api.platform_registry()
+    graph = dict(nodes=[dict(id='recover', algorithm='reconstruction.daily_linear',
+        parents=['source:0'], parameters=dict(max_gap_days=2))], output='recover')
+    assert validate(graph, registry, 1)['nodes'][0]['parameters']['max_gap_days'] == 2
+    for invalid in (0, True, 2.5, '2'):
+        graph['nodes'][0]['parameters']['max_gap_days'] = invalid
+        with pytest.raises(ValueError):
+            validate(graph, registry, 1)
+
+
+def test_object_domain_accepts_declared_properties_and_rejects_conflicts():
+    domain = dict(type='object', properties=dict(clock=dict(type='string')),
+                  required=['clock'], additionalProperties=False)
+    assert parameter_value('window', {'clock':'UTC'}, domain) == {'clock':'UTC'}
+    for value in ({}, {'clock':1}, {'clock':'UTC', 'unexpected':True}, 'UTC'):
+        with pytest.raises(ValueError):
+            parameter_value('window', value, domain)
+
+
+def test_paired_catalogue_scans_all_and_exposes_temporal_operators():
+    from ecodata.algorithms.paired_station_search import graph_catalogue
+    from ecodata.desktop.recommendations import paired_station_graph_components
+    components, audit = graph_catalogue(nonnegative=True)
+    assert components == paired_station_graph_components(nonnegative=True)
+    assert {row['id'] for row in audit} == {spec.id for spec in api.platform_registry().specs()}
+    assert {'temporal.whittaker', 'temporal.raster_linear', 'reconstruction.daily_linear'} <= set(components)
+    rows = {row['id']:row for row in audit}
+    assert not rows['station.pykrige_ordinary']['globally_unavailable']
+    assert rows['station.pykrige_ordinary']['reasons']
+    assert rows['super_resolution.thera']['globally_unavailable']
+
+
+def test_candidate_cannot_invent_physical_bounds():
+    from dataclasses import replace
+    import xarray as xr
+    from ecodata.core.schemas import EcoDataBundle
+    from ecodata.algorithms.contracts import AlgorithmContext
+    from ecodata.algorithms.registered_graph import execute_field_graph
+    source = xr.Dataset({'v': ('time', [-2., 3.], {'units':'K'})}, coords={'time':pd.date_range('2020-01-01',periods=2)})
+    ctx = AlgorithmContext((EcoDataBundle(source),),'v','continuous')
+    graph = dict(nodes=[dict(id='clip',algorithm='constraint.declared_range_projection',parents=['source:0'],
+                            parameters=dict(target_valid_range=[0.,1000.]))],output='clip')
+    with pytest.raises(ValueError,match='Task-bound parameter'):
+        execute_field_graph(graph,api.platform_registry(),ctx)
+    declared = replace(ctx,parameters=dict(target_valid_range=[0.,1000.]))
+    product,_ = execute_field_graph(graph,api.platform_registry(),declared)
+    np.testing.assert_array_equal(product.v,[0.,3.])
+    graph['nodes'][0]['parameters']['target_valid_range']=[0.,2.]
+    with pytest.raises(ValueError,match='Task-bound parameter'):
+        execute_field_graph(graph,api.platform_registry(),declared)
+
+
 def test_registered_fractional_parameter_passes_typed_public_trial_and_first_round_wire(tmp_path,monkeypatch):
     inputs,req,_=declared()
     req['registry_expansion']=True

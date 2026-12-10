@@ -239,7 +239,7 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
         "uncertainty_variable": _param_entry(str | None, None, {"type": "string"}, "Optional uncertainty variable name"),
     },
     "constraint.declared_range_projection": {
-        "target_valid_range": _param_entry(list[float], [0.0, 1000.0], {"type": "array", "minItems": 2, "maxItems": 2}, "Physical [min, max] projection bounds"),
+        "target_valid_range": _param_entry(list[float] | None, None, {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "Explicit task [min, max]; no universal physical default"),
     },
     "scale.semantic_stack": {
         "alignment_only": _param_entry(bool, True, [True], "Restrict output to aligned feature stack without fusion"),

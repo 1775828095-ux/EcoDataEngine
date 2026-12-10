@@ -215,7 +215,13 @@ class Executor:
             if (identifier,mode) in self.adapters:continue
             def compute(inputs,parameters,external,identifier=identifier,arity=arity,state_required=state_required,resource_names=resource_names):
                 resources={name:inputs['resource_'+name].value for name in resource_names}
+                for name in self.registry.get(identifier).spec.input_contract.get('task_bound_parameters', ()):
+                    declared = self.context.parameters.get(name, self.context.model_constraints.get(name))
+                    if declared is None or (name in parameters and canonical(parameters[name]) != canonical(declared)):
+                        raise ValueError('Task-bound parameter missing or changed by candidate: '+name)
                 scientific={k:v for k,v in self.context.parameters.items() if k not in self.context_resources and k!='fitted_state'}
+                for name in self.registry.get(identifier).spec.input_contract.get('task_bound_parameters', ()):
+                    scientific[name] = self.context.parameters.get(name, self.context.model_constraints.get(name))
                 scientific.update({k:v for k,v in resources.items() if k not in {'observations','auxiliaries'}})
                 context=replace(self.context,sources=tuple(inputs['p'+str(i)].value for i in range(arity)),
                     observations=resources.get('observations'),auxiliaries=resources.get('auxiliaries',()),
