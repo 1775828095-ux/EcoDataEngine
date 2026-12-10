@@ -1,0 +1,541 @@
+{
+  "scope": "HTTPS fresh downloads; native Qt widgets in Linux offscreen, not Windows. Each declared native conversion separately from unassisted raw processing. One substitution: OS save dialog destination path. Zero DeepSeek requests or fusion searches in the conversion runs.",
+  "checkout": "4e0d70f1e5663687a31edd567a38d71694ff4342",
+  "parent": "25388a60e53329e36c0ecdb76aabd05ab3b6132f",
+  "ui": [
+    "start",
+    "continue",
+    "download"
+  ],
+  "original_source_bytes_committed": false,
+  "python": "3.12.16",
+  "Qt": "PySide6 6.12.1",
+  "first_party_integrations": [
+    "ecodata-existing-air-converters 0.1.0",
+    "ecodata-local-swat-converter 0.1.0"
+  ],
+  "cases": [
+    {
+      "model": "swat_plus",
+      "deepseek": "NOT_RUN",
+      "solver": "NOT_RUN",
+      "sources": [
+        {
+          "name": "aquifer.aqu",
+          "url": "https://raw.githubusercontent.com/swat-model/swatplus/62.0.0/refdata/Osu_1hru/aquifer.aqu",
+          "bytes": 5739,
+          "sha256": "68deabb4a43b785c66f8aa654a19c235c37bd48c6a4e9995726428d693c40987",
+          "via": "HTTPS"
+        },
+        {
+          "name": "initial.aqu",
+          "url": "https://raw.githubusercontent.com/swat-model/swatplus/62.0.0/refdata/Osu_1hru/initial.aqu",
+          "bytes": 339,
+          "sha256": "00d7b9f3f92f5ead9ef7c85387e953d75202b6c06bac85fb15862366ecc4a044",
+          "via": "HTTPS"
+        }
+      ],
+      "raw_default": {
+        "desktop_initial_members": 2,
+        "full_scan_members": 2,
+        "native_probe": "unavailable",
+        "native_control_count": 0,
+        "error": "ValueError: 数据中未识别到绑定转换场景的输入变量。需要：simulation_start、simulation_end、time_step、elevation、land_cover_class、sand、silt、clay、bulk_density、precipitation、air_temperature_max、air_temperature_min、solar_radiation、relative_humidity、wind_speed、object_id、longitude、latitude；aquifer.aqu 不能确定该文件用途，不会丢弃或混入融合；initial.aqu 不能确定该文件用途，不会丢弃或混入融合",
+        "seconds": 4.03
+      },
+      "declared_component": {
+        "desktop_initial_members": 2,
+        "full_scan_members": 4,
+        "native_probe": "declared",
+        "native_control_count": 0,
+        "status": "COMPONENT_EXPORTED",
+        "searches": 0,
+        "quality_checks": {
+          "format": "PASS",
+          "project": "NOT_REQUESTED",
+          "native": "NOT_RUN",
+          "scientific_definitions": "UNCONFIRMED",
+          "ai_review": "PENDING"
+        },
+        "download": {
+          "bytes": 8139,
+          "sha256": "5c13e0b059299a8a9780cfc8c83d26cc736d513512cb32ba73c7f9dd01329d97",
+          "members": [
+            "handoff.json",
+            "components/aquifer.aqu",
+            "components/README_aquifer.txt",
+            "components/conversion_report.json",
+            "_ecodata/final_check/30b905376b8d45d6828fb036e31e9d2d/continuation.json",
+            "_ecodata/final_check/30b905376b8d45d6828fb036e31e9d2d/final_check.json",
+            "_ecodata/recovery/d7006a4e91c62bce.json",
+            "desktop_issues.json",
+            "desktop_format_conversion.json"
+          ]
+        },
+        "independent_readback": {
+          "aquifers": 21,
+          "numeric_per_aquifer": 15
+        },
+        "seconds": 1.64
+      },
+      "qt_conversion": {
+        "buttons": [
+          "start",
+          "continue",
+          "download"
+        ],
+        "native_file_picker": "test-supplied path",
+        "bytes": 8138,
+        "sha256": "58e38aadb4dfc0a9484072fc36c4e8790a259afc0126ca375e638f55070b5e2e",
+        "independent_readback": {
+          "aquifers": 21,
+          "numeric_per_aquifer": 15
+        }
+      }
+    },
+    {
+      "model": "wrf",
+      "deepseek": "NOT_RUN",
+      "solver": "NOT_RUN",
+      "sources": [
+        {
+          "name": "wrf_ci.nc",
+          "url": "https://raw.githubusercontent.com/NCAR/wrf-python/658170d73bd01da03a18147d2eb9bead15c0581f/test/ci_tests/ci_test_file.nc",
+          "bytes": 3038932,
+          "sha256": "14bc3e901c252d8f1ebb230fd2450a8eb8875b8c15230c12de6f3d29177e26d0",
+          "via": "HTTPS"
+        },
+        {
+          "name": "oisst.nc",
+          "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202001/oisst-avhrr-v02r01.20200101.nc",
+          "bytes": 1694564,
+          "sha256": "11f1127a120f015a1412d44cccc5c94c364786f1f7b98615914ad5d418615ea4",
+          "via": "HTTPS"
+        }
+      ],
+      "ncar_native_T2_read": {
+        "title": " OUTPUT FROM WRF V3.8.1 MODEL",
+        "dimensions": {
+          "Time": 4,
+          "south_north": 48,
+          "west_east": 48
+        },
+        "units": "K",
+        "finite_cells": 9216,
+        "minimum_K": 299.44293212890625,
+        "maximum_K": 303.86431884765625
+      },
+      "raw_default": {
+        "desktop_initial_members": 1,
+        "full_scan_members": 1,
+        "native_probe": "unavailable",
+        "native_control_count": 0,
+        "error": "ValueError: 数据中未识别到绑定转换场景的输入变量。需要：elevation、land_cover_class、air_temperature、relative_humidity、wind_speed、surface_pressure、precipitation、surface_pressure、air_temperature、relative_humidity、wind_speed；wrf_ci.nc / T 坐标系未声明，不能仅凭经纬度猜测；wrf_ci.nc 未找到可用的模型字段绑定，保留来源记录",
+        "seconds": 3.56
+      },
+      "declared_component": {
+        "desktop_initial_members": 2,
+        "full_scan_members": 2,
+        "native_probe": "declared",
+        "native_control_count": 0,
+        "status": "COMPONENT_EXPORTED",
+        "searches": 0,
+        "quality_checks": {
+          "format": "PASS",
+          "project": "NOT_REQUESTED",
+          "native": "NOT_RUN",
+          "scientific_definitions": "UNCONFIRMED",
+          "ai_review": "PENDING"
+        },
+        "download": {
+          "bytes": 8046,
+          "sha256": "ff9681760f39a4b835eeab756bdb79e80a772307446da0071c9c31d50b038b8e",
+          "members": [
+            "handoff.json",
+            "components/SST_2020-01-01_12.wps",
+            "components/conversion_report.json",
+            "_ecodata/final_check/1bccf91b794c4ea1962c93245f32f4f7/continuation.json",
+            "_ecodata/final_check/1bccf91b794c4ea1962c93245f32f4f7/final_check.json",
+            "_ecodata/recovery/558a29ec49002265.json",
+            "desktop_issues.json",
+            "desktop_format_conversion.json"
+          ]
+        },
+        "independent_readback": {
+          "wps_version": 5,
+          "shape": [
+            4,
+            4
+          ],
+          "max_abs_error_K": 3.0517578125e-05
+        },
+        "seconds": 2.69
+      },
+      "qt_conversion": {
+        "buttons": [
+          "start",
+          "continue",
+          "download"
+        ],
+        "native_file_picker": "test-supplied path",
+        "bytes": 8048,
+        "sha256": "eb2c8f9c1f04124e57400ed109b830e678635bc7da6fc8210201eb63e3a082ac",
+        "independent_readback": {
+          "wps_version": 5,
+          "shape": [
+            4,
+            4
+          ],
+          "max_abs_error_K": 3.0517578125e-05
+        }
+      }
+    },
+    {
+      "model": "cmaq",
+      "deepseek": "NOT_RUN",
+      "solver": "NOT_RUN",
+      "sources": [
+        {
+          "name": "avprofile_cb6r3m_ae7_kmtbr_hemi2016_v53beta2_m3dry_col051_row068.csv",
+          "url": "https://raw.githubusercontent.com/USEPA/CMAQ/5.5/PREP/bcon/src/profile/avprofile_cb6r3m_ae7_kmtbr_hemi2016_v53beta2_m3dry_col051_row068.csv",
+          "bytes": 126942,
+          "sha256": "f390b4281f28b107e021d1072d72d4d9e262e06c7a7e904b8e924be0f22533f1",
+          "via": "HTTPS"
+        }
+      ],
+      "raw_default": {
+        "desktop_initial_members": 1,
+        "full_scan_members": 1,
+        "native_probe": "unavailable",
+        "native_control_count": 0,
+        "error": "ValueError: 数据中未识别到绑定转换场景的输入变量。需要：PM25、temperature、wind、humidity、elevation、PM25、mechanism_species；avprofile_cb6r3m_ae7_kmtbr_hemi2016_v53beta2_m3dry_col051_row068.csv Error tokenizing data. C error: Expected 1 fields in line 5, saw 3\n",
+        "seconds": 1.75
+      },
+      "declared_component": {
+        "desktop_initial_members": 2,
+        "full_scan_members": 2,
+        "native_probe": "declared",
+        "native_control_count": 0,
+        "status": "COMPONENT_EXPORTED",
+        "searches": 0,
+        "quality_checks": {
+          "format": "PASS",
+          "project": "NOT_REQUESTED",
+          "native": "NOT_RUN",
+          "scientific_definitions": "UNCONFIRMED",
+          "ai_review": "PENDING"
+        },
+        "download": {
+          "bytes": 54223,
+          "sha256": "baec7b32926c92899427beae80f131addca1d4855eea3cec9d03dc50b3207529",
+          "members": [
+            "handoff.json",
+            "components/BC_PROFILE_CMAQ55.csv",
+            "components/conversion_report.json",
+            "_ecodata/final_check/960b6fd43d4d40d48d03d21e4f524c68/continuation.json",
+            "_ecodata/final_check/960b6fd43d4d40d48d03d21e4f524c68/final_check.json",
+            "_ecodata/recovery/d7006a4e91c62bce.json",
+            "desktop_issues.json",
+            "desktop_format_conversion.json"
+          ]
+        },
+        "independent_readback": {
+          "variables": 251,
+          "layers": 44,
+          "numeric_values": 11044
+        },
+        "seconds": 1.64
+      },
+      "qt_conversion": {
+        "buttons": [
+          "start",
+          "continue",
+          "download"
+        ],
+        "native_file_picker": "test-supplied path",
+        "bytes": 54221,
+        "sha256": "057adb1316e91c6777f9a384bbeeb34a15d56ab69a3a099ada5329c627766777",
+        "independent_readback": {
+          "variables": 251,
+          "layers": 44,
+          "numeric_values": 11044
+        }
+      }
+    },
+    {
+      "model": "camx",
+      "deepseek": "NOT_RUN",
+      "solver": "NOT_RUN",
+      "sources": [
+        {
+          "name": "CAMx.in",
+          "url": "https://gaftp.epa.gov/aqmg/baker/camx/2021365.36US3.35.test1_v731.CAMx.in",
+          "bytes": 11539,
+          "sha256": "0027200c2b26276897e4e632e227a284d294de82aa88e7876beabc6f9817c526",
+          "via": "HTTPS"
+        },
+        {
+          "name": "landuse.nc.gz",
+          "url": "https://gaftp.epa.gov/aqmg/baker/camx/landuse.211231.36US3.zhang.camx.nc.gz",
+          "bytes": 636148,
+          "sha256": "84218209423c4e23f6f18689335e34f001f965621b6fb7408a4d108a155e9759",
+          "via": "HTTPS"
+        }
+      ],
+      "raw_default": {
+        "desktop_initial_members": 2,
+        "full_scan_members": 2,
+        "native_probe": "unavailable",
+        "native_control_count": 0,
+        "error": "ValueError: 绝对路径无法在上传资料内唯一绑定：/work/MOD3EVAL/kbaker/data/camx/36US3/icbc/bcon.20211231.CB6R5M_STAGE_EM20_V55PR+LTG.bin",
+        "seconds": 1.58
+      },
+      "declared_component": {
+        "desktop_initial_members": 3,
+        "full_scan_members": 3,
+        "native_probe": "declared",
+        "native_control_count": 0,
+        "status": "COMPONENT_EXPORTED",
+        "searches": 0,
+        "quality_checks": {
+          "format": "PASS",
+          "project": "NOT_REQUESTED",
+          "native": "NOT_RUN",
+          "scientific_definitions": "UNCONFIRMED",
+          "ai_review": "PENDING"
+        },
+        "download": {
+          "bytes": 643120,
+          "sha256": "f576f9387514a1185d4685be25e2975fa4021b23671da1200d7c52c2f4d21fb9",
+          "members": [
+            "handoff.json",
+            "components/native_updated.nc",
+            "_ecodata/final_check/1dddeeea127945019531eaa2feaa4d1f/continuation.json",
+            "_ecodata/final_check/1dddeeea127945019531eaa2feaa4d1f/final_check.json",
+            "_ecodata/recovery/d7006a4e91c62bce.json",
+            "desktop_issues.json",
+            "desktop_format_conversion.json"
+          ]
+        },
+        "independent_readback": {
+          "all_fields_preserved": [
+            "X",
+            "Y",
+            "layer",
+            "TFLAG",
+            "ETFLAG",
+            "topo",
+            "water",
+            "ice",
+            "lake",
+            "eneedl",
+            "ebroad",
+            "dneedl",
+            "dbroad",
+            "tbroad",
+            "ddecid",
+            "eshrub",
+            "dshrub",
+            "tshrub",
+            "sgrass",
+            "lgrass",
+            "crops",
+            "rice",
+            "sugar",
+            "maize",
+            "cotton",
+            "icrops",
+            "urban",
+            "tundra",
+            "swamp",
+            "desert",
+            "mwood",
+            "tforest"
+          ],
+          "shape": {
+            "COL": 172,
+            "ROW": 148,
+            "LAY": 1,
+            "TSTEP": 1,
+            "VAR": 27,
+            "DATE-TIME": 2
+          },
+          "identity_writeback": true
+        },
+        "seconds": 1.94
+      },
+      "qt_conversion": {
+        "buttons": [
+          "start",
+          "continue",
+          "download"
+        ],
+        "native_file_picker": "test-supplied path",
+        "bytes": 643121,
+        "sha256": "75d2bdca2b4ac122b28a7f4f9675697d20e24f7230f2b36ae90c9ca1ce668b77",
+        "independent_readback": {
+          "all_fields_preserved": [
+            "X",
+            "Y",
+            "layer",
+            "TFLAG",
+            "ETFLAG",
+            "topo",
+            "water",
+            "ice",
+            "lake",
+            "eneedl",
+            "ebroad",
+            "dneedl",
+            "dbroad",
+            "tbroad",
+            "ddecid",
+            "eshrub",
+            "dshrub",
+            "tshrub",
+            "sgrass",
+            "lgrass",
+            "crops",
+            "rice",
+            "sugar",
+            "maize",
+            "cotton",
+            "icrops",
+            "urban",
+            "tundra",
+            "swamp",
+            "desert",
+            "mwood",
+            "tforest"
+          ],
+          "shape": {
+            "COL": 172,
+            "ROW": 148,
+            "LAY": 1,
+            "TSTEP": 1,
+            "VAR": 27,
+            "DATE-TIME": 2
+          },
+          "identity_writeback": true
+        }
+      }
+    },
+    {
+      "model": "calpuff",
+      "deepseek": "NOT_RUN",
+      "solver": "NOT_RUN",
+      "sources": [
+        {
+          "name": "SMERGE_v5.57.zip",
+          "url": "https://www.calpuff.org/calpuff/download/EPA_Files/SMERGE_v5.57.zip",
+          "bytes": 1038882,
+          "sha256": "b0617d121adc6120700a915220f7cc9eedcc0aa2cb2e4893765a182522bbedab",
+          "via": "HTTPS"
+        }
+      ],
+      "raw_default": {
+        "desktop_initial_members": 28,
+        "full_scan_members": 27,
+        "native_probe": "unavailable",
+        "native_control_count": 0,
+        "error": "ValueError: 数据中未识别到绑定转换场景的输入变量。需要：simulation_start、simulation_end、run_title、wind_speed、wind_direction、air_temperature、relative_humidity、surface_pressure、precipitation、elevation、land_cover_class、source_id、longitude、latitude、emission_rate、species、receptor_id、longitude、latitude；SMERGE/BANGOR.144 不能确定该文件用途，不会丢弃或混入融合；SMERGE/BRUNSWK.144 不能确定该文件用途，不会丢弃或混入融合；SMERGE/BURLING.144 不能确定该文件用途，不会丢弃或混入融合；SMERGE/CODE/CALUTILS.FOR 不能确定该文件用途，不会丢弃或混入融合；SMERGE/CODE/CONTROL.SMG 不能确定该文件用途，不会丢弃或混入融合；SMERGE/CODE/cpl 不能确定该文件用途，不会丢弃或混入融合；SMERGE/CODE/CPL.BAT 不能确定该文件用途，不会丢弃或混入融合；SMERGE/CODE/DATEHR.SMG 不能确定该文件用途，不会丢弃或混入融合；SMERGE/CODE/FILNAM.SMG 不能确定该文件用途，不会丢弃或混入融合；SMERGE/ […]",
+        "seconds": 1.59
+      },
+      "declared_component": {
+        "desktop_initial_members": 2,
+        "full_scan_members": 2,
+        "native_probe": "declared",
+        "native_control_count": 0,
+        "status": "COMPONENT_EXPORTED",
+        "searches": 0,
+        "quality_checks": {
+          "format": "PASS",
+          "project": "NOT_REQUESTED",
+          "native": "NOT_RUN",
+          "scientific_definitions": "UNCONFIRMED",
+          "ai_review": "PENDING"
+        },
+        "download": {
+          "bytes": 15751,
+          "sha256": "d6e9bb36664824339ce1440a7e2fd8ca7ecd4d83631b37b7e5f19b5825a3b4e6",
+          "members": [
+            "handoff.json",
+            "components/SURF.DAT",
+            "components/conversion_report.json",
+            "_ecodata/final_check/ae59df07f5a04c93aadba2276d4fe32d/continuation.json",
+            "_ecodata/final_check/ae59df07f5a04c93aadba2276d4fe32d/final_check.json",
+            "_ecodata/recovery/d7006a4e91c62bce.json",
+            "desktop_issues.json",
+            "desktop_format_conversion.json"
+          ]
+        },
+        "independent_readback": {
+          "stations": 5,
+          "hours": 168,
+          "numeric_values": 6720
+        },
+        "seconds": 2.01
+      },
+      "qt_conversion": {
+        "buttons": [
+          "start",
+          "continue",
+          "download"
+        ],
+        "native_file_picker": "test-supplied path",
+        "bytes": 15752,
+        "sha256": "54d2d9e9881312359b31dcb940d1ee678478bbcb6aa9b701197d8f18d2c7d68e",
+        "independent_readback": {
+          "stations": 5,
+          "hours": 168,
+          "numeric_values": 6720
+        }
+      }
+    }
+  ],
+  "native_controls": {
+    "model": "SWAT+",
+    "release": "https://github.com/swat-model/swatplus/releases/tag/62.0.0",
+    "source_tree": "de210d64db4f1d75e110bd6af33ea9c333d27b8a",
+    "gnu_asset_sha256": "d0244e0ef07289ccb0fcf1a69bfef53ffb16f7dbc464b827f0143f26bde333f9",
+    "intel_asset_sha256": "f5c9520fceac963815c0420089e783f045c3030ce273f0c284380a456495aced",
+    "osu_official_ref": "https://github.com/swat-model/swatplus/tree/62.0.0/refdata/Osu_1hru",
+    "osu_reference_inputs": {
+      "files": 119,
+      "bytes": 2311778,
+      "verified_git_blobs": 119
+    },
+    "original_aquifer_sha256": "68deabb4a43b785c66f8aa654a19c235c37bd48c6a4e9995726428d693c40987",
+    "exported_aquifer_sha256": "df51fbcfa6262e7c87fa00de2b4c232508ebe243c03f5eee7cea5bbc5a399724",
+    "osu_original": {
+      "gnu_exit": 139,
+      "intel_exit": 174,
+      "success_fin": false
+    },
+    "osu_with_desktop_component": {
+      "gnu_exit": 139,
+      "intel_exit": 174,
+      "success_fin": false
+    },
+    "intel_trace": "soils_init.f90:295",
+    "Ames_official_CTest_ref": "https://github.com/swat-model/swatplus/tree/62.0.0/refdata/Ames_sub1",
+    "ames_reference_inputs": {
+      "files": 123,
+      "bytes": 10707774,
+      "verified_git_blobs": 123
+    },
+    "ames_pristine_gnu": {
+      "fresh_run_exit": 139,
+      "failure_at": "topohyd_init_",
+      "success_fin": false,
+      "preexisting_success_and_42_reference_outputs_not_copied": true
+    },
+    "example1_official_dataset_ref": "https://github.com/swat-model/SWATPlus-datasets/tree/b3e6c835b7c4a00006fd4877012a31747cd1d8da/SWAT%2B_model_examples/example1",
+    "example1_gnu": {
+      "exit": 139,
+      "failure_at": "soils_init_",
+      "packaged_success_fin_was_preexisting": true
+    },
+    "conclusion": "Failure on unmodified controls also; component equality and successful model ingestion are different claims. No native pass."
+  }
+}
