@@ -882,7 +882,12 @@ def run(scan, task_id, task, folder, model_id, progress):
                 confirmed_initial=search["confirmed_initial"],rankings=rankings,
                 pareto_comparison=pareto_comparison(rankings),alignment_method=method,alignment_steps=alignments,
                 portrait_strategy=search.get("portrait_strategy"),soft_guidance=search.get("soft_guidance",False))
-            if search.get("candidate_trial_available") and search.get("candidate_product"):
+            # Static transfer sets an explicit flag; timed spatial search keeps
+            # its decision in the numerical review. Never export merely because
+            # an exploratory file exists after a failed quality/accuracy gate.
+            trial_allowed = search.get("candidate_trial_available",
+                                       search.get("recommendation_review", {}).get("candidate_trial_available", False))
+            if trial_allowed and search.get("candidate_product"):
                 trial_path=search["candidate_product"]
                 searches[f"{task_id} · {index}"].update(candidate_file=f"method-{index}-candidate-trial.nc",
                     transfer_graph=search.get("transfer_graph"),delivery_status=search.get("delivery_status"))

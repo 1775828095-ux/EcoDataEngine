@@ -3,6 +3,8 @@ import io
 import json
 
 import numpy as np
+import pandas as pd
+import pytest
 import xarray as xr
 
 from ecodata.desktop import discovery, recommendations, selected_processing
@@ -10,15 +12,27 @@ from ecodata.spatial.regridding import target_grid_spec
 from test_seven_platform_fixes import _discover_all_pairs, _make_temp_grid
 
 
-def test_confirmed_three_grid_fusion_preserves_requested_geometry(tmp_path):
+@pytest.mark.parametrize("trial_case", [False, True], ids=["recommended", "trial-only"])
+def test_confirmed_three_grid_fusion_preserves_requested_geometry(tmp_path, trial_case):
     # Unequal native resolutions; the primary limits the common domain.
     sources = tmp_path / "sources"
     sources.mkdir()
-    for name, step, lat0, offset in [
+    for i, (name, step, lat0, offset) in enumerate([
         ("a.nc", .25, 30.5, 0.), ("b.nc", .5, 30., .3), ("c.nc", .5, 30., -.2)
-    ]:
-        _make_temp_grid(sources / name, lat=np.arange(lat0, 32.01, step),
+    ]):
+        path = sources / name
+        _make_temp_grid(path, lat=np.arange(lat0, 32.01, step),
                         lon=np.arange(110., 112.01, step), offset=offset)
+        if trial_case:
+            # Locally varying secondary biases on six dates give a real,
+            # insufficiently stable gain: baseline retained, candidate eligible.
+            with xr.open_dataset(path) as handle:
+                data = handle.load()
+            data = data.assign_coords(time=pd.date_range("2024-06-01", periods=6, freq="D"))
+            if i:
+                yy, xx = np.meshgrid(data.lat, data.lon, indexing="ij")
+                data["air_temperature"].values[:] += (.06 if i == 2 else .11) * np.cos(xx * 2) * np.sin(yy * 4)
+            data.to_netcdf(path, engine="h5netcdf")
     spec = target_grid_spec(dict(crs="EPSG:4326", latitude_step=.2, longitude_step=.2, extent="intersection"))
     scan, summary, candidates, _ = _discover_all_pairs(sources, task_requirements={"target_grid": spec})
     summary = dict(summary, field_group_proposals=[["D1.F1", "D2.F1", "D3.F1"]])
@@ -42,15 +56,34 @@ def test_confirmed_three_grid_fusion_preserves_requested_geometry(tmp_path):
 
     search = next(iter(result["grid_searches"].values()))
     receipts = search["recommendation_validation"]
-    assert any(r["status"] == "PASS" for r in receipts), receipts
+    receipt, = receipts
+    assert receipt["status"] == "PASS" and receipt["recommendation"]["graph"] == graph
     evidence = folder / "group-1" / "method-1"
     transitions = json.loads((evidence / "transitions.json").read_text(encoding="utf8"))
-    assert any(t["parent"] in receipts[0]["keys"] for t in transitions)
+    confirmed_key, = receipt["keys"]
+    assert transitions[0]["parent"] == confirmed_key
+    measured = json.loads((evidence / "candidate_results.json").read_text(encoding="utf8"))
+    confirmed = next(r for r in measured if r["key"] == confirmed_key)
+    assert confirmed["status"] == "PASS"
+    assert set(confirmed["source_identities"]) == {"field:a.nc", "field:b.nc", "field:c.nc"}
+    assert any([n["parameters"]["index"] for n in trace if n["operation"] == "spatial.source"] == [0, 1, 2]
+               for trace in confirmed["traces"])
+
+    report = json.loads((evidence / "summary.json").read_text(encoding="utf8"))
+    # Do not substitute the graph proposed at the start for the delivered winner.
+    default_key = report["delivered_graph"]["key"]
+    if trial_case:
+        assert report["delivery_status"] == "BASELINE_RETAINED"
+        assert report["recommendation_review"]["candidate_trial_available"] and report["candidate_product"]
+        assert report["selected_graph"]["key"] != default_key
 
     products = [(name, raw) for name, raw in result["files"] if name.endswith("product-1.nc") or name.endswith("candidate-trial.nc")]
     assert any(name.endswith("product-1.nc") for name, _ in products)
+    assert any(name.endswith("candidate-trial.nc") for name, _ in products) == trial_case
     for name, raw in products:
         with xr.open_dataset(io.BytesIO(raw), engine="h5netcdf") as ds:
             assert ds["air_temperature"].dims == ("time", "lat", "lon"), name
+            assert ds["air_temperature"].attrs["spatial_semantics"] == "grid_estimate"
+            assert ds.attrs["selected_graph"] == (report["selected_graph"]["key"] if name.endswith("candidate-trial.nc") else default_key)
             np.testing.assert_array_equal(ds.lat.values, 30.5 + .2 * (np.arange(7) + .5))
             np.testing.assert_array_equal(ds.lon.values, 110. + .2 * (np.arange(10) + .5))
