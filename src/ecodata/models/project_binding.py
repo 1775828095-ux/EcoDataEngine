@@ -39,12 +39,16 @@ class ProjectFiles:
             return
         self.files = {}
         self._folded = set()
+        self._compound_inputs = {}
         self._posix_members=posix_members
         for upload in uploads:
             local = getattr(upload, 'path', None)
             if str(upload.name).lower().endswith('.zip'):
                 source = Path(local) if local is not None else io.BytesIO(upload.getvalue())
                 archive = stack.enter_context(zipfile.ZipFile(source))
+                opening = (lambda p=Path(local): p.open('rb')) if local is not None else (lambda u=upload: io.BytesIO(u.getvalue()))
+                size = Path(local).stat().st_size if local is not None else source.getbuffer().nbytes
+                self.remember_compound(upload.name, opening, dict(upload=upload.name, bytes=size))
                 for item in archive.infolist():
                     if item.is_dir():
                         continue
@@ -61,6 +65,29 @@ class ProjectFiles:
                     raw = upload.getvalue()
                     self.add(upload.name, lambda b=raw: io.BytesIO(b),
                              dict(upload=upload.name, bytes=len(raw)))
+
+    def remember_compound(self, name, opener, locator):
+        # These are not ordinary leaves. Only a declared writer with a ZIP
+        # byte-input contract gets to resolve one (with normal path rules).
+        name = safe_name(name, posix=self._posix_members)
+        self._compound_inputs.setdefault(name, []).append((opener, locator))
+
+    def with_compound_input(self, control, reference):
+        from copy import copy
+        view = copy(self)
+        # Resolve against names, using the existing relative/suffix rules.
+        # Do not expose unrelated containers to metadata recovery or dispatch.
+        view.files = self.files.keys() | self._compound_inputs.keys()
+        name, _ = view.resolve(control, reference)
+        entries = self._compound_inputs.get(name)
+        if entries is None:
+            return self
+        collisions = sum(candidate.casefold()==name.casefold() for candidate in view.files)
+        if len(entries)!=1 or name in self.files or collisions!=1:
+            raise ValueError('原生ZIP输入引用歧义：'+name)
+        view.files = dict(self.files)
+        view.files[name] = entries[0]
+        return view
 
     def add(self, name, opener, locator):
         name = safe_name(name,posix=self._posix_members)

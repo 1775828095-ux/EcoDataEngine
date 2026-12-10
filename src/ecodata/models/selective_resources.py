@@ -107,6 +107,7 @@ def resource_scope(uploads,progress=None):
             path=stage(opener,size,container=True)
             parent=str(PurePosixPath(target).parent)
             if typ=='zip':
+                index.remember_compound(target,lambda p=path:p.open('rb'),dict(upload=origin,member=target,bytes=size))
                 archive=stack.enter_context(zipfile.ZipFile(path))
                 for item in archive.infolist():
                     safe_name(item.filename,posix=True)
@@ -139,6 +140,7 @@ def resource_scope(uploads,progress=None):
                 path=Path(path)
                 # Top-level ZIP remains seekable in-place: do not copy the input.
                 if kind(upload.name)=='zip':
+                    index.remember_compound(upload.name,lambda p=path:p.open('rb'),dict(upload=upload.name,bytes=path.stat().st_size))
                     archive=stack.enter_context(zipfile.ZipFile(path))
                     for item in archive.infolist():
                         safe_name(item.filename,posix=True)

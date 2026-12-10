@@ -230,6 +230,9 @@ execute scripts or access a host pathname. Algorithms stay in the public service
             raise ValueError('未实现此原生组件任务：'+str(key)+'；支持：'+', '.join(r['task'] for r in capabilities(model_id)))
         source_name=request.get('input')
         if not isinstance(source_name,str):raise ValueError('原生任务需要明确输入资源身份')
+        if (model_id=='swat_plus' and operation in {'aquifer_parameters','landuse','hru_attributes','connections',
+                                               'spatial_landuse','management_schedule'} and source_name.lower().endswith('.zip')):
+            files=files.with_compound_input(declaration_name or 'request.json',source_name)
         if declaration_name:
             source_name,_=files.resolve(declaration_name,source_name)
         elif source_name not in files.files:raise ValueError('输入资源不在本次上传资料内')
