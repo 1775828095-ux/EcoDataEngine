@@ -210,6 +210,12 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
                 output = dict(proposals=[dict(task=task["id"], time_matching=station_grid.NEAREST,
                                              correction=method, reason="试跑不同的订正思路")
                                          for method in corrections])
+                manifest=task['first_round_catalogue']
+                assert set(components['time_matching']) <= set(manifest['algorithm_ids'])
+                assert station_grid.BIAS in manifest['algorithm_ids']
+                assert station_recommendation.UNCALIBRATED not in manifest['algorithm_ids']
+                output['task_algorithm_reviews']={task['id']:[dict(ids=manifest['algorithm_ids'],
+                    decision='shortlist',reason='Compare candidate errors using the same reserved station-time pairs.')]}
         else:
             assert stage == "recommendation" and not report_calls
             assert "候选的本地试跑分数" not in messages[0]["content"]
@@ -251,6 +257,8 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
         assert row["station_report"]["count"] == 0 and row["station_report"]["available_formal_count"] == 5
     else:
         assert report_calls == ([6] if expected == "released" else [6, 6])
+        reports = receipt['catalogue_reviews']['proposal_evidence']
+        assert all(r['met'] and r['declared_reviewed'] == r['denominator'] for r in reports.values())
         assert calls == ["station_proposal", "station_proposal", "recommendation"] + (
             ["recommendation"] if expected == "released" else ["bayesian_revision"])
         assert row["station_report"]["count"] == 6
@@ -632,6 +640,8 @@ def test_proposal_trial_repair_loop_recovers_from_incompatible_station_graph(tmp
                     id="P_GOOD", task=task["id"], time_matching="exact", recipe="generated_graph",
                     graph={"nodes": [{"id": "n0", "algorithm": "bias.prior_series_affine", "parents": ["source:0"], "parameters": {}}], "output": "n0"},
                 )])
+            reply['task_algorithm_reviews']={task['id']:[dict(ids=task['first_round_catalogue']['algorithm_ids'],
+                decision='defer',reason='Compare corrections on the reserved intervals, independent of graph syntax.')] }
         else:
             scored = [t["id"] for t in task.get("development_trials", ()) if t.get("status") == "scored"]
             reply = dict(recommendations=[dict(task=task["id"], recipe=scored[0] if scored else "retain_grid", reason="按试跑结果选择")])
