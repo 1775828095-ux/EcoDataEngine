@@ -158,3 +158,16 @@ def test_desktop_recovery_honors_file_sidecar_with_uninspected_peer():
     with session():
         result, _ = scan_dataset(scan, 0, ds)
     assert result.v.attrs['units'] == 'K' and 'units' not in ds.v.attrs
+
+
+def test_recognize_native_weather_header_without_returning_measurements(tmp_path):
+    root = tmp_path / 'native.zip'
+    meta = b'user comment\nnbyr tstep lat lon elev\n5 0 41 -88 300\n'
+    archive(root, [('station.tem', meta + b'2020 1 23.25 10.51\n'),
+                   ('wrong.tmp', meta.replace(b'5 0', b'5 9') + b'2020 1 23.25 10.51\n')])
+    with pytest.raises(ValueError, match='read_header'):
+        file_tools.inspect(root, 'read_text', dict(path='station.tem'))
+    valid = file_tools.inspect(root, 'read_header', dict(path='station.tem'))
+    assert valid['header_lines'] == ['nbyr tstep lat lon elev']
+    assert valid['row']['fields'] == [] and '23.25' not in str(valid)
+    assert file_tools.inspect(root, 'read_header', dict(path='wrong.tmp'))['header_lines'] == []

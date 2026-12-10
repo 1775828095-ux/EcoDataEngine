@@ -15,7 +15,8 @@ import zipfile
 
 from .scan import FORMATS, archive_stream, decode, kind, materialize_member, safe, scientific, tabular
 
-OBSERVATION_TEXT = {".csv", ".tsv", ".pcp", ".tmp", ".hmd", ".slr", ".wnd", ".rdb", ".isd"}
+SWAT_WEATHER = {".pcp", ".tmp", ".tem", ".hmd", ".slr", ".wnd"}
+OBSERVATION_TEXT = {".csv", ".tsv", ".rdb", ".isd"} | SWAT_WEATHER
 
 
 def sendable_inspection(result, locator):
@@ -323,6 +324,18 @@ def inspect(root, operation, arguments, cache_folder=None):
                 if not recognized and header and len(first) >= 2 and any(
                         token.casefold() in {"time", "date", "year", "day", "jday", "station_id", "日期", "时间"} for token in first):
                     header_lines = [lines[0]]
+            if suffix in SWAT_WEATHER and not header_lines and len(lines) >= 3:
+                # The first line is free commentary; time series values have no
+                # header. Use the existing native daily reader's station signature,
+                # never guess an observation variable or unit from the extension.
+                from ecodata.models.swat_weather_project import _weather_metadata
+                try:
+                    _weather_metadata("\n".join(lines[:3]).encode("utf8"))
+                except ValueError:
+                    pass
+                else:
+                    header_lines = [" ".join(lines[1].split())]
+                    row["basis"].append("已核对 SWAT+ 逐日站点元数据表头；观测列仍需实际工程绑定")
             answer = dict(header_lines=header_lines, row=row, arrays_read=False,
                           sample_scope='仅返回可识别的列名、类型和单位；观测记录须经抽样后另行提供')
             if suffix in {'.cio','.cli'} and len(raw)==source_bytes:
