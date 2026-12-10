@@ -9,6 +9,7 @@ import hashlib
 import shutil
 import sqlite3
 import sys
+import tempfile
 import tarfile
 import zipfile
 
@@ -102,8 +103,45 @@ def tar_members(path,cache_folder=None):
     return rows
 
 
+def cache_container(source, format_kind, member, offset, size, cached):
+    """Only publish a completed, size-checked container; retry interrupted writes."""
+    if cached.is_file() and cached.stat().st_size == size:
+        return
+    with tempfile.NamedTemporaryFile(dir=cached.parent, prefix="staging-", delete=False) as dest:
+        staging = Path(dest.name)
+    try:
+        if format_kind in {"zip", "tar"}:
+            with archive_stream(source, format_kind, member, offset) as data, staging.open("wb") as out:
+                shutil.copyfileobj(data, out, length=1024 * 1024)
+        else:
+            with materialize_member((source, format_kind, member, offset), size) as staged:
+                shutil.copyfile(staged, staging)
+        if staging.stat().st_size != size:
+            raise ValueError("Session container cache size mismatch")
+        staging.replace(cached)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def read_window(path, reference, inspection, offset, length):
+    if offset >= inspection.get("source_bytes", path.stat().st_size):
+        return b""
+    if not inspection.get("streamed_leaf"):
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            return stream.read(length)
+    with archive_stream(path, *reference[1:]) as stream:
+        # Some streaming TAR readers cannot seek; discard bounded chunks.
+        while offset:
+            chunk = stream.read(min(offset, 65536))
+            if not chunk:
+                return b""
+            offset -= len(chunk)
+        return stream.read(length)
+
+
 @contextmanager
-def selected(root, locator, cache_folder=None, *, prefix_bytes=None, inspection=None, stream_table=False, max_leaf_bytes=None):
+def selected(root, locator, cache_folder=None, *, prefix_bytes=None, inspection=None, stream_leaf=False, max_leaf_bytes=None):
     root = Path(root).resolve(strict=True)
     parts = locator.split('!/') if locator else []
     if root.is_dir():
@@ -145,11 +183,10 @@ def selected(root, locator, cache_folder=None, *, prefix_bytes=None, inspection=
             reference = [original, format_kind, member, offset]
             if index == len(parts) - 1 and max_leaf_bytes is not None and size > max_leaf_bytes:
                 raise ValueError("工程说明超出本地引用读取预算")
-            if (stream_table and index == len(parts) - 1 and format_kind == 'zip'
-                    and Path(member).suffix.lower() in {'.csv', '.tsv'}):
+            if stream_leaf and index == len(parts)-1 and format_kind in {'zip', 'tar'}:
+                inspection.update(streamed_leaf=True, source_bytes=size)
                 break
             if index==len(parts)-1 and prefix_bytes is not None and format_kind in {'zip','tar'}:
-                from .scan import archive_stream
                 folder=stack.enter_context(TemporaryDirectory(prefix='ecodata-header-prefix-'))
                 destination=Path(folder)/('prefix'+Path(member).suffix)
                 with archive_stream(current,format_kind,member,offset) as source,destination.open('wb') as output:
@@ -160,10 +197,7 @@ def selected(root, locator, cache_folder=None, *, prefix_bytes=None, inspection=
                 cache=Path(cache_folder);cache.mkdir(parents=True,exist_ok=True)
                 identity=hashlib.sha256(repr((original,revision(original),parts[:index+1])).encode()).hexdigest()
                 cached=cache/(identity+Path(member).suffix)
-                if not cached.exists():
-                    with materialize_member((current,format_kind,member,offset),size) as staged:
-                        shutil.copyfile(staged,cached)
-                if cached.stat().st_size!=size:raise ValueError('Session container cache size mismatch')
+                cache_container(current,format_kind,member,offset,size,cached)
                 current=cached
             else:
                 current = stack.enter_context(materialize_member((current, format_kind, member, offset), size))
@@ -198,8 +232,16 @@ def inspect(root, operation, arguments, cache_folder=None):
         raise ValueError('path必须为字符串')
     if operation == 'read_text' and Path(locator or root).suffix.lower() in OBSERVATION_TEXT:
         raise ValueError('请用 read_header 读取列名，再按已审核字段申请数值样本')
+    suffix = Path(locator or root).suffix.lower()
+    header_text = OBSERVATION_TEXT | {'.txt', '.cli', '.cio'}
+    seekable_headers = {'.sqlite', '.sqlite3', '.db', '.gpkg', '.nc', '.nc4', '.netcdf', '.h5',
+                        '.hdf5', '.hdf', '.tif', '.tiff', '.xlsx', '.parquet'}
+    if operation == 'read_header' and suffix not in header_text | seekable_headers:
+        raise ValueError('该格式尚无表头读取器，可用read_text核对文本')
+    stream_leaf = ((operation == 'read_header' and suffix in header_text)
+                   or (operation == 'read_text' and suffix not in {'.pdf', '.docx'}))
     inspection={}
-    with selected(root, locator, cache_folder, stream_table=operation == 'read_header', inspection=inspection) as (path, reference, containers):
+    with selected(root, locator, cache_folder, stream_leaf=stream_leaf, inspection=inspection) as (path, reference, containers):
         if operation == 'list_directory':
             from .file_cards import describe
 
@@ -207,6 +249,8 @@ def inspect(root, operation, arguments, cache_folder=None):
             if type(start) is not int or start < 0:
                 raise ValueError('offset必须为非负整数')
             rows = entries(path, locator, cache_folder)
+            total = len(rows)
+            rows = rows[start:start + 150]
             for row in rows:
                 if path.is_dir():
                     row['path'] = '/'.join(x for x in (locator, row['name']) if x)
@@ -216,8 +260,8 @@ def inspect(root, operation, arguments, cache_folder=None):
                     row['path'] = locator
                 if not row["directory"]:
                     row["local_format"] = describe(row["name"], row["bytes"])["format"]
-            return dict(entries=rows[start:start + 150], total=len(rows),
-                        next_offset=start + 150 if start + 150 < len(rows) else None,
+            return dict(entries=rows, total=total,
+                        next_offset=start + 150 if start + 150 < total else None,
                         arrays_read=False)
         display = (Path(root).name + '!/' + locator) if Path(root).is_file() and locator else locator or path.name
         source_bytes=inspection.get('source_bytes',path.stat().st_size)
@@ -234,14 +278,12 @@ def inspect(root, operation, arguments, cache_folder=None):
                 evidence = extract(path, suffix, offset)
                 return dict(**evidence, row=row, document=dict(name=display,
                             text=evidence['text'], partial=True), evidence_path=locator, arrays_read=False)
-            with path.open('rb') as stream:
-                stream.seek(offset)
-                raw = stream.read(16385)
+            raw = read_window(path, reference, inspection, offset, 16385)
             if b'\x00' in raw:
                 raise ValueError('此文件为二进制，请使用read_header')
             text = decode(raw[:16384])
             result = dict(text=text, next_offset=offset + 16384 if len(raw) > 16384 else None,
-                        row=row, document=dict(name=display, text=text, offset=offset,total_bytes=path.stat().st_size,
+                        row=row, document=dict(name=display, text=text, offset=offset,total_bytes=source_bytes,
                             raw_base64=base64.b64encode(raw[:16384]).decode('ascii'),partial=offset > 0 or len(raw) > 16384),
                         evidence_path=locator, arrays_read=False)
             if suffix in {'.md', '.txt'}:
@@ -255,15 +297,8 @@ def inspect(root, operation, arguments, cache_folder=None):
             with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as database:
                 tables = database.execute("select name,sql from sqlite_master where type='table' order by name limit 150").fetchall()
             return dict(tables=tables, row=row, arrays_read=False)
-        if suffix in OBSERVATION_TEXT | {'.txt', '.cli', '.cio'}:
-            if suffix in {'.csv', '.tsv'} and reference[1] == 'zip':
-                with zipfile.ZipFile(path) as archive:
-                    row['bytes'] = archive.getinfo(reference[2]).file_size
-                with archive_stream(path, *reference[1:]) as stream:
-                    raw = stream.read(16384)
-            else:
-                with path.open('rb') as stream:
-                    raw = stream.read(16384)
+        if suffix in header_text:
+            raw = read_window(path, reference, inspection, 0, 16384)
             from .document_content import DATE, scalar_numeric, table_row
             from .file_cards import check_signature
             check_signature(locator or path.name, raw[:8])
@@ -290,17 +325,15 @@ def inspect(root, operation, arguments, cache_folder=None):
                     header_lines = [lines[0]]
             answer = dict(header_lines=header_lines, row=row, arrays_read=False,
                           sample_scope='仅返回可识别的列名、类型和单位；观测记录须经抽样后另行提供')
-            if suffix in {'.cio','.cli'} and len(raw)==path.stat().st_size:
+            if suffix in {'.cio','.cli'} and len(raw)==source_bytes:
                 answer['document']=dict(name=display,text=decode(raw),offset=0,total_bytes=len(raw),
                     raw_base64=base64.b64encode(raw).decode('ascii'),partial=False)
             return answer
-        if suffix not in {'.nc', '.nc4', '.netcdf', '.h5', '.hdf5', '.hdf', '.tif', '.tiff', '.xlsx', '.parquet'}:
-            raise ValueError('该格式尚无表头读取器，可用read_text核对文本')
         scientific(row, path)
         row.pop('original_probe_payload', None)
         companions=[]
         try:
-            with selected(root,locator+'.receipt.json') as (receipt,_,__):
+            with selected(root,locator+'.receipt.json',cache_folder,max_leaf_bytes=65536) as (receipt,_,__):
                 if receipt.stat().st_size<=65536:
                     companions.append(dict(name=display+'.receipt.json',text=receipt.read_text(encoding='utf-8-sig'),partial=False))
         except (ValueError,OSError,KeyError):pass

@@ -110,3 +110,29 @@ def page(cards, offset=0):
     ordered = [card for group in zip_longest(*groups) for card in group if card is not None]
     stop = offset + PAGE_SIZE
     return dict(entries=ordered[offset:stop], total=len(cards), next_offset=stop if stop < len(cards) else None)
+
+
+CLASSIFICATION_LIMIT = PAGE_SIZE * 3
+
+
+def classification_sample(files, limit=CLASSIFICATION_LIMIT):
+    """Bound the first provider pass, retaining every file in the local inventory.
+
+    Balance structural families, considering rare types before repeated shards.
+    Never transfer an individual provider judgement to another file.
+    """
+    if len(files) <= limit:
+        return files
+    from collections import defaultdict, deque
+
+    families = defaultdict(deque)
+    for file in files:
+        families[(file["format"], file["structure_hint"], file["columns"])].append(file)
+    queue = deque(sorted(families.values(), key=len))
+    chosen = []
+    while queue and len(chosen) < limit:
+        family = queue.popleft()
+        chosen.append(family.popleft())
+        if family:
+            queue.append(family)
+    return chosen

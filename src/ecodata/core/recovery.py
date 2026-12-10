@@ -186,10 +186,17 @@ def session(api_key=None,progress=None,advisor=None):
     finally:_active.reset(token)
 
 
+def _bindings(metadata):
+    return [metadata[key] for key in ("resource", "file") if key in metadata] if isinstance(metadata,dict) else []
+
+
+_DATA_SUFFIXES = {".nc", ".nc4", ".netcdf", ".cdf", ".csv", ".tsv", ".hdf", ".h5", ".hdf5", ".tif", ".tiff", ".xlsx", ".parquet"}
+
+
 def documents(files,resource):
     """Only nearby small metadata documents; never unpack/read all data arrays."""
     started=perf_counter();parent=Path(resource).parent.as_posix();out=[]
-    peers=[n for n in files.files if Path(n).parent.as_posix()==parent and Path(n).suffix.lower() in {'.nc','.nc4','.csv'}]
+    peers=[n for n in files.files if Path(n).parent.as_posix()==parent and Path(n).suffix.lower() in _DATA_SUFFIXES]
     for name in sorted(files.files):
         if len(out)>=8:break
         if Path(name).parent.as_posix()!=parent or Path(name).suffix.lower() not in {'.json','.txt','.md','.ini'}:continue
@@ -199,10 +206,15 @@ def documents(files,resource):
         except UnicodeError:continue
         try:document=json.loads(text)
         except ValueError:document=None
-        if isinstance(document,dict) and 'resource' in document:
-            try:bound,_=files.resolve(name,document['resource'])
+        bindings = _bindings(document)
+        if bindings:
+            # Both spellings are used by uploaded scientific sidecars. Never
+            # apply a declaration bound to a different, missing or ambiguous file.
+            if any(not isinstance(value,str) for value in bindings):
+                continue
+            try:bound_resources = {files.resolve(name,value)[0] for value in bindings}
             except (ValueError,TypeError):continue
-            if bound!=resource:continue
+            if bound_resources != {resource}:continue
         elif len(peers)>1:
             # Shared-directory descriptions cannot silently donate one source's
             # units/time meaning to another source with the same variable name.
@@ -588,13 +600,18 @@ def recover_table(frame,config,identity,*,docs=()):
 def scan_dataset(scan,index,ds,*,fill=False):
     """Use already inspected documents, preserving raw bytes and signatures."""
     name=scan['rows'][index]['name'];docs=[];parent=Path(name).parent
-    peers=[r for r in scan['rows'] if Path(r['name']).parent==parent and r.get('format') in {'NetCDF','CSV','GeoTIFF'}]
+    peer_names = {r['name'] for r in scan['rows'] if r.get('format') in {'NetCDF','CSV','GeoTIFF'}
+                  or Path(r['name']).suffix.lower() in _DATA_SUFFIXES}
+    peer_names.update(n for n in scan.get('directory_members', {}) if Path(n).suffix.lower() in _DATA_SUFFIXES)
+    peers = [n for n in peer_names if Path(n).parent == parent]
     for document,text in scan.get('engineering_docs',[]):
         if Path(document).parent!=parent or len(text.encode('utf8'))>16384:continue
         try:value=json.loads(text)
         except ValueError:value=None
-        if isinstance(value,dict) and 'resource' in value:
-            if str(parent/value['resource']).replace('\\','/')!=name.replace('\\','/'):continue
+        bindings = _bindings(value)
+        if bindings:
+            if any(not isinstance(v,str) or not v.strip() for v in bindings):continue
+            if any((parent / v.replace('\\','/')).as_posix() != Path(name).as_posix() for v in bindings):continue
         elif len(peers)>1:continue
         docs.append(dict(source=document,text=text))
     return recover(ds,name,docs=docs,fill=fill)

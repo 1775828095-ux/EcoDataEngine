@@ -120,17 +120,23 @@ class FileTools:
             environment = dict(os.environ, TEMP=folder, TMP=folder, PYTHONDONTWRITEBYTECODE='1',
                 OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1')
             request = json.dumps(dict(root=str(self.root), operation=name, arguments=arguments,cache_folder=self._session.name))
-            completed = subprocess.run([sys.executable, '-B', '-m', 'ecodata.desktop.file_tools'],
-                input=request, capture_output=True, encoding='utf8', env=environment, timeout=120,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            if completed.returncode:
-                raise ValueError('文件读取子进程失败，退出码' + str(completed.returncode))
-            result = json.loads(completed.stdout)
+            try:
+                completed = subprocess.run([sys.executable, '-B', '-m', 'ecodata.desktop.file_tools'],
+                    input=request, capture_output=True, encoding='utf8', env=environment, timeout=120,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                if completed.returncode:
+                    result = dict(ok=False, error=f"文件读取子进程退出：{completed.returncode}")
+                else:
+                    result = json.loads(completed.stdout)
+            except subprocess.TimeoutExpired:
+                result = dict(ok=False, error="单项文件读取超过120秒；可继续检查其他成员")
             temporary_bytes = sum(p.stat().st_size for p in Path(folder).rglob('*') if p.is_file())
         if tuple(inventory(self.root)) != self.signature:
             raise ValueError('读取期间原始输入已变化，未使用旧结果')
         event = dict(tool=name, arguments=arguments, seconds=time.perf_counter() - start,
             ok=result['ok'], temporary_bytes_after_tool=temporary_bytes, temporary_directory_removed=not Path(folder).exists())
+        if not result['ok']:
+            event['error'] = result.get('error', '文件检查未完成')
         self.events.append(event)
         self.progress(('检查完成' if result['ok'] else '该文件暂不能读取')+' · '
                       +(arguments.get('path') or '输入根目录')+f" · {event['seconds']:.1f}秒")
@@ -247,14 +253,16 @@ def scan_index(location, progress=None, *, model=None):
 
     start = time.perf_counter()
     tools = FileTools(location,progress)
-    response = tools.call('list_directory', dict(path=''))
-    if not response['ok']:
-        raise ValueError(response['error'])
-    scan = tools.scan()
-    cards = local_cards(tools.root, tools.signature, excluded=[item["locator"] for item in tools.local_references.values()])
-    assert_current(scan)
-    scan.update(shallow=True, initial_directory=response['result'], file_cards=cards)
-    tools.close()
+    try:
+        response = tools.call('list_directory', dict(path=''))
+        if not response['ok']:
+            raise ValueError(response['error'])
+        scan = tools.scan()
+        cards = local_cards(tools.root, tools.signature, excluded=[item["locator"] for item in tools.local_references.values()])
+        assert_current(scan)
+        scan.update(shallow=True, initial_directory=response['result'], file_cards=cards)
+    finally:
+        tools.close()
     from ecodata.models.input_context import find
     context=find(location,model)
     if context:scan['saved_input_context']={k:v for k,v in context.items() if k!='documents'}
@@ -343,7 +351,7 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     assert_current(scan)
     if mock:
         raise ValueError('自主文件工具验收需要真实API，未生成模拟判断')
-    from .file_cards import page
+    from .file_cards import classification_sample, page
 
     from .three_phase import classify
 
@@ -351,12 +359,16 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     files = [dict(id=f"F{number}", format=card["format"], member_bytes=card["bytes"],
                   structure_hint=card["basis"], columns=card.get("columns"))
              for number, card in enumerate(structural_cards, 1)]
+    sampled = classification_sample(files)
     receipts = tools.api_receipts
     classifications = dict(api_receipts=receipts, failures=[], reused_batches=0)
     kinds = classify(scan, summary, cache, mock, key, progress, feedback, classifications,
-                     request=dict(stage="file_classification", target_model=summary["target_model"], files=files))
-    if files and not kinds and classifications["failures"]:
-        raise ValueError("DeepSeek 文件类型判断未完成：" + classifications["failures"][0]["reason"])
+                     request=dict(stage="file_classification", target_model=summary["target_model"], files=sampled))
+    if not kinds and classifications["failures"]:
+        progress("线上文件分类未完成；保留所有文件的未知角色，继续按可核对的结构与工程证据识别")
+    scope = dict(indexed=len(files), requested=len(sampled), returned=len(kinds),
+                 deferred=len(files)-len(sampled), failed_batches=len(classifications["failures"]),
+                 scope="structural classification, not deep inspection")
     tools.file_cards = [dict(card, kind=kinds.get(file["id"], "uncertain"))
                         for card, file in zip(structural_cards, files, strict=True)]
     for card in tools.file_cards:
@@ -367,7 +379,7 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     if saved_context and saved_context.get('model_id')!=summary['target_model']['id']:saved_context=None
     messages = [dict(role='system', content=RULES), dict(role='user', content=json.dumps(dict(
         target_model=summary['target_model'], input_kind='directory' if tools.root.is_dir() else 'archive_or_file',
-        goal='识别数据、工程控制及依赖，按证据规划后续处理',
+        goal='识别数据、工程控制及依赖，按证据规划后续处理', classification_scope=scope,
         task_goal=summary.get('task_goal'),saved_input_context=saved_context, file_types=page(tools.file_cards),
         task_requirements=summary.get('task_requirements', {})), ensure_ascii=False))]
     transcript = []
@@ -456,7 +468,7 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     prepare_daily_shards(full)
     if saved_context:full['saved_input_context']=saved_context
     # Keep all inspected rows and actual parent references, never hydrate uninspected files.
-    full['file_agent_audit'] = dict(events=tools.events, transcript=transcript, result=final,
+    full['file_agent_audit'] = dict(events=tools.events, transcript=transcript, result=final, classification_scope=scope,
         tool_calls=calls, stopped_by_budget=final is None, api_receipts=receipts,
         inspected_files=len(tools.rows), all_files_deep_read=False,dependency_completion=completion)
     if final is None:
