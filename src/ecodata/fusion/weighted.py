@@ -16,6 +16,41 @@ class WeightedFusionConfig:
     uncertainty_variable: str = "uncertainty"
 
 
+def aligned_fields(sources, variable):
+    if len(sources) < 2:
+        raise SchemaError("Weighted fusion requires at least two sources")
+    first = sources[0].dataset
+    if variable not in first:
+        raise SchemaError("Fusion source is missing value")
+    reference = first[variable]
+    unit = reference.attrs.get("units")
+    physical_variable = reference.attrs.get("physical_variable")
+    if not physical_variable:
+        raise SchemaError("Fusion variable requires a physical_variable attribute")
+    values = []
+    for source in sources:
+        dataset = source.dataset
+        if variable not in dataset:
+            raise SchemaError("Fusion source is missing value")
+        value = dataset[variable]
+        if value.attrs.get("units") != unit:
+            raise SemanticError("Fusion sources have incompatible units")
+        if value.attrs.get("physical_variable") != physical_variable:
+            raise SemanticError("Fusion sources represent different physical variables")
+        if set(value.dims) != set(reference.dims):
+            raise SchemaError("Fusion sources have incompatible named axes; align before fusion")
+        if first.attrs.get("crs") != dataset.attrs.get("crs"):
+            from rasterio.crs import CRS
+            if not first.attrs.get("crs") or not dataset.attrs.get("crs") or CRS.from_user_input(first.attrs["crs"]) != CRS.from_user_input(dataset.attrs["crs"]):
+                raise SemanticError("Fusion sources have incompatible CRS; align before fusion")
+        try:
+            xr.align(reference, value, join="exact", copy=False)
+        except ValueError as exc:
+            raise SchemaError("Fusion sources must have exactly matching coordinates") from exc
+        values.append(value)
+    return values
+
+
 class UncertaintyWeightedFusion:
     name = "fusion.uncertainty_weighted"
 
@@ -23,42 +58,20 @@ class UncertaintyWeightedFusion:
         self.config = config
 
     def apply(self, sources: tuple[EcoDataBundle, ...] | list[EcoDataBundle]) -> TransformResult:
-        if len(sources) < 2:
-            raise SchemaError("Weighted fusion requires at least two sources")
         started = perf_counter()
-        first = sources[0].dataset
         variable = self.config.variable
         uncertainty = self.config.uncertainty_variable
-        if variable not in first or uncertainty not in first:
-            raise SchemaError("Fusion source is missing value or uncertainty")
-        unit = first[variable].attrs.get("units")
-        physical_variable = first[variable].attrs.get("physical_variable")
-        if not physical_variable:
-            raise SchemaError("Fusion variable requires a physical_variable attribute")
-        aligned_values = []
+        aligned_values = aligned_fields(sources, variable)
+        first = sources[0].dataset
         aligned_uncertainties = []
         for source in sources:
             dataset = source.dataset
-            if variable not in dataset or uncertainty not in dataset:
-                raise SchemaError("Fusion source is missing value or uncertainty")
-            if dataset[variable].attrs.get("units") != unit:
-                raise SemanticError("Fusion sources have incompatible units")
-            if dataset[variable].attrs.get("physical_variable") != physical_variable:
-                raise SemanticError("Fusion sources represent different physical variables")
-            if (set(dataset[variable].dims)!=set(first[variable].dims) or
-                    not set(dataset[uncertainty].dims)<=set(first[variable].dims)):
+            if uncertainty not in dataset:
+                raise SchemaError("Fusion source is missing uncertainty")
+            if not set(dataset[uncertainty].dims) <= set(first[variable].dims):
                 raise SchemaError("Fusion sources have incompatible named axes; align before fusion")
-            if first.attrs.get("crs") != dataset.attrs.get("crs"):
-                from rasterio.crs import CRS
-                if not first.attrs.get("crs") or not dataset.attrs.get("crs") or CRS.from_user_input(first.attrs["crs"]) != CRS.from_user_input(dataset.attrs["crs"]):
-                    raise SemanticError("Fusion sources have incompatible CRS; align before fusion")
-            try:
-                xr.align(first[variable], dataset[variable], join="exact")
-            except ValueError as exc:
-                raise SchemaError("Fusion sources must have exactly matching coordinates") from exc
             if np.any(dataset[uncertainty].values <= 0):
                 raise SchemaError("Fusion uncertainty must be positive")
-            aligned_values.append(dataset[variable])
             aligned_uncertainties.append(dataset[uncertainty])
 
         values = xr.concat(aligned_values, dim="source")

@@ -44,6 +44,7 @@ class DailyRecovery:
             "temporal_reconstruction","available",("regular_daily_station",),("continuous",),
             capabilities=("daily_missing_recovery","retained_observation_protection"),
             input_contract=dict(source_arity=1,deterministic=True,state_complete=True,
+                requires_fitted_state=method=='month_mean',
                 parameter_domains=dict(max_gap_days=dict(source='observed_missing_run_lengths'))),
             backend="Existing reconstruct pandas/SciPy kernels; pandas fitted monthly mean",
             notes="Point series only; no spatial downscaling or daily-total inference from subdaily input")
@@ -64,8 +65,16 @@ class DailyRecovery:
             state=context.parameters.get('fitted_state')
             if state is None or 'month_mean' not in state:
                 reasons.append("Prior fitted monthly state required")
-            elif pd.Timestamp(state.attrs['training_end'])>=pd.Timestamp(ds.time.values[0]):
+            elif "training_end" not in state.attrs or not pd.Timestamp(state.attrs["training_end"]) < pd.Timestamp(ds.time.values[0]):
                 reasons.append("Fitted history must precede reconstruction input")
+            elif not reasons and "retained_entity_id" in state.attrs:
+                from .resource_preparation import _entity
+
+                if (str(_entity(ds)) != state.attrs["retained_entity_id"]
+                        or ({"retained_latitude", "retained_longitude"} <= set(state.attrs)
+                            and (float(ds.lat.item()), float(ds.lon.item()))
+                            != (state.attrs["retained_latitude"], state.attrs["retained_longitude"]))):
+                    reasons.append("Fitted history belongs to a different station or position")
         return Compatibility(not reasons,tuple(reasons))
 
     def run(self,context):

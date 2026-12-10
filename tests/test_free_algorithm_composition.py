@@ -342,6 +342,92 @@ def test_mismatched_grid_resolutions_auto_bridge_before_weighted_fusion():
     assert 12.0 < mean_val < 14.0
 
 
+def test_runtime_bridges_align_actual_shifted_output_before_fusion():
+    from ecodata.algorithms.registered_graph import execute_field_graph
+
+    registry = platform_registry()
+    first = _sample_grid(np.full((6, 6), 12.), unit="degC", source_id="first").dataset
+    first["uncertainty"] = xr.full_like(first.temperature, .5)
+    second = first.copy(deep=True).assign_coords(lat=first.lat.values + .1).assign_attrs(source_id="shifted")
+    second.temperature.values[:] = 287.15
+    second.temperature.attrs["units"] = "K"
+    second["uncertainty"].attrs["units"] = "K"
+    context = AlgorithmContext((EcoDataBundle(first), EcoDataBundle(second)), "temperature", "continuous")
+    graph = {"nodes": [
+        {"id": "qc", "algorithm": "quality.robust_spike_mask", "parents": ["source:1"]},
+        {"id": "fusion", "algorithm": "fusion.uncertainty_weighted", "parents": ["source:0", "qc"]},
+    ], "output": "fusion"}
+    with pytest.raises(ValueError, match="units"):
+        execute_field_graph(graph, registry, context)
+    output, trace = execute_field_graph(graph, registry, context, auto_bridge=True)
+    np.testing.assert_array_equal(output.lat, first.lat)
+    np.testing.assert_array_equal(output.lon, first.lon)
+    assert output.temperature.attrs["units"] == "degC"
+    assert 12 < float(output.temperature.mean()) < 14
+    assert [node["algorithm"] for node in trace[-1]["resolved_graph"]["nodes"]] == [
+        "quality.robust_spike_mask", "units.harmonize", "bridge.reproject_crs", "fusion.uncertainty_weighted",
+    ]
+
+
+def test_runtime_time_bridge_requires_a_declared_frequency_and_keeps_common_labels():
+    from dataclasses import replace
+    from ecodata.algorithms.registered_graph import execute_field_graph
+
+    registry = platform_registry()
+    first = _sample_grid(np.full((6, 6), 12.), unit="degC").dataset
+    first.temperature.attrs.update(data_kind="continuous", temporal_semantics="instantaneous")
+    times = pd.date_range("2021-01-01", periods=5, freq="h")
+    left = first.expand_dims(time=times)
+    right = first.expand_dims(time=times[::2])
+    context = AlgorithmContext((EcoDataBundle(left), EcoDataBundle(right)), "temperature", "continuous")
+    graph = {"nodes": [{"id": "fusion", "algorithm": "fusion.primary_weighted_mean", "parents": ["source:0", "source:1"],
+                       "parameters": {"primary_index": 0, "primary_share": .75}}], "output": "fusion"}
+    with pytest.raises(ValueError, match="matching coordinates"):
+        execute_field_graph(graph, registry, context, auto_bridge=True)
+    output, trace = execute_field_graph(graph, registry,
+        replace(context, parameters={"target_time_frequency": "2h"}), auto_bridge=True)
+    np.testing.assert_array_equal(output.time, times[::2])
+    np.testing.assert_allclose(output.temperature, 12.)
+    assert sum(node["operation"] == "temporal.semantic" for node in trace) == 2
+
+
+def test_unit_bridge_cannot_override_explicit_model_output_unit():
+    from ecodata.algorithms import UnifiedAlgorithmPipeline
+    from ecodata.core.exceptions import ValidationError
+
+    grid=_sample_grid(np.full((6,6),283.15),unit="K")
+    context=AlgorithmContext((grid,),"temperature","continuous",model_constraints={"unit":"K","output_unit":"K"})
+    graph={"nodes":[{"id":"convert","algorithm":"units.harmonize","parents":["source:0"],
+                     "parameters":{"target_unit":"degC"}}],"output":"convert"}
+    with pytest.raises(ValidationError,match="结果质量检查"):
+        UnifiedAlgorithmPipeline(platform_registry()).run_graph(context,graph,auto_bridge=True)
+
+
+def test_runtime_point_bridge_uses_explicit_target_grid_and_rejects_fake_point_axes():
+    from dataclasses import replace
+    from ecodata.algorithms.registered_graph import execute_field_graph
+
+    registry = platform_registry()
+    grid = _sample_grid(np.full((6, 6), 12.), unit="degC").dataset
+    observations = pd.DataFrame({"latitude": [30.3, 30.7, 31.2], "longitude": [110.3, 111.7, 111.2]})
+    context = AlgorithmContext((EcoDataBundle(grid),), "temperature", "continuous",
+        target_lat=tuple(grid.lat.values), target_lon=tuple(grid.lon.values),
+        observations=observations, parameters={"observation_crs": "EPSG:4326"})
+    graph = {"nodes": [
+        {"id": "sample", "algorithm": "bridge.grid_to_points", "parents": ["source:0"]},
+        {"id": "regrid", "algorithm": "spatial.bilinear", "parents": ["sample"]},
+    ], "output": "regrid"}
+    with pytest.raises(ValueError):
+        execute_field_graph(graph, registry, replace(context,target_lat=None,target_lon=None), auto_bridge=True)
+    output, trace = execute_field_graph(graph, registry, context, auto_bridge=True)
+    np.testing.assert_array_equal(output.lat, grid.lat)
+    np.testing.assert_array_equal(output.lon, grid.lon)
+    np.testing.assert_allclose(output.temperature, 12.)
+    assert "bridge.points_to_grid" in {node["operation"] for node in trace}
+    wrong = registry.get("bridge.points_to_grid").compatibility(context)
+    assert not wrong.eligible
+
+
 def test_auxiliary_retains_plain_baselines_and_spatial_mutation_uses_full_registry(tmp_path):
     from ecodata.algorithms.spatial_fusion_task import SpatialSearch, SpatialTask
     from ecodata.algorithms.platform_search import SearchInput

@@ -79,11 +79,11 @@ class GalileoFeaturePlugin:
         if context.variable != "galileo_embedding":
             reasons.append("该插件只生成 galileo_embedding 特征，不能冒充目标环境变量预测器")
         groups = self._group_sources(context)
-        if any(not any(source.dataset is matched for matched in groups.values()) for source in context.sources):
-            reasons.append("Each connected source must supply a selected, complete Galileo channel group")
         if not groups:
             expected = "；".join(f"{name}={','.join(values)}" for name, values in self._supported_groups.items())
             reasons.append(f"没有完整的 Galileo 官方输入组；当前接入支持 {expected}")
+        elif any(not any(source.dataset is matched for matched in groups.values()) for source in context.sources):
+            reasons.append("Each connected source must supply a selected, complete Galileo channel group")
         spatial_groups = {name: dataset for name, dataset in groups.items() if name in {"SRTM", "S2_RGB"}}
         if not spatial_groups:
             reasons.append("至少需要一个带 y/x 或 lat/lon 网格的 SRTM 或 S2_RGB 输入组")

@@ -51,7 +51,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
     parsed=[(role,next(source_iter).dataset if role in {'primary','background'} else ds) for role,ds in parsed]
     # Downstream degradation and explicit-reference search both consume these
     # actual prepared fields, not the uploaded pre-conversion bytes.
-    inputs=[SearchInput(item.filename,role,bytes(ds.to_netcdf(engine='h5netcdf')))
+    inputs=[SearchInput(item.filename,role,bytes(ds.to_netcdf(engine='h5netcdf')),netcdf_prepared=True)
             for item,(role,ds) in zip(inputs,parsed)]
     save(folder/'input_preparation.json',dict(grid_alignment=alignment,unit=request['unit'],raw_inputs=audit))
     for axis in ('lat','lon'):
@@ -90,7 +90,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
                 reduced=operators['lat'][1]@values@operators['lon'][1].T
                 coarse=xr.Dataset({variable:(('lat','lon'),reduced,dict(ds[variable].attrs))},
                     coords={axis:operators[axis][0] for axis in ('lat','lon')},attrs=dict(ds.attrs))
-            prepared.append(SearchInput(item.filename,item.role,bytes(clean(coarse).to_netcdf(engine='h5netcdf'))))
+            prepared.append(SearchInput(item.filename,item.role,bytes(clean(coarse).to_netcdf(engine='h5netcdf')),netcdf_prepared=True))
         reference=primary[variable].copy(deep=True);reference.attrs['split']='search_validation'
         validation=RasterSearchValidation(reference,variable)
         validation.protocol.update(reference_scope='Uploaded native product at reduced scale; NOT independent truth',accuracy_claim=False)
@@ -165,5 +165,18 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
         result['end_to_end_cost']=dict(kernel_calls=costs['used']+transfer['used'],kernel_limit=kernel_limit,
             remaining_kernel_calls=remaining-transfer['used'],transfer_seconds_available=seconds,
             remaining_numerical_seconds=max(0.,seconds-transfer['service_seconds']),wall_seconds=perf_counter()-started)
+    if not result.get('product') and protocol['kind'] == 'static_reduced_resolution_proxy':
+        checks = ResultQualityGate().validate(primary, primary, variable=variable,
+            semantic_type=context.semantic_type, nonnegative=bool(context.model_constraints.get('nonnegative')),
+            expected_output_unit=request['unit'])
+        if checks['status'] != 'BLOCK' and np.isfinite(primary[variable].values).all():
+            baseline = folder/'product.nc'
+            clean(primary).to_netcdf(baseline, engine='h5netcdf')
+            with xr.open_dataset(baseline) as restored:
+                xr.testing.assert_allclose(primary, restored.load())
+            result.update(product=str(baseline), delivery_status='BASELINE_RETAINED',
+                          delivery_quality=checks, candidate_trial_available=False,
+                          delivered_graph=dict(key=primary_key, records={primary_key: dict(
+                              operation='source', parents=[], parameters=dict(source='source'+str(primary_index)))}))
     save(folder/'summary.json',result)
     return result

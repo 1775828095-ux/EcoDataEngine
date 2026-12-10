@@ -113,7 +113,7 @@ class AlgorithmSelector:
 
         decision = TargetScaleAdvisor().decide(context)
         scale = spatial_scale_factor(context)
-        disc = discover(self.registry, context, max_bindings=8)
+        disc = discover(self.registry, context)
         disc_by_id = {row["id"]: row for row in disc["algorithms"]}
 
         plans = []

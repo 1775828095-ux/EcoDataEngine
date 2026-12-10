@@ -27,13 +27,28 @@ class XclimStatisticsPlugin:
             preconditions=("explicit_units", "regular_daily", "declared_statistic", "declared_temporal_semantics"),
             temporal_requirements=("daily contiguous; NaNs require explicit handling before this adapter",),
             runtime_requirements=("xclim==0.59.1; isolated subprocess",),
-            input_contract={"source_arity": 1, "operations": ["mean", "sum", "min", "max", "duration", "frequency", "accumulation"]},
+            input_contract={"source_arity": 1, "operations": ["mean", "sum", "min", "max", "duration", "frequency", "accumulation"], "requires_parameters": ["statistic", "target_frequency"], "parameter_domains": {"statistic": ["mean", "sum", "min", "max", "duration", "frequency", "accumulation"], "target_frequency": {"type": "string"}, "temporal_semantics": ["state", "interval_mean", "interval_total", "rate"], "threshold": {"type": "string"}, "comparison": [">", ">=", "<", "<="], "ape_complete_periods": [True, False], "ape_daily_window": {"type": "object"}}},
             output_contract={"kind": "time_statistics", "units": "upstream-derived"},
             verification_evidence=("tests/test_algorithm_library_v2.py",),
             official_entry_point="xclim.indices.generic.select_resample_op/threshold_count/spell_length_statistics",
             verification_status="VERIFIED" if installed("xclim") == "0.59.1" else "UNVERIFIED")
 
     def compatibility(self, context):
+        try:
+            local = self.prepare_daily_input(context)
+        except (SchemaError, ValueError, TypeError, KeyError) as exc:
+            return Compatibility(False, (str(exc),))
+        return self._compatibility(local)
+
+    @staticmethod
+    def prepare_daily_input(context, *, record_use=False):
+        if "ape_daily_window" not in context.parameters:
+            return context
+        from .daily_resources import resolve_daily_window
+
+        return resolve_daily_window(context, record_use=record_use)
+
+    def _compatibility(self, context):
         reasons = []
         if self.spec.status != "available" or context.semantic_type not in self.spec.semantic_types:
             reasons.append("Unavailable backend or incompatible semantics")
@@ -83,7 +98,9 @@ class XclimStatisticsPlugin:
         return Compatibility(not reasons, tuple(reasons), ("Incomplete edge periods are reported, not assumed complete",))
 
     def run(self, context):
-        check = self.compatibility(context)
+        if "ape_daily_window" in context.parameters:
+            context = self.prepare_daily_input(context)
+        check = self._compatibility(context)
         if not check.eligible:
             raise SchemaError("; ".join(check.reasons))
         started = perf_counter()
@@ -91,6 +108,17 @@ class XclimStatisticsPlugin:
         p = context.parameters
         options = {k: p[k] for k in ("statistic", "target_frequency", "threshold", "comparison") if k in p}
         options["temporal_semantics"] = p.get("temporal_semantics", a.attrs.get("temporal_semantics"))
+        periods = None
+        if p.get("ape_complete_periods"):
+            from .ape_capabilities import complete_daily_periods
+
+            meaning = options["temporal_semantics"]
+            if (options["statistic"], meaning) not in {("sum", "interval_total"), ("mean", "interval_mean")}:
+                raise SchemaError("APE period aggregation requires interval totals or interval means with a matching statistic")
+            try:
+                periods = complete_daily_periods(context.sources[0].dataset, a, options["target_frequency"])
+            except (ValueError, TypeError) as exc:
+                raise SchemaError(str(exc)) from exc
         with tempfile.TemporaryDirectory(prefix="ecodata_xclim_") as directory:
             folder = Path(directory)
             a.to_netcdf(folder / "input.nc", engine="h5netcdf")
@@ -104,6 +132,21 @@ class XclimStatisticsPlugin:
         output = output.rename({"result": context.variable})
         if not np.isfinite(output[context.variable].values).all():
             raise SchemaError("xclim produced nonfinite statistics")
+        if periods is not None:
+            starts, ends, counts = periods
+            actual = output.contributing_sample_count
+            if (not np.array_equal(output.time.values, starts.values)
+                    or not bool((actual == xr.DataArray(counts, dims=("time",),
+                                                        coords={"time": output.time})).all())
+                    or output[context.variable].attrs.get("units") != a.attrs["units"]):
+                raise SchemaError("xclim period labels, coverage or units differ from the declared interval contract")
+            output["time_bounds"] = (("time", "bounds"), np.stack([starts.values, ends.values], axis=1))
+            output.time.attrs["bounds"] = "time_bounds"
+            output[context.variable].attrs["temporal_semantics"] = meaning
+        recovery = {role: value for role, value in p.get("resource_preparation", {}).items()
+                    if role in {"daily_archive", "daily_time_basis"}}
         return finish(context, self.spec, output, {"backend": "xclim", **options,
             "input_samples": a.time.size, "accuracy_verified": False,
-            "missing_policy": "reject", "output_units": output[context.variable].attrs["units"]}, started)
+            "missing_policy": "original daily values only" if recovery else "reject",
+            "resource_preparation": recovery,
+            "output_units": output[context.variable].attrs["units"]}, started)

@@ -174,7 +174,8 @@ class NumericalDAGExecutor:
                     "fingerprint": a.fingerprint()} for k, a in outputs.items()}, "status": "PASS"})
             return {"outputs": values[sink], "intermediates": values, "trace": trace}
         except Exception as exc:
-            trace.append({"status": "FAIL", "node": active_node, "error": f"{type(exc).__name__}: {exc}"})
+            trace.append({"status": "FAIL", "node": active_node, "failure_type": type(exc).__name__,
+                          "error": f"{type(exc).__name__}: {exc}"})
             raise DAGError(str(exc), trace, details=getattr(exc, "details", None)) from exc
 
     def from_golem(self, graph):

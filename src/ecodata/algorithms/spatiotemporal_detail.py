@@ -68,7 +68,8 @@ class SpatiotemporalDetail:
     spec=AlgorithmSpec("fusion.spatiotemporal_detail","Sparse fine detail and observed coarse dynamics","1",
         "multi_source_fusion","available",("fine_low_frequency","coarse_high_frequency"),("continuous",),
         compute="low",capabilities=("multi_source_fusion","temporal_detail_transfer","declared_observation_consistency"),
-        input_contract=dict(source_arity=2,requires_parameters=["reconstruction","fine_index","detail_strength"]),
+        input_contract=dict(source_arity=2,requires_resources=["reconstruction"],required_spatial_support="cell_mean",
+                            requires_parameters=["fine_index","detail_strength"]),
         output_contract=dict(uncertainty_estimated=False),
         backend="SciPy linear solve and existing area observation/residual kernels; not STARFM")
 
@@ -88,6 +89,10 @@ class SpatiotemporalDetail:
         if not valid:return Compatibility(False,('Explicit visible-source reconstruction contract and two aligned fields required',))
         try:
             fields=[s.dataset[context.variable] for s in context.sources]
+            if any(set(a.dims)!={"time","lat","lon"} for a in fields):
+                raise ValueError('Detail transfer requires time/lat/lon fields on both parent edges')
+            if any(a.attrs.get("spatial_semantics")!="cell_mean" for a in fields):
+                raise ValueError('Detail transfer requires declared cell-mean support on both parent edges')
             xr.align(*fields,join='exact')
             if any(not np.isfinite(a).all() for a in fields):raise ValueError('Finite parent fields required')
             if not np.array_equal(fields[0].lat,context.target_lat) or not np.array_equal(fields[0].lon,context.target_lon):
@@ -99,15 +104,15 @@ class SpatiotemporalDetail:
     def run(self,context):
         if not self.compatibility(context).eligible:raise ValueError("Invalid spatiotemporal-detail contract")
         p=context.parameters;r=p["reconstruction"];index=p["fine_index"]
-        fine=context.sources[index].dataset[context.variable]
-        coarse=context.sources[1-index].dataset[context.variable]
+        fine=context.sources[index].dataset[context.variable].transpose("time","lat","lon")
+        coarse=context.sources[1-index].dataset[context.variable].transpose("time","lat","lon")
         xr.align(fine,coarse,join="exact")
         alpha=p["detail_strength"]
         initial=alpha*fine.values+(1-alpha)*coarse.values
         coarse_observed=r.coarse_values.sel(time=fine.time).values
         values=r.project(initial,coarse_observed)
         output=context.sources[index].dataset[[context.variable]].copy()
-        output[context.variable].values=values
+        output[context.variable]=fine.copy(data=values).transpose(*output[context.variable].dims)
         output.attrs.update(data_role="spatiotemporal_reconstruction",uncertainty_estimated=False)
         return AlgorithmResult(EcoDataBundle(output),self.spec.id,dict(detail_strength=alpha,
             coarse_constraint="exact declared cell-mean operator",reference_used=False,

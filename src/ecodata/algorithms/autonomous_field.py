@@ -81,14 +81,6 @@ def field_registry(registry,context=None):
 def build_context(inputs,request):
     from ecodata.algorithms.platform_search import parse_inputs,make_context
     parsed,audit=parse_inputs(inputs);context,quality,_=make_context(parsed,request,allow_unaligned_time=True)
-    if request.get('complementary_observation_operator'):
-        from ecodata.algorithms.spatiotemporal_detail import Reconstruction
-        sources=context.sources
-        if len(sources)!=2:raise ValueError('Complementary observation operator requires two declared sources')
-        sizes=[s.dataset.sizes['lat']*s.dataset.sizes['lon'] for s in sources]
-        fine=int(np.argmax(sizes));coarse=1-fine
-        operator=Reconstruction(sources[fine].dataset,sources[coarse].dataset,request)
-        context=replace(context,parameters=dict(context.parameters,reconstruction=operator))
     return context,audit,quality
 
 
@@ -157,7 +149,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
         search_fine=fine.isel(time=[i for i in range(fine.sizes['time']) if i!=middle])
         deployment_context,_,_=build_context(inputs,request)
         inputs=list(inputs);item=inputs[fine_index]
-        inputs[fine_index]=SearchInput(item.filename,item.role,search_fine.to_netcdf(),item.metadata)
+        inputs[fine_index]=item.with_netcdf(search_fine.to_netcdf())
     context,audit,quality=build_context(inputs,request);registry=field_registry(platform_registry(),context)
     reference=validation.reference
     objective_name='Mean calendar-year hidden-site RMSE' if context.parameters.get('objective_scope')=='calendar_year_RMSE' else 'RMSE on all finite reference cells'

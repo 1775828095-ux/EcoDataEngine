@@ -84,8 +84,12 @@ def time_blocks(reference):
 def score(ds,reference,variable,plan):
     from ecodata.algorithms.platform_search import DatasetReference
     from ecodata.algorithms.reliable_selection import aggregate
+    from ecodata.evaluation.metrics import align_score_fields
     reference=ordered_reference(reference,plan.get('axes',['time']))
-    data=ds.sel(time=reference.time) if 'time' in reference.dims else ds
+    # Align the entire explicit reference queue, including any spatial subset.
+    # Missing/duplicate labels still reject the candidate before scores exist.
+    field, reference = align_score_fields(ds[variable], reference, allow_extra=True)
+    data = field.to_dataset(name=variable)
     evaluator=DatasetReference(reference,variable)
     pooled=evaluator(data)
     rows=[]

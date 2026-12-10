@@ -22,9 +22,12 @@ def _resolve_target_unit(context: AlgorithmContext) -> str | None:
 def _point_coords(dataset: xr.Dataset) -> tuple[np.ndarray, np.ndarray, str] | None:
     for lat_key, lon_key in (("lat", "lon"), ("latitude", "longitude"), ("y", "x")):
         if lat_key in dataset and lon_key in dataset:
-            lat_vals = np.asarray(dataset[lat_key].values, dtype=float).ravel()
-            lon_vals = np.asarray(dataset[lon_key].values, dtype=float).ravel()
-            if lat_vals.size == lon_vals.size and lat_vals.size > 0:
+            lat, lon = dataset[lat_key], dataset[lon_key]
+            if lat.ndim != 1 or lon.ndim != 1 or (lat.dims != lon.dims and lat.size != 1):
+                continue
+            lat_vals = np.asarray(lat.values, dtype=float)
+            lon_vals = np.asarray(lon.values, dtype=float)
+            if lat_vals.size == lon_vals.size and lat_vals.size and np.isfinite(lat_vals).all() and np.isfinite(lon_vals).all():
                 return lat_vals, lon_vals, str(dataset.attrs.get("crs") or "EPSG:4326")
     return None
 
@@ -114,7 +117,7 @@ class CRSReprojectBridge:
         input_contract={
             "min_sources": 1,
             "source_roles": ["field", "target_grid"],
-            "parameter_domains": {"resampling": ["nearest", "bilinear", "conservative"]},
+            "parameter_domains": {"resampling": ["nearest", "bilinear"]},
         },
         output_contract={"kind": "rectilinear_grid", "crs_aligned": True},
         backend="rasterio.warp.reproject / ecodata.fusion.alignment.reproject_fields",
@@ -144,6 +147,8 @@ class CRSReprojectBridge:
 
         src_ds, _ = normalize_grid_axes(context.sources[0].dataset.copy(deep=True))
         method = str(context.parameters.get("resampling") or ("nearest" if context.semantic_type == "categorical" else "bilinear"))
+        if method not in {"nearest", "bilinear"}:
+            raise SchemaError("CRS bridge supports nearest or bilinear; use a declared conservative regridding operator for extensive data")
         if len(context.sources) >= 2:
             ref_ds, _ = normalize_grid_axes(context.sources[1].dataset)
             if {"lat", "lon"}.issubset(ref_ds.coords):
@@ -167,6 +172,9 @@ class CRSReprojectBridge:
             raise SchemaError("At least 2 coordinates per spatial axis required for CRS reprojection")
         dy = float(np.median(np.diff(y_vals)))
         dx = float(np.median(np.diff(x_vals)))
+        if (not np.isfinite([dx, dy]).all() or min(dx, dy) <= 0
+                or not np.allclose(np.diff(x_vals), dx) or not np.allclose(np.diff(y_vals), dy)):
+            raise SchemaError("CRS reprojection requires regularly spaced, unique spatial axes")
         src_north_down = src_ds.isel({y_dim: slice(None, None, -1)})
         src_transform = Affine.translation(float(x_vals.min()) - dx / 2.0, float(y_vals.max()) + dy / 2.0) @ Affine.scale(dx, -dy)
         dst_transform, dst_w, dst_h = calculate_default_transform(
@@ -176,15 +184,18 @@ class CRSReprojectBridge:
         )
         resampling = Resampling.nearest if method == "nearest" else Resampling.bilinear
         field = src_north_down[context.variable]
-        has_time = "time" in field.dims
-        arr = np.asarray(field.transpose("time", y_dim, x_dim).values if has_time else field.transpose(y_dim, x_dim).values, dtype=float)
-        frames = arr if has_time else arr[None, ...]
-        warped = np.full((frames.shape[0], dst_h, dst_w), np.nan, dtype=float)
-        for idx in range(frames.shape[0]):
-            reproject(frames[idx], warped[idx], src_transform=src_transform, src_crs=src_crs, src_nodata=np.nan,
-                      dst_transform=dst_transform, dst_crs=target_crs, dst_nodata=np.nan, resampling=resampling)
-        # Flip back to ascending lat/y orientation expected by EcoData rectilinear contracts.
-        warped = warped[:, ::-1, :]
+        leading = tuple(d for d in field.dims if d not in (y_dim, x_dim))
+
+        def warp_planes(arr, resampling):
+            ordered = arr.transpose(*leading, y_dim, x_dim)
+            shape = ordered.shape[:-2]
+            frames = np.asarray(ordered.values, dtype=float).reshape(-1, len(y_vals), len(x_vals))
+            warped = np.full((len(frames), dst_h, dst_w), np.nan, dtype=float)
+            for idx in range(len(frames)):
+                reproject(frames[idx], warped[idx], src_transform=src_transform, src_crs=src_crs, src_nodata=np.nan,
+                          dst_transform=dst_transform, dst_crs=target_crs, dst_nodata=np.nan, resampling=resampling)
+            return warped[:, ::-1, :].reshape(*shape, dst_h, dst_w)
+
         dst_lon = dst_transform.c + (np.arange(dst_w) + 0.5) * dst_transform.a
         dst_lat_desc = dst_transform.f + (np.arange(dst_h) + 0.5) * dst_transform.e
         dst_lat = dst_lat_desc[::-1]
@@ -193,26 +204,19 @@ class CRSReprojectBridge:
         if target_crs.equals(CRS.from_epsg(4326)):
             coords["lat"] = ("lat", dst_lat, {"units": "degrees_north", "standard_name": "latitude"})
             coords["lon"] = ("lon", dst_lon, {"units": "degrees_east", "standard_name": "longitude"})
-        if has_time:
-            coords["time"] = src_ds["time"]
-        dims = ("time", out_y, out_x) if has_time else (out_y, out_x)
-        data = warped if has_time else warped[0]
+        coords.update({name: coord for name, coord in field.coords.items()
+                       if set(coord.dims) <= set(leading) and name not in coords})
+        dims = (*leading, out_y, out_x)
         out_attrs = {**src_ds.attrs, "crs": target_crs.to_string()}
         if target_crs.equals(CRS.from_epsg(4326)):
             out_attrs.update(spatial_x="lon", spatial_y="lat")
-        data_vars = {context.variable: (dims, data, dict(field.attrs))}
-        if "time_bounds" in src_ds:
-            data_vars["time_bounds"] = src_ds["time_bounds"]
+        data_vars = {context.variable: (dims, warp_planes(field, resampling), dict(field.attrs))}
+        for name in ("time_bounds", "time_qc"):
+            if name in src_ds and "time" in leading:
+                data_vars[name] = src_ds[name]
         if "uncertainty" in src_ds and set(src_ds["uncertainty"].dims) == set(field.dims):
             u_field = src_north_down["uncertainty"]
-            u_arr = np.asarray(u_field.transpose("time", y_dim, x_dim).values if has_time else u_field.transpose(y_dim, x_dim).values, dtype=float)
-            u_frames = u_arr if has_time else u_arr[None, ...]
-            u_warped = np.full((u_frames.shape[0], dst_h, dst_w), np.nan, dtype=float)
-            for idx in range(u_frames.shape[0]):
-                reproject(u_frames[idx], u_warped[idx], src_transform=src_transform, src_crs=src_crs, src_nodata=np.nan,
-                          dst_transform=dst_transform, dst_crs=target_crs, dst_nodata=np.nan, resampling=Resampling.bilinear)
-            u_warped = u_warped[:, ::-1, :]
-            data_vars["uncertainty"] = (dims, u_warped if has_time else u_warped[0], dict(u_field.attrs))
+            data_vars["uncertainty"] = (dims, warp_planes(u_field, Resampling.bilinear), dict(u_field.attrs))
         out = xr.Dataset(data_vars, coords=coords, attrs=out_attrs)
         record = TransformRecord(self.spec.id, {"from_crs": src_crs.to_string(), "to_crs": target_crs.to_string(), "method": method},
                                  int(field.size), int(out[context.variable].size), perf_counter() - started)
@@ -285,6 +289,8 @@ class GridToPointsBridge:
             coords["time"] = sampled["time"]
         out = xr.Dataset({context.variable: (sampled.dims, np.asarray(sampled.values, float), dict(field.attrs))},
                          coords=coords, attrs={**ds.attrs, "crs": str(grid_crs)})
+        if "time_bounds" in ds and "time" in sampled.dims:
+            out["time_bounds"] = ds.time_bounds
         record = TransformRecord(self.spec.id, {"method": method, "point_count": len(plat)},
                                  int(field.size), int(out[context.variable].size), perf_counter() - started)
         return AlgorithmResult(EcoDataBundle(out, context.sources[0].history + (record,)), self.spec.id, record.parameters)
@@ -324,8 +330,14 @@ class PointsToGridBridge:
     def compatibility(self, context: AlgorithmContext) -> Compatibility:
         if not context.sources or context.variable not in context.sources[0].dataset:
             return Compatibility(False, ("Point source variable missing",))
-        if _point_coords(context.sources[0].dataset) is None:
+        ds = context.sources[0].dataset
+        points = _point_coords(ds)
+        if points is None:
             return Compatibility(False, ("Point source must include lat/lon or latitude/longitude coordinates",))
+        field = ds[context.variable]
+        size = field.size // max(1, field.sizes.get("time", 1))
+        if size != len(points[0]):
+            return Compatibility(False, ("Point coordinates must match the field values at each time",))
         return Compatibility(True, ())
 
     def run(self, context: AlgorithmContext) -> AlgorithmResult:
@@ -333,6 +345,7 @@ class PointsToGridBridge:
         if not check.eligible:
             raise SchemaError("; ".join(check.reasons))
         started = perf_counter()
+        from pyproj import CRS, Transformer
         from scipy.interpolate import griddata
         from scipy.spatial import cKDTree
 
@@ -340,6 +353,11 @@ class PointsToGridBridge:
         field = ds[context.variable]
         plat, plon, src_crs = _point_coords(ds)
         tlat, tlon = self._target_axes(context, plon, plat)
+        target_crs = src_crs
+        if len(context.sources) >= 2 and {"lat", "lon"}.issubset(context.sources[1].dataset.coords):
+            target_crs = context.sources[1].dataset.attrs.get("crs") or src_crs
+        if not CRS.from_user_input(src_crs).equals(CRS.from_user_input(target_crs)):
+            plon, plat = Transformer.from_crs(src_crs, target_crs, always_xy=True).transform(plon, plat)
         method = str(context.parameters.get("method") or "idw")
         power = float(context.parameters.get("power") or 2.0)
         glon, glat = np.meshgrid(tlon, tlat)
@@ -373,11 +391,70 @@ class PointsToGridBridge:
             grid_data = _grid_one(np.asarray(field.values, dtype=float).ravel())
             dims = ("lat", "lon")
             coords = {"lat": tlat, "lon": tlon}
-        out = xr.Dataset({context.variable: (dims, grid_data, dict(field.attrs))},
-                         coords=coords, attrs={**ds.attrs, "crs": src_crs})
+        attrs = dict(field.attrs)
+        if attrs.get("spatial_semantics") in {"point", "cell_mean"}:
+            attrs["spatial_semantics"] = "grid_estimate"
+        out = xr.Dataset({context.variable: (dims, grid_data, attrs)},
+                         coords=coords, attrs={**ds.attrs, "crs": target_crs})
+        if "time_bounds" in ds and "time" in field.dims:
+            out["time_bounds"] = ds.time_bounds
         record = TransformRecord(self.spec.id, {"method": method, "shape": list(grid_data.shape)},
                                  int(field.size), int(out[context.variable].size), perf_counter() - started)
         return AlgorithmResult(EcoDataBundle(out, context.sources[0].history + (record,)), self.spec.id, record.parameters)
+
+
+class ExactTimeWindowBridge:
+    spec = AlgorithmSpec(
+        id="bridge.select_time", name="Select exact observed time labels", version="1",
+        category="temporal_alignment", status="available",
+        input_kinds=("timed_grid", "time_series", "point_table"),
+        semantic_types=("continuous", "categorical", "accumulation", "integer_count"),
+        input_contract=dict(source_arity=1, requires_parameters=["timestamps"],
+            parameter_domains={"timestamps":{"type":"array","items":{"type":"string"},"minItems":1}}),
+        output_contract=dict(preserves_values=True, preserves_interval_bounds=True),
+        capabilities=("exact_time_alignment",),
+    )
+
+    def _select(self, context):
+        from pandas import DatetimeIndex, to_datetime
+
+        if len(context.sources)!=1:
+            raise SchemaError("Exact time selection requires one source")
+        dataset = context.sources[0].dataset
+        field = dataset.get(context.variable)
+        if field is None or "time" not in field.dims or "time" not in field.coords:
+            raise SchemaError("Exact time selection requires a field with labelled time")
+        if field.time.dtype.kind != "M":
+            raise SchemaError("Exact time selection requires a verified standard datetime axis")
+        timestamps = context.parameters.get("timestamps")
+        if not isinstance(timestamps,(tuple,list)) or not timestamps:
+            raise SchemaError("Explicit target time labels are required")
+        desired = DatetimeIndex(to_datetime(timestamps,errors="raise"))
+        source = DatetimeIndex(field.time.values)
+        if (desired.tz is not None or not desired.is_unique or desired.hasnans or
+                source.hasnans or not source.is_unique or not desired.is_monotonic_increasing):
+            raise SchemaError("Unique valid target labels in the same time basis are required")
+        positions = source.get_indexer(desired)
+        if (positions < 0).any():
+            raise SchemaError("Exact time selection cannot fill missing target labels")
+        return dataset.isel(time=positions)
+
+    def compatibility(self, context):
+        try:
+            self._select(context)
+        except (ValueError, TypeError, SchemaError) as exc:
+            return Compatibility(False,(str(exc),))
+        return Compatibility(True,())
+
+    def run(self, context):
+        started = perf_counter()
+        source = context.sources[0]
+        output = self._select(context)
+        receipt = dict(method="exact labelled subset", original_steps=source.dataset.sizes["time"],
+                       selected_steps=output.sizes["time"], interpolated=False)
+        record = TransformRecord(self.spec.id, receipt, int(source.dataset[context.variable].size),
+                                 int(output[context.variable].size), perf_counter()-started)
+        return AlgorithmResult(EcoDataBundle(output,source.history+(record,)),self.spec.id,receipt)
 
 
 def alias_plugins():
@@ -407,5 +484,6 @@ def bridge_plugins():
         CRSReprojectBridge(),
         GridToPointsBridge(),
         PointsToGridBridge(),
+        ExactTimeWindowBridge(),
         *alias_plugins(),
     )

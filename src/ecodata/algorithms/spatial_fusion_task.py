@@ -89,6 +89,8 @@ def blend_fields(left, right, weight):
 def applies(parsed, request):
     if request.get('task') not in {'spatial', 'multisource'} or request.get('adapter'):
         return False
+    if any(role in {'coarse_reference','state','training_reference','historical_simulation'} for role,_ in parsed):
+        return False  # These ports are bound by the full-field executor.
     if request.get('processing_goal') == 'spatial_fusion':
         return True
     if any(role == 'observations' for role, _ in parsed):

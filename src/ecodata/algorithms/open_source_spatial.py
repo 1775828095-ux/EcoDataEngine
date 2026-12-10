@@ -68,7 +68,8 @@ class XarrayAggregationPlugin:
             input_contract={"source_arity":1,"semantic_types": ["categorical"] if category else ["continuous"],
                             "minimum_axis_samples": 4 if method == "cubic" else 2,
                             "spatial_statistic": method if method!="cubic" else None,
-                            "direction": "aggregation" if method != "cubic" else "either"},
+                            "direction": "aggregation" if method != "cubic" else "either",
+                            **({"parameter_domains": {"ape_complete_cells": [True, False]}} if method == "mean" else {})},
             output_contract={"kind": "category_fractions" if method == "fractions" else "rectilinear_grid",
                              "semantic_type": "continuous" if method == "fractions" else ("categorical" if category else "continuous")},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
@@ -122,11 +123,31 @@ class XarrayAggregationPlugin:
             report.update(capability="fractional_categorical_aggregation", not_equal_to="most_common",
                           fraction_sum_max_error=float(abs(composition.sum("category") - 1).max()))
         elif self.method == "cubic":
+            if not np.isfinite(field.values).all():
+                raise SchemaError("Cubic interpolation requires finite source cells; recover missing cells or choose a missing-aware method")
             output = field.regrid.cubic(target).to_dataset(name=context.variable)
         else:
             output = field.regrid.stat(target, method=self.method, skipna=True).to_dataset(name=context.variable)
             if self.method in {"min","max","median"}:
                 output[context.variable].attrs.update(spatial_semantics="cell_"+self.method,spatial_statistic=self.method)
+        if context.parameters.get("ape_complete_cells"):
+            expected = output[context.variable]
+            if (self.method != "mean" or not np.isfinite(expected.values).all()
+                    or any(not np.array_equal(expected[axis], target[axis]) for axis in axes)):
+                raise SchemaError("The cell aggregation did not produce a complete field on the target grid")
+            # Check the actual arithmetic cell mean with an independent
+            # coarsening of the verified equal-area source lattice.
+            indices, windows = {}, {}
+            for axis in axes:
+                fine, coarse = np.asarray(source[axis]), np.asarray(target[axis])
+                step, width = fine[1] - fine[0], coarse[1] - coarse[0]
+                windows[axis] = round(width / step)
+                first = round((coarse[0] - width / 2 - (fine[0] - step / 2)) / step)
+                indices[axis] = slice(first, first + windows[axis] * coarse.size)
+            reference = field.isel(indices).coarsen(windows, boundary="exact").mean()
+            if not np.allclose(expected.values, reference.transpose(*expected.dims).values, rtol=1e-6, atol=1e-8):
+                raise SchemaError("The cell aggregation did not preserve the declared equal-area arithmetic mean")
+            report["checked_complete_equal_area_cells"] = True
         return finish(context, self.spec, output, report, started)
 
 

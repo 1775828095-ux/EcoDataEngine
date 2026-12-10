@@ -31,13 +31,20 @@ def _raster_source(inputs,request,context):
 
 
 def _masked_raster_inputs(inputs,sources,input_index,ds,mask,variable):
-    from ecodata.algorithms.platform_search import SearchInput
     adjusted=list(inputs);masked=[];digest=hashlib.sha256(inputs[input_index].content).hexdigest()
     from ecodata.algorithms.task_validation import check_lineage
-    check_lineage(inputs,ds)
+    check_lineage(inputs,ds,variable)
     for index,role,source in sources:
         same=(index==input_index or hashlib.sha256(inputs[index].content).hexdigest()==digest or
               bool(ds.attrs.get('source_id') and source.attrs.get('source_id')==ds.attrs['source_id']))
+        # Content identity ignores container bytes and mutable provenance attributes.
+        # Only compare intact fields on the identical coordinate support.
+        if not same and variable in source and source.attrs.get('crs') == ds.attrs.get('crs'):
+            field, reference = source[variable], ds[variable]
+            if set(field.dims) == set(reference.dims) and all(
+                    axis in field.coords and axis in reference.coords
+                    and field[axis].equals(reference[axis]) for axis in reference.dims):
+                same = field.transpose(*reference.dims).equals(reference)
         if not same:continue
         if source.attrs.get('crs')!=ds.attrs.get('crs'):raise ValueError('Shared-source alias has incompatible geometry')
         if any(not np.array_equal(source[k],ds[k]) for k in mask.dims):
@@ -45,7 +52,7 @@ def _masked_raster_inputs(inputs,sources,input_index,ds,mask,variable):
         local=source.copy(deep=True)
         aligned=mask.reindex({name:local[name] for name in mask.dims},fill_value=False)
         local[variable]=local[variable].where(~aligned)
-        item=inputs[index];adjusted[index]=SearchInput(item.filename,item.role,clean(local).to_netcdf(),item.metadata)
+        item=inputs[index];adjusted[index]=item.with_netcdf(clean(local).to_netcdf())
         masked.append(index)
     return adjusted,masked
 
@@ -239,8 +246,11 @@ def validate_output(output,context,request):
     if bounds is not None and bool(((field<bounds[0])|(field>bounds[1])).any()):raise ValueError('Deployment outside declared range')
     from ecodata.evaluation.quality_gates import ResultQualityGate
     checks=ResultQualityGate().validate(output,output,variable=context.variable,semantic_type=context.semantic_type,
-        nonnegative=bool(context.model_constraints.get('nonnegative')))
-    if checks['status']=='BLOCK':raise ValueError('Deployment quality gate blocked output')
+        nonnegative=bool(context.model_constraints.get('nonnegative')),
+        expected_output_unit=context.model_constraints.get('unit') or request.get('unit'))
+    if checks['status']=='BLOCK':
+        reasons = [check['message'] for check in checks['checks'] if check['status'] == 'BLOCK']
+        raise ValueError('Deployment quality gate blocked output: ' + ', '.join(reasons))
     return output,checks
 
 

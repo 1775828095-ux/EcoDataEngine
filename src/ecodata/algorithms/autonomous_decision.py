@@ -17,6 +17,7 @@ import xarray as xr
 
 from ecodata.algorithms.dag import Artifact,Port,NodeAdapter,Node,NumericalDAGExecutor
 from ecodata.algorithms.daily_reconstruction import gap_lengths
+from ecodata.algorithms.port_contracts import PortState, PortSpec, port_compatible
 from ecodata.algorithms.numerical_search import save
 from ecodata.core.schemas import EcoDataBundle
 
@@ -58,7 +59,7 @@ def positive_compositions(total,count):
 def clean(dataset):
     ds=dataset.copy(deep=True)
     for obj in [ds,*ds.variables.values()]:
-        obj.attrs={k:(str(v) if isinstance(v,(dict,bool)) else v) for k,v in obj.attrs.items() if v is not None}
+        obj.attrs={k:(str(v) if isinstance(v,(dict,bool,np.bool_)) else v) for k,v in obj.attrs.items() if v is not None}
     return ds
 
 
@@ -151,13 +152,21 @@ def protect_observed(output,source,variable):
 
 class Executor:
     """One cache per immutable cohort; adapters never receive reference values."""
-    def __init__(self,context,registry,*,account=None,phase='search'):
-        self.context=context;self.registry=registry;self.adapters={};self.calls=0
+    def __init__(self,context,registry,*,account=None,phase='search',resource_acquisition=None,
+                 defer_resource_preparation=False):
+        from ecodata.algorithms.task_resources import resolve_context_resources
+
+        self.context = context if defer_resource_preparation else resolve_context_resources(context)
+        self.registry=registry;self.adapters={};self.calls=0
+        self.defer_resource_preparation = defer_resource_preparation
+        self.resource_acquisition = resource_acquisition
+        self.resource_acquisition_attempts = 0
+        context=self.context
         self.account=account;self.phase=phase
         self.context_resources={}
         if context.observations is not None:self.context_resources['observations']=context.observations
         if context.auxiliaries:self.context_resources['auxiliaries']=context.auxiliaries
-        for name in ('training_reference','historical_simulation','prior_resources','degradation_operator','coarse_reference','target_grid','entity_history'):
+        for name in ('training_reference','historical_simulation','prior_resources','degradation_operator','coarse_reference','target_grid','entity_history','reconstruction'):
             if name in context.parameters:self.context_resources[name]=context.parameters[name]
         self.adapters['resource.context','run']=NodeAdapter({}, {'resource':Port('task_resource',('role',))},
             lambda inputs,params,external:{'resource':external['resource:'+params['resource']]})
@@ -195,10 +204,14 @@ class Executor:
             if row['operation']=='source':continue
             identifier=row['operation'];arity=len(row['parents']);mode='arity_'+str(arity)
             from ecodata.algorithms.series_fusion import PriorSeriesCalibration
-            contract=self.registry.get(identifier).spec.input_contract
-            resource_names=[name for name in self.context_resources if name!='entity_history' or name in contract.get('requires_resources',())]
-            state_required=(isinstance(self.registry.get(identifier),PriorSeriesCalibration)
+
+            plugin = self.registry.get(identifier)
+            contract=plugin.spec.input_contract
+            resource_names=[name for name in self.context_resources
+                            if name not in {'entity_history','reconstruction'} or name in contract.get('requires_resources',())]
+            needs_state=(isinstance(plugin,PriorSeriesCalibration)
                 or bool(contract.get('requires_fitted_state') and 'entity_history' not in contract.get('requires_resources',())))
+            state_required=needs_state and self.context.parameters.get('fitted_state') is not None
             if (identifier,mode) in self.adapters:continue
             def compute(inputs,parameters,external,identifier=identifier,arity=arity,state_required=state_required,resource_names=resource_names):
                 resources={name:inputs['resource_'+name].value for name in resource_names}
@@ -206,12 +219,59 @@ class Executor:
                 scientific.update({k:v for k,v in resources.items() if k not in {'observations','auxiliaries'}})
                 context=replace(self.context,sources=tuple(inputs['p'+str(i)].value for i in range(arity)),
                     observations=resources.get('observations'),auxiliaries=resources.get('auxiliaries',()),
-                    parameters=dict(scientific,**{k:v for k,v in parameters.items() if k!='mode'}),
-                    validation_reference=None,validation_role=None)
+                    parameters=dict(scientific,**{k:v for k,v in parameters.items()
+                                                   if k not in {"mode", "_ape_resources"}}),
+                    validation_reference=None)
                 if state_required:
                     context=replace(context,parameters=dict(context.parameters,fitted_state=inputs['state'].value,
                         _observation_state_bound=inputs['state'].metadata.get('producer')=='resource.observation_state_update'))
-                plugin=self.registry.get(identifier);check=plugin.compatibility(context)
+                plugin=self.registry.get(identifier)
+                from ecodata.algorithms.task_resources import missing_resource_reasons, required_resources, resolve_context_resources
+                roles = required_resources(plugin.spec)
+                prepare_edge = not self.defer_resource_preparation or parameters.get("_ape_resources") is True
+                if (self.defer_resource_preparation and identifier == "bridge.points_to_grid"
+                        and len(context.sources) == 1
+                        and (context.target_lat is None or context.target_lon is None)):
+                    from ecodata.algorithms.task_resources import bind_edge_target
+
+                    context = bind_edge_target(context, self.resource_acquisition if prepare_edge else None)
+                if prepare_edge:
+                    context = resolve_context_resources(context, roles)
+                if (prepare_edge and self.resource_acquisition is not None and "fitted_state" in roles
+                        and context.parameters.get("fitted_state") is None):
+                    from .task_resources import acquire_edge_training
+
+                    context = acquire_edge_training(self, context)
+                missing = missing_resource_reasons(context, roles)
+                if missing:
+                    from ecodata.algorithms.dag import DAGError
+
+                    raise DAGError('Missing required resource edges: ' + '; '.join(missing),
+                                   details={"kind": "missing_resource", "requirements": missing,
+                                            "resource_preparation": context.parameters.get("resource_preparation", {})})
+                declared = plugin.spec.input_contract.get('ports')
+                if declared:
+                    ports = [PortSpec(name=name, **definition) for name, definition in declared.items()]
+                    for position, state in enumerate(PortState.from_context(context)):
+                        _, failures = port_compatible(state, ports[min(position, len(ports)-1)])
+                        if failures:
+                            raise ValueError('Actual parent contract at parent ' + str(position) + ': ' + ', '.join(failures))
+                if identifier == "temporal.xclim_statistics" and "ape_daily_window" in context.parameters:
+                    from ecodata.algorithms.dag import DAGError
+                    from ecodata.core.exceptions import SchemaError
+
+                    policy = self.resource_acquisition or {}
+                    paths = {name: policy[name] for name in
+                             ("resource_catalog_directory", "historical_resource_directory", "previous_product_directory")
+                             if policy.get(name)}
+                    context = replace(context, parameters={**context.parameters, **paths})
+                    try:
+                        context = plugin.prepare_daily_input(context, record_use=True)
+                    except (SchemaError, KeyError, TypeError, ValueError) as exc:
+                        raise DAGError(str(exc), details={"kind": "missing_resource", "requirements": [str(exc)]}) from exc
+                    context = replace(context, parameters={key: value for key, value in context.parameters.items()
+                                                           if key != "ape_daily_window"})
+                check=plugin.compatibility(context)
                 if not check.eligible:raise ValueError('Actual parent contract: '+str(check.reasons))
                 token=self.account.before(identifier,self.phase,parameters,graph=self.current_sink,requires_training=plugin.spec.requires_training) if self.account is not None else None
                 self.calls+=1
@@ -240,7 +300,15 @@ class Executor:
                         dataset=dataset.copy();dataset[context.variable]=field.transpose('time','lat','lon')
                         result=replace(result,data=EcoDataBundle(dataset,result.data.history),
                             report=dict(result.report,axis_order_normalized='time,lat,lon; values unchanged'))
-                return {'field':Artifact('working_field',result.data,dict(contract=CONTRACT,algorithm=identifier,report=result.report))}
+                state = PortState.from_dataset(dataset, context.variable, semantic_type=context.semantic_type)
+                declaration = plugin.spec.output_contract.get('port')
+                if declaration:
+                    _, failures = port_compatible(state, PortSpec(name='output', **declaration))
+                    if failures:
+                        raise ValueError('Actual output contract: ' + ', '.join(failures))
+                return {'field':Artifact('working_field',result.data,dict(contract=CONTRACT,algorithm=identifier,
+                    report=result.report, field_state=state.model_dump(),
+                    task_resources=context.parameters.get('resource_preparation',{})))}
             self.adapters[identifier,mode]=NodeAdapter(
                 dict({'p'+str(i):Port('working_field',('contract',)) for i in range(arity)},
                     **{'resource_'+name:Port('task_resource',('role',)) for name in resource_names},
@@ -261,8 +329,6 @@ class Executor:
                 if len(set(row['parents']))!=len(row['parents']):raise ValueError('Duplicate source parent edge: '+row['operation'])
                 if not accepts_source_count(contract,len(row['parents'])):
                     raise ValueError('Parent arity conflict: '+row['operation'])
-                missing=set(contract.get('requires_resources',()))-set(self.context_resources)
-                if missing:raise ValueError('Missing required resource edges: '+', '.join(sorted(missing)))
                 for name in self.context_resources:
                     if 'resource_'+name not in self.adapters[row['operation'],params['mode']].inputs:continue
                     resource='__resource_'+name
@@ -291,7 +357,9 @@ class Executor:
             nodes.append(Node(key,row['operation'],inputs=bindings,parameters=params))
             visited.add(key)
         visit(sink)
-        external={'source'+str(i):Artifact('working_field',source,dict(contract=CONTRACT))
+        external={'source'+str(i):Artifact('working_field',source,dict(contract=CONTRACT,
+                    field_state=PortState.from_dataset(source.dataset,self.context.variable,
+                                                       semantic_type=self.context.semantic_type).model_dump()))
                   for i,source in enumerate(self.context.sources)}
         external.update({'resource:'+name:Artifact('task_resource',value,dict(role=name))
                          for name,value in self.context_resources.items()})

@@ -4,7 +4,7 @@ Discovery is exhaustive; compatibility on roots is evidence, not a claim that an
 algorithm will remain incompatible after a legal upstream transformation.
 """
 from dataclasses import replace
-from itertools import permutations
+from itertools import islice, permutations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
@@ -217,6 +217,11 @@ def catalogue(registry):
         row['input_contract'] = ic
         row.update(
             executable=contract.executable,
+            readiness=dict(
+                registered=True, implementation=getattr(plugin, "implements_execution", True),
+                declared_status=s.status, admission="CHECK_TASK_INPUTS" if contract.executable else "BLOCKED",
+                requires_weights=s.requires_weights, requires_training=s.requires_training,
+                evidence=s.notes or None, execution_verified=False),
             input_ports={k: v.model_dump() for k, v in contract.input_ports.items()},
             output_port=contract.output_port.model_dump(),
             parameter_json_schema=contract.parameter_json_schema,
@@ -237,19 +242,30 @@ def _context_obs_unit(context) -> str | None:
     return None
 
 
-def discover(registry, context, *, max_bindings=16):
+def discover(registry, context, *, max_bindings=None):
     """Inspect every registration without executing kernels or seeing labels.
 
     Parent trials are bounded per algorithm, not by a global first-N cutoff.
     UNKNOWN means unproven applicability, never an executable acceptance.
     """
     from .port_contracts import PortState, _grids_misaligned, _units_convertible, contract_for_spec, port_compatible, suggest_bridge_sequence
+    import numpy as np
 
-    context = replace(context, validation_reference=None, validation_role=None)
+    # Keep the declared role for compatibility checks; withhold reference values.
+    from .task_resources import DERIVABLE, present, resolve_context_resources
+
+    context = resolve_context_resources(replace(context, validation_reference=None), DERIVABLE | {"auxiliaries"})
     src_states = PortState.from_context(context) if context.sources else []
+    binding_limit = max_bindings if max_bindings is not None else min(2048, max(32, len(src_states) * 12))
+    if type(binding_limit) is not int or binding_limit < 1:
+        raise ValueError('Input binding budget must be a positive integer')
+    source_order = tuple(sorted(range(len(src_states)), key=lambda i:
+                                context.variable not in context.sources[i].dataset))
+    any_truncated = False
     obs_unit = _context_obs_unit(context)
     target_unit = context.model_constraints.get('unit') or obs_unit or (src_states[0].unit if src_states else None)
     target_crs = src_states[0].crs if src_states else None
+    rng = np.random.default_rng(0)
     rows = []
     for spec in registry.specs():
         plugin = registry.get(spec.id)
@@ -261,29 +277,49 @@ def discover(registry, context, *, max_bindings=16):
             row.update(candidate_status='EXCLUDED', reason=spec.notes or spec.status)
             rows.append(row)
             continue
-        missing = [name for name in spec.input_contract.get('requires_resources', ())
-                   if (context.observations if name=='observations' else context.parameters.get(name)) is None]
+        missing = [name for name in spec.input_contract.get('requires_resources', ()) if not present(context,name)]
         if missing:
-            row['reason'] = 'Missing required resource edges: '+', '.join(missing)
+            details = context.parameters.get('resource_preparation', {})
+            blocked = [details[name]['reason'] for name in missing if details.get(name,{}).get('status')=='BLOCKED']
+            reason = 'Missing required resource edges: '+', '.join(missing)
+            if blocked:reason += '. ' + '; '.join(blocked)
+            row.update(reason=reason, missing_resources=missing)
             rows.append(row)
             continue
         arity = spec.input_contract.get('source_arity')
-        counts = [arity] if arity is not None else range(spec.input_contract.get('min_sources',1), len(context.sources) + 1)
+        maximum = min(len(context.sources), spec.input_contract.get('max_sources') or len(context.sources))
+        counts = [arity] if arity is not None else range(spec.input_contract.get('min_sources',1), maximum + 1)
         for count in counts:
             if not isinstance(count, int) or count < 1 or count > len(context.sources):
                 continue
-            for parents in permutations(range(len(context.sources)), count):
-                if len(row['trials']) >= max_bindings:
-                    row['truncated'] = True
+            for parents in permutations(source_order, count):
+                if len(row['trials']) >= binding_limit:
+                    row['truncated'] = any_truncated = True
                     break
                 local = replace(context, sources=tuple(context.sources[i] for i in parents))
                 try:
                     check = plugin.compatibility(local)
-                    row['trials'].append(dict(parents=list(parents), eligible=check.eligible,
+                    trial = dict(parents=list(parents))
+                    missing_parameters = set(contract.requires_parameters) - local.parameters.keys()
+                    if not check.eligible and missing_parameters and hasattr(plugin, 'parameter_proposals'):
+                        for proposal in islice(plugin.parameter_proposals(local, rng), min(32, binding_limit)):
+                            if not missing_parameters <= proposal.keys():
+                                continue
+                            inferred = {name: proposal[name] for name in missing_parameters}
+                            candidate = replace(local, parameters={**local.parameters, **inferred})
+                            proposed_check = plugin.compatibility(candidate)
+                            if proposed_check.eligible:
+                                check = proposed_check
+                                trial['parameters'] = inferred
+                                break
+                    row['trials'].append(dict(trial, eligible=check.eligible,
                                               reasons=list(check.reasons), warnings=list(check.warnings)))
                     row['root_eligible'] |= check.eligible
-                except (ValueError, KeyError, TypeError, ImportError, RuntimeError) as exc:
-                    row['trials'].append(dict(parents=list(parents), eligible=None, reason=str(exc)))
+                except (ValueError, LookupError, TypeError, AttributeError, ArithmeticError, ImportError, OSError, RuntimeError) as exc:
+                    row['trials'].append(dict(parents=list(parents), eligible=None, reason=str(exc),
+                                              failure_type=type(exc).__name__, stage='compatibility'))
+            if row['truncated']:
+                break
 
         bridges = []
         if src_states:
@@ -318,20 +354,24 @@ def discover(registry, context, *, max_bindings=16):
             if key not in seen_b:
                 seen_b.add(key)
                 dedup.append(b)
-        if row['root_eligible'] and not dedup:
+        if row['root_eligible']:
             row['candidate_status'] = 'ROOT_APPLICABLE'
             row['reason'] = 'Actual root compatibility passed; numerical and final gates still required'
         elif dedup:
             row['candidate_status'] = 'COMPOSABLE_VIA_BRIDGE'
+            row['bridge_verified'] = False
             row['suggested_bridges'] = dedup
-            row['reason'] = 'Composable after morphology/unit/CRS/grid bridge: ' + ', '.join(b['algorithm'] for b in dedup)
+            row['reason'] = 'Possible bridges require actual parent and output validation: ' + ', '.join(b['algorithm'] for b in dedup)
         else:
             row['candidate_status'] = 'CONDITIONAL'
             row['reason'] = 'No proved root binding; upstream products/parameters/resources may be needed'
+        if row['truncated'] and not row['root_eligible']:
+            row['reason'] += '; input binding budget exhausted'
         rows.append(row)
     return dict(version=VERSION, algorithms=rows, inspected=len(rows),
-                complete_registry_scan=True, complete_parent_space=False,
-                binding_limit_per_algorithm=max_bindings, reference_used=False)
+                complete_registry_scan=True, complete_parent_space=not any_truncated,
+                binding_limit_per_algorithm=binding_limit, reference_used=False,
+                extension_failures=list(registry.extension_failures))
 
 
 def suggest_bridges(graph, registry, context, *, components=None, resources=()):
@@ -351,13 +391,36 @@ def resolve_bridges(graph, registry, context, *, components=None, resources=()):
     from .port_contracts import PortState, propagate_graph_states
 
     validated = validate(graph, registry, len(context.sources), components=components, resources=resources)
-    _, diagnostics = propagate_graph_states(
+    states, diagnostics = propagate_graph_states(
         validated, registry, source_states=PortState.from_context(context), resources=tuple(resources), components=components,
         target_unit=context.model_constraints.get("unit"), obs_unit=_context_obs_unit(context),
     )
     if not diagnostics:
         return validated
-    by_pair = {(d['node'], d['parent']): d.get('suggested_bridges', ()) for d in diagnostics if d.get('suggested_bridges')}
+    by_pair = {}
+    literal_sources = {f'source:{i}' for i in range(len(context.sources))}
+    for diagnostic in diagnostics:
+        parent = diagnostic['parent']
+        if parent not in literal_sources:
+            continue  # Derived fields are adapted by the runtime from their actual output.
+        state = states.get(parent)
+        steps = []
+        for step in diagnostic.get('suggested_bridges', ()):
+            bridge = step['algorithm']
+            if bridge in {'bridge.reproject_crs', 'bridge.points_to_grid'} and state is not None and (
+                    state.spatial_semantics == 'cell_total' or state.semantic_type in {'cell_total', 'integer_count'}):
+                continue
+            if bridge == 'bridge.points_to_grid' and not (
+                    (context.target_lat is not None and context.target_lon is not None) or step.get('parents_extra')):
+                continue
+            if bridge == 'bridge.grid_to_points' and not (
+                    (context.observations is not None and context.parameters.get('observation_crs')) or
+                    all(context.parameters.get(key) is not None for key in ('points_lat','points_lon')) or
+                    step.get('parents_extra')):
+                continue
+            steps.append(step)
+        if steps:
+            by_pair[(diagnostic['node'], parent)] = steps
     if not by_pair:
         return validated
     new_nodes = []
@@ -444,6 +507,9 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
                    | contract_domains)
         if set(parameters) - allowed or set(parameters) & set(spec.input_contract.get('requires_resources',())):
             raise ValueError('Undeclared recommended parameters: ' + spec.id)
+        if plugin is not None:
+            from .port_contracts import validate_parameter_values
+            validate_parameter_values(spec, parameters)
         normalized.append(dict(id=identifier, algorithm=spec.id, parents=list(parents), parameters=parameters))
         known.add(identifier)
     by_id = {n['id']: n for n in normalized}
@@ -469,9 +535,70 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
     return result
 
 
+def method_replacement(registry, context, algorithm, parameters, reason):
+    """Offer a different method for the same explicitly supported daily task."""
+    if (context.parameters.get("allow_method_replanning") is not True
+            or algorithm != "reconstruction.daily_month_mean"
+            or "fitted_state:" not in reason or len(context.sources) != 1):
+        return None
+    import numpy as np
+
+    from .daily_reconstruction import gap_lengths
+    from .task_resources import present
+
+    if present(context, "fitted_state"):
+        return None
+    alternative = "reconstruction.daily_linear"
+    try:
+        if not registry.get(alternative).compatibility(context).eligible:
+            return None
+    except KeyError:
+        return None
+    values = context.sources[0].dataset[context.variable].values[:, 0, 0]
+    gaps = gap_lengths(values)
+    # Only short interior gaps can be repaired by this non-equivalent method.
+    cutoff = parameters.get("max_gap_days", 2)
+    if type(cutoff) is not int or cutoff < 1:
+        return None
+    maximum = min(cutoff, 2)
+    if (not np.isfinite(values[[0, -1]]).all() or not gaps.any()
+            or np.count_nonzero(np.isfinite(values)) < 8 or gaps.max() > maximum):
+        return None
+    return dict(algorithm=alternative, parameters={"max_gap_days": maximum},
+                previous_algorithm=algorithm, scientific_method_changed=True,
+                method_change="Monthly climate statistics replaced by interpolation between nearby retained days",
+                cause=reason)
+
+
 def execute_recommendation(search, recommendation):
     """Consume explicit edges using the existing compatibility, executor and ledger."""
+    from .ape_capabilities import plan_connection
+    from .ape_planner import ApePlanningError
+    from ecodata.core.schemas import EcoDataBundle
+
     graph = validate(recommendation['graph'], search.registry, len(search.roots))
+
+    def trial_node(spec, parents, options, terminal=False):
+        reason = 'No legal parameter binding for ' + spec.id if not options else 'Actual parent compatibility/redundancy rejected'
+        produced = False
+        for parameters in options:
+            if search.exhausted():
+                raise ValueError('Recommendation stopped by shared search budget')
+            key = search.intern(spec.id, parents, parameters)
+            assessed = search.evaluated.get(key)
+            if assessed is None:
+                trial = search.candidate(None, None, spec, parents, parameters, 'registered_graph_recommendation')
+                if not trial:
+                    continue
+                assessed = search.execute(trial['child'], 'registered_graph_recommendation')
+            if key in search.states:
+                produced = True
+                if not terminal or (assessed or {}).get('status') == 'ELIGIBLE_OUTPUT':
+                    return key, None, produced
+            assessed = assessed or {}
+            reason = assessed.get('terminal_reason') or assessed.get('error') or 'No usable field'
+        return None, reason, produced
+
     bindings = {f'source:{i}': root for i, root in enumerate(search.roots)}
     for node in graph['nodes']:
         if search.exhausted():
@@ -479,17 +606,67 @@ def execute_recommendation(search, recommendation):
         parents = [bindings[p] for p in node['parents']]
         spec = search.registry.get(node['algorithm']).spec
         options = [node['parameters']] if node['parameters'] else list(search.options(spec, parents))
-        if not options:
-            raise ValueError('No legal parameter binding for ' + spec.id)
-        key = search.intern(spec.id, parents, options[0])
-        cached = search.evaluated.get(key)
-        if not cached:
-            trial = search.candidate(None, None, spec, parents, options[0], 'registered_graph_recommendation')
-            if not trial:
-                raise ValueError('Actual parent compatibility/redundancy rejected: ' + spec.id)
-            cached = search.execute(trial['child'], 'registered_graph_recommendation')
-        if key not in search.states:
-            raise ValueError('Recommended upstream produced no usable field: ' + spec.id)
+        terminal = node['id'] == graph['output']
+        key, reason, produced = trial_node(spec, parents, options, terminal)
+        if key is None and not produced:
+            local = replace(search.context, sources=tuple(EcoDataBundle(search.states[p]) for p in parents),
+                            validation_reference=None)
+            rejected = []
+            try:
+                paths = plan_connection(search.registry, local, spec.id, node['parameters'], rejected=rejected)
+            except ApePlanningError as error:
+                paths = ()
+                reason += f"; APE planning incomplete: {error}"
+            if paths:
+                recommendation.setdefault("adaptation", []).append(dict(
+                    node=node["id"], planner="APE", planned_candidates=len(paths)))
+            if rejected:
+                reason += '; bridge constraints: ' + ', '.join(
+                    f"{item['parent']} {item['bridge']}: {item['reason']}" for item in rejected)
+            for steps in paths:
+                bridged = list(parents)
+                blocked = False
+                for position, plan in sorted(steps.items()):
+                    for step in plan:
+                        bridge = search.registry.get(step['algorithm']).spec
+                        extra = [parents[int(ref.split(':')[1])] for ref in step.get('parents_extra', ())]
+                        bridge_key, bridge_reason, _ = trial_node(bridge, [bridged[position], *extra], [step['parameters']])
+                        if bridge_key is None:
+                            reason = f"Automatic bridge {bridge.id} failed: {bridge_reason}"
+                            blocked = True
+                            break
+                        bridged[position] = bridge_key
+                    if blocked:
+                        break
+                if blocked:
+                    continue
+                options = [node['parameters']] if node['parameters'] else list(search.options(spec, bridged))
+                key, reason, _ = trial_node(spec, bridged, options, terminal)
+                if key is not None:
+                    parents = bridged
+                    break
+        if key is None and node['parameters'] and not search.exhausted():
+            alternatives = [option for option in islice(search.options(spec, parents), 8)
+                            if option != node['parameters']]
+            if alternatives:
+                key, reason, _ = trial_node(spec, parents, alternatives, terminal)
+        if key is None and not search.exhausted():
+            from .task_resources import missing_resource_reasons, required_resources, resolve_context_resources
+
+            local = replace(search.context, sources=tuple(EcoDataBundle(search.states[p]) for p in parents),
+                            validation_reference=None)
+            roles = required_resources(spec)
+            local = resolve_context_resources(local, roles)
+            replacement = method_replacement(search.registry, local, spec.id, node["parameters"],
+                                             "; ".join(missing_resource_reasons(local, roles)))
+            if replacement:
+                alternate = search.registry.get(replacement["algorithm"]).spec
+                key, reason, _ = trial_node(alternate, parents, [replacement["parameters"]], terminal)
+                recommendation.setdefault("replanning", []).append(dict(replacement, node=node["id"],
+                    status="EXECUTED" if key is not None else "FAILED", failure=None if key is not None else reason))
+        if key is None:
+            raise ValueError(f'Recommended node {node["id"]} ({spec.id}), '
+                             f'parents {node["parents"]}, cannot be used: {reason}')
         bindings[node['id']] = key
     sink = bindings[graph['output']]
     assessed=search.evaluated.get(sink,{})
@@ -499,42 +676,221 @@ def execute_recommendation(search, recommendation):
     return sink
 
 
-def execute_field_graph(graph, registry, context):
-    """Run a validated field DAG on an isolated cohort using the public numerical executor."""
+def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridged=False,
+                        resource_acquisition=None, output_check=None):
+    """Execute direct first, then replan failing edges from their actual values."""
+    from heapq import heappop, heappush
+    from itertools import count
+
+    from .ape_capabilities import plan_connection
+    from .ape_planner import ApePlanningError
     from .autonomous_decision import Executor
-    graph=validate(graph,registry,len(context.sources))
-    bindings={f'source:{i}':f's{i}' for i in range(len(context.sources))}
-    records={key:dict(operation='source',parents=[],parameters={'source':f'source{i}'})
-             for i,key in enumerate(bindings.values())}
-    for i,node in enumerate(graph['nodes']):
-        key=f'n{i}'
-        records[key]=dict(operation=node['algorithm'],parents=[bindings[parent] for parent in node['parents']],
-                          parameters=node['parameters'])
-        bindings[node['id']]=key
-    return Executor(context,registry).execute(records,bindings[graph['output']])
+    from .dag import DAGError
+    from .graph_bridges import bridge_cost, materialize_parent_bridges
+    from ecodata.core.exceptions import ValidationError
+    from ecodata.core.schemas import EcoDataBundle
+
+    graph = validate(graph, registry, len(context.sources), max_nodes=16 if prebridged else 8)
+    executor = Executor(context, registry, resource_acquisition=resource_acquisition,
+                        defer_resource_preparation=auto_bridge)
+    budget = 16
+    tie = count()
+    alternatives = [((0, 0, 0), next(tie), graph, [])]
+    seen = {(graph_signature(graph), frozenset())}
+    trials = []
+    last_error = None
+    last_quality_error = None
+    while alternatives:
+        _, _, graph, path = heappop(alternatives)
+        bindings = {f"source:{i}": f"s{i}" for i in range(len(context.sources))}
+        records = {key: dict(operation="source", parents=[], parameters={"source": f"source{i}"})
+                   for i, key in enumerate(bindings.values())}
+        approved = {identifier for item in path if item.get("planner") == "APE"
+                    for identifier in (item["node"], *(step["id"] for step in item["steps"]))}
+        by_key = {}
+        for i, node in enumerate(graph["nodes"]):
+            key = f"n{i}"
+            parameters = dict(node["parameters"])
+            if node["id"] in approved:
+                parameters["_ape_resources"] = True
+            records[key] = dict(operation=node["algorithm"], parents=[bindings[parent] for parent in node["parents"]],
+                                parameters=parameters)
+            bindings[node["id"]] = key
+            by_key[key] = node
+        sink = bindings[graph["output"]]
+        kind = "output_quality"
+        try:
+            result, trace = executor.execute(records, sink)
+            quality = output_check(result, graph) if output_check is not None else None
+        except ValidationError as exc:
+            last_quality_error = exc
+            node = by_key.get(sink)
+            trials.append(dict(node=graph["output"], algorithm=node["algorithm"] if node else None,
+                               reason=str(exc), failure_kind="output_quality", path=path,
+                               quality=exc.report))
+            # A convertible output-unit mismatch can be addressed on the
+            # selected consumer inputs. Other quality failures only try already
+            # admitted alternatives; they cannot downgrade the acceptance gate.
+            if not auto_bridge or node is None or not any(
+                    check["id"] == "output.unit" and check["status"] == "BLOCK"
+                    for check in (exc.report or {}).get("checks", ())):
+                continue
+            reason = str(exc)
+        except DAGError as exc:
+            key = exc.trace[-1].get("node") if exc.trace else None
+            node = by_key.get(key)
+            if node is None or not (auto_bridge or context.parameters.get("allow_method_replanning") is True):
+                raise
+            last_error = exc
+            reason = str(exc)
+            kind = exc.details.get("kind")
+            if kind is None:
+                if reason.startswith("Actual parent contract"):
+                    kind = "input_contract"
+                elif reason.startswith("Actual output contract"):
+                    kind = "output_contract"
+                elif any(step["id"] == node["id"] for item in path for step in item["steps"]):
+                    kind = "conversion"
+                else:
+                    kind = "execution"
+            trials.append(dict(node=node["id"], algorithm=node["algorithm"], reason=reason,
+                               failure_kind=kind, path=path, details=dict(exc.details)))
+        else:
+            if path:
+                trace[-1]["resolved_graph"] = graph
+                trace[-1]["adaptation"] = {"selected_path": path, "failed_trials": trials}
+            trace[-1]["connection"] = dict(status="QUALITY_ACCEPTED" if quality is not None else "NUMERICAL_EXECUTION_ONLY",
+                                           route="adapted" if path else "direct", quality=quality,
+                                           planner="APE" if approved else None,
+                                           route_budget=budget, attempted_routes=len(trials) + 1)
+            return result, trace
+
+        previous = [entry for entry in path if entry["node"] == node["id"] and entry["steps"]]
+        if len(previous) >= 2:
+            trials[-1]["edge_budget_exhausted"] = "2 adaptation rounds on one consumer"
+            continue
+        actual = []
+        for parent in node["parents"]:
+            if records[bindings[parent]]["operation"] == "source":
+                actual.append(context.sources[int(parent.split(":")[1])])
+            else:
+                output, _ = executor.execute(records, bindings[parent])
+                actual.append(EcoDataBundle(output))
+        local = replace(executor.context, sources=tuple(actual), validation_reference=None)
+        rejected = []
+        planner_details = {}
+        paths = ()
+        if auto_bridge:
+            resource_only = kind == "missing_resource" and node["id"] not in approved
+            try:
+                paths = plan_connection(registry, local, node["algorithm"], node["parameters"],
+                                        rejected=rejected, resource_only=resource_only)
+            except ApePlanningError as error:
+                trials[-1]["planning_status"] = "APE_FAILED"
+                trials[-1]["planner_error"] = str(error)
+                if rejected:
+                    trials[-1]["rejected_bridges"] = rejected
+                continue
+            planner_details = {"planner": "APE"}
+            if paths:
+                trials[-1]["planned_by"] = "APE"
+                trials[-1]["planned_candidates"] = len(paths)
+                deferred = sorted({step["requires_resource"] for plan in paths for actions in plan.values()
+                                   for step in actions if step.get("requires_resource")})
+                if deferred:
+                    trials[-1]["planned_resources"] = deferred
+            if resource_only and paths == ({},):
+                planner_details["resource_only"] = True
+        if rejected:
+            trials[-1]["rejected_bridges"] = rejected
+        index = graph["nodes"].index(node)
+        plans = [(materialize_parent_bridges(node, steps, set(bindings)), planner_details)
+                 for steps in paths]
+        replacement = method_replacement(registry, local, node["algorithm"], node["parameters"], reason)
+        if replacement:
+            plans.append(([dict(node, algorithm=replacement["algorithm"], parameters=replacement["parameters"])],
+                          {"replacement": replacement}))
+        if not plans:
+            trials[-1]["planning_status"] = "NO_REGISTERED_CANDIDATE_ON_THIS_INPUT"
+        for inserted, details in plans:
+            try:
+                candidate = validate({**graph, "nodes": [*graph["nodes"][:index], *inserted, *graph["nodes"][index + 1:]]},
+                                     registry, len(context.sources), max_nodes=16)
+            except (ValueError, KeyError) as invalid:
+                trials[-1].setdefault("invalid_paths", []).append(str(invalid))
+                continue
+            candidate_approved = frozenset(approved)
+            if details.get("planner") == "APE":
+                candidate_approved = candidate_approved.union([node["id"], *(step["id"] for step in inserted[:-1])])
+            signature = graph_signature(candidate), candidate_approved
+            if signature in seen:
+                continue
+            if len(seen) >= budget:
+                trials[-1]["budget_exhausted"] = f"{budget} distinct graph routes"
+                continue
+            seen.add(signature)
+            route = [*path, dict(node=node["id"], steps=inserted[:-1], **details)]
+            distortion, work = bridge_cost(step["algorithm"] for item in route for step in item["steps"])
+            method_changes = sum("replacement" in item for item in route)
+            heappush(alternatives, ((method_changes, distortion, work), next(tie), candidate, route))
+    if last_quality_error is not None:
+        raise ValidationError(str(last_quality_error),
+                              dict(last_quality_error.report or {}, connection_attempts=trials)) from last_quality_error
+    if last_error is not None:
+        last_error.details["connection_attempts"] = trials
+        if last_error.trace:
+            last_error.trace[-1]["adaptation_attempts"] = trials
+        raise last_error
+    raise ValueError("No registered graph was executed")
 
 
 def proposal_request(registry, context, request):
     """Reference-free public decision payload for any recommendation transport."""
-    from ecodata.algorithms.semantic_requirements import SemanticFeatureExtractor
+    from ecodata.algorithms.semantic_requirements import DataSemantics, EvidenceValue, SemanticFeatureExtractor, UNKNOWN
     from ecodata.algorithms.router import AlgorithmSelector
-    context=replace(context,validation_reference=None,validation_role=None,
+    from ecodata.algorithms.contracts import Compatibility
+    context=replace(context,validation_reference=None,
         parameters=dict(context.parameters,**({'raster_target_times':request['target_times']} if request.get('target_times') else {})))
     extractor=SemanticFeatureExtractor()
-    features=[extractor.extract(source.dataset,context.variable,
-        confirmed=dict(nonnegative=bool(context.model_constraints.get('nonnegative')))).as_dict() for source in context.sources]
+    confirmed = dict(nonnegative=bool(context.model_constraints.get('nonnegative')))
+    def field_semantics(dataset):
+        return extractor.extract(dataset, context.variable, confirmed=confirmed)
+
+    def describe_source(dataset):
+        if context.variable in dataset:
+            return field_semantics(dataset).as_dict()
+        return dict(requested_variable_present=False, dimensions=dict(dataset.sizes),
+                    variables={name: dict(dimensions=list(field.dims), unit=field.attrs.get('units'))
+                               for name, field in dataset.data_vars.items()})
+
+    features = [describe_source(source.dataset) for source in context.sources]
     target=extractor.task_target(context,request)
-    if context.sources:
-        semantic_input=context.sources[0].dataset
-    elif context.observations is not None and not context.observations.empty:
+    semantic_input = next((source.dataset for source in context.sources if context.variable in source.dataset), None)
+    if semantic_input is None and not context.sources and context.observations is not None and not context.observations.empty:
         import xarray as xr
         semantic_input=xr.Dataset({context.variable:('record',context.observations.value.to_numpy())})
         semantic_input[context.variable].attrs=dict(units=request['unit'],data_kind=context.semantic_type,
             spatial_semantics='point',temporal_semantics=request.get('temporal_semantics','UNKNOWN'))
-    else:raise ValueError('No actual data for a recommendation context')
-    decision=AlgorithmSelector(registry).decide(context,target,
-        semantics=extractor.extract(semantic_input,context.variable,
-            confirmed=dict(nonnegative=bool(context.model_constraints.get('nonnegative'))))).as_dict()
+    if semantic_input is not None:
+        semantics = field_semantics(semantic_input)
+    elif context.sources:
+        evidence = ('Requested output variable is absent from input channels',)
+        unknown = EvidenceValue(UNKNOWN, evidence, UNKNOWN)
+        unknown_axes = EvidenceValue({}, evidence, UNKNOWN)
+        semantics = DataSemantics(unknown_axes, unknown, unknown_axes, unknown_axes, unknown,
+                                  EvidenceValue(confirmed, evidence, UNKNOWN), unknown_axes, context.variable)
+    else:
+        raise ValueError('No actual data for a recommendation context')
+    discovery = discover(registry, context)
+    root_matches = {}
+    if not context.input_quality or context.input_quality.get('status') != 'BLOCK':
+        for row in discovery['algorithms']:
+            if row['root_eligible']:
+                root_matches[row['id']] = Compatibility(True)
+            elif row.get('missing_resources'):
+                root_matches[row['id']] = Compatibility(False, (row['reason'],))
+    decision=AlgorithmSelector(registry).decide(context,target,adapter_compatibility=root_matches,
+        semantics=semantics).as_dict()
     decision.pop('seconds',None)
     observation_summary=None
     if context.observations is not None:
@@ -549,7 +905,7 @@ def proposal_request(registry, context, request):
         sources=[dict(id=f'source:{i}',features=value,
             port_state=PortState.from_dataset(context.sources[i].dataset,context.variable,semantic_type=context.semantic_type).model_dump(),
             provenance=context.sources[i].dataset.attrs.get('feature_scope','Actual parsed/isolated input')) for i,value in enumerate(features)],
-        requirements=decision,discovery=discover(registry,context),algorithms=catalogue(registry),
+        requirements=decision,discovery=discovery,algorithms=catalogue(registry),
         target=dict(latitude=list(context.target_lat) if context.target_lat is not None else None,
             longitude=list(context.target_lon) if context.target_lon is not None else None,
             times=request.get('target_times'),unit=context.model_constraints.get('unit'),
@@ -562,5 +918,10 @@ def proposal_request(registry, context, request):
         resources=dict(observations=context.observations is not None,auxiliary_count=len(context.auxiliaries),
             observations_summary=observation_summary,
             retained_pair_evidence=context.parameters.get('retained_pair_evidence'),
+            preparation=context.parameters.get('resource_preparation', {}),
+            coarse_reference=context.parameters.get('coarse_reference') is not None,
+            degradation_operator=context.parameters.get('degradation_operator') is not None,
+            entity_history=context.parameters.get('entity_history') is not None,
+            reconstruction=context.parameters.get('reconstruction') is not None,
             fitted_state='fitted_state' in context.parameters,allow_training=context.parameters.get('allow_training',False)),
         reference_used=False)

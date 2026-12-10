@@ -531,16 +531,21 @@ def search_inputs(inputs):
     """Never fill primary/reference labels before independent evaluation."""
     from dataclasses import replace
     from ecodata.recognition import recognise_file
+    from ecodata.algorithms.resource_preparation import upload_role
     result=[]
     for item in inputs:
         if item.role not in {'primary','background','auxiliary'}:
             result.append(item);continue
-        ds,_=recognise_file(item.filename,item.content)
+        ds,_=recognise_file(item.read_filename,item.content)
+        role=upload_role(item.role,ds,item.metadata or {})
+        if role != item.role:
+            result.append(replace(item,role=role))
+            continue
         repaired,report=recover(ds,item.filename,role=item.role,fill=item.role!='primary',
             docs=(item.metadata or {}).get('recovery_documents',[]))
         changed=report.get('repairs') or any(r.get('action')=='AUTO_COMPLETED' for r in report.get('metadata',[]))
         if changed:
-            result.append(replace(item,content=serialize(repaired),
+            result.append(replace(item.with_netcdf(serialize(repaired)),
                 metadata=dict(item.metadata or {},recovery_input_sha256=hashlib.sha256(item.content).hexdigest())))
         else:result.append(item)
     return result

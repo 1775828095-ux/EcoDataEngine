@@ -85,6 +85,27 @@ def paired_training_datasets(field, train, variable):
     return ref, hist
 
 
+def fitted_prior(training, *, source_id, unit, station, calibration=True):
+    """Create the existing station coefficients from retained, paired records."""
+    state=xr.Dataset(attrs=dict(calibration_source_id=source_id,training_end=str(pd.Timestamp(training.grid_time.max())),
+        station=str(station),unit=unit,training_count=len(training)))
+    if calibration:
+        intercept,ratio=correction_coefficients(training)
+        state['affine_slope']=xr.DataArray(1.)
+        state['affine_intercept']=xr.DataArray(intercept)
+        state.attrs['fitting']='Mean training residual; affine slope fixed to 1, not a new regression algorithm'
+        if np.isfinite(ratio):state['mean_ratio']=xr.DataArray(ratio)
+        monthly_ratios,monthly_means=_monthly_prior_vectors(training)
+        if np.isfinite(monthly_ratios).all():
+            state['monthly_ratio']=xr.DataArray(monthly_ratios,dims='month',coords={'month':np.arange(1,13)})
+    else:
+        monthly_means=training.observed.groupby(pd.DatetimeIndex(training.grid_time).month).mean().reindex(range(1,13)).to_numpy()
+        state.attrs['fitting']='Observed training monthly mean'
+    if np.isfinite(monthly_means).all():
+        state['month_mean']=xr.DataArray(monthly_means,dims='month',coords={'month':np.arange(1,13)})
+    return state
+
+
 def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneous',unlocated_series=False):
     """Bind training state and background-only application fields by actual station/time."""
     # Source identity excludes validation/test labels, even their hashes.
@@ -109,21 +130,7 @@ def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneou
         if temporal_semantics!='instantaneous':
             ds['time_bounds']=(('time','bounds'),np.column_stack([part.interval_start.to_numpy(dtype='datetime64[ns]'),part.interval_end.to_numpy(dtype='datetime64[ns]')]))
         return ds
-    # Same existing fixed mean-residual correction expressed as affine state
-    # with slope 1; the Registry's prior calibration kernel applies it.
-    intercept,ratio=correction_coefficients(train)
-    state=xr.Dataset(dict(affine_slope=xr.DataArray(1.),affine_intercept=xr.DataArray(intercept)),
-        attrs=dict(calibration_source_id=source_id,training_end=str(pd.Timestamp(train.grid_time.max())),
-            fitting='Mean training residual; affine slope fixed to 1, not a new regression algorithm',
-            station=str(frame.station.iloc[0]),unit=unit))
-    # Existing ratio alternative is only available where its training statistic
-    # is identifiable. Missing monthly coefficients are never fabricated.
-    if np.isfinite(ratio):state['mean_ratio']=xr.DataArray(ratio)
-    monthly_ratios, monthly_means = _monthly_prior_vectors(train)
-    if np.isfinite(monthly_ratios).all():
-        state['monthly_ratio'] = xr.DataArray(monthly_ratios, dims=('month',), coords={'month': np.arange(1, 13)})
-    if np.isfinite(monthly_means).all():
-        state['month_mean'] = xr.DataArray(monthly_means, dims=('month',), coords={'month': np.arange(1, 13)})
+    state=fitted_prior(train,source_id=source_id,unit=unit,station=frame.station.iloc[0])
     return field,state,source_id
 
 
@@ -198,7 +205,7 @@ def predict_partition(graph,training,background,variable,unit,*,nonnegative=None
                      parameters=dict(calibration_source_id=source_id),
                      target_times=[str(value) for value in data.time.values])
         context,_,_=make_context([('primary',data),('state',state),('training_reference',ref_ds),('historical_simulation',hist_ds)],request)
-        result,_=execute_field_graph(graph,registry,context)
+        result,_=execute_field_graph(graph,registry,context,auto_bridge=True)
         actual=result[variable]
         wanted=data[variable]
         if actual.attrs.get('units')!=unit or set(actual.dims)!=set(wanted.dims) or any(

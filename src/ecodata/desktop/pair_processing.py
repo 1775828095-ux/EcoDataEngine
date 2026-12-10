@@ -520,7 +520,9 @@ def apply_time(datasets, variable, method, *, target_frequency=None, physical_qu
 
 
 def artifact(ds, name, variable):
-    raw = bytes(ds.to_netcdf(engine="h5netcdf"))
+    from ecodata.algorithms.autonomous_decision import clean
+
+    raw = bytes(clean(ds).to_netcdf(engine="h5netcdf"))
     with xr.open_dataset(io.BytesIO(raw)) as opened:
         xr.testing.assert_allclose(ds[variable], opened[variable])
         for key in ("uncertainty","time_bounds","time_qc"):
@@ -551,6 +553,15 @@ def alignment_mutations(graphs,registry,components,allow_interpolation=False):
             if edits>=4:break
 
 
+def graph_trial_error(error):
+    """Carry edge diagnostics into the existing desktop trial report."""
+    report = getattr(error, "report", None) or getattr(error, "details", None) or {}
+    result = {"reason": str(error)}
+    if report.get("connection_attempts"):
+        result["connection_attempts"] = report["connection_attempts"]
+    return result
+
+
 def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
     from ecodata.core.exceptions import EcoDataError
     from ecodata.algorithms.contracts import AlgorithmContext
@@ -568,11 +579,11 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
         nonlocal best,best_score
         try:
             checked=validate_graph_option(dict(graph=graph),protocol)['graph']
-            products=[];traces=[]
+            products=[];traces=[];resolved=[]
             for source,target in zip(datasets,baseline,strict=True):
                 ctx=AlgorithmContext((EcoDataBundle(source),),variable,'continuous',
                     model_constraints=dict(unit=task['unit']),parameters=dict(target_time_frequency=frequency))
-                result=pipeline.run_graph(ctx,checked)
+                result=pipeline.run_graph(ctx,checked,auto_bridge=True)
                 ds=result.data.dataset
                 if not clock(ds.sel(time=slice(times[0],times[-1]))).equals(times):
                     raise ValueError('Output timestamps differ from required target grid')
@@ -584,12 +595,12 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
                     raise ValueError('Output field conflicts with alignment contract')
                 if 'time_bounds' in target and ('time_bounds' not in ds or not ds.time_bounds.equals(target.time_bounds)):
                     raise ValueError('Output interval bounds differ from alignment contract')
-                products.append(ds);traces.append(result.report['trace'])
+                products.append(ds);traces.append(result.report['trace']);resolved.append(result.report['graph'])
             score=sum(int(np.isfinite(ds[variable]).sum()) for ds in products)
-            trials.append(dict(origin=origin,graph=checked,status='PASS',finite_values=score,traces=traces))
+            trials.append(dict(origin=origin,graph=checked,executed_graphs=resolved,status='PASS',finite_values=score,traces=traces))
             if score>best_score:best_score=score;best=products
         except (EcoDataError,ValueError,KeyError,TypeError,RuntimeError) as exc:
-            trials.append(dict(origin=origin,graph=graph,status='REJECTED',reason=str(exc)))
+            trials.append(dict(origin=origin,graph=graph,status='REJECTED',**graph_trial_error(exc)))
     for item in graphs:evaluate(item['graph'],'recommendation')
     for child in alignment_mutations(graphs,pipeline.registry,components,len(methods)>1):evaluate(child,'mutation')
     if best is None:raise ValueError('No valid time alignment graph: '+str([row.get('reason') for row in trials]))
@@ -701,10 +712,11 @@ def run(scan, task_id, task, folder, model_id, progress):
                         if effective_unit and out[variable].attrs.get('units')!=effective_unit:
                             raise ValueError('Output unit differs from target unit')
                         score=float(np.isfinite(out[variable]).mean())
-                        trials.append(dict(origin=origin,graph=checked,status='PASS',coverage=score))
+                        trials.append(dict(origin=origin,graph=checked,executed_graph=candidate.report['graph'],
+                                           status='PASS',coverage=score,connection=candidate.report["connection"]))
                         if score>best_score:res=candidate;best_score=score
                     except (EcoDataError,ValueError,TypeError,KeyError,RuntimeError) as exc:
-                        trials.append(dict(origin=origin,graph=graph,status='REJECTED',reason=str(exc)))
+                        trials.append(dict(origin=origin,graph=graph,status='REJECTED',**graph_trial_error(exc)))
                 if res is None:raise ValueError('No valid alignment graph: '+str(trials))
                 ds = res.data.dataset.copy()
                 ds.attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds.attrs.items()}

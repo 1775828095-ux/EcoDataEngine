@@ -32,6 +32,49 @@ def test_explicit_multibranch_graph_executes_real_parent_products(tmp_path):
     finally:search.close()
 
 
+def test_recommended_node_tries_next_parameter_binding(tmp_path, monkeypatch):
+    from ecodata.algorithms.raster_gap_prediction import DeclaredRangeProjection
+
+    search = engine(tmp_path)
+    operation = DeclaredRangeProjection()
+    search.registry.register(operation)
+    monkeypatch.setattr(search, "options", lambda spec, parents: iter([
+        {"target_valid_range": [5, 0]}, {"target_valid_range": [0, 1]},
+    ]))
+    try:
+        proposed = {"nodes": [{"id": "clip", "algorithm": operation.spec.id, "parents": ["source:1"]}],
+                    "output": "clip"}
+        result = execute_recommendation(search, {"graph": proposed})
+        np.testing.assert_array_equal(search.states[result].precipitation.values, 1)
+        assert search.records[result]["parameters"] == {"target_valid_range": [0, 1]}
+    finally:
+        search.close()
+
+
+def test_recommended_graph_records_and_executes_an_automatic_unit_adapter(tmp_path):
+    from ecodata.algorithms.bridges import UnitHarmonizeBridge
+
+    search = engine(tmp_path)
+    try:
+        search.registry.register(UnitHarmonizeBridge())
+        background = search.context.sources[1].dataset
+        background.precipitation.values[:] = .2
+        background.precipitation.attrs["units"] = "cm/day"
+        proposed = dict(graph=dict(nodes=[dict(
+            id="fill", algorithm="fusion.series_missing_fallback", parents=["source:0", "source:1"],
+            parameters={"primary_index": 0})], output="fill"))
+        key = execute_recommendation(search, proposed)
+        node = search.records[key]
+        assert proposed["adaptation"] == [{"node": "fill", "planner": "APE", "planned_candidates": 1}]
+        bridge = search.records[node["parents"][1]]
+        assert bridge["operation"] == "units.harmonize"
+        assert bridge["parents"] == ["s1"]
+        assert search.evaluated[key]["status"] == "ELIGIBLE_OUTPUT"
+        np.testing.assert_allclose(search.states[key].precipitation.values.ravel(), [1., 2., 3., 5., 2.])
+    finally:
+        search.close()
+
+
 @pytest.mark.parametrize('change',[
     lambda g:g['nodes'][0].update(parents=['fill']),
     lambda g:g['nodes'][0].update(parameters={'fitted_state':'forged'}),
@@ -59,12 +102,103 @@ def test_discovery_inspects_every_algorithm_without_labels_or_execution(tmp_path
     finally:search.close()
 
 
+def test_neural_discovery_keeps_validation_role_without_reference_values(monkeypatch):
+    import pandas as pd
+    import xarray as xr
+
+    from ecodata.algorithms import plugins
+    from ecodata.algorithms.contracts import AlgorithmContext
+    from ecodata.algorithms.registered_graph import execute_field_graph, proposal_request
+    from ecodata.algorithms.registry import AlgorithmRegistry
+    from ecodata.algorithms.series_fusion import SeriesNonnegative
+    from ecodata.core.schemas import EcoDataBundle
+    from ecodata.fusion import neural_reconstruction
+
+    monkeypatch.setattr(plugins, "find_spec", lambda name: None if name == "focal_frequency_loss" else object())
+    assert plugins.NeuralReconstructionPlugin("fno").spec.status == "available"
+    assert plugins.NeuralReconstructionPlugin("multiscale_uno").spec.status == "dependency_missing"
+    assert plugins.NeuralReconstructionPlugin("observation_guided_uno").spec.status == "dependency_missing"
+
+    # Exercise the compatibility contracts without loading the training backends.
+    monkeypatch.setattr(plugins, "find_spec", lambda name: object())
+    registry = AlgorithmRegistry()
+    for backend in ("fno", "multiscale_uno", "observation_guided_uno"):
+        registry.register(plugins.NeuralReconstructionPlugin(backend))
+    data = xr.Dataset(
+        {"precipitation": (("time", "lat", "lon"), np.ones((3, 2, 2)),
+                           {"units": "mm", "data_kind": "continuous",
+                            "spatial_semantics": "grid_estimate", "temporal_semantics": "instantaneous"})},
+        coords={"time": pd.date_range("2024-01-01", periods=3), "lat": [40., 41.], "lon": [-101., -100.]},
+        attrs={"crs": "EPSG:4326"},
+    )
+    observations = pd.DataFrame({"station_id": ["A", "B"], "longitude": [-101., -100.],
+                                 "latitude": [40., 41.], "value": [1., 2.], "unit": ["mm", "mm"],
+                                 "split": ["train", "validation"]})
+    context = AlgorithmContext(
+        (EcoDataBundle(data),), "precipitation", "continuous", observations=observations,
+        validation_reference=data.precipitation * 100, validation_role="validation",
+    )
+    request = {"task": "spatial", "unit": "mm", "allow_training": True}
+    payload = proposal_request(registry, context, request)
+    assert payload["discovery"] == discover(registry, context)
+    assert payload["discovery"] == discover(registry, replace(context, validation_reference=None))
+    assert payload == proposal_request(registry, replace(context, validation_reference=None), request)
+    assert not payload["reference_used"]
+    assert all(row["root_eligible"] for row in payload["discovery"]["algorithms"])
+    assert all(row["eligible"] for row in payload["requirements"]["matches"].values())
+
+    for role in (None, "final_test"):
+        rejected = proposal_request(registry, replace(context, validation_role=role), request)
+        assert not any(row["root_eligible"] for row in rejected["discovery"]["algorithms"])
+        assert not any(row["eligible"] for row in rejected["requirements"]["matches"].values())
+
+    point = EcoDataBundle(data.isel(lat=[0], lon=[0]))
+    assert not any(row["root_eligible"] for row in discover(registry, replace(context, sources=(point,)))["algorithms"])
+
+    def run(background, stations, *, auxiliaries, config):
+        assert list(background.data_vars) == ["precipitation"]
+        assert set(stations["split"]) == {"train", "validation"}
+        assert config.backend == "fno"
+        output = background.copy(deep=True)
+        output.precipitation.values[...] -= 2
+        return neural_reconstruction.NeuralReconstructionResult(output, {}, pd.DataFrame(), ())
+
+    monkeypatch.setattr(neural_reconstruction, "run_neural_reconstruction", run)
+    source = xr.merge([data.precipitation.rename("unrelated").to_dataset(), data])
+    context = replace(context, sources=(EcoDataBundle(source),), model_constraints={"nonnegative": True})
+    registry.register(SeriesNonnegative())
+    graph = {"nodes": [
+        {"id": "reconstruct", "algorithm": "neural.fno", "parents": ["source:0"]},
+        {"id": "clip", "algorithm": "constraint.series_nonnegative", "parents": ["reconstruct"]},
+    ], "output": "clip"}
+    output, _ = execute_field_graph(graph, registry, context)
+    np.testing.assert_array_equal(output.precipitation.values, 0)
+    with pytest.raises(ValueError, match="Actual parent contract"):
+        execute_field_graph(graph, registry, replace(context, validation_role="final_test"))
+
+
 def test_public_request_carries_explicit_graph_without_fixed_recipe():
     req=dict(variable='precipitation')
     row=dict(id='generated',task='task',graph=graph(),scope=dict(variable='precipitation'))
     result=api.with_recommendations(req,[row])
     assert result['recommended_graphs'][0]['graph']==graph()
     assert 'recommended_recipes' not in result
+
+
+def test_paired_station_graph_accepts_unit_bridge_with_one_parent():
+    from ecodata.desktop.recommendations import paired_station_graph_components, validate_graph_option
+
+    components = paired_station_graph_components(nonnegative=True)
+    protocol = {"source_count": 1, "variable": "precipitation", "components": components}
+    graph = {"nodes": [
+        {"id": "to_cm", "algorithm": "units.harmonize", "parents": ["source:0"],
+         "parameters": {"target_unit": "cm"}},
+        {"id": "to_mm", "algorithm": "units.harmonize", "parents": ["to_cm"],
+         "parameters": {"target_unit": "mm"}},
+    ], "output": "to_mm"}
+    option = validate_graph_option({"graph": graph}, protocol)
+    assert option["graph"] == graph
+    assert "fusion.residual" not in components
 
 
 def test_no_processing_needed_is_a_valid_proposal(tmp_path):

@@ -73,6 +73,8 @@ class StationGridFusion:
             notes='Empirical point prediction from strictly prior paired data; not exact support equivalence or independent sensor evidence')
 
     def parameter_proposals(self,context,rng):
+        if any(context.variable not in source.dataset for source in context.sources):
+            return []
         grids=[s.dataset for s in context.sources if s.dataset[context.variable].attrs.get('spatial_semantics') in GRID_SUPPORTS]
         if len(grids)!=1:return []
         return [dict(sampling=m) for m in (['extracted'] if grids[0].attrs.get('geometry_kind')=='extracted_cell_series' else ['nearest','linear'])]
@@ -82,6 +84,8 @@ class StationGridFusion:
             raise ValueError('Two sources and explicitly authorized prior fitting required')
         if not context.model_constraints.get('nonnegative'):raise ValueError('Explicit nonnegative precipitation requirement needed')
         variable=context.variable;datasets=[s.dataset for s in context.sources]
+        missing=[i for i, dataset in enumerate(datasets) if variable not in dataset]
+        if missing:raise ValueError(f'Station/grid inputs {missing} are missing requested field {variable}')
         points=[d for d in datasets if d[variable].attrs.get('spatial_semantics')=='point']
         grids=[d for d in datasets if d[variable].attrs.get('spatial_semantics') in GRID_SUPPORTS]
         if len(points)!=1 or len(grids)!=1:raise ValueError('Exactly one point source and one explicitly gridded source required')

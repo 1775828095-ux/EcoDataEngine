@@ -22,7 +22,7 @@ from ecodata.algorithms.dag import Artifact,Port,NodeAdapter,DAGError
 from ecodata.algorithms.golem_generation import TypedGolemFactory
 from ecodata.core.schemas import EcoDataBundle
 from ecodata.recognition import recognise_file,inspect_dataset
-from ecodata.evaluation.quality_gates import RawInputQualityGate
+from ecodata.evaluation.quality_gates import RawInputQualityGate, _report
 
 VERSION="platform_search_v15_measured_validation_random"
 DEFAULT_BUDGET=dict(objective_limit=5,proposal_limit=50,callback_limit=100,wall_seconds=30)
@@ -99,6 +99,16 @@ class SearchInput:
     role: str
     content: bytes
     metadata: dict | None=None
+    netcdf_prepared: bool = False
+
+    @property
+    def read_filename(self) -> str:
+        if not self.netcdf_prepared:
+            return self.filename
+        return str(Path(self.filename).with_suffix(".nc"))
+
+    def with_netcdf(self, content: bytes):
+        return replace(self, content=content, netcdf_prepared=True)
 
 
 def platform_registry(*,weights=None):
@@ -132,6 +142,7 @@ def platform_registry(*,weights=None):
     if weights:
         from ecodata.algorithms.raster_reconstruction_task import LocalLIIFRaster
         registry.register(LocalLIIFRaster(weights))
+    registry.load_entry_points()
     return registry
 
 
@@ -167,9 +178,11 @@ def _observation_dataset(ds,variable):
 
 
 def parse_inputs(inputs):
+    from ecodata.algorithms.resource_preparation import upload_role
+
     parsed=[];audit=[]
     for item in inputs:
-        ds,info=recognise_file(item.filename,item.content)
+        ds,info=recognise_file(item.read_filename,item.content)
         meta=item.metadata or {}
         if meta.get("source_id"):
             if ds.attrs.get("source_id") not in {None,meta["source_id"]}:raise ValueError("Conflicting stable source identity")
@@ -186,12 +199,14 @@ def parse_inputs(inputs):
             for key,value in attrs.items():
                 if key in ds[name].attrs and str(ds[name].attrs[key])!=str(value):raise ValueError(f"Conflicting {name}.{key}")
                 ds[name].attrs[key]=value
-        if item.role=='primary':
+        role=upload_role(item.role,ds,meta)
+        if role=='primary':
             for name in list(ds.data_vars):
                 ds=_observation_dataset(ds,name)
-        parsed.append((item.role,ds))
-        audit.append(dict(role=item.role,descriptor=replace(inspect_dataset("parsed_input",ds),format=info.format).as_dict(),
-                          source_filename=item.filename,sha256=hashlib.sha256(item.content).hexdigest(),declarations=meta))
+        parsed.append((role,ds))
+        audit.append(dict(role=role,descriptor=replace(inspect_dataset("parsed_input",ds),format=info.format).as_dict(),
+                          source_filename=item.filename,prepared_netcdf=item.netcdf_prepared,
+                          sha256=hashlib.sha256(item.content).hexdigest(),declarations=meta))
     return parsed,audit
 
 
@@ -252,8 +267,14 @@ class SearchValidation(DatasetReference):
         self.protocol.update(role='search_validation',used_for_selection=True)
 
     def __call__(self,ds):
-        # A fixed subset of timestamps; no successful-subset scoring.
-        return super().__call__(ds.sel(time=self.reference.time))
+        # Match the entire declared cohort on exact labelled coordinates.
+        indexers = {axis: self.reference[axis] for axis in self.reference.dims
+                    if axis in self.reference.coords and axis in ds.coords}
+        try:
+            prediction = ds.sel(indexers)
+        except (KeyError, ValueError) as exc:
+            raise ValueError('Missing or incompatible labels in the fixed search reference cohort') from exc
+        return super().__call__(prediction)
 
 
 class RasterSearchValidation(DatasetReference):
@@ -334,7 +355,9 @@ class EngineeringMetric:
 
 
 def make_context(parsed,request,*,allow_unaligned_time=False):
-    variable=request["variable"];sources=[];aux=[];observations=None;state=None;target_grid=None;training={};prior_resources={}
+    from ecodata.algorithms.resource_preparation import prepare
+
+    variable=request["variable"];sources=[];aux=[];observations=None;observations_crs=None;state=None;target_grid=None;training={};prior_resources={};coarse=None
     input_variable=request.get("source_variable",variable)
     for role,ds in parsed:
         if role in {"primary","background"}:
@@ -349,11 +372,21 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
         elif role=="auxiliary":aux.append(ds)
         elif role=="observations":
             from ecodata.io.structures import table_frame
+            if observations is not None:raise ValueError("Multiple observation resources require an explicit combined dataset")
             observations=table_frame(ds)
-        elif role=="state":state=ds
-        elif role=="target":target_grid=ds
+            observations_crs=ds.attrs.get("crs")
+        elif role=="state":
+            if state is not None:raise ValueError("Ambiguous repeated fitted state")
+            state=ds
+        elif role=="target":
+            if target_grid is not None:raise ValueError("Ambiguous repeated target grid")
+            target_grid=ds
+        elif role=="coarse_reference":
+            if coarse is not None:raise ValueError("Ambiguous repeated coarse observation reference")
+            coarse=ds
         elif role in {"training_reference","historical_simulation"}:
             if variable not in ds:raise ValueError("Training variable absent")
+            if role=="training_reference":ds=_observation_dataset(ds,variable)
             training[role]=ds[variable]
             if role in prior_resources:raise ValueError('Ambiguous repeated prior resource role: '+role)
             prior_resources[role]=ds
@@ -412,7 +445,8 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
         if sources[0].dataset.attrs.get("crs") and CRS.from_user_input(ds.attrs["crs"])!=CRS.from_user_input(sources[0].dataset.attrs["crs"]):raise ValueError("Auxiliary CRS mismatch")
         if any(not a.attrs.get("units") for a in ds.data_vars.values()):raise ValueError("Auxiliary variable units must be declared independently of target")
     if observations is not None:
-        if "split" not in observations or observations.split.eq("test").any():raise ValueError("Fitting ports may not receive final test labels")
+        if "split" not in observations or not observations.split.isin(["train","validation"]).all():
+            raise ValueError("Fitting ports may only receive explicit train/development-validation observations, never final test labels")
         if "unit" not in observations or observations.unit.isna().any():raise ValueError("Observation unit mismatch")
         if not observations.unit.eq(unit).all():
             from ecodata.engines.units import UnitEngine
@@ -431,23 +465,22 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
                     observations.loc[mask_u, "value"] = observations.loc[mask_u, "value"].to_numpy(float) * scale + offset
                     observations.loc[mask_u, "unit"] = unit
     params=dict(request.get("parameters",{}))
+    for key in ("resource_catalog_directory", "historical_resource_directory", "previous_product_directory"):
+        if request.get(key):
+            params.setdefault(key, request[key])
     if request.get("_local_problem_mode"):
         params["source_identities"]=[dict(role=role,source_id="role:"+role+":"+str(ds.attrs.get("source_id",request["variable"]))) for role,ds in parsed if role in {"primary","background"}]
     params.update(training)
     if prior_resources:params['prior_resources']=prior_resources
     params['allow_training']=bool(request.get('allow_training',False))
-    needs_observation_operator=any(request.get("requirements",{}).get(key,False) for key in ("require_coarse_consistency","try_coarse_consistency"))
-    if needs_observation_operator:
-        if request["task"]!="spatial" or semantic!="continuous" or request.get("target_lat") is None or request.get("target_lon") is None:raise ValueError("Declared coarse consistency requires a continuous spatial target grid")
-        from scipy import sparse
-        from ecodata.algorithms.raster_reconstruction_task import edges,overlap_weights
-        coarse=sources[0].dataset
-        if coarse[input_variable].dims!=("lat","lon") or not np.isfinite(coarse[input_variable]).all():raise ValueError("Original coarse observation operator needs a finite 2D field")
-        if coarse[input_variable].attrs.get("spatial_semantics") not in {"cell_mean","flux"}:raise ValueError("Automatic area observation operator needs declared pixel-average/flux support; no conservation meaning is guessed")
-        coarse=coarse.sortby(["lat","lon"])
-        ay=overlap_weights(edges(request["target_lat"]),edges(coarse.lat),True)
-        ax=overlap_weights(edges(request["target_lon"]),edges(coarse.lon))
-        params.update(degradation_operator=sparse.kron(ay,ax,format="csr"),coarse_reference=coarse)
+    if request.get("allow_method_replanning") is True or (
+            "allow_method_replanning" not in request and request.get("decision_policy") == "current_input"):
+        params["allow_method_replanning"] = True
+    if observations_crs:
+        declared=params.get("observation_crs")
+        if declared and not CRS.from_user_input(declared).equals(CRS.from_user_input(observations_crs)):
+            raise ValueError("Observation file and request CRS conflict")
+        params.setdefault("observation_crs",CRS.from_user_input(observations_crs).to_string())
     if state is not None:params["fitted_state"]=state
     if params.get('observation_state_update'):
         if observations is None or state is None or not request.get('allow_training'):
@@ -455,15 +488,28 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
         from ecodata.fusion.observation_state import conditioning_pairs
         params['observation_state_update']=dict(params['observation_state_update'],nonnegative=bool(request.get('nonnegative',False)))
         conditioning_pairs(state,sources[0].dataset,observations,variable,params['observation_state_update'])
-    if target_grid is not None:params["target_grid"]=target_grid
+    target_lat,target_lon=request.get("target_lat"),request.get("target_lon")
+    if target_grid is not None:
+        params["target_grid"]=target_grid
+        if (one:=target_grid.coords.get("lat")) is not None and (two:=target_grid.coords.get("lon")) is not None and (
+                one.dims==("lat",) and two.dims==("lon",) and target_grid.attrs.get("crs") and
+                sources[0].dataset.attrs.get("crs") and CRS.from_user_input(target_grid.attrs["crs"]).equals(
+                    CRS.from_user_input(sources[0].dataset.attrs["crs"]))):
+            if target_lat is None:target_lat=one.values
+            if target_lon is None:target_lon=two.values
     constraints=dict(request.get("constraints",{}),unit=unit,output_unit=request.get("output_unit",unit),nonnegative=bool(request.get("nonnegative",False)))
     context=AlgorithmContext(tuple(sources),variable,semantic,
-        tuple(request["target_lat"]) if request.get("target_lat") is not None else None,
-        tuple(request["target_lon"]) if request.get("target_lon") is not None else None,
+        tuple(target_lat) if target_lat is not None else None,
+        tuple(target_lon) if target_lon is not None else None,
         observations=observations,auxiliaries=tuple(aux),model_constraints=constraints,parameters=params,
         validation_role="validation" if request.get("allow_training") and observations is not None and observations.split.eq("validation").any() else None,
-        input_quality=dict(status="WARN" if any(q["status"]=="WARN" for q in quality) else "PASS",checks=[c for q in quality for c in q["checks"]]))
-    return context,quality,input_variable
+        input_quality=_report("raw_input", [check for report in quality for check in report["checks"]]))
+    prepared = prepare(context,prior_resources,coarse,request,input_variable=input_variable)
+    acquisition = request.get("_resource_acquisition_receipt")
+    if acquisition:
+        evidence = dict(prepared.parameters.get("resource_preparation", {}), training_reference=acquisition)
+        prepared = replace(prepared, parameters=dict(prepared.parameters, resource_preparation=evidence))
+    return prepared,quality,input_variable
 
 
 def binding_reason(spec,context,request):
@@ -484,7 +530,9 @@ def binding_reason(spec,context,request):
     if request["task"]=="temporal":
         if context.parameters.get("target_time_frequency") and spec.category=="temporal_reconstruction":return "Label restoration is not semantic interval aggregation"
         if request.get("temporal_semantics") in {"mean","interval_mean","accumulation","interval_total"} and spec.category not in {"temporal_scale","temporal_statistics"}:return "No interval-statistic contract for this temporal operator"
-    if spec.input_contract.get("requires_fitted_state"):return "Use existing hourly state-bound adapter; this plugin.run does not consume that state"
+    if spec.input_contract.get("requires_fitted_state"):
+        state = "entity_history" if "entity_history" in spec.input_contract.get("requires_resources", ()) else "fitted_state"
+        if context.parameters.get(state) is None:return "Missing prior fitted resource: " + state
     if spec.category=="model_preprocessing" and (not request.get("model") or context.parameters.get("model_preprocessing") is not True):return "Explicit model task and preprocessing opt-in required; not a generic evolutionary node"
     if request["task"]=="multisource" and context.auxiliaries and spec.category=="observation_interpolation" and context.parameters.get("include_station_only_baselines", True) is False:
         if "external_drift_estimation" not in describe_algorithm(spec).capabilities and "auxiliary_variable_estimation" not in describe_algorithm(spec).capabilities:return "This station operator does not use the declared covariate input"
@@ -497,7 +545,7 @@ def bind_registry(registry,context,decision,request):
     resources += [("auxiliary"+str(i),a) for i,a in enumerate(context.auxiliaries)]
     if context.observations is not None:resources.append(("observations",context.observations))
     if "fitted_state" in context.parameters:resources.append(("state",context.parameters["fitted_state"]))
-    for key in ("training_reference","historical_simulation"):
+    for key in ("training_reference","historical_simulation","entity_history","reconstruction"):
         if key in context.parameters:resources.append((key,context.parameters[key]))
     if isinstance(context.parameters.get("target_grid"),xr.Dataset):resources.append(("target_grid",context.parameters["target_grid"]))
     for key in ("degradation_operator","coarse_reference"):
@@ -565,7 +613,7 @@ def bind_registry(registry,context,decision,request):
                 observations=values["observations"].value if "observations" in values else None)
             if "state" in values:actual=replace(actual,parameters=dict(actual.parameters,fitted_state=values["state"].value))
             if "target_grid" in values:actual=replace(actual,parameters=dict(actual.parameters,target_grid=values["target_grid"].value))
-            for key in ("training_reference","historical_simulation"):
+            for key in ("training_reference","historical_simulation","entity_history","reconstruction"):
                 if key in values:actual=replace(actual,parameters=dict(actual.parameters,**{key:values[key].value}))
             check=registry.get(identifier).compatibility(actual)
             if not check.eligible:raise DAGError("Actual input contract rejected: "+str(check.reasons))
@@ -704,9 +752,14 @@ class RegistryEvaluator:
 
 def submit_search(inputs,request,evaluation,folder,*,budget=None,mode="PortraitMutation",seed=11,progress=None,validation=None):
     from ecodata.core.recovery import session,search_inputs,attach,failed
+    from .uploaded_resources import bind_trial_inputs, configured_directories
     with session(progress=progress) as recovery:
         try:
+            if configured_directories(request):
+                inputs = bind_trial_inputs(inputs, request)
             prepared=search_inputs(inputs)
+            from .uploaded_resources import bind_external_training
+            prepared, request = bind_external_training(prepared, request)
             result=_submit_with_review(prepared,request,evaluation,folder,budget=budget,mode=mode,seed=seed,progress=progress,validation=validation)
         except Exception as exc:
             failed(exc,folder,recovery);raise
@@ -761,7 +814,8 @@ def _submit_search(inputs,request,evaluation,folder,*,budget=None,mode="Portrait
             has_observations=any(role=='observations' for role,_ in parsed)
             source_fields=[] if has_observations else [ds[request['variable']] for role,ds in parsed
                 if role in {'primary','background'} and request['variable'] in ds]
-            if (not request.get('adapter') and source_fields and all(set(a.dims)=={'lat','lon'} for a in source_fields)
+            if (not request.get('adapter') and source_fields and all(role in {'primary','background'} for role,_ in parsed)
+                    and all(set(a.dims)=={'lat','lon'} for a in source_fields)
                     and len(source_fields)==sum(role in {'primary','background'} for role,_ in parsed)):
                 from ecodata.algorithms.static_raster_search import submit as static_submit
                 return static_submit(inputs,request,evaluation,folder,budget=dict(DEFAULT_BUDGET,**(budget or {})),
@@ -891,9 +945,10 @@ def submit_file_request(config,folder,*,recommendation_provider=None):
 
 def process_current_input(inputs,request,folder,*,budget=None,seed=11,progress=None):
     from ecodata.core.recovery import session,search_inputs,attach,failed
+    from ecodata.algorithms.uploaded_resources import bind_trial_inputs
     with session(progress=progress) as recovery:
         try:
-            prepared=search_inputs(inputs)
+            prepared=search_inputs(bind_trial_inputs(inputs,request))
             result=_process_with_stability(prepared,request,folder,budget=budget,seed=seed,progress=progress)
         except Exception as exc:
             failed(exc,folder,recovery);raise

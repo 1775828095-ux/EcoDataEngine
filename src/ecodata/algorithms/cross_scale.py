@@ -55,6 +55,9 @@ class SemanticCrossScaleStackPlugin:
                 crs_values.add(str(crs))
             for name, field in dataset.data_vars.items():
                 if {"lat", "lon"}.issubset(field.dims):
+                    if set(field.dims) != {"lat", "lon"}:
+                        reasons.append(f"{name} contains nonspatial dimensions {field.dims}; select or align layers explicitly before stacking")
+                        continue
                     usable += 1
                     kind = field.attrs.get("data_kind")
                     if kind not in {"continuous", "categorical"}:

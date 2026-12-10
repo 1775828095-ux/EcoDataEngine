@@ -12,6 +12,30 @@ from ecodata.algorithms.router import AlgorithmPlan
 from ecodata.core.exceptions import ValidationError
 
 
+def _input_quality(context, variable, expected_unit):
+    """Check geometry required by the input field and target, regardless of source count."""
+    from ecodata.evaluation.quality_gates import RawInputQualityGate
+
+    source = context.sources[0].dataset
+    if context.input_quality:
+        return context.input_quality
+    field = source[variable] if variable else source
+    dims = set(field.dims)
+    grid_axes = {"lat", "lon", "latitude", "longitude", "x", "y"}
+    spatial = (context.target_lat is not None or context.target_lon is not None
+               or bool(grid_axes & dims))
+    if not spatial:
+        coordinates = next(((field.coords[a], field.coords[b]) for a, b in
+                            (("lat", "lon"), ("latitude", "longitude"), ("y", "x"))
+                            if a in field.coords and b in field.coords), ())
+        spatial = bool(coordinates and any(set(coord.dims) - {"time"} for coord in coordinates))
+    return RawInputQualityGate().validate(
+        source, variable=variable, expected_unit=expected_unit,
+        intended_operation="spatial" if spatial else "temporal" if "time" in field.coords else "conversion",
+        requires_spatial=spatial,
+    )
+
+
 class AlgorithmQualityGate:
     def validate(self, context: AlgorithmContext, result: AlgorithmResult) -> dict:
         from ecodata.evaluation.quality_gates import ResultQualityGate
@@ -55,7 +79,6 @@ class UnifiedAlgorithmPipeline:
         started = perf_counter()
         if context.validation_reference is not None and context.validation_role not in {"validation", "independent_validation"}:
             raise ValidationError("精度选型只允许明确 validation 数据；最终 test 继续封存")
-        from ecodata.evaluation.quality_gates import RawInputQualityGate
         from ecodata.engines.units import UnitEngine
         from ecodata.algorithms.registered_graph import suggest_bridges
 
@@ -83,10 +106,7 @@ class UnifiedAlgorithmPipeline:
         if can_harmonize and "units.harmonize" not in steps:
             steps = ("units.harmonize", *steps)
         raw_expected_unit = None if (can_harmonize or "units.harmonize" in steps) else expected_unit
-        input_quality = context.input_quality or RawInputQualityGate().validate(
-            context.sources[0].dataset, variable=input_variable, intended_operation="fusion" if len(context.sources) > 1 else "reconstruction",
-            expected_unit=raw_expected_unit, requires_spatial=context.target_lat is not None or len(context.sources) > 1,
-        )
+        input_quality = _input_quality(context, input_variable, raw_expected_unit)
         if input_quality["status"] == "BLOCK":
             raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
         current = replace(context, input_quality=input_quality)
@@ -117,12 +137,14 @@ class UnifiedAlgorithmPipeline:
                   "runtime_seconds": perf_counter() - started}
         return AlgorithmResult(final.data, plan.id, report, quality["metrics"])
 
-    def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = False) -> AlgorithmResult:
+    def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = False,
+                  resource_acquisition: dict | None = None, allow_method_replanning: bool | None = None) -> AlgorithmResult:
         """Execute an arbitrary multi-branch registered_graph DAG with quality gates."""
-        from ecodata.algorithms.registered_graph import execute_field_graph, resolve_bridges
+        from ecodata.algorithms.port_contracts import _units_convertible
+        from ecodata.algorithms.registered_graph import execute_field_graph
+        from ecodata.algorithms.uploaded_resources import configured_acquisition
         from ecodata.core import recovery
         from ecodata.core.schemas import EcoDataBundle
-        from ecodata.evaluation.quality_gates import RawInputQualityGate
 
         started = perf_counter()
         if context.validation_reference is not None and context.validation_role not in {"validation", "independent_validation"}:
@@ -135,36 +157,57 @@ class UnifiedAlgorithmPipeline:
             recovered_sources.append(replace(src, dataset=ds_rec))
             recovery_reports.append(rec_rep)
         recovered_context = replace(context, sources=tuple(recovered_sources)) if recovered_sources else context
-        resolved = resolve_bridges(graph, self.registry, recovered_context) if auto_bridge else graph
-        harmonizes_unit = any(n.get("algorithm") == "units.harmonize" for n in resolved.get("nodes", ()))
-        input_variable = recovered_context.variable if recovered_context.sources and recovered_context.variable in recovered_context.sources[0].dataset else None
-        raw_expected_unit = None if harmonizes_unit else recovered_context.model_constraints.get("unit")
-        input_quality = recovered_context.input_quality or RawInputQualityGate().validate(
-            recovered_context.sources[0].dataset, variable=input_variable, intended_operation="fusion" if len(recovered_context.sources) > 1 else "reconstruction",
-            expected_unit=raw_expected_unit, requires_spatial=recovered_context.target_lat is not None or len(recovered_context.sources) > 1,
-        )
+        if allow_method_replanning is not None:
+            recovered_context = replace(recovered_context,
+                parameters=dict(recovered_context.parameters, allow_method_replanning=allow_method_replanning))
+        primary = recovered_context.sources[0].dataset
+        input_variable = recovered_context.variable if recovered_context.variable in primary else None
+        required_unit = recovered_context.model_constraints.get("unit")
+        source_unit = primary[input_variable].attrs.get("units") if input_variable else None
+        declared_conversion = any(node.get("algorithm") == "units.harmonize" for node in graph.get("nodes", ()))
+        can_adapt_unit = bool(auto_bridge and required_unit and source_unit and required_unit != source_unit
+                              and _units_convertible(source_unit, required_unit))
+        raw_expected_unit = None if declared_conversion or can_adapt_unit else required_unit
+        input_quality = _input_quality(recovered_context, input_variable, raw_expected_unit)
         if input_quality["status"] == "BLOCK":
             raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
         active_context = replace(recovered_context, input_quality=input_quality)
-        output_data, trace = execute_field_graph(resolved, self.registry, active_context)
-        output_bundle = output_data if isinstance(output_data, EcoDataBundle) else EcoDataBundle(output_data)
+        def validate_product(dataset, executed):
+            sink = executed["output"]
+            terminal = next((node for node in executed["nodes"] if node["id"] == sink), {})
+            terminal_algorithm = terminal.get("algorithm", sink)
+            target_unit = active_context.model_constraints.get("output_unit")
+            if target_unit is None and terminal_algorithm == "units.harmonize":
+                target_unit = terminal["parameters"].get("target_unit") or required_unit
+            if target_unit is None and (can_adapt_unit or any(
+                    node["algorithm"] == "units.harmonize" for node in executed["nodes"])):
+                target_unit = required_unit
+            gate_context = replace(active_context, model_constraints=dict(
+                active_context.model_constraints, output_unit=target_unit))
+            result = AlgorithmResult(EcoDataBundle(dataset), terminal_algorithm, {"graph": executed})
+            quality = self.quality.validate(gate_context, result)
+            if quality["status"] == "BLOCK":
+                reasons = [check["message"] for check in quality["checks"] if check["status"] == "BLOCK"]
+                raise ValidationError(f"算法结果质量检查阻止交付：{reasons}", report=quality)
+            return quality
+
+        output_data, trace = execute_field_graph(graph, self.registry, active_context, auto_bridge=auto_bridge,
+            resource_acquisition=configured_acquisition(resource_acquisition) or {}, output_check=validate_product)
+        resolved = trace[-1].get("resolved_graph", graph)
+        output_bundle = EcoDataBundle(output_data)
         sink_id = resolved["output"]
-        sink_algo = sink_id if sink_id.startswith("source:") else next((n["algorithm"] for n in resolved["nodes"] if n["id"] == sink_id), "graph")
-        result_obj = AlgorithmResult(output_bundle, sink_algo, {"trace": trace, "graph": resolved})
-        gate_context = active_context
-        if harmonizes_unit:
-            target_units = [n.get("parameters", {}).get("target_unit") for n in resolved.get("nodes", ()) if n.get("algorithm") == "units.harmonize" and n.get("parameters", {}).get("target_unit")]
-            out_u = target_units[-1] if target_units else context.model_constraints.get("output_unit") or context.model_constraints.get("unit")
-            if out_u:
-                gate_context = replace(active_context, model_constraints=dict(active_context.model_constraints, output_unit=out_u))
-        quality = self.quality.validate(gate_context, result_obj)
-        if quality["status"] == "BLOCK":
-            raise ValidationError(f"算法结果质量检查阻止交付：{[c['message'] for c in quality['checks'] if c['status'] == 'BLOCK']}")
+        sink_algo = next((node["algorithm"] for node in resolved["nodes"] if node["id"] == sink_id), sink_id)
+        quality = trace[-1]["connection"]["quality"]
+        resources = dict(active_context.parameters.get("resource_preparation", {}))
+        for node in trace:
+            resources.update(node.get("outputs", {}).get("field", {}).get("metadata", {}).get("task_resources", {}))
         report = {
             "status": quality["status"],
             "plan": "registered_graph",
             "graph": resolved,
             "trace": trace,
+            "connection": trace[-1]["connection"],
+            "resource_preparation": resources,
             "quality": quality,
             "quality_control": {
                 "input": input_quality,
@@ -175,10 +218,12 @@ class UnifiedAlgorithmPipeline:
         }
         return AlgorithmResult(output_bundle, sink_algo, report, quality["metrics"])
 
-    def compose(self, context: AlgorithmContext, steps_or_graph, *, auto_bridge: bool = True) -> AlgorithmResult:
-        """Compose any sequence or explicit DAG of registered algorithms with auto-bridging."""
+    def compose(self, context: AlgorithmContext, steps_or_graph, *, auto_bridge: bool = True,
+                resource_acquisition: dict | None = None) -> AlgorithmResult:
+        """Execute the selected algorithms, allowing adapters between them."""
         graph = build_composition_graph(self.registry, context, steps_or_graph)
-        return self.run_graph(context, graph, auto_bridge=auto_bridge)
+        return self.run_graph(context, graph, auto_bridge=auto_bridge, resource_acquisition=resource_acquisition,
+                              allow_method_replanning=False)
 
 
 def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmContext, steps_or_graph) -> dict:
@@ -228,10 +273,12 @@ def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmConte
     return {"nodes": nodes, "output": current}
 
 
-def compose_pipeline(context: AlgorithmContext, steps_or_graph, *, registry: AlgorithmRegistry | None = None, auto_bridge: bool = True) -> AlgorithmResult:
+def compose_pipeline(context: AlgorithmContext, steps_or_graph, *, registry: AlgorithmRegistry | None = None,
+                     auto_bridge: bool = True, resource_acquisition: dict | None = None) -> AlgorithmResult:
     """Public one-call entry to freely compose any registered algorithms with quality gates."""
     if registry is None:
         from ecodata.algorithms.platform_search import platform_registry
         registry = platform_registry()
-    return UnifiedAlgorithmPipeline(registry).compose(context, steps_or_graph, auto_bridge=auto_bridge)
+    return UnifiedAlgorithmPipeline(registry).compose(context, steps_or_graph, auto_bridge=auto_bridge,
+                                                      resource_acquisition=resource_acquisition)
 

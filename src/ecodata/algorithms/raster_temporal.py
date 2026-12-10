@@ -30,6 +30,8 @@ def check(context,arity):
     targets=context.parameters.get('raster_target_times')
     if not targets:raise ValueError('Explicit raster target dates required')
     for source in context.sources:
+        if context.variable not in source.dataset:
+            raise ValueError(f'Timed raster is missing {context.variable}')
         if source.dataset[context.variable].dims!=('time','lat','lon'):raise ValueError('Timed rectilinear raster required')
     return targets
 
@@ -64,6 +66,9 @@ class VisibleAnchorResidual:
             backend='xarray spatial interpolation and pandas visible-anchor residual interpolation; not STARFM',license='BSD-3-Clause')
     def parameter_proposals(self,context,rng):
         if len(context.sources)!=2:return []
+        if any(context.variable not in source.dataset or
+               source.dataset[context.variable].dims != ('time', 'lat', 'lon') for source in context.sources):
+            return []
         sizes=[s.dataset.sizes['lat']*s.dataset.sizes['lon'] for s in context.sources]
         if sizes[0]==sizes[1]:return []
         return [dict(fine_index=int(np.argmax(sizes)),residual_strength=float(a)) for a in [1.,rng.uniform(0,1)]]

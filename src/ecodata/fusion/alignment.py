@@ -196,27 +196,30 @@ def reproject_fields(source, target, variables, method):
     if crs == target_crs and np.array_equal(source.lat,target.lat) and np.array_equal(source.lon,target.lon):
         return source, None
     variable = variables[0]
-    has_time = "time" in source[variable].dims
-    target_variable = target[variable]
-    template = target[[variable]].isel(time=0,drop=True) if "time" in target_variable.dims else target[[variable]]
-    _, target_transform, _ = raster_plane(template,variable)
-    target_shape = (target.sizes["lat"],target.sizes["lon"])
+    spatial = ("lat", "lon")
+    template = target[[variable]].isel({dim: 0 for dim in target[variable].dims if dim not in spatial}, drop=True)
+    _, target_transform, _ = raster_plane(template, variable)
+    target_shape = tuple(target.sizes[axis] for axis in spatial)
     fields = {}
+    coords = {axis: target[axis] for axis in spatial}
     for name in variables:
-        frames = []
-        for slot in range(source.sizes["time"] if has_time else 1):
-            frame = source[[name]].isel(time=slot,drop=True) if has_time else source[[name]]
-            plane, transform, _ = raster_plane(frame,name)
-            output = np.full(target_shape,np.nan)
-            reproject(plane,output,src_transform=transform,src_crs=crs,
-                      dst_transform=target_transform,dst_crs=target_crs,src_nodata=np.nan,
-                      dst_nodata=np.nan,resampling=getattr(Resampling,method))
-            frames.append(output[::-1])
-        dims = ("time","lat","lon") if has_time else ("lat","lon")
-        fields[name] = (dims,np.stack(frames) if has_time else frames[0],dict(source[name].attrs))
-    coords = {axis:target[axis] for axis in ("lat","lon")}
-    if has_time:
-        coords["time"] = source.time
+        leading = tuple(dim for dim in source[name].dims if dim not in spatial)
+        shape = tuple(source.sizes[dim] for dim in leading)
+        warped = np.full((*shape, *target_shape), np.nan)
+        for slot in np.ndindex(shape):
+            frame = source[[name]].isel(dict(zip(leading, slot)), drop=True)
+            plane, transform, _ = raster_plane(frame, name)
+            output = np.full(target_shape, np.nan)
+            reproject(plane, output, src_transform=transform, src_crs=crs,
+                      dst_transform=target_transform, dst_crs=target_crs, src_nodata=np.nan,
+                      dst_nodata=np.nan, resampling=getattr(Resampling, method))
+            warped[slot] = output[::-1]
+        fields[name] = ((*leading, *spatial), warped, dict(source[name].attrs))
+        coords.update({key: value for key, value in source[name].coords.items()
+                       if set(value.dims) <= set(leading) and key not in coords})
+    for name in ("time_bounds", "time_qc"):
+        if name in source and "time" in coords:
+            fields[name] = source[name]
     aligned = xr.Dataset(fields,coords=coords,attrs=dict(source.attrs,crs=target.attrs["crs"],spatial_x="lon",spatial_y="lat"))
     return aligned,dict(operation="CRS/网格/范围对齐", source_crs=crs.to_string(),
                          target_crs=target_crs.to_string(),method=method)

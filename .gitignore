@@ -42,3 +42,9 @@ Thumbs.db
 # Desktop scratch space and isolated test runs
 .desktop-tmp/
 .pytest-*/
+
+# Bundled machine-local APE runtime (download and verify via setup script)
+/runtime/ape/
+
+# Machine-local original archives used by task resources
+/data/task_resources/

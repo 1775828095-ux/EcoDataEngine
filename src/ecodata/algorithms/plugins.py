@@ -29,6 +29,7 @@ def _basic_compatibility(spec: AlgorithmSpec, context: AlgorithmContext) -> Comp
 
 
 class CatalogOnlyPlugin:
+    implements_execution = False
     def __init__(self, spec: AlgorithmSpec):
         self.spec = spec
 
@@ -92,6 +93,15 @@ class ResidualFusionPlugin:
             reasons.append("需要背景场和观测 EcoDataBundle")
         elif "variable" not in context.sources[1].dataset:
             reasons.append("第二来源必须为标准化观测表，不能把另一网格误当站点观测")
+        else:
+            background = context.sources[0].dataset.get(context.variable)
+            if background is None or set(background.dims) != {"lat", "lon"}:
+                reasons.append("背景场需要二维 lat/lon，点或多层数据需要明确适配")
+            else:
+                expected = background.attrs.get("physical_variable")
+                observed = context.sources[1].dataset["variable"].values
+                if expected is not None and set(observed.ravel()) != {expected}:
+                    reasons.append("背景场与观测的物理变量不一致")
         return Compatibility(not reasons, tuple(reasons))
 
     def run(self, context):
@@ -111,10 +121,14 @@ class WeightedFusionPlugin:
     )
 
     def compatibility(self, context):
+        from ecodata.fusion.weighted import aligned_fields
+
         result = _basic_compatibility(self.spec, context)
         reasons = list(result.reasons)
-        if len(context.sources) < 2:
-            reasons.append("至少需要两份同变量网格")
+        try:
+            aligned_fields(context.sources, context.variable)
+        except (SchemaError, SemanticError, ValueError) as exc:
+            reasons.append(str(exc))
         for source in context.sources:
             if context.parameters.get("uncertainty_variable", "uncertainty") not in source.dataset:
                 reasons.append("缺少明确的不确定性变量，无法进行逆方差加权")
@@ -161,16 +175,22 @@ class IDWPlugin:
                     np.meshgrid(target.lon.values, target.lat.values))
         source = train[["longitude", "latitude"]].to_numpy(float)
         points = np.column_stack([lon.ravel(), lat.ravel()])
-        source_crs = context.parameters.get("observation_crs") or target.attrs.get("crs")
-        if not source_crs:
+        target_crs = target.attrs.get("crs")
+        source_crs = context.parameters.get("observation_crs") or target_crs
+        if not source_crs or not target_crs:
             raise SchemaError("IDW 需要明确观测和目标网格 CRS")
-        crs = CRS.from_user_input(source_crs)
-        metric_crs = crs
-        if crs.is_geographic:
-            metric_crs = CRS.from_proj4(f"+proj=aeqd +lat_0={float(np.mean(lat))} +lon_0={float(np.mean(lon))} +datum=WGS84 +units=m")
-        transformer = Transformer.from_crs(crs, metric_crs, always_xy=True)
-        px, py = transformer.transform(points[:, 0], points[:, 1])
-        sx, sy = transformer.transform(source[:, 0], source[:, 1])
+        source_crs = CRS.from_user_input(source_crs)
+        target_crs = CRS.from_user_input(target_crs)
+        metric_crs = source_crs
+        if source_crs.is_geographic:
+            center_lon, center_lat = Transformer.from_crs(target_crs, "EPSG:4326", always_xy=True).transform(
+                float(np.mean(lon)), float(np.mean(lat)), errcheck=True)
+            metric_crs = CRS.from_proj4(
+                f"+proj=aeqd +lat_0={center_lat} +lon_0={center_lon} +datum=WGS84 +units=m")
+        px, py = Transformer.from_crs(target_crs, metric_crs, always_xy=True).transform(
+            points[:, 0], points[:, 1], errcheck=True)
+        sx, sy = Transformer.from_crs(source_crs, metric_crs, always_xy=True).transform(
+            source[:, 0], source[:, 1], errcheck=True)
         distance = cdist(np.column_stack([px, py]), np.column_stack([sx, sy]))
         from ecodata.fusion.point_weights import inverse_distance_weights
         weights = inverse_distance_weights(distance, float(context.parameters.get("power", 2.0)))
@@ -219,13 +239,22 @@ class QPPlugin:
         reasons = list(result.reasons)
         if context.target_lat is None or context.target_lon is None:
             reasons.append("缺少目标网格")
+        if not reasons:
+            try:
+                self._downscaler(context).validate_input(context.sources[0], context.observations)
+            except (SchemaError, SemanticError, ValueError, TypeError) as exc:
+                reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons))
 
-    def run(self, context):
+    @staticmethod
+    def _downscaler(context):
         from ecodata.optimization.downscaling import ConstrainedDownscaler, DownscalingConfig
         allowed = {item.name for item in fields(DownscalingConfig)} - {"target_lat", "target_lon", "variable"}
         options = {key: value for key, value in context.parameters.items() if key in allowed}
-        result = ConstrainedDownscaler(DownscalingConfig(context.target_lat, context.target_lon, variable=context.variable, **options)).apply(context.sources[0], context.observations)
+        return ConstrainedDownscaler(DownscalingConfig(context.target_lat, context.target_lon, variable=context.variable, **options))
+
+    def run(self, context):
+        result = self._downscaler(context).apply(context.sources[0], context.observations)
         return AlgorithmResult(result.data, self.spec.id, {"status": "PASS", "backend": self.spec.backend})
 
 
@@ -274,7 +303,8 @@ class TemporalSemanticPlugin:
 class NeuralReconstructionPlugin:
     def __init__(self, backend: str):
         self.backend = backend
-        installed = find_spec("torch") is not None and find_spec("neuralop") is not None
+        modules = ("torch", "neuralop") if backend == "fno" else ("torch", "neuralop", "focal_frequency_loss")
+        installed = all(find_spec(module) is not None for module in modules)
         self.spec = AlgorithmSpec(
             id=f"neural.{backend}", name=backend.replace("_", " ").upper(), version="existing",
             category="learned_reconstruction", status="available" if installed else "dependency_missing",
@@ -288,6 +318,11 @@ class NeuralReconstructionPlugin:
     def compatibility(self, context):
         result = _basic_compatibility(self.spec, context)
         reasons = list(result.reasons)
+        if context.sources:
+            field = context.sources[0].dataset.get(context.variable)
+            if field is None or field.dtype.kind not in "biuf" or set(field.dims) != {"time", "lat", "lon"} or any(
+                    field.sizes[axis] < 2 for axis in ("lat", "lon")):
+                reasons.append("神经重构需要带时间轴且经纬度各至少两个格点的背景网格")
         if context.validation_role not in {"validation", "independent_validation"}:
             reasons.append("神经重构需要明确验证集，最终测试集不能用于选型")
         return Compatibility(not reasons, tuple(reasons))
@@ -296,9 +331,12 @@ class NeuralReconstructionPlugin:
         from ecodata.fusion.neural_reconstruction import NeuralReconstructionConfig, run_neural_reconstruction
         allowed = {item.name for item in fields(NeuralReconstructionConfig)} - {"backend"}
         options = {key: value for key, value in context.parameters.items() if key in allowed}
-        result = run_neural_reconstruction(context.sources[0].dataset, context.observations, auxiliaries=context.auxiliaries,
+        source = context.sources[0].dataset
+        bounds = source.time.attrs.get("bounds", "time_bounds")
+        fields_to_run = [context.variable, *([bounds] if bounds in source and bounds != context.variable else [])]
+        result = run_neural_reconstruction(source[fields_to_run], context.observations, auxiliaries=context.auxiliaries,
                                            config=NeuralReconstructionConfig(backend=self.backend, **options))
-        return AlgorithmResult(EcoDataBundle(result.dataset), self.spec.id, result.report, result.report.get("metrics", {}))
+        return AlgorithmResult(EcoDataBundle(result.field), self.spec.id, result.report, result.report.get("metrics", {}))
 
 
 def builtin_plugins():
@@ -325,7 +363,7 @@ def builtin_plugins():
         AlgorithmSpec("super_resolution.liif", "LIIF", "CVPR 2021", "implicit_representation", "research_only", ("image",), ("continuous",), requires_training=True, requires_weights=True, compute="gpu", license="BSD-3-Clause", backend="official PyTorch 1.6 code", source_url="https://github.com/yinboc/liif", notes="DIV2K image checkpoints are not valid environmental-field priors."),
         AlgorithmSpec("super_resolution.diin", "DIIN", "IJCAI 2025", "implicit_representation", "research_only", ("image",), ("continuous",), requires_training=True, requires_weights=True, compute="gpu", license="unverified", backend="official research repository", source_url="https://github.com/Song-1205/DIIN", notes="License and environmental compatibility require verification before redistribution or execution."),
         AlgorithmSpec("spatial.cubic", "Cubic interpolation", "planned", "single_source_scale", "research_only", ("rectilinear_grid",), ("continuous",), compute="low", license="not selected", notes="No verified project backend yet; bilinear is the current safe fallback."),
-        AlgorithmSpec("downscale.topopyscale", "TopoPyScale", "8668a5bf6adb", "weather_downscaling", "python_version_blocked", ("climate_grid", "DEM"), ("continuous",), requires_auxiliary=True, license="MIT", backend="official TopoPyScale workflow", source_url="https://github.com/ArcticSnow/TopoPyScale", capabilities=("topography_assisted_climate_downscaling",), preconditions=("Python>=3.13 for checked revision", "pressure-level climate", "DEM", "time/CRS alignment"), notes="BLOCKED on current Python 3.12; local ERA5 single-level subset is insufficient."),
+        AlgorithmSpec("downscale.topopyscale", "TopoPyScale", "8668a5bf6adb", "weather_downscaling", "blocked", ("climate_grid", "DEM"), ("continuous",), requires_auxiliary=True, license="MIT", backend="official TopoPyScale workflow", source_url="https://github.com/ArcticSnow/TopoPyScale", capabilities=("topography_assisted_climate_downscaling",), preconditions=("Python>=3.13 for checked revision", "pressure-level climate", "DEM", "time/CRS alignment"), notes="Catalogue entry only; no executable adapter. The checked revision requires Python >=3.13, pressure-level climate input and a DEM."),
         AlgorithmSpec("downscale.granite_wxc", "Granite / Prithvi WxC", "a6c4f3165660", "weather_downscaling", "checkpoint_missing", ("MERRA2_task_tensor", "ECCC_task_tensor"), ("continuous",), requires_weights=True, compute="gpu", license="Apache-2.0 / Prithvi MIT", backend="official Granite WxC", source_url="https://github.com/IBM/granite-wxc", capabilities=("weather_downscaling",), preconditions=("task-specific weights", "normalization statistics", "official variable/channel schema"), notes="RESOURCE_BLOCKED: no task checkpoint loaded; no MERRA2-temperature official inference executed; not generic environmental SR."),
         AlgorithmSpec("super_resolution.sentinel5p", "Sentinel-5P Super-Resolution", "98ee2c8c357d", "sensor_specific_reconstruction", "license_unverified", ("TROPOMI_hyperspectral",), ("continuous",), requires_weights=True, compute="gpu", license="no explicit license found", backend="official supervised/self-supervised code", source_url="https://github.com/hyamomar/Sentinel-5P-Super-Resolution", capabilities=("sentinel5p_hyperspectral_super_resolution",), preconditions=("TROPOMI sensor data", "authorized code use", "compatible checkpoint"), notes="BLOCKED: checked tree contains no explicit license; no installation/inference."),
         AlgorithmSpec("fusion.primer", "PRIMER", "07166483591c", "precipitation_fusion", "license_unverified", ("precipitation_grid", "gauge"), ("continuous", "accumulation"), requires_weights=True, requires_observations=True, compute="gpu", license="no explicit license found", backend="official coordinate diffusion", source_url="https://github.com/sunmoumou1/PRIMER", capabilities=("multi_source_precipitation_fusion",), preconditions=("precipitation-specific checkpoint", "CUDA-compatible environment", "authorized code use"), notes="RESOURCE_BLOCKED / LICENSE_UNVERIFIED: authors report 2xA100 training environment, not a proven inference minimum; no checkpoint run."),

@@ -179,7 +179,10 @@ class EDKKrigingPlugin:
             reasons.append("缺少目标坐标场或背景场")
         try:
             _extract_training_observations(context)
-            _resolve_drift_dataset(context)
+            drift, name = _resolve_drift_dataset(context)
+            axes = set(drift[name].dims) - {"time"}
+            if axes not in ({"lat", "lon"}, {"y", "x"}, {"point"}):
+                reasons.append("EDK 辅助漂移场必须是二维网格或点序列；多层数据需要明确选层")
         except SchemaError as exc:
             reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons))

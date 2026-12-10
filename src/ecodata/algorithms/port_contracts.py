@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, create_model
 
 from ecodata.algorithms.contracts import AlgorithmContext, AlgorithmSpec
 
@@ -40,6 +40,9 @@ class PortState(BaseModel):
     unit: str | None = None
     crs: str | None = None
     has_time: bool | None = None
+    grid_identity: str | None = None
+    time_frequency: str | None = None
+    variable_present: bool | None = None
     has_uncertainty: bool = False
     source_id: str | None = None
     uses_future: bool = False
@@ -48,7 +51,7 @@ class PortState(BaseModel):
     @classmethod
     def from_dataset(cls, dataset: Any, variable: str, *, semantic_type: str = "continuous") -> "PortState":
         if dataset is None or variable not in dataset:
-            return cls(semantic_type=semantic_type)
+            return cls(semantic_type=semantic_type, variable_present=False)
         import numpy as np
 
         field = dataset[variable]
@@ -78,8 +81,24 @@ class PortState(BaseModel):
                 dy = float(abs(np.median(np.diff(np.asarray(dataset.coords[y_ax].values, dtype=float)))))
                 dx = float(abs(np.median(np.diff(np.asarray(dataset.coords[x_ax].values, dtype=float)))))
                 resolution = (round(dy, 8), round(dx, 8))
+        from hashlib import sha256
+        grid_identity = None
+        if y_ax and x_ax and y_ax in dataset.coords and x_ax in dataset.coords:
+            digest = sha256()
+            for axis in (y_ax, x_ax):
+                values = np.asarray(dataset.coords[axis].values, dtype="<f8")
+                digest.update(repr(values.shape).encode())
+                digest.update(values.tobytes())
+            grid_identity = digest.hexdigest()
+        frequency = None
+        if has_time and "time" in field.coords:
+            time = np.asarray(field.time.values)
+            if time.size >= 2 and time.ndim == 1 and np.issubdtype(time.dtype, np.datetime64):
+                steps = np.diff(time.astype("datetime64[ns]").astype("int64"))
+                if not np.isnat(time).any() and (steps > 0).all():
+                    frequency = str(int(steps[0])) + "ns" if (steps == steps[0]).all() else "irregular"
         return cls(
-            kind=kind,
+            kind=kind, grid_identity=grid_identity, time_frequency=frequency, variable_present=True,
             dims=dims,
             grid_shape=grid_shape,
             resolution=resolution,
@@ -110,6 +129,7 @@ class PortSpec(BaseModel):
     requires_crs: bool = False
     requires_unit: bool = False
     requires_uncertainty: bool = False
+    time_frequencies: tuple[str, ...] = ()
     role: str = "input"
 
 
@@ -137,7 +157,7 @@ def is_executable_plugin(spec: AlgorithmSpec, plugin: Any = None) -> bool:
     """True only when the plugin is runtime-available and backed by real execution code."""
     if spec.status != "available":
         return False
-    if plugin is not None and type(plugin).__name__ == "CatalogOnlyPlugin":
+    if plugin is not None and not getattr(plugin, "implements_execution", True):
         return False
     return True
 
@@ -228,6 +248,7 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
         "target_levels": _param_entry(list[float], [850.0, 500.0], {"type": "array", "items": {"type": "number"}}, "Target vertical levels"),
         "log_vertical": _param_entry(bool, True, [False, True], "Interpolate in log-pressure space"),
         "vertical_coordinate": _param_entry(str | None, None, {"type": "string"}, "Vertical coordinate name"),
+        "target_vertical_unit": _param_entry(str | None, None, {"type": "string"}, "Explicit target pressure unit"),
     },
     "units.harmonize": {
         "target_unit": _param_entry(str | None, None, {"type": "unit"}, "Target physical unit (or inferred from target/sibling stream)"),
@@ -385,7 +406,11 @@ def _infer_ports_and_transform(spec: AlgorithmSpec, input_contract: dict[str, An
         return in_ports, out_port, xform
 
     if cat == "multi_source_fusion" or aid.startswith("fusion."):
-        if aid == "fusion.residual":
+        if aid == "fusion.spatiotemporal_detail":
+            in_ports = {name: PortSpec(name=name, accepted_kinds=(KIND_TIMED_GRID,),
+                        required_dims=("time","lat","lon"), semantic_types=sem, role=name)
+                        for name in ("first_field","second_field")}
+        elif aid == "fusion.residual":
             in_ports = {
                 "background_field": PortSpec(name="background_field", accepted_kinds=GRID_KINDS, semantic_types=sem, role="background_field"),
                 "observation_bundle": PortSpec(name="observation_bundle", accepted_kinds=(*GRID_KINDS, KIND_POINT_TABLE, KIND_STATION_TABLE), semantic_types=sem, role="observation_bundle"),
@@ -435,6 +460,11 @@ def contract_for_spec(spec: AlgorithmSpec, plugin: Any = None) -> NodeContractSc
     ic = dict(spec.input_contract or {})
     domains, json_schema = _build_parameter_model_and_domains(spec.id, ic)
     in_ports, out_port, xform = _infer_ports_and_transform(spec, ic)
+    if "ports" in ic:
+        in_ports = {name: PortSpec(name=name, **declaration) for name, declaration in ic["ports"].items()}
+    if "port" in spec.output_contract:
+        out_port = PortSpec(name="output", **spec.output_contract["port"])
+        xform = dict(spec.output_contract.get("transform", {}))
     min_sources = int(ic.get("min_sources") or ic.get("source_arity") or len(in_ports) or 1)
     arity = ic.get("source_arity")
     return NodeContractSchema(
@@ -443,7 +473,7 @@ def contract_for_spec(spec: AlgorithmSpec, plugin: Any = None) -> NodeContractSc
         category=spec.category,
         source_arity=int(arity) if isinstance(arity, int) else None,
         min_sources=min_sources,
-        max_sources=int(arity) if isinstance(arity, int) else None,
+        max_sources=int(arity) if isinstance(arity, int) else ic.get("max_sources"),
         input_ports=in_ports,
         output_port=out_port,
         parameter_domains=domains,
@@ -452,6 +482,30 @@ def contract_for_spec(spec: AlgorithmSpec, plugin: Any = None) -> NodeContractSc
         parameter_json_schema=json_schema,
         output_transform=xform,
     )
+
+
+def validate_parameter_values(spec, parameters):
+    import math
+    for name, (annotation, _, domain, _) in _family_parameter_specs(spec.id, spec.input_contract).items():
+        if name not in parameters:
+            continue
+        try:
+            value = TypeAdapter(annotation).validate_python(parameters[name], strict=True)
+        except ValidationError as exc:
+            raise ValueError(f"Invalid parameter value for {spec.id}.{name}: {exc.errors()[0]['msg']}") from exc
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(value):
+            raise ValueError(f"Non-finite parameter for {spec.id}.{name}")
+        if not isinstance(domain, dict) or value is None:
+            continue
+        for keyword, compare in (('minimum', lambda a,b:a>=b), ('maximum', lambda a,b:a<=b),
+                                 ('exclusiveMinimum', lambda a,b:a>b), ('exclusiveMaximum', lambda a,b:a<b)):
+            if keyword in domain and not compare(value, domain[keyword]):
+                raise ValueError(f"Invalid parameter range for {spec.id}.{name}: {keyword} {domain[keyword]}")
+        if isinstance(value, (list, str)):
+            for keyword, compare in (('minItems', lambda a,b:a>=b), ('maxItems', lambda a,b:a<=b),
+                                     ('minLength', lambda a,b:a>=b), ('maxLength', lambda a,b:a<=b)):
+                if keyword in domain and not compare(len(value), domain[keyword]):
+                    raise ValueError(f"Invalid parameter length for {spec.id}.{name}: {keyword} {domain[keyword]}")
 
 
 def executable_catalog(registry) -> dict[str, NodeContractSchema]:
@@ -464,7 +518,15 @@ def port_compatible(upstream: PortState, port: PortSpec) -> tuple[bool, tuple[st
     reasons: list[str] = []
     if KIND_ANY not in port.accepted_kinds and upstream.kind not in port.accepted_kinds:
         reasons.append(f"port {port.name} expects {port.accepted_kinds}, got {upstream.kind}")
-    if port.required_dims and upstream.dims and not set(port.required_dims).issubset(upstream.dims):
+    if upstream.variable_present is False:
+        reasons.append(f"port {port.name} requires the requested field")
+    if port.requires_unit and not upstream.unit:
+        reasons.append(f"port {port.name} requires a declared unit")
+    if port.requires_crs and not upstream.crs:
+        reasons.append(f"port {port.name} requires a declared CRS")
+    if port.time_frequencies and upstream.time_frequency not in port.time_frequencies:
+        reasons.append(f"port {port.name} requires frequency {port.time_frequencies}, got {upstream.time_frequency}")
+    if port.required_dims and not set(port.required_dims).issubset(upstream.dims):
         reasons.append(f"port {port.name} missing required dims {port.required_dims} in {upstream.dims}")
     if port.semantic_types and upstream.semantic_type not in port.semantic_types:
         reasons.append(f"port {port.name} expects semantic_type in {port.semantic_types}, got {upstream.semantic_type}")
@@ -487,12 +549,18 @@ def _units_convertible(left: str, right: str) -> bool:
 def _grids_misaligned(left: PortState, right: PortState) -> bool:
     """True when two grid streams differ in CRS, shape, or spatial resolution."""
     if left.crs and right.crs and left.crs != right.crs:
-        return True
+        from pyproj import CRS
+        from pyproj.exceptions import CRSError
+        try:
+            if not CRS.from_user_input(left.crs).equals(CRS.from_user_input(right.crs)):
+                return True
+        except CRSError:
+            return True
     if left.grid_shape and right.grid_shape and left.grid_shape != right.grid_shape:
         return True
     if left.resolution and right.resolution and left.resolution != right.resolution:
         return True
-    return False
+    return bool(left.grid_identity and right.grid_identity and left.grid_identity != right.grid_identity)
 
 
 def suggest_bridge_sequence(

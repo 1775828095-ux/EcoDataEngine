@@ -50,7 +50,7 @@ class TemporalBaseline:
         if self.spec.input_contract["requires_fitted_state"]:
             from .mixed_gap_dag import Batch, SeriesCase, missing_runs, predict
             from .temporal_search import history_reason
-            entity=source.attrs.get("entity_id") or source.attrs.get("station_id")
+            entity=source.attrs.get("entity_id") or source.attrs.get("station_id") or source.attrs.get("station")
             states=context.parameters.get("entity_history")
             state=states.get(entity) if entity and isinstance(states,dict) else None
             unit=source[context.variable].attrs.get("units")

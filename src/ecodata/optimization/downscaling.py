@@ -107,6 +107,10 @@ class ConstrainedDownscaler:
         ds = coarse.dataset
         var = self.config.variable
         coarse_data = ds[var]
+        if not np.isfinite(coarse_data.values).all():
+            raise SchemaError("QP coarse constraints need finite values; restore missing input cells before solving")
+        if not np.isfinite(observations[["latitude", "longitude", "value"]].to_numpy(dtype=float)).all():
+            raise SchemaError("QP requires finite training coordinates and measured values")
         has_time = "time" in coarse_data.dims
         if not has_time:
             coarse_data = coarse_data.expand_dims(time=[pd.Timestamp(observations["time"].iloc[0])])

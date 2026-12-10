@@ -391,6 +391,7 @@ def algorithm_registry():
 def paired_station_graph_components(*, nonnegative=False):
     """Expose single-source time-series/bias/QC/constraint contracts executable on paired station cohorts."""
     from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.contracts import accepts_source_count
     from ecodata.algorithms.port_contracts import contract_for_spec
 
     registry = platform_registry()
@@ -405,10 +406,11 @@ def paired_station_graph_components(*, nonnegative=False):
             continue
         plugin = registry.get(identifier)
         c = contract_for_spec(spec, plugin)
-        if not c.executable or c.source_arity != 1:
+        if not c.executable or not accepts_source_count(spec.input_contract, 1):
             continue
         out[identifier] = dict(
             source_arity=c.source_arity,
+            min_sources=c.min_sources,
             parameter_domains=dict(c.parameter_domains),
             requires_parameters=list(c.requires_parameters),
             input_ports={k: v.model_dump() for k, v in c.input_ports.items()},

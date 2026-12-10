@@ -110,14 +110,25 @@ class PyKrigePlugin:
             inputs = station_inputs(context, 4)
             if self.method.endswith("3d") and ("z" not in inputs[3] or context.parameters.get("target_z") is None or context.parameters.get("vertical_unit") != "m"):
                 reasons.append("INPUT_REQUIREMENT_MISSING: z, target_z and vertical_unit=m")
+            elif self.method.endswith("3d"):
+                self.target_levels(context)
+                if not np.isfinite(inputs[3].z.to_numpy(float)).all():
+                    reasons.append("3D Kriging requires finite training-station elevations")
             if self.method == "regression" and not context.auxiliaries:
                 reasons.append("INPUT_REQUIREMENT_MISSING: continuous covariate grid")
             if context.auxiliaries and self.method in {"universal", "universal3d", "regression"}:
                 covariate_arrays(context, inputs[3], inputs[1], inputs[2], allow_masked_queries=(
                     self.method == "universal" and context.parameters.get("mask_missing_query_covariates", False)))
-        except (SchemaError, IndexError, ValueError) as exc:
+        except (SchemaError, IndexError, ValueError, TypeError) as exc:
             reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons), ("Kriging extrapolation is an estimate; variance is model-dependent",))
+
+    @staticmethod
+    def target_levels(context):
+        levels = np.atleast_1d(np.asarray(context.parameters["target_z"], dtype=float))
+        if levels.ndim != 1 or not levels.size or not np.isfinite(levels).all() or len(np.unique(levels)) != levels.size:
+            raise ValueError("3D Kriging requires finite, unique target elevations in one dimension")
+        return levels
 
     def run(self, context):
         check = self.compatibility(context)
@@ -166,17 +177,19 @@ class PyKrigePlugin:
             if self.method == "universal3d":
                 kwargs["drift_terms"] = ["regional_linear"]
             estimator = cls(points[:, 0], points[:, 1], train.z.to_numpy(float), values, **kwargs)
-            z = np.asarray(context.parameters["target_z"], float)
+            z = self.target_levels(context)
             prediction, variance = estimator.execute("points", np.tile(query[:, 0], len(z)),
                                                      np.tile(query[:, 1], len(z)), np.repeat(z, len(query)))
         coords = ({name: target[name] for name in target.coords} if axes==('point',) else
                   {axis: target[axis] for axis in axes})
         dims = axes
         if self.method.endswith("3d"):
-            coords["z"] = context.parameters["target_z"]
+            coords["z"] = z
             dims = ("z",) + axes
         shape = tuple(len(coords[d]) for d in dims)
         output = xr.Dataset({context.variable: (dims, np.asarray(prediction).reshape(shape))}, coords=coords)
+        if self.method.endswith("3d"):
+            output.z.attrs["units"] = "m"
         if variance is not None:
             output["kriging_variance"] = (dims, np.asarray(variance).reshape(shape))
         report = {"backend": "PyKrige", "version": self.spec.version, "method": self.method,
@@ -286,18 +299,52 @@ class MetPyVerticalPlugin:
             input_contract={"source_arity": 1, "semantic_types": ["continuous"], "vertical": True},
             output_contract={"kind": "vertical_profile"}, verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
+    @staticmethod
+    def _levels(context):
+        source = context.sources[0].dataset
+        field = source[context.variable]
+        axis = context.parameters.get("vertical_coordinate")
+        if not axis:
+            candidates = [name for name in field.dims if name in field.coords
+                          and field[name].attrs.get("standard_name") == "air_pressure"]
+            axis = candidates[0] if len(candidates) == 1 else None
+        if not axis or axis not in field.dims or axis not in field.coords or field[axis].dims != (axis,):
+            raise SchemaError("INPUT_REQUIREMENT_MISSING: one explicit vertical coordinate on the field")
+        coordinate = field[axis]
+        unit = coordinate.attrs.get("units")
+        target = context.parameters.get("target_levels")
+        if not unit or target is None:
+            raise SchemaError("INPUT_REQUIREMENT_MISSING: vertical unit and explicit target_levels")
+        target_unit = context.parameters.get("target_vertical_unit") or unit
+        original, desired = np.asarray(coordinate.values, float), np.asarray(target, float)
+        pressure_scales = {"Pa": 1., "hPa": 100., "mbar": 100.}
+        is_pressure = (coordinate.attrs.get("standard_name") == "air_pressure"
+                       or unit in pressure_scales)
+        if target_unit != unit:
+            if not is_pressure or unit not in pressure_scales or target_unit not in pressure_scales:
+                raise SchemaError("Only declared pressure units can be automatically converted on a vertical axis")
+            original = original * (pressure_scales[unit] / pressure_scales[target_unit])
+        if (original.size < 2 or desired.ndim != 1 or desired.size == 0
+                or not np.isfinite(original).all() or not np.isfinite(desired).all()
+                or np.unique(original).size != original.size or np.unique(desired).size != desired.size):
+            raise SchemaError("Vertical coordinates and target levels need unique finite levels")
+        if desired.min() < original.min() or desired.max() > original.max():
+            raise SchemaError("Vertical extrapolation is not allowed")
+        if context.parameters.get("log_vertical") and (
+                not is_pressure or (original <= 0).any() or (desired <= 0).any()):
+            raise SchemaError("Log-pressure interpolation requires positive pressure levels")
+        return axis, original, desired, target_unit
+
     def compatibility(self, context):
         reasons = []
         if self.spec.status != "available" or context.semantic_type != "continuous":
             reasons.append("MetPy unavailable or incompatible semantics")
         if not context.sources:
             return Compatibility(False, ("Missing source",))
-        ds = context.sources[0].dataset
-        axis = context.parameters.get("vertical_coordinate")
-        if not axis or axis not in ds.coords or not ds[axis].attrs.get("units") or context.parameters.get("target_levels") is None:
-            reasons.append("INPUT_REQUIREMENT_MISSING: vertical coordinate, unit and target_levels")
-        elif np.min(context.parameters["target_levels"]) < float(ds[axis].min()) or np.max(context.parameters["target_levels"]) > float(ds[axis].max()):
-            reasons.append("Vertical extrapolation is not allowed")
+        try:
+            self._levels(context)
+        except (ValueError, TypeError, KeyError, SchemaError) as exc:
+            reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons))
 
     def run(self, context):
@@ -307,12 +354,33 @@ class MetPyVerticalPlugin:
             raise SchemaError("; ".join(check.reasons))
         started = perf_counter()
         source = context.sources[0].dataset
-        axis = context.parameters["vertical_coordinate"]
+        axis, original, levels, units = self._levels(context)
         field = source[context.variable].transpose(axis, ...)
-        levels = np.asarray(context.parameters["target_levels"], float)
-        fn = log_interpolate_1d if context.parameters.get("log_vertical", False) else interpolate_1d
-        values = fn(levels, source[axis].values, field.values, axis=0)
-        output = xr.Dataset({context.variable: (field.dims, values)},
-                            coords={a: levels if a == axis else field[a] for a in field.dims})
-        output[axis].attrs = source[axis].attrs.copy()
-        return finish(context, self.spec, output, {"backend": "MetPy", "log_vertical": context.parameters.get("log_vertical", False)}, started)
+        indices = {value: i for i, value in enumerate(original)}
+        exact = all(level in indices for level in levels)
+        vertical_metadata = dict(source[axis].attrs, units=units)
+        bounds = vertical_metadata.pop("bounds", None)
+        if exact:
+            output = source.isel({axis: [indices[level] for level in levels]}).assign_coords(
+                {axis: (axis, levels, vertical_metadata)})
+            if bounds and bounds in source:
+                old_unit = source[axis].attrs["units"]
+                if old_unit == units:
+                    output[axis].attrs["bounds"] = bounds
+                else:
+                    output = output.drop_vars(bounds)
+        else:
+            fn = log_interpolate_1d if context.parameters.get("log_vertical", False) else interpolate_1d
+            coordinate = original.reshape((original.size,) + (1,) * (field.ndim - 1))
+            values = fn(levels, coordinate, field.values, axis=0)
+            output = source.drop_dims(axis).assign_coords({axis: (axis, levels, vertical_metadata)})
+            output[context.variable] = xr.DataArray(values, dims=field.dims).transpose(*source[context.variable].dims)
+            for i, level in enumerate(levels):
+                if level in indices:
+                    output[context.variable][{axis: i}] = source[context.variable].isel({axis: indices[level]})
+        if not np.isfinite(output[context.variable]).any():
+            raise SchemaError("Vertical conversion produced no finite values")
+        return finish(context, self.spec, output, dict(backend="MetPy", method="exact selection" if exact else "interpolation",
+            source_unit=source[axis].attrs["units"], output_unit=units, source_levels=original.size,
+            target_levels=levels.tolist(), log_vertical=context.parameters.get("log_vertical", False),
+            omitted_vertical_fields=sorted(set(source.data_vars)-set(output.data_vars))), started)

@@ -79,7 +79,7 @@ def visible_validation(inputs, request):
     index = next(i for i, (role, _) in enumerate(parsed) if role in {'primary', 'background'})
     adjusted = list(inputs)
     item = inputs[index]
-    adjusted[index] = SearchInput(item.filename, item.role, clean(primary).to_netcdf(), item.metadata)
+    adjusted[index] = item.with_netcdf(clean(primary).to_netcdf())
     protocol=dict(kind='visible_reconstruction_search_only',objective=assessment.protocol['objective'],
         search_groups=assessment.protocol['search_groups'],masking_seed=assessment.protocol['seeds'][0],
         cohort='Only originally finite values; selected first-seed panels removed from all algorithm inputs',
@@ -101,14 +101,14 @@ class GraphMutation:
         self.recommendation_receipts=[];self.recommended_parents=[]
         self.records={}; self.states={}; self.evaluated={}; self.edits={}; self.transitions=[];self.bank_keys=None
         self.account=account or SearchAccount(budget['objective_limit'],budget['wall_seconds'],probe_calls=budget.get('probe_call_limit'),total_calls=budget.get('total_call_limit'))
-        self.executor=Executor(replace(context,validation_reference=None,validation_role=None), registry,account=self.account)
+        self.executor=Executor(replace(context,validation_reference=None), registry,account=self.account)
         self.selection_policy=selection_policy;self.folds=folds or []
         self.soft_guidance=request.get('soft_guidance',True)
         if type(self.soft_guidance) is not bool:raise ValueError('soft_guidance must be boolean')
         self.promotion_baseline=None;self.promotion_support=False;self.baseline_transfer_known=None
         self.fold_outputs={};self.fold_executors=[self.executor]
         for fold in self.folds[1:]:
-            self.fold_executors.append(Executor(replace(fold['context'],validation_reference=None,validation_role=None),fold['registry'],account=self.account,phase='search_fold_'+fold['id'][:12]))
+            self.fold_executors.append(Executor(replace(fold['context'],validation_reference=None),fold['registry'],account=self.account,phase='search_fold_'+fold['id'][:12]))
         self.available=[s for s in registry.specs() if s.status=='available' and s.category!='validation']
         from ecodata.algorithms.registered_graph import discover
         self.discovery=discover(registry,context)
@@ -125,7 +125,8 @@ class GraphMutation:
         self.stopper=SearchStopper(declaration,self.objective_resolution,unit='numerical_mutation_round')
         self.numerical_rounds=0
         resources={}
-        for name in ('fitted_state','training_reference','historical_simulation'):
+        for name in ('fitted_state','training_reference','historical_simulation',
+                     'entity_history','coarse_reference','degradation_operator','reconstruction'):
             value=context.parameters.get(name)
             if isinstance(value,xr.DataArray):value=value.to_dataset(name=value.name or name)
             if value is not None:resources[name]=Artifact('prior_resource',value).fingerprint()
@@ -135,6 +136,9 @@ class GraphMutation:
             resources['conditioning_observations']=Artifact('conditioning_observations',context.observations).fingerprint()
             resources['observation_update_policy']=canonical(context.parameters['observation_state_update'])
         self.state_namespace=canonical(resources)
+        if context.parameters.get('resource_preparation') or resources:
+            save(self.folder/'resource_preparation.json',
+                 dict(preparation=context.parameters.get('resource_preparation',{}),resource_sha256=resources))
         self.roots=[];self.representatives={};self.state_keys={};self.deduplicated=0
         for i, source in enumerate(context.sources):
             key='s'+str(i); self.roots.append(key)
@@ -278,7 +282,8 @@ class GraphMutation:
         return rebuild(sink)
 
     def options(self, spec, parents):
-        local=replace(self.context,sources=tuple(EcoDataBundle(self.states[p]) for p in parents))
+        local=replace(self.context,sources=tuple(EcoDataBundle(self.states[p]) for p in parents),
+                      validation_reference=None)
         plugin=self.registry.get(spec.id)
         if hasattr(plugin,'parameter_proposals'): return plugin.parameter_proposals(local,self.rng)
         if 'parameter_domains' in spec.input_contract:
@@ -335,7 +340,9 @@ class GraphMutation:
             if not accepts_source_count(spec.input_contract,len(parents)) or len(set(parents))!=len(parents):
                 raise ValueError('Invalid source parent binding: '+spec.id)
             local=replace(self.context,sources=tuple(EcoDataBundle(self.states[p]) for p in parents),
-                          parameters=dict(self.context.parameters,**parameters),validation_reference=None,validation_role=None)
+                          parameters=dict(self.context.parameters,**parameters),validation_reference=None)
+            from .task_resources import required_resources, resolve_context_resources
+            local=resolve_context_resources(local, required_resources(spec))
             check=self.registry.get(spec.id).compatibility(local)
             if not check.eligible: raise ValueError(str(check.reasons))
             from ecodata.algorithms.series_fusion import SeriesNonnegative
@@ -409,7 +416,8 @@ class GraphMutation:
                     validate_targets(data,ctx,fold.get('request',self.request))
                     metrics=measured(data,fold['reference'],ctx)
                     quality=ResultQualityGate().validate(data,data,variable=ctx.variable,semantic_type=ctx.semantic_type,
-                        nonnegative=bool(ctx.model_constraints.get('nonnegative')))
+                        nonnegative=bool(ctx.model_constraints.get('nonnegative')),
+                        expected_output_unit=ctx.model_constraints.get('unit') or self.request.get('unit'))
                     if quality['status']=='BLOCK':raise ValueError('Required fold quality gate blocked output: '+fold['id'])
                     responses.append(dict(fold_id=fold['id'],status='PASS',metrics=metrics))
                 row.update(metrics=aggregate(responses,self.selection_policy,[f['id'] for f in self.folds]),
@@ -421,7 +429,8 @@ class GraphMutation:
             row['metrics']=self.evaluator(output) if self.evaluator is not None else measured(output,self.reference,self.context)
             from ecodata.evaluation.quality_gates import ResultQualityGate
             quality=ResultQualityGate().validate(output,output,variable=self.context.variable,
-                 semantic_type=self.context.semantic_type,nonnegative=bool(self.context.model_constraints.get('nonnegative')))
+                 semantic_type=self.context.semantic_type,nonnegative=bool(self.context.model_constraints.get('nonnegative')),
+                 expected_output_unit=self.context.model_constraints.get('unit') or self.request.get('unit'))
             if quality['status']=='BLOCK':raise ValueError('Existing result quality gate blocked output')
             row.update(quality=quality,status='ELIGIBLE_OUTPUT')
         except (ValueError,KeyError,IndexError) as exc:row['terminal_reason']=str(exc)
@@ -538,9 +547,12 @@ class GraphMutation:
                 if recommendation.get('scope',{}).get('variable')!=self.context.variable:
                     raise ValueError('Recommended graph variable scope mismatch')
                 key=execute_recommendation(self,recommendation)
-                receipt.update(status='PASS',keys=[key])
+                receipt.update(status='PASS',keys=[key], executed_graph=dict(
+                    output=key, records={node:self.records[node] for node in self.nodes(key)}))
                 if key not in self.recommended_parents:self.recommended_parents.append(key)
-            except (ValueError,KeyError,TypeError) as exc:receipt['error']=str(exc)
+            except (ValueError,KeyError,TypeError) as exc:
+                receipt.update(status='BUDGET_STOP' if self.exhausted() else 'REJECTED',
+                               failure_type=type(exc).__name__, error=str(exc))
             self.recommendation_receipts.append(receipt)
         for recipe in self.request.get('recommended_recipes',[]):
             receipt=dict(recipe=recipe,status='REJECTED',keys=[])
@@ -620,7 +632,9 @@ class GraphMutation:
             # this is a resource reservation, not an algorithm preference.
             if best is not None and self.request.get('mutation_control','random')!='none':
                 needed=max(1,self.node_count(best['key'])+1)*max(1,len(self.folds))
-                if len(self.account.events)+self.node_count(row['child'])*max(1,len(self.folds))+needed>self.account.limit:
+                candidate_calls = self.node_count(row['child'])*max(1,len(self.folds))
+                if (len(self.account.events)+candidate_calls+needed>self.account.limit
+                        or not self.account.can_search(candidate_calls+needed, self.account.reserve)):
                     break
             self.execute(row['child'],'three_portrait_initialization')
         self.response.freeze_common()
@@ -798,7 +812,9 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
     from ecodata.algorithms.composition_optimizers import search_graph
     request=dict(request,soft_guidance=request.get('soft_guidance',False))
     if request.get('review_policy')!='legacy_v1' and graphs is None and budget['proposal_limit']>1:
-        request.setdefault('initial_proposal_limit',max(1,min(64,int(budget['proposal_limit'])//3)))
+        source_count = sum(item.role in {'primary', 'background'} for item in inputs)
+        initial_target = min(256, max(64, 16 * source_count))
+        request.setdefault('initial_proposal_limit', max(1, min(initial_target, int(budget['proposal_limit'])//3)))
     if type(request['soft_guidance']) is not bool:raise ValueError('soft_guidance must be boolean')
     if not request['soft_guidance']:
         request=dict(request,response_scoring=dict(request.get('response_scoring',{}),enabled=False))
@@ -984,7 +1000,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
         if graphs is not None:
             from ecodata.algorithms.current_input import validate_output
             account.begin_deployment()
-            full_executor=Executor(replace(original_context,validation_reference=None,validation_role=None),registry,account=account,phase='deploy')
+            full_executor=Executor(replace(original_context,validation_reference=None),registry,account=account,phase='deploy')
             for name,key in bank_keys.items():
                 if Path(name).name!=name or name in {'.','..'}:raise ValueError('Safe diagnostic bank identifiers required')
                 measured_row=search.evaluated.get(key,{})
@@ -1067,7 +1083,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
                 result['candidate_product']=str(candidate)
                 try:
                     from ecodata.algorithms.current_input import validate_output
-                    fallback_executor=Executor(replace(original_context,validation_reference=None,validation_role=None),registry,account=account,phase='deploy')
+                    fallback_executor=Executor(replace(original_context,validation_reference=None),registry,account=account,phase='deploy')
                     data,trace=fallback_executor.execute(search.records,initial['key'])
                     data,checks=validate_output(data,original_context,request)
                     clean(data).to_netcdf(product_path,engine='h5netcdf')

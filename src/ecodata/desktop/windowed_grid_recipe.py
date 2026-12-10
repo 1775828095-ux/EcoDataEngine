@@ -268,7 +268,7 @@ def window_algorithm_graph(registry, graph, task, grid, affine, time, left, righ
                  temporal_semantics=grid.temporal,target_lat=inputs[0][1].lat.values,
                  target_lon=inputs[0][1].lon.values)
     context,_,_=make_context(inputs,request)
-    ds,trace=execute_field_graph(graph,registry,context)
+    ds,trace=execute_field_graph(graph,registry,context,auto_bridge=True)
     want=inputs[0][1][name]
     actual=ds[name]
     if (actual.attrs.get("units")!=task["unit"] or set(actual.dims)!=set(want.dims)

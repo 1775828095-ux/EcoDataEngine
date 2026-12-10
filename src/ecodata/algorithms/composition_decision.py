@@ -19,6 +19,7 @@ import xarray as xr
 from pyproj import CRS
 
 from ecodata.core.schemas import EcoDataBundle
+from ecodata.core.exceptions import SchemaError, SemanticError
 from ecodata.algorithms.attribute_registry import digest
 from ecodata.algorithms.contracts import AlgorithmContext, AlgorithmSpec, AlgorithmResult, Compatibility
 from ecodata.algorithms.portrait_state import measure, risk
@@ -38,12 +39,14 @@ class PrimaryWeightedMean:
         output_contract=dict(uncertainty_estimated=False))
 
     def parameter_proposals(self,context,rng):
-        if len(context.sources)<2:return []
+        if len(context.sources)<2 or any(context.variable not in s.dataset for s in context.sources):return []
         try:xr.align(*(s.dataset[context.variable] for s in context.sources),join='exact')
         except ValueError:return []
         return [dict(primary_index=i,primary_share=float(rng.uniform(.5,1))) for i in range(len(context.sources))]
 
     def compatibility(self, context):
+        from ecodata.fusion.weighted import aligned_fields
+
         index = context.parameters.get("primary_index");share = context.parameters.get("primary_share")
         reasons = []
         if context.semantic_type!="continuous":reasons.append("Primary/support averaging requires continuous variables")
@@ -51,6 +54,14 @@ class PrimaryWeightedMean:
             reasons.append("At least two sources and an explicit primary index required")
         if not isinstance(share,(int,float)) or not .5<share<1:
             reasons.append("A dominant primary share in (.5,1) required")
+        if not reasons:
+            try:
+                fields = aligned_fields(context.sources, context.variable)
+                for attribute in ("spatial_semantics", "temporal_semantics"):
+                    if len({field.attrs.get(attribute) for field in fields}) != 1:
+                        reasons.append("Incompatible source semantics: " + attribute)
+            except (SchemaError, SemanticError, ValueError) as exc:
+                reasons.append(str(exc))
         return Compatibility(not reasons,tuple(reasons))
 
     def run(self, context):
