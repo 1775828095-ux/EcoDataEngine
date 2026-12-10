@@ -747,6 +747,7 @@ def run(scan, task_id, task, folder, model_id, progress):
         method = alignments[-1]
         process = dict(method=method, name=alignments, coordinate_adaptation=coordinate_reports)
         trial_path=None
+        estimation_target = None
         working = datasets
         if len(alignments)>1:
             working,time_report = apply_time(
@@ -812,6 +813,11 @@ def run(scan, task_id, task, folder, model_id, progress):
             process.update(report)
         elif method == REGISTERED_SPACE and task["action"] == "fusion":
             output = working
+            if target_grid is not None and not static_pair:
+                # Preserve native source geometry for graph evaluation. The
+                # estimator takes output axes; its target_grid contract instead
+                # requires conservative reconstruction of cell-mean inputs.
+                estimation_target = resolve_target_grid(working, target_grid)
         else:
             from ecodata.algorithms.contracts import AlgorithmContext
             from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
@@ -861,6 +867,9 @@ def run(scan, task_id, task, folder, model_id, progress):
                 request["temporal_semantics"]="instantaneous"
             else:
                 request.pop("initial_algorithms")
+            if estimation_target is not None:
+                request.update(target_lat=estimation_target.lat.values.tolist(),
+                               target_lon=estimation_target.lon.values.tolist())
             request=with_frozen_graphs(request,graphs)
             search_folder = folder/f"method-{index}"
             search = submit(inputs,request,search_folder,model_id=model_id,progress=progress)
@@ -878,6 +887,8 @@ def run(scan, task_id, task, folder, model_id, progress):
                 searches[f"{task_id} · {index}"].update(candidate_file=f"method-{index}-candidate-trial.nc",
                     transfer_graph=search.get("transfer_graph"),delivery_status=search.get("delivery_status"))
             with xr.open_dataset(search["product"]) as product:
+                if estimation_target is not None:
+                    process["target_grid_readback"] = require_target_grid(product, estimation_target, variable)
                 output = [product.load()]
         for n,ds in enumerate(output,1):
             if restore_axes:
@@ -887,6 +898,8 @@ def run(scan, task_id, task, folder, model_id, progress):
             artifacts.append(info)
         if trial_path:
             with xr.open_dataset(trial_path) as trial:
+                if estimation_target is not None:
+                    process["trial_grid_readback"] = require_target_grid(trial, estimation_target, variable)
                 trial_file,info=artifact(trial,f"method-{index}-candidate-trial.nc",variable)
             files.append(trial_file)
             artifacts.append(dict(info,role="candidate_trial"))
