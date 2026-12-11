@@ -97,3 +97,61 @@ def test_shared_protected_field_never_enters_numeric_pool(monkeypatch):
     shared_samples.attach_shared_samples(scan,gated,tasks)
     assert all(not t['context']['pair_details'][0]['perturbed_samples'] for t in tasks)
     assert shared_samples.additional_samples(scan,0,field,'C1')['status']=='unavailable'
+
+
+def test_followup_dispatches_by_required_sample_structure(monkeypatch):
+    from ecodata.desktop import recommendations
+
+    field = dict(name='temp', unit='K')
+    table = dict(name='obs', unit='K')
+    rows = pd.concat([frame(range(90), cell=cell).assign(
+        station=str(cell), latitude=float(cell), longitude=100., background=275. + cell,
+        observed=276. + cell) for cell in range(4)], ignore_index=True)
+    trial = station.Trial(rows.loc[rows.native_t < 88], rows.loc[rows.native_t == 88],
+                          rows.loc[rows.native_t == 89], {})
+    execution = dict(grid_index=0, grid_name='temp', table_index=1, table_name='obs', unit='K')
+    scan = dict(rows=[dict(fields=[field]), dict(fields=[table])],
+                _station_evidence_trials={'C1': (execution, trial)})
+    plan = dict(tasks=[dict(id='C1', context=dict(fields=['D1.F1', 'D2.F1']))])
+    monkeypatch.setattr(recommendations, 'assert_current', lambda *_: None)
+
+    def query(profile, target='D1.F1'):
+        request = dict(task='C1', kind='numeric_samples', target=target, sample_profile=profile)
+        return recommendations.requested_evidence(scan, plan, [request])[0]
+
+    spatial = query('spatial_variation')
+    assert spatial['status'] == 'available'
+    assert all(group['relationship'] == 'same_time_different_locations' and
+               max(group['samples']) - min(group['samples']) > 1 for group in spatial['sample_groups'])
+    used = scan['_followup_sample_keys'][0, 'temp'].copy()
+    assert len(used) <= 16 and max(key[0] for key in used) < 88
+    for time in {key[0] for key in used}:
+        assert len({key[1:] for key in used if key[0] == time}) >= 2
+    temporal = query('temporal_sequence', 'D2.F1')
+    assert temporal['status'] == 'available'
+    assert all(group['relationship'] == 'same_location_chronological' for group in temporal['sample_groups'])
+    assert query('spatial_variation', 'D3.F1')['status'] == 'outside_scope'
+    second = query('spatial_variation')
+    combined = scan['_followup_sample_keys'][0, 'temp']
+    assert used <= combined and len(combined) <= 16
+    if second['status'] == 'available':
+        assert len(combined - used) == sum(len(group['samples']) for group in second['sample_groups'])
+    else:
+        assert combined == used
+
+    scan['_followup_sample_keys'].clear()
+    assert query('distribution')['status'] == 'available'
+
+
+def test_spatial_followup_rejects_flat_or_unverified_support():
+    field = dict(name='temp', unit='K')
+    retained = frame(range(90))
+    empty = retained.iloc[0:0]
+    trial = station.Trial(retained, empty, empty, {})
+    execution = dict(grid_index=0, grid_name='temp', table_index=1, table_name='obs', unit='K')
+    scan = dict(rows=[dict(fields=[field])], _station_evidence_trials={'C1': (execution, trial)})
+    result = shared_samples.station_followup(scan, 0, field, 'C1', 'spatial_variation')
+    assert result == dict(status='unavailable', basis='no_unused_training_records_matching_profile')
+    field['role'] = 'validation_reference'
+    assert shared_samples.station_followup(scan, 0, field, 'C1', 'temporal_sequence')['basis'] == (
+        'no_authorized_native_partition')

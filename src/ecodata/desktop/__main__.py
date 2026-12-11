@@ -1653,7 +1653,7 @@ class Window(QMainWindow):
                 (Path(self.task.name)/'algorithm-recommendation.json').write_text(s.dump(dict(
                     plan=plan, receipt=receipt, final_receipt=final_receipt, rows=rows,
                     numeric_exposure=snapshot(full_scan),
-                    shared_samples={fid:{k:v for k,v in entry.items() if k != 'samples'}
+                    shared_samples={fid:{k:v for k,v in entry.items() if k != 'samples' and not k.startswith('_')}
                                     for fid,entry in full_scan.get('shared_sample_registry',{}).items()},
                     station_acceptance_plans={f"{cid}:{action}": task["station_acceptance_plans"]
                                               for (cid, action), task in gated.items()

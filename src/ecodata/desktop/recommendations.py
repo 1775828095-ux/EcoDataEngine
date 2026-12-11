@@ -650,7 +650,7 @@ def shared_algorithm_catalogue():
     return entries
 
 
-def requested_evidence(scan, plan, requests):
+def requested_evidence(scan, plan, requests, *, max_samples=None):
     from .holdout_plan import exposures, export_field
     from .sample_values import RECOMMENDATION_SAMPLE_LIMIT, RECOMMENDATION_SAMPLE_POOL
 
@@ -664,7 +664,13 @@ def requested_evidence(scan, plan, requests):
         task_id, kind, target = (request.get(key) for key in ("task", "kind", "target"))
         if not all(isinstance(item, str) and len(item) <= 80 for item in (task_id, kind, target)):
             continue
-        scope = (task_id, kind, target)
+        profile = request.get('sample_profile')
+        if profile is not None and (not isinstance(profile, str) or kind != 'numeric_samples'
+                                    or profile not in {'spatial_variation', 'temporal_sequence', 'distribution'}):
+            results.append(dict(task=task_id, kind=kind, target=target, status='outside_scope',
+                                basis='unknown_sample_profile'))
+            continue
+        scope = (task_id, kind, target, profile)
         if scope in seen:
             continue
         seen.add(scope)
@@ -700,7 +706,16 @@ def requested_evidence(scan, plan, requests):
                 continue
             # Initial sampling records the whole authorized recommendation partition.
             # A follow-up may use more values from that same partition, never open a new one.
-            from .shared_samples import additional_samples
+            from .shared_samples import additional_samples, station_followup
+
+            if profile or scan.get('_station_evidence_trials', {}).get(task_id) and not scan.get(
+                    'shared_sample_registry', {}).get(target):
+                options = {} if max_samples is None else dict(max_samples=max_samples)
+                targeted = station_followup(scan, index, field, task_id, profile or 'distribution', **options)
+                if targeted is not None or profile in {'spatial_variation', 'temporal_sequence'}:
+                    results.append(dict(base, **(targeted or dict(status='unavailable',
+                                        basis='no_verified_partition_for_requested_profile'))))
+                    continue
             shared = additional_samples(scan, index, field, task_id)
             if shared is not None:
                 results.append(dict(base, **shared))
@@ -1635,7 +1650,7 @@ def validate(raw, summary):
     return recommendations
 
 
-def classify_development_sample(features, blocks, task, send):
+def classify_development_sample(features, blocks, task, send, *, request_evidence=None, spatial_evidence=None):
     """Initial classification before algorithm proposals, using authorized development rows."""
     import numpy as np
     from ecodata.algorithms.dynamic_regime_selection import (
@@ -1659,7 +1674,16 @@ def classify_development_sample(features, blocks, task, send):
         return rules_to_tree([dict(rule, candidate_id="pending") for rule in rules],
             default_candidate="pending", observable_features=list(features),
             candidate_ids=["pending"], max_depth=budget.max_depth)
+    if spatial_evidence is not None:
+        payload['spatial_development_evidence'] = spatial_evidence()
+    if request_evidence is not None:
+        payload.update(can_request_recommendation_evidence=True,
+                       evidence_fields=task.get('context', {}).get('fields', ()))
     reply = send("classify_inputs", payload)
+    payload.pop('can_request_recommendation_evidence', None)
+    if request_evidence is not None and isinstance(reply.get('evidence_requests'), list):
+        reply = send("classify_inputs_evidence", dict(payload,
+                     recommendation_evidence=request_evidence(reply['evidence_requests'])))
     try:
         tree = _parse_classification(reply)
     except (UnobservableConditionError, ValueError, KeyError, TypeError) as exc:

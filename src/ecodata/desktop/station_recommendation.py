@@ -777,7 +777,8 @@ def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections)
             try:
                 reply = send("proposal:"+tid+":"+label, query)
                 if reply.get("evidence_requests"):
-                    evidence = recommendations.requested_evidence(scan, plan, reply["evidence_requests"])
+                    requests = [r for r in reply['evidence_requests'] if isinstance(r, dict) and r.get('task') == tid]
+                    evidence = recommendations.requested_evidence(scan, plan, requests)
                     reply = send("group_evidence:"+tid+":"+label,dict(query,
                         can_request_recommendation_evidence=False,recommendation_evidence=evidence))
                 local_rejections = {}
@@ -880,6 +881,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             continue
         if methods:
             trials[task_id] = trial
+            scan.setdefault('_station_evidence_trials', {})[task_id] = (executions[task_id], trial)
             proposal = proposal_task(task, executions[task_id], methods)
             if "field_workflow_protocol" in proposal:
                 from .station_workflow_views import training_protocol
@@ -910,12 +912,28 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
         for proposal in proposal_tasks:
             tid = proposal["id"]
             training = trials[tid].training
+            from .paired_regimes import observable_features
+
             clock = pd.DatetimeIndex(training.grid_time)
-            features = pd.DataFrame(dict(background=training.background.to_numpy(),
-                                         month=clock.month, hour=clock.hour))
+            features = observable_features(training, clock, training.background)
+            def request_evidence(requests):
+                scoped = [r for r in requests[:4] if isinstance(r, dict) and r.get('task') == tid]
+                return recommendations.requested_evidence(scan, plan, scoped)
+
+            def spatial_evidence():
+                source = executions[tid]
+                index = source['grid_index']
+                return recommendations.requested_evidence(scan, plan, [
+                    dict(task=tid, kind='numeric_samples', target=f'D{index+1}.F{offset+1}',
+                         sample_profile='spatial_variation')
+                    for offset, field in enumerate(scan['rows'][index]['fields'])
+                    if field['name'] == source['grid_name']
+                ], max_samples=6)
+
             try:
                 profile = recommendations.classify_development_sample(
-                    features, clock.strftime("%Y-%m-%d"), proposal, send)
+                    features, clock.strftime("%Y-%m-%d"), proposal, send, request_evidence=request_evidence,
+                    spatial_evidence=spatial_evidence)
                 proposal.update(profile)
                 executions[tid]["initial_classification"] = profile["classification"]
             except (ValueError, KeyError, OSError, TypeError) as exc:

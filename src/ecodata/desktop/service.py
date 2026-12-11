@@ -643,6 +643,14 @@ def preview(summary, file=None, *, local_evidence=None):
             "有足够资料时，给出决定和组合；"
             "没有把握时一次列出所有要补读的字段。local_check_results 中 final_round 为 true 时，结合本地回传给出最终决定和算法组合，停止追问。"
         )
+    if summary.get("can_request_recommendation_evidence") and stage in {"station_proposal", "recommendation", "regime_partition"}:
+        prompt += (" 数值补问可带 sample_profile，按候选算法真正缺少的输入特征请求。"
+                   "比较空间变化用 spatial_variation（同一时刻的不同位置），"
+                   "需要同点时间上下文用 temporal_sequence，判断值域分布用 distribution。"
+                   "平台只返回未外发且获准的开发样本；无法取得时会说明原因。")
+        if stage == 'regime_partition':
+            prompt += ("需要补问时先返回 evidence_requests，最多四项，每项包含 task（当前任务）、"
+                       "kind=numeric_samples、target（evidence_fields 中的字段 ID）和 sample_profile。")
     if stage in {"decision","recommendation"} and not summary.get("station_trial_selection"):
         prompt += " 不同物理变量不能直接加权平均，但任务需要共同网格或时刻时可提出align_space/align_time；保留各自单位与瞬时/平均/累计语义。目标优先用明确用户或模型网格，没有时只提出共同支持的工程对齐方案，不能猜最优尺度或精度收益。"
         if stage == "recommendation" and not summary.get("final_verified_recommendation"):
@@ -967,6 +975,9 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             raise ValueError("DeepSeek 未返回 WRF 候选对象。")
         return output
     if approved.stage == "regime_partition":
+        if (isinstance(output, dict) and isinstance(output.get('evidence_requests'), list)
+                and json.loads(approved.summary).get('can_request_recommendation_evidence')):
+            return dict(evidence_requests=output['evidence_requests'][:4])
         if not isinstance(output, dict) or not (isinstance(output.get("groups"), list) or isinstance(output.get("tree"), dict)):
             raise ValueError("DeepSeek 未返回有效的动态分区条件（需包含 groups 数组或 tree 对象）")
         return output

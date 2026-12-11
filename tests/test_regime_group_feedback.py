@@ -81,3 +81,35 @@ def test_recommendation_is_requested_separately_and_keeps_actual_group_bindings(
     assert calls == ["dry","wet"]
     assert {o["correction"]:o["proposed_groups"] for o in options} == {"ratio":["wet"],"offset":["dry","wet"]}
     assert state["daily"]["regime_candidates"] == options
+
+
+
+def test_regime_classification_can_request_spatial_evidence_before_proposing_groups():
+    from ecodata.desktop import recommendations, service
+
+    task = dict(id='fusion', context=dict(fields=['D1.F1']))
+    features = pd.DataFrame({'background': np.tile(np.arange(8), 10),
+                             'latitude': np.tile(np.arange(8), 10)})
+    request = dict(task='fusion', kind='numeric_samples', target='D1.F1', sample_profile='spatial_variation')
+    evidence = dict(status='available', sample_profile='spatial_variation',
+                    sample_groups=[dict(relationship='same_time_different_locations', samples=[1.5, 4.5])])
+    calls = []
+
+    def send(phase, payload):
+        calls.append(phase)
+        if phase == 'classify_inputs':
+            assert payload['spatial_development_evidence'] == [evidence]
+            assert b'spatial_variation' in service.preview(payload).body
+            return dict(evidence_requests=[request])
+        assert payload['recommendation_evidence'] == [evidence]
+        assert not payload.get('can_request_recommendation_evidence')
+        return dict(groups=[dict(name='north', when=dict(feature='latitude', op='>', threshold=3))])
+
+    def supplement(requests):
+        assert requests == [request]
+        return [evidence]
+
+    result = recommendations.classify_development_sample(features, np.repeat(np.arange(10), 8),
+        task, send, request_evidence=supplement, spatial_evidence=lambda: [evidence])
+    assert calls == ['classify_inputs', 'classify_inputs_evidence']
+    assert result['classification']['condition']['feature'] == 'latitude'
