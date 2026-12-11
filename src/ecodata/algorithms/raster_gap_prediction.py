@@ -11,11 +11,12 @@ from ecodata.algorithms.feature_forest import fit_station_forest
 from ecodata.algorithms.open_source_spatial import finish
 
 
-def eligible(context,*,allow_complete=False):
+def eligible(context,*,allow_complete=False,allow_static=False):
     if not context.parameters.get('grid_gap_recovery'):raise ValueError('Explicit grid-gap task required')
     if len(context.sources)!=1 or context.semantic_type!='continuous':raise ValueError('One continuous parent required')
     source=context.sources[0].dataset;field=source[context.variable]
-    if field.dims!=('time','lat','lon') or min(field.sizes['lat'],field.sizes['lon'])<2:
+    supported = {('time','lat','lon'), ('lat','lon')} if allow_static else {('time','lat','lon')}
+    if field.dims not in supported or min(field.sizes.get('lat', 0),field.sizes.get('lon', 0))<2:
         raise ValueError('Timed two-dimensional rectilinear fields required')
     if not allow_complete and not np.isnan(field.values).any():raise ValueError('No missing parent values; recovery would be an identity')
     return source
@@ -28,10 +29,10 @@ class GridGapRecovery:
             ('timed_rectilinear_grid',),('continuous',),input_contract=dict(source_arity=1),
             capabilities=('spatial_missing_recovery',),backend='Existing SciPy griddata; nearest fallback outside hull',license='BSD-3-Clause')
     def compatibility(self,context):
-        try:eligible(context,allow_complete=True);return Compatibility(True,())
+        try:eligible(context,allow_complete=True,allow_static=True);return Compatibility(True,())
         except (ValueError,KeyError,TypeError) as exc:return Compatibility(False,(str(exc),))
     def run(self,context):
-        started=perf_counter();source=eligible(context,allow_complete=True);out=source.copy(deep=True)
+        started=perf_counter();source=eligible(context,allow_complete=True,allow_static=True);out=source.copy(deep=True)
         if not np.isnan(source[context.variable].values).any():
             return finish(context,self.spec,out,dict(visible_values_preserved=True,analytic_identity=True,reference_used=False),started)
         from pyproj import CRS,Transformer
@@ -43,23 +44,38 @@ class GridGapRecovery:
             x,y=projection.transform(lon,lat)
         else:x,y=lon,lat
         points=np.column_stack([x.ravel(),y.ravel()]);fallback=0
-        for index in range(len(source.time)):
-            values=source[context.variable].values[index].ravel();known=np.isfinite(values);missing=~known
+        data = source[context.variable].values.reshape(-1, len(points))
+        result = np.array(data, dtype=float, copy=True, order='C')
+        for index, values in enumerate(data):
+            known=np.isfinite(values);missing=~known
             if not missing.any():continue
             if known.sum()<4:raise ValueError('At least four real visible grid cells required')
             prediction=griddata(points[known],values[known],points[missing],method=self.method)
             outside=~np.isfinite(prediction);fallback+=int(outside.sum())
             if outside.any():prediction[outside]=griddata(points[known],values[known],points[missing][outside],method='nearest')
-            values=out[context.variable].values[index].copy().ravel();values[missing]=prediction
-            out[context.variable].values[index]=values.reshape(out[context.variable].values[index].shape)
+            result[index, missing]=prediction
+        out[context.variable] = out[context.variable].copy(data=result.reshape(source[context.variable].shape))
         return finish(context,self.spec,out,dict(visible_values_preserved=True,boundary_nearest_cells=fallback,reference_used=False),started)
+
+
+MIN_PRIOR_GRID_CELLS = 20
+
+
+def prior_grid_training_rows(auxiliary, names, end):
+    prior = auxiliary.sel(time=slice(None, end))
+    target = prior.training_target.values.ravel()
+    covariates = np.column_stack([prior[name].values.ravel() for name in names])
+    valid = np.isfinite(target) & np.isfinite(covariates).any(axis=1)
+    return target, covariates, valid
 
 
 class PriorGridForest:
     def __init__(self):
         self.spec=AlgorithmSpec('reconstruction.prior_grid_forest','Prior grid covariate forest','1',
             'raster_reconstruction','available',('timed_rectilinear_grid','prior_training_grid','covariate_grid'),('continuous',),
-            requires_training=True,requires_auxiliary=True,input_contract=dict(source_arity=1,requires_parameters=['grid_predictor_features']),
+            requires_training=True,requires_auxiliary=True,input_contract=dict(
+                source_arity=1, requires_parameters=['grid_predictor_features'],
+                training_resource_profile='prior_labeled_grid_cells'),
             capabilities=('auxiliary_variable_estimation','spatial_missing_recovery'),compute='medium',
             backend='Existing fit_station_forest numerical kernel; automatic subset proposals from typed covariates',license='BSD-3-Clause')
     def available_features(self,context):
@@ -91,12 +107,12 @@ class PriorGridForest:
         except (ValueError,KeyError,TypeError,IndexError) as exc:return Compatibility(False,(str(exc),))
     def run(self,context):
         started=perf_counter();source,aux,names,end=self.inputs(context)
-        training=aux.sel(time=slice(None,end));truth=training.training_target.values.ravel();valid=np.isfinite(truth)
-        x=np.column_stack([training[n].values.ravel() for n in names])
-        if valid.sum()<20:raise ValueError('At least twenty prior labelled grid cells required')
+        truth,x,valid=prior_grid_training_rows(aux,names,end)
+        if valid.sum()<MIN_PRIOR_GRID_CELLS:
+            raise ValueError(f'At least twenty prior labelled grid cells required; found {int(valid.sum())} usable pairs')
         imputer=SimpleImputer(strategy='median',keep_empty_features=True)
         x=imputer.fit_transform(x[valid]);pixel_count=source.sizes['lat']*source.sizes['lon']
-        ids=np.tile(np.arange(pixel_count),len(training.time))[valid]
+        ids=np.tile(np.arange(pixel_count),len(truth)//pixel_count)[valid]
         table=pd.DataFrame(x,columns=names);table['value']=truth[valid];table['station_id']=['grid:'+str(i) for i in ids]
         model,_,_=fit_station_forest(table,names,compute_oof=False)
         application=aux.sel(time=source.time);query=np.column_stack([application[n].values.ravel() for n in names])

@@ -87,6 +87,29 @@ def test_stations_sharing_one_cell_cannot_select_on_another_stations_confirmatio
     assert plans['A']['confirmation_sealed']
 
 
+def test_nearest_fitting_support_is_reserved_before_first_screen(monkeypatch):
+    from ecodata.desktop import station_grid
+
+    exact = frame(range(0, 48, 3))
+    nearest = frame(range(48))
+    nearest["time"] -= pd.Timedelta(minutes=5)
+    rows = {station_grid.EXACT: exact, station_grid.NEAREST: nearest}
+    monkeypatch.setattr(station, 'matched_rows', lambda *_: rows)
+    task = dict(route='station_grid', action='fusion', recipe_steps=[[m] for m in rows],
+                table_index=0, table_name='obs', grid_index=1, grid_name='background')
+    trial, methods = station.reserve_trial({}, task)
+    plan = next(iter(task['station_acceptance_plans'].values()))
+    split = plan["split"]
+    assert plan["pretrial_sampling"]["original_pairs"] == 16
+    assert plan["pretrial_sampling"]["selected_pairs"] == 48
+    assert (split["train_end"], sum(split["selection_counts"]), sum(split["confirmation_counts"])) == (24, 12, 12)
+    assert plan["confirmation_sealed"]
+    assert methods == (station_grid.NEAREST,)
+    confirmation = set(plan['observation_times'][split['selection_end']:])
+    screened = set(t for _, t in task["station_screening_score_keys"]["observation"])
+    assert screened and not confirmation.intersection(screened)
+
+
 def test_shared_protected_field_never_enters_numeric_pool(monkeypatch):
     field=dict(name='temp',unit='K',role='validation_reference')
     scan=dict(rows=[dict(fields=[field])],station_reserved_fields={(0,'temp',None,None)})
@@ -155,3 +178,58 @@ def test_spatial_followup_rejects_flat_or_unverified_support():
     field['role'] = 'validation_reference'
     assert shared_samples.station_followup(scan, 0, field, 'C1', 'temporal_sequence')['basis'] == (
         'no_authorized_native_partition')
+
+
+
+def test_followup_returns_whole_pairs_and_reserves_both_field_identities(monkeypatch):
+    from ecodata.desktop import recommendations
+
+    data = frame(range(86))
+    data['background'] = data.native_t * 10.
+    data['observed'] = data.background + 4.
+    trial = station.Trial(data.iloc[:80], data.iloc[80:83], data.iloc[83:], {})
+    execution = dict(grid_index=0, grid_name='temp', table_index=1, table_name='obs', unit='K')
+    scan = dict(rows=[dict(fields=[dict(name='temp')]), dict(fields=[dict(name='obs')])],
+                _station_evidence_trials={'C1': (execution, trial)})
+    plan = dict(tasks=[dict(id='C1', context=dict(fields=['D1.F1', 'D2.F1']))])
+    monkeypatch.setattr(recommendations, 'assert_current', lambda *_: None)
+    request = dict(task='C1', kind='numeric_samples', target='D1.F1', sample_profile='paired_station_grid_history')
+    reply, = recommendations.requested_evidence(scan, plan, [request])
+    assert reply['status'] == 'available', reply
+    assert len(reply['sample_pairs']) == 16
+    assert all(3 < pair['observation'] - pair['grid'] < 5 for pair in reply['sample_pairs'])
+    assert max(key[0] for key in scan['_followup_sample_keys'][0, 'temp']) < 80
+    assert len(scan['_followup_sample_keys'][1, 'obs']) == 16
+    assert recommendations.requested_evidence(scan, plan, [dict(request, target='D2.F1')])[0]['status'] == 'unavailable'
+
+
+def test_fit_selection_uses_graph_minimum_and_keeps_other_stations_out():
+    data = frame(range(19))
+    data['time'] = data.grid_time
+    trial = station.Trial(data.iloc[:3], data.iloc[16:17], data.iloc[17:], {})
+    trial.fitting_history = {station.TIME_METHODS[0]: data.iloc[3:10],
+                             station.TIME_METHODS[1]: pd.concat([data.iloc[10:13].assign(station='B'),
+                                                                 data.iloc[13:16]])}
+    option = dict(time_matching=station.TIME_METHODS[0], graph=dict(nodes=[dict(algorithm='bias.prior_series_affine')]))
+    fitted = station.fit_graph_history(trial, trial.training, {}, option, trial.development, lambda *_: 12)
+    assert set(fitted.station) == {'A'}
+    assert len(fitted) == 12
+    assert fitted.grid_time.max() < trial.development.grid_time.min()
+    assert len(trial.training) == 3
+
+
+def test_monthly_fit_selects_month_coverage_over_more_rows_in_latest_month():
+    from ecodata.algorithms.station_partition import station_training_minimum
+
+    data = frame(range(20))
+    data['grid_time'] = list(pd.date_range('2023-01-01', periods=12, freq='MS')) + list(
+        pd.date_range('2023-12-02', periods=8))
+    data['time'] = data.grid_time
+    trial = station.Trial(data.iloc[8:11], data.iloc[17:18], data.iloc[18:], {})
+    trial.fitting_history = {station.TIME_METHODS[0]: data.iloc[:17]}
+    graph = dict(nodes=[dict(algorithm='bias.prior_series_monthly_ratio')])
+    option = dict(time_matching=station.TIME_METHODS[0], graph=graph)
+    fitted = station.fit_graph_history(trial, trial.training, dict(recommended_graphs=[option]), option,
+                                       trial.development, station_training_minimum)
+    assert set(fitted.grid_time.dt.month) == set(range(1, 13))
+    assert len(fitted) == 12

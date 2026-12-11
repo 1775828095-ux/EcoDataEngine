@@ -311,9 +311,25 @@ class Executor:
                                    details={"kind": "missing_resource", "requirements": missing,
                                             "resource_preparation": context.parameters.get("resource_preparation", {})})
                 declared = plugin.spec.input_contract.get('ports')
-                if declared:
-                    ports = [PortSpec(name=name, **definition) for name, definition in declared.items()]
-                    for position, state in enumerate(PortState.from_context(context)):
+                rebound = None
+                roles_declared = plugin.spec.input_contract.get("source_roles", ())
+                if declared or (arity == 2 and len(roles_declared) == 2):
+                    from .port_contracts import contract_for_spec
+
+                    ports = list(contract_for_spec(plugin.spec, plugin).input_ports.values())
+                    states = PortState.from_context(context)
+                    # Use only already authorized parents with distinct declared roles.
+                    # A positional parameter would make automatic reordering ambiguous.
+                    if (len(ports) == len(states) == 2 and all(port.role != "input" for port in ports)
+                            and ports[0].role != ports[1].role and "primary_index" not in parameters
+                            and not any(port_compatible(state, port)[0] for state, port in zip(states, ports))
+                            and all(port_compatible(state, port)[0] for state, port in zip(reversed(states), ports))):
+                        context = replace(context, sources=tuple(reversed(context.sources)),
+                            semantic_type=inputs['p1'].metadata.get('output_semantic_type', self.context.semantic_type))
+                        states = list(reversed(states))
+                        rebound = [dict(port=port.name, role=port.role, previous_parent=1-index,
+                                       source=state.source_id) for index,(port,state) in enumerate(zip(ports,states))]
+                    for position, state in enumerate(states if declared else ()):
                         _, failures = port_compatible(state, ports[min(position, len(ports)-1)])
                         if failures:
                             expected = ports[min(position, len(ports)-1)]
@@ -348,12 +364,31 @@ class Executor:
                     result=plugin.run(context)
                 except Exception as exc:
                     if self.account is not None:self.account.after(token,error=exc)
+                    if isinstance(exc, AttributeError) and getattr(exc, "name", None) == "time":
+                        fields = [dict(dimensions=dict(s.dataset.sizes), coordinates=list(s.dataset.coords),
+                                       fields=list(s.dataset.data_vars)) for s in context.sources]
+                        raise DAGError("Algorithm expected time on its input or intermediate result",
+                                       details=dict(kind="time_coordinate_missing",
+                                                    bound_fields=fields, bound_resource_roles=sorted(resources))) from exc
                     raise
                 else:
                     if self.account is not None:self.account.after(token)
+                if rebound:
+                    result = replace(result, report=dict(result.report, verified_port_rebinding=rebound))
                 dataset=result.data.dataset
                 root=context.sources[0].dataset
-                if ('time_bounds' in root and 'time_bounds' in dataset and
+                if arity == 1 and identifier.startswith(("format.", "quality.", "constraint.")):
+                    from ecodata.core.recovery import restore_unchanged_field
+
+                    dataset, recovered = restore_unchanged_field(root, dataset, context.variable)
+                    if recovered:
+                        provenance = root.attrs.get("source_provenance") or root.attrs.get("source_id")
+                        recovery = dict(status="VERIFIED", restored=recovered, field=context.variable,
+                                        source=provenance, basis="unchanged values and matching retained coordinates")
+                        history = list(result.report.get("metadata_recovery", ()))
+                        result = replace(result, data=EcoDataBundle(dataset, result.data.history),
+                                         report=dict(result.report, metadata_recovery=[*history, recovery]))
+                if ('time_bounds' in root and 'time' in root.coords and 'time_bounds' in dataset and
                         'time' in dataset.coords and dataset.time_bounds.shape==(dataset.sizes['time'],2)):
                     for anchor in (0,1):
                         if np.array_equal(root.time.values,root.time_bounds.values[:,anchor]):

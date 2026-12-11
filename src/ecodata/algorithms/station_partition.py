@@ -9,6 +9,57 @@ import pandas as pd
 from ecodata.evaluation.blocked_confirmation import POLICY, time_block_edges
 
 
+def sample_requirements(spec):
+    """Describe input evidence in terms of actual registered resources and support."""
+    from .task_resources import required_resources
+
+    aid = spec.id
+    resources = required_resources(spec)
+    paired = aid.startswith(('bias.prior_series_', 'bias.xsdba_', 'fusion.station_grid_'))
+    if paired and not aid.startswith('bias.prior_series_'):
+        resources.update(('training_reference', 'historical_simulation'))
+    if aid.startswith('bias.prior_series_'):
+        resources.add('fitted_state')
+    profiles = []
+    if paired:
+        modes = {'sampling': 'aligned_distinct_prior_times', 'unit': 'same_verified_unit',
+                 'station_tasks': 'same_station_observation_and_concurrent_grid_value'}
+        if aid.startswith('bias.prior_series_'):
+            modes['purpose'] = 'derive_missing_fitted_state'
+        if aid.endswith('monthly_ratio'):
+            modes['months'] = list(range(1, 13))
+        if aid.startswith('bias.xsdba_'):
+            modes['minimum_pairs'] = 2 if aid.endswith('_scaling') else 'max(20, 2 * nquantiles)'
+        profiles.append(dict(profile='paired_station_grid_history', **modes))
+    elif 'prior_training_grid' in spec.input_kinds and aid == 'reconstruction.prior_grid_forest':
+        profiles.append(dict(profile='prior_labeled_grid_cells', minimum_cells=20,
+                             requires='aligned covariates covering prior and application periods'))
+    elif spec.requires_training and 'fitted_state' not in resources and aid != 'bias.dynamic_regime':
+        profiles.append(dict(profile='algorithm_specific_training', selector='registered_algorithm_or_task_adapter'))
+    if spec.requires_observations:
+        profiles.append(dict(profile='measured_observations', split='retained_training_only'))
+    if aid == 'bias.dynamic_regime':
+        profiles.append(dict(profile='spatial_training_support', minimum_pairs=12,
+                             requires='multiple located positions with varying sampled background'))
+    elif 'station_table' in spec.input_kinds and 'target_grid' in spec.input_kinds:
+        profiles.append(dict(profile='located_station_cohort', requires='distinct station positions and target geometry'))
+    if spec.requires_auxiliary:
+        resources.add('auxiliaries')
+    return dict(profiles=profiles, resources=sorted(resources))
+
+
+def missing_monthly_pair_support(request, frames):
+    """Missing calendar months matter even when the count threshold is already met."""
+    options = (*request.get('recommended_graphs', ()), *request.get('recommended_recipes', ()))
+    if not any('bias.prior_series_monthly_ratio' in (
+            [node['algorithm'] for node in option.get('graph', option).get('nodes', ())]
+            or option.get('steps', ())) for option in options):
+        return False
+    clocks = [pd.DatetimeIndex(frame.loc[frame.observed.ge(0) & frame.background.gt(0), 'grid_time']).month
+              for frame in frames]
+    return len(set().union(*clocks)) < 12
+
+
 def station_training_minimum(request, times=None):
     """Respect the calibration contract of each specified graph/recipe."""
     minimum = max(3, int(request.get('minimum_training', 3)))

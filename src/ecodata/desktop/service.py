@@ -643,10 +643,19 @@ def preview(summary, file=None, *, local_evidence=None):
             "有足够资料时，给出决定和组合；"
             "没有把握时一次列出所有要补读的字段。local_check_results 中 final_round 为 true 时，结合本地回传给出最终决定和算法组合，停止追问。"
         )
+    if stage in {"registered_graph", "station_proposal", "recommendation", "bayesian_revision"}:
+        prompt += (" 构图时逐节点读取该算法的 parent_bindings 和 input_ports。"
+                   "named_bindings 为 true 时优先用 parents 对象，键逐字对应 port_order，值填真实来源、"
+                   "已声明的任务资源或已运行的上游节点 ID。其他算法按规定数量和顺序填 parents 数组。"
+                   "转换后只把转换节点接入对应端口，不重复接原始来源。额外任务资源只能通过任务声明的资源方式提供。"
+                   "站点试跑的已配对背景不能当作原始网格和观测两路使用。"
+                   "需要两个原始字段的算法应在原始字段工作流中分别绑定，缺少合法输入时明确指出缺哪个端口。")
     if summary.get("can_request_recommendation_evidence") and stage in {"station_proposal", "recommendation", "regime_partition"}:
         prompt += (" 数值补问可带 sample_profile，按候选算法真正缺少的输入特征请求。"
                    "比较空间变化用 spatial_variation（同一时刻的不同位置），"
-                   "需要同点时间上下文用 temporal_sequence，判断值域分布用 distribution。"
+                   "需要同点时间上下文用 temporal_sequence，判断值域分布用 distribution。需要同站历史实测和网格配对用 paired_station_grid_history。"
+                   "按算法目录 sample_requirements 区分空间观测、同站历史配对、逐月覆盖和独立任务资源。"
+                   "配对拟合依赖平台本地已核对的完整历史观测与同期网格；分别抽到的两列数值不能当作时间配对。"
                    "平台只返回未外发且获准的开发样本；无法取得时会说明原因。")
         if stage == 'regime_partition':
             prompt += ("需要补问时先返回 evidence_requests，最多四项，每项包含 task（当前任务）、"

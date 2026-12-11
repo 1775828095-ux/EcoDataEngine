@@ -126,6 +126,9 @@ def export_evaluated_candidate(folder,key,destination):
 
 def ranked_candidates(folder, search):
     path = folder / "candidate_results.json"
+    if not path.exists() and search.get('static_protocol'):
+        folder = folder / "search"
+        path = folder / "candidate_results.json"
     if not path.exists():
         return []
     rows = json.loads(path.read_text(encoding="utf8"))

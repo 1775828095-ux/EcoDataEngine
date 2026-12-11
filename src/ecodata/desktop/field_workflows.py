@@ -56,11 +56,16 @@ def _check_target(field, requirements):
 def execute(scan, row, *, full=False, registry=None):
     from .pair_processing import artifact
     registry = registry or platform_registry()
+    task_parameters = resolve_model_preprocessing(scan, row)
+    if (row.get("field_workflow") and len(row["graph"]["nodes"]) == 1
+            and registry.get(row["graph"]["nodes"][0]["algorithm"]).spec.input_contract.get(
+                "training_resource_profile") == "prior_labeled_grid_cells"):
+        task_parameters["grid_gap_recovery"] = True
     with ExitStack() as stack:
         context, graph, bindings = bind_workflow_inputs(
             scan, row["field_bindings"], row["graph"], stack, full=full,
             resources=row.get("resource_bindings"), variable=row.get("scope", {}).get("variable"), registry=registry,
-            task_parameters=resolve_model_preprocessing(scan, row), task_id=row.get("task"))
+            task_parameters=task_parameters, task_id=row.get("task"))
         result = UnifiedAlgorithmPipeline(registry).run_graph(context, graph, auto_bridge=True,
                                                                allow_method_replanning=False)
         product = result.data.dataset

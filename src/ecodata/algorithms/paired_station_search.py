@@ -401,6 +401,25 @@ def predict_partition(graph,training,background,variable,unit,*,nonnegative=None
     return prediction
 
 
+def _verified_background(data, variable, unit, path, reason):
+    from ecodata.evaluation.quality_gates import ResultQualityGate
+
+    result = ResultQualityGate().validate(data, data, variable=variable, expected_output_unit=unit,
+                                          nonnegative=infer_nonnegative(variable, unit=unit))
+    if result["status"] == "BLOCK" or "time" not in data.coords:
+        raise ValueError("Station background failed delivery structure or physical validation")
+    background = data.assign_attrs(delivery_basis=reason, enhancement_recommended="false")
+    temporary = path.with_suffix(".pending.nc")
+    try:
+        background.to_netcdf(temporary, engine="h5netcdf")
+        with xr.open_dataset(temporary) as restored:
+            xr.testing.assert_identical(background, restored)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
 def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
     from ecodata.algorithms.platform_search import parse_inputs,SearchInput,SearchValidation,DatasetReference,submit_search,BlockedSearchValidation,BlockedReference,with_frozen_graphs,platform_registry
     from ecodata.io.structures import table_frame
@@ -462,6 +481,7 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
             continue
         local_budget={k:int(v)//len(slots) for k,v in budget.items() if k!='wall_seconds'}
         local_budget['wall_seconds']=remaining/(len(slots)-slot)
+        baseline_path_for_station = None
         try:
             unlocated=request.get('unlocated_series',False)
             temporal_sem=request.get('temporal_semantics','instantaneous')
@@ -469,6 +489,10 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
             data,state,reference,held,protocol,field,train_slice=_prepare_fields(
                 cohort,request['variable'],request['unit'],temporal_sem,unlocated,results[index]['partition_support'])
             local=folder/f'station-{index+1}';local.mkdir()
+            if request.get("station_source_provenance"):
+                data.attrs["source_provenance"] = json.dumps(request["station_source_provenance"], ensure_ascii=False)
+            baseline_path_for_station = _verified_background(data, request["variable"], request["unit"],
+                                                              local/"baseline_product.nc", "ENHANCEMENT_FAILED")
             if update:
                 if not request.get('background_product'):raise ValueError('Explicit background product required for collocated observation-state update')
                 data.attrs['background_product']=request['background_product']
@@ -551,7 +575,9 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
                 selection_baseline={**result['baseline_selection'],**validation(data)}
                 best=result['best']
                 gate=review(best['metrics'],selection_baseline,final,baseline,
-                    quality_pass=best['quality']['status']=='PASS',risk_limits=request.get('review_risk_limits'))
+                    quality_pass=best['quality']['status']=='PASS',risk_limits=request.get('review_risk_limits'),
+                    require_stable_gain=not (request.get('accept_declared_block_risk') is True
+                                             and request.get('review_risk_limits')))
                 if result['status']!='PASS':
                     gate.update(status='SEARCH_INCOMPLETE',recommended=False,search_status=result['status'])
                 isolation=request.get('recommendation_isolation')
@@ -570,10 +596,8 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
                     # confirmation labels. The searched candidate stays intact.
                     source=next((r for r in result['source_baselines'] if r['key']=='s0' and r['status']=='ELIGIBLE_OUTPUT'),None)
                     if source is None:raise ValueError('No quality-accepted baseline for conservative delivery')
-                    path=local/'baseline_product.nc'
-                    background=data.assign_attrs(delivery_basis=gate['status'],enhancement_recommended='false')
-                    background.to_netcdf(path,engine='h5netcdf')
-                    with xr.open_dataset(path) as restored:xr.testing.assert_allclose(background,restored)
+                    path = _verified_background(data, request["variable"], request["unit"],
+                                                local/"baseline_product.nc", gate["status"])
                     result.update(product=str(path),delivered_graph=dict(key='s0',records=dict(s0=dict(operation='source',parents=[],parameters=dict(source='source0')))),
                         delivered_best=source,delivery_status='BASELINE_RETAINED',delivered_confirmation=baseline)
                 else:
@@ -598,7 +622,17 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
             results[index]=result
         except Exception as exc:
             # An optional station search cannot erase baseline receipts from the rest of the batch.
-            results[index].update(status='BLOCKED',error=str(exc) or type(exc).__name__,error_type=type(exc).__name__)
+            import traceback
+
+            failure = dict(error=str(exc) or type(exc).__name__, error_type=type(exc).__name__,
+                           traceback=traceback.format_exc(), details=getattr(exc, "details", {}),
+                           sources=request.get("station_source_provenance", ()))
+            results[index].update(status="BLOCKED", error=failure["error"], error_type=failure["error_type"],
+                                  enhancement_failure=failure)
+            if baseline_path_for_station:
+                results[index].update(product=str(baseline_path_for_station), delivery_status="BASELINE_RETAINED",
+                    delivered_graph=dict(key="s0", records={"s0": dict(operation="source", parents=[],
+                                                                      parameters=dict(source="source0"))}))
     result=dict(service='PlatformSearch/PairedStationMutation',stations=results,inputs=audit,
         seconds=perf_counter()-started,budget=budget,baseline_coverage=coverage,station_baselines=str(baseline_path),test_used_for_selection=False,
         status='PASS' if results and all(r.get('status')=='PASS' for r in results) else 'PARTIAL_OR_BLOCKED')

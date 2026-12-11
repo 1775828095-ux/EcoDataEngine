@@ -46,6 +46,8 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
         payload['resources']['named_ports']=list(resources)
         payload['graph_schema']['parents']='source:N, declared named resource, or preceding node'
         payload['binding_scope']='Native task ports are execution hints. Other Registry algorithms may be proposed and checked locally.'
+    if request.get("wrf_gap_protocol"):
+        payload["wrf_gap_protocol"] = request["wrf_gap_protocol"]
     save(folder/'prepared_recommendation_request.json',payload)
     key=hashlib.sha256(json.dumps(payload,sort_keys=True,default=str).encode()).hexdigest()
     result=dict(request,initial_algorithms=[],recommended_recipes=[],recommended_graphs=[])
@@ -292,8 +294,19 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
     return receipt
 
 
+def binding_contract(input_contract, ports):
+    """Describe the same parent count the runner accepts, even for variadic operators."""
+    arity = input_contract.get('source_arity')
+    minimum = arity if arity is not None else input_contract.get('min_sources', 1)
+    maximum = arity if arity is not None else input_contract.get('max_sources')
+    names = list(ports)
+    return dict(minimum=minimum, maximum=maximum, port_order=names,
+                named_bindings=minimum == maximum == len(names))
+
+
 def catalogue(registry):
     from .port_contracts import contract_for_spec
+    from .station_partition import sample_requirements
 
     entries = {}
     for s in registry.specs():
@@ -312,6 +325,8 @@ def catalogue(registry):
                 requires_weights=s.requires_weights, requires_training=s.requires_training,
                 evidence=s.notes or None, execution_verified=False),
             input_ports={k: v.model_dump() for k, v in contract.input_ports.items()},
+            parent_bindings=binding_contract(ic, contract.input_ports),
+            sample_requirements=sample_requirements(s),
             output_port=contract.output_port.model_dump(),
             parameter_json_schema=contract.parameter_json_schema,
             execution='compatibility_then_actual_parent_execution',
@@ -562,14 +577,18 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         from .contracts import accepts_source_count
 
         algorithm = node.get('algorithm')
+        if not isinstance(algorithm, str) or not algorithm:
+            raise ValueError(f'Node {identifier} requires a registered algorithm ID')
+        address = f'{identifier} ({algorithm})'
         parents = node.get('parents')
-        if not isinstance(parents, list) or not parents or any(p not in known for p in parents):
-            raise ValueError('Explicit topological source/parent bindings required')
-        if len(set(parents)) != len(parents):
-            raise ValueError('Duplicate input edges to '+str(algorithm))
+        if not isinstance(parents, (dict, list)):
+            raise ValueError(f'Node {address}: use a parent list or named port bindings')
         native = (components or {}).get(algorithm)
         plugin = None
-        if for_recommendation and native is not None and not accepts_source_count(native, len(parents)):
+        native_ports = (native or {}).get('input_ports') or (native or {}).get('ports') or {}
+        if for_recommendation and native is not None and (
+                not accepts_source_count(native, len(parents))
+                or isinstance(parents, dict) and set(parents) != set(native_ports)):
             try:
                 plugin = registry.get(algorithm)
             except KeyError:
@@ -579,12 +598,35 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         if native is not None:
             spec = SimpleNamespace(id=algorithm, status='available', category='task_component', input_contract=native)
             contract_domains = set()
+            ports = native_ports
         else:
             plugin = plugin or registry.get(algorithm)
             spec = plugin.spec
             if not for_recommendation and (not is_executable_plugin(spec, plugin) or spec.category == 'validation'):
                 raise ValueError('Algorithm unavailable for processing: '+spec.id)
-            contract_domains = set(contract_for_spec(spec, plugin).parameter_domains)
+            contract = contract_for_spec(spec, plugin)
+            contract_domains = set(contract.parameter_domains)
+            ports = contract.input_ports
+        binding = binding_contract(spec.input_contract, ports)
+        minimum, maximum = binding['minimum'], binding['maximum']
+        ordered_ports = binding['port_order']
+        if isinstance(parents, dict):
+            if not binding['named_bindings']:
+                raise ValueError(f'Node {address}: use an ordered parent list for this input contract')
+            missing = [port for port in ordered_ports if port not in parents]
+            extra = [str(port) for port in parents if port not in ports]
+            if missing or extra:
+                raise ValueError(f'Node {address}: missing input ports {missing}; unexpected input ports {extra}; '
+                                 f'expected ports in order {ordered_ports}')
+            parents = [parents[port] for port in ordered_ports]
+        for index, parent in enumerate(parents):
+            port = ordered_ports[index] if index < len(ordered_ports) else str(index + 1)
+            if not isinstance(parent, str) or parent not in known:
+                raise ValueError(f'Explicit topological parent binding required at node {address}, input {port}: '
+                                 f'unknown or forward parent {parent!r}; '
+                                 f'available parent IDs: {sorted(known)}')
+        if len(set(parents)) != len(parents):
+            raise ValueError(f'Duplicate input edges at node {address}: {parents!r}')
         # A retained-observation edge is separate from field arguments in
         # paired tasks. The runtime still verifies its role and availability.
         count = len(parents)
@@ -593,7 +635,11 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
                 and not accepts_source_count(spec.input_contract, count)):
             count -= 1
         if not accepts_source_count(spec.input_contract,count):
-            raise ValueError('Parent arity conflict: ' + spec.id)
+            expected = (str(minimum) if minimum == maximum else
+                        f'{minimum}..{maximum}' if maximum is not None else f'at least {minimum}')
+            order = f'; ports in order {ordered_ports}' if ordered_ports else ''
+            raise ValueError(f'Parent arity conflict: node {address} requires {expected} input(s){order}; '
+                             f'received {count}: {parents!r}; available parent IDs: {sorted(known)}')
         parameters = node.get('parameters', {})
         if not isinstance(parameters, dict):
             raise ValueError('Node parameters must be an object')
@@ -632,7 +678,8 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         )
         if diagnostics:
             first = diagnostics[0]
-            raise ValueError(f"Port contract mismatch at {first['node']}<-{first['parent']}: {'; '.join(first['reasons'])}")
+            raise ValueError(f"Port contract mismatch at {first['node']}.{first['port']}<-{first['parent']}: "
+                             f"{'; '.join(first['reasons'])}")
     return result
 
 

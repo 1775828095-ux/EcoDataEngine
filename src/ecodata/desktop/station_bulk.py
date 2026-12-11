@@ -104,6 +104,38 @@ def plan_station_matches(rows, methods, request):
     return plans
 
 
+def plan_before_station_trial(rows, methods, request):
+    """Reserve support for late algorithm selection while all paired values are still local."""
+    from ecodata.algorithms.station_partition import station_training_minimum
+    from .station_grid import NEAREST
+
+    recipes = request.get("recommended_recipes", ())
+    plans = plan_station_matches(rows, methods, request)
+    if NEAREST not in methods or request.get("temporal_semantics", "instantaneous") != "instantaneous":
+        return plans
+    # The local station optimizer can try dynamic correction after the first
+    # recommendation. Size its fitting prefix using the same runtime contract.
+    target = station_training_minimum(dict(request, recommended_recipes=[
+        *recipes, {"steps": ["bias.dynamic_regime"]}]))
+    candidates = [key for key, plan in plans.items() if plan["split"]["minimum_training"] < target
+                  and (not plan["can_confirm"] or plan["split"]["train_end"] < target)]
+    if not candidates:
+        return plans
+    expanded = {method: frame.loc[frame.station.astype(str).isin(candidates)]
+                for method, frame in rows.items() if method in methods}
+    preferred = plan_station_matches(expanded, methods, dict(request, minimum_training=target))
+    for key, plan in preferred.items():
+        if plan["can_confirm"]:
+            original = plans[key]
+            plan["pretrial_sampling"] = dict(original_method=original["method"],
+                                            original_pairs=len(original["times"]),
+                                            selected_method=plan["method"],
+                                            selected_pairs=len(plan["times"]),
+                                            fitting_minimum=target)
+            plans[key] = plan
+    return plans
+
+
 def frozen_station_rows(frame, plan, task):
     """Reject replacement labels, including a different observation at the same grid time."""
     from .shared_samples import independent_station_rows
@@ -135,18 +167,23 @@ def reserved_station_keys(task, names):
 def supplement_fitting_history(full, selected, plan, request, task, *, nearest=None):
     """An algorithm selected later can need more training. Freeze *both* score windows."""
     from ecodata.algorithms.paired_station_search import station_partition_plan, station_training_minimum
+    from ecodata.algorithms.station_partition import missing_monthly_pair_support
     from .shared_samples import independent_station_rows
     from .station_grid import EXACT, NEAREST
     from .station_shared_scope import outside_other_reviews
 
     old = plan['split']
     has_score_windows = old['train_end'] < old['selection_end'] < len(selected)
-    if not has_score_windows or old['train_end'] >= station_training_minimum(request, selected.grid_time):
+    fitted = selected.iloc[:old['train_end']]
+    if not has_score_windows or (
+            old['train_end'] >= station_training_minimum(request, selected.grid_time)
+            and not missing_monthly_pair_support(request, (fitted,))):
         return selected, plan
     start = selected.grid_time.iloc[old['train_end']]
     first_scored_observation = selected.time.iloc[old['train_end']:].min()
     reserved = reserved_station_keys(task, ('shared_development_keys', 'station_screening_keys',
-                                           'station_preflight_protected_keys', 'station_other_review_keys'))
+                                           'station_preflight_protected_keys', 'station_screening_score_keys',
+                                           'station_other_review_keys'))
     def unused_before_scores(source, existing):
         historical = source.loc[(source.grid_time < start) & (source.time < first_scored_observation)
                                 & ~source.grid_time.isin(existing.grid_time) & ~source.time.isin(existing.time)]
@@ -156,7 +193,8 @@ def supplement_fitting_history(full, selected, plan, request, task, *, nearest=N
     added = len(history)
     nearby_count = 0
     if (nearest is not None and plan['method'] == EXACT and request.get('temporal_semantics','instantaneous') == 'instantaneous'
-            and old['train_end'] + added < station_training_minimum(request, expanded.grid_time)):
+            and (old['train_end'] + added < station_training_minimum(request, expanded.grid_time)
+                 or missing_monthly_pair_support(request, (fitted, history)))):
         nearby = unused_before_scores(nearest, expanded)
         if not nearby.empty:
             nearby_count = len(nearby)
@@ -168,8 +206,57 @@ def supplement_fitting_history(full, selected, plan, request, task, *, nearest=N
         fixed_cuts=(old['train_end'] + added, old['selection_end'] + added))
     expanded_plan = station_match_plan(expanded, plan['method'], split)
     expanded_plan['fit_nearest_supplement'] = nearby_count
+    if plan.get("pretrial_sampling"):
+        expanded_plan["pretrial_sampling"] = plan["pretrial_sampling"]
     expanded_plan['confirmation_sealed'] = plan.get('confirmation_sealed', False)
     return expanded, expanded_plan
+
+
+def run_gap_comparison(scan, task_id, task, folder, progress, methods):
+    """Reuse the bounded native collocation reader for a donor-versus-control gap trial."""
+    from pathlib import Path
+    from netCDF4 import Dataset
+    from ecodata.core.temporary import TemporaryDirectory
+    from . import station_grid
+    from .gap_comparison import combine_series_reports, compare_series, donor_graph, series_result
+    from .scan import local_member
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    outputs, evidence = [], []
+    rows = [scan["rows"][task[key]] for key in ("grid_index","table_index")]
+    selected_method = next((step for recipe in task.get("recipes", ()) for step in recipe if step in methods),
+                           station_grid.EXACT if station_grid.EXACT in methods else station_grid.NEAREST)
+    if progress:
+        progress("按已核对的站点和时间键分块构建双源补缺对照")
+    with TemporaryDirectory(dir=folder, prefix="station-gap-cohorts-") as temp:
+        with local_member(rows[0]) as path, Dataset(str(path)) as grid:
+            for source in source_cohorts(rows[1], task, Path(temp), {"unidentified_rows": 0}):
+                try:
+                    matched = station_grid.load(scan,task,table_data=source,keep_missing=True,
+                                               grid_cache={"dataset":grid},methods=[selected_method],acceptance=True)
+                except station_grid.NoStationMatches:
+                    continue
+                frame = matched[selected_method].rename(columns={"station":"station_id","grid_time":"matched_grid_time"})
+                if frame.empty:
+                    continue
+                # Each observation keeps its original time; nearest-time pairing
+                # has already been verified by the native station/grid loader.
+                frame = frame.set_index(["station_id","time"])
+                output, report = compare_series(frame.observed,frame.background,variable=task["quantity"],
+                    unit=task["unit"],graph=donor_graph(task),station=True,
+                    regime=task.get("temporal_semantics","instantaneous"))
+                for field in ("longitude","latitude","matched_grid_time","qc_flag"):
+                    if field in frame:
+                        output[field] = frame[field].reindex(output.index)
+                outputs.append(output)
+                evidence.append(report)
+    if not outputs:
+        raise ValueError("站点双源补缺没有可核验的站点—网格配对")
+    report = combine_series_reports(evidence,outputs)
+    report["alignment"] = selected_method
+    return series_result(outputs,report,task_id=task_id,variable=task["quantity"],unit=task["unit"],
+                         formats=[row["format"] for row in rows])
 
 
 def additional_station_matches(matched, methods, request, task, ids):
@@ -190,8 +277,9 @@ def additional_station_matches(matched, methods, request, task, ids):
         from .shared_samples import independent_station_rows
         other_reviews = dict(shared_development_keys=task['station_other_review_keys'])
         remaining = {method: independent_station_rows(frame, other_reviews) for method, frame in remaining.items()}
-    additions = plan_station_matches(remaining, methods, dict(request, shared_development_keys=reserved,
-        station_preflight_protected_keys=task.get('station_preflight_protected_keys')))
+    protected = reserved_station_keys(task, ('station_preflight_protected_keys', 'station_screening_score_keys'))
+    additions = plan_before_station_trial(remaining, methods, dict(request, shared_development_keys=reserved,
+        station_preflight_protected_keys=protected))
     plans.update(additions)
     def shortfall(split):
         return split['training_shortfall'] + sum(split['selection_shortfalls'] + split['confirmation_shortfalls'])
@@ -359,6 +447,8 @@ def score_row(station):
                 product=bool(station.get("product")),
                 time_matching=station.get('time_matching'), acceptance_status=station.get('acceptance_status'),
                 fit_nearest_supplement=station.get('fit_nearest_supplement'),
+                pretrial_original_pairs=station.get('pretrial_original_pairs'),
+                pretrial_selected_pairs=station.get('pretrial_selected_pairs'),
                 training_count=station.get('training_count'), selection_count=station.get('selection_count'),
                 confirmation_count=station.get('confirmation_count'), acceptance_reason=station.get('acceptance_reason'),
                 training_shortfall=station.get('training_shortfall'), selection_shortfalls=station.get('selection_shortfalls'),
@@ -533,8 +623,11 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                         station_splits[key] = split
                         scoped_request = dict(request, station_partitions={key:split})
                         split = plan.get('independent_split', split)
+                        sampled = plan.get("pretrial_sampling", {})
                         support = dict(time_matching=plan['method'], acceptance_status='READY' if split['ready'] else 'TRIAL_ONLY',
                                        fit_nearest_supplement=plan.get('fit_nearest_supplement', 0),
+                                       pretrial_original_pairs=sampled.get('original_pairs'),
+                                       pretrial_selected_pairs=sampled.get('selected_pairs'),
                                        training_count=split['train_end'], selection_count=sum(split['selection_counts']),
                                        confirmation_count=sum(split['confirmation_counts']), acceptance_reason=split['reason'],
                                        training_shortfall=split['training_shortfall'], selection_shortfalls=split['selection_shortfalls'],

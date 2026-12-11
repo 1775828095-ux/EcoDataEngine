@@ -56,6 +56,28 @@ def test_rejects_ambiguous_or_unbound_sources(problem):
         rec.field_workflow_option(raw, candidate)
 
 
+def test_station_affine_field_workflow_normalizes_named_port_bindings():
+    candidate = task()
+    raw = entry()
+    node = raw["graph"]["nodes"][0]
+    node.update(algorithm="fusion.station_grid_affine", parameters={"sampling": "nearest"},
+                parents={"observations": "D1.F1", "grid": "D2.F1"})
+    option = rec.field_workflow_option(raw, candidate)
+    assert option["graph"]["nodes"][0]["parents"] == ["source:0", "source:1"]
+
+    node["parents"] = {"grid": "D2.F1", "reference": "D1.F1"}
+    with pytest.raises(ValueError, match=r"units .*missing input ports .*observations.*unexpected input ports .*reference"):
+        rec.field_workflow_option(raw, candidate)
+
+    node["parents"] = ["D2.F1"]
+    with pytest.raises(ValueError, match=r"requires 2 input.*grid.*observations.*received 1.*source:0"):
+        rec.field_workflow_option(raw, candidate)
+
+    node["parents"] = ["source:0", "source:1", "source:2"]
+    with pytest.raises(ValueError, match=r"unknown or forward parent 'source:2'"):
+        rec.field_workflow_option(raw, candidate)
+
+
 def test_native_and_field_graphs_keep_their_own_port_order_and_can_coexist():
     candidate = task(graph_protocol=dict(source_count=1, variable="paired_field"))
     normal = entry("source:0", recipe="generated_graph")

@@ -954,6 +954,10 @@ def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
         request['recommended_recipes'] = []
         request['recommendation_isolation'] = task.get('mutation_reservation', dict(
             status='INSUFFICIENT', reason='No prospective separate recommendation/mutation reserve'))
+    from .gap_comparison import MODEL_IDS
+    if model_id in MODEL_IDS and task.get("dual_source_gap_recovery"):
+        from .station_bulk import run_gap_comparison
+        return run_gap_comparison(scan, task_id, task, folder, progress, methods)
     from .station_bulk import run as run_all_stations
     return run_all_stations(scan,task_id,task,folder,model_id,progress,sorted(methods),request,
                             fixed=fixed,regime_key=regime_key)

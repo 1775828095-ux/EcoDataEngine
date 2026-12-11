@@ -160,6 +160,11 @@ def test_local_degradation_is_disclosed_not_an_automatic_rejection():
     assert decision['selection']['local_risk']['degraded_blocks']==1
     old=review(a,b,c,d,quality_pass=True,policy_version='blocked_confirmation_v1')
     assert old['status']=='NO_STABLE_SELECTION_GAIN'
+    risk = dict(unit=a['evaluation_definition']['unit'], basis='Frozen task tolerance', max_rmse_increase=1.1)
+    assert review(a,b,c,d,quality_pass=True,risk_limits=risk,require_stable_gain=False)['recommended']
+    risk['max_rmse_increase'] = .1
+    assert review(a,b,c,d,quality_pass=True,risk_limits=risk,
+                  require_stable_gain=False)['status'] == 'LOCAL_RISK_FAILED'
 
 
 def test_one_shot_confirmation_failure_and_stable_pass():

@@ -5,6 +5,8 @@ from pathlib import Path
 def model_request(request, model_id, *, daily_amount=False):
     if not model_id or model_id=='data_only':
         return request
+    if model_id in {'swat_plus', 'swat', 'swat+'}:
+        request = dict(request, accept_declared_block_risk=True)
     from ecodata.algorithms.field_mutation import resolve_registered_policy
     from ecodata.algorithms.profile_matching import model_table
 
@@ -38,11 +40,12 @@ def model_request(request, model_id, *, daily_amount=False):
     return request
 
 
-def submit(inputs, request, folder, *, model_id=None, daily_amount=False, progress=None):
+def submit(inputs, request, folder, *, model_id=None, daily_amount=False, progress=None,
+           validation=None, evaluation=None):
     from ecodata.algorithms.platform_search import submit_search
 
     request = model_request(request, model_id, daily_amount=daily_amount)
-    result = submit_search(inputs, request, None, Path(folder), progress=progress,
+    result = submit_search(inputs, request, evaluation, Path(folder), progress=progress, validation=validation,
         budget=dict(objective_limit=130, total_call_limit=180, proposal_limit=100, wall_seconds=45))
     if progress:
         gate=result.get('post_mutation_acceptance',{})
@@ -78,6 +81,10 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     if task.get('review_risk_limits'):
         request=dict(request,review_risk_limits=task['review_risk_limits'])
+    provenance = [dict(role=role, file=scan["rows"][index]["name"], field=task.get(field))
+                  for (role, field), index in zip((("background", "grid_name"), ("observations", "table_name")),
+                                                  source_indices)]
+    request = dict(request, station_source_provenance=provenance)
     result=submit_search([SearchInput('paired.csv','paired_observations',frame.to_csv(index=False).encode())],request,None,
         folder/'mutation',budget=task.get('mutation_budget'),seed=task.get('seed',11),progress=progress)
     files=[];artifacts=[];reports=[]
@@ -88,7 +95,7 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
                 and station.get('delivery_status') != 'BASELINE_RETAINED'):
             raise ValueError('变异产物未获最终验收，且没有可交付的质量基线')
         product=station.get('product')
-        if product and regime_key:
+        if product and regime_key and not station.get("enhancement_failure"):
             from .paired_regimes import evaluate
             from ecodata.core.exceptions import EcoDataError
             local = folder / "mutation" / f"station-{index}"

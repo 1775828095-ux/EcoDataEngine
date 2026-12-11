@@ -19,7 +19,7 @@ from ecodata.algorithms.dag import Artifact, Port, Node, NodeAdapter, NumericalD
 from ecodata.algorithms.numerical_search import save
 from ecodata.algorithms.search_accounting import SearchAccount, SearchBudgetExceeded
 from ecodata.algorithms.search_stopping import SearchStopper, policy
-from ecodata.fusion.point_weights import distance_weights, weighted_values
+from ecodata.fusion.point_weights import coincident_positions, interpolate_weighted_values
 from ecodata.fusion.residual import residual_difference, residual_addition
 from ecodata.algorithms.quality_aware import fit_affine_frames,fit_ratio_frames
 from ecodata.evaluation.quality_gates import RawInputQualityGate,ResultQualityGate
@@ -520,9 +520,10 @@ class SpatialTask:
             if self.self_reference and ds is self.fields[0]:
                 # Replay the primary after removing held locations, including all dates.
                 original=self.reference_grid if self.reference_grid is not None else ds
-                xy,_,_=positions(original); visible=np.isclose(xy[:,None,:],sxy[None,:,:],atol=1e-9,rtol=0).all(axis=2).any(axis=1)
-                vals=_values(original,self.request['variable'],times)[:,visible]
-                sources.append(weighted_values(vals,distance_weights(xy[visible],allxy)))
+                xy, _, _ = positions(original)
+                visible = coincident_positions(xy, sxy)
+                vals = _values(original, self.request['variable'], times)[:, visible]
+                sources.append(interpolate_weighted_values(vals, xy[visible], allxy))
             elif self.reference_grid is not None:
                 targetxy=positions(self.template)[0]
                 if not np.array_equal(query,targetxy):raise ValueError('Candidate query is not the declared target grid')
@@ -721,10 +722,8 @@ class SpatialGraph:
 
     def executor(self,cohort,phase):
         port=Port('spatial_estimate_pair',('units',)); nq=cohort['query_count']; allxy=cohort['allxy']; sxy=cohort['sxy']
-        weight_cache={}
-        def weights(power):
-            if power not in weight_cache:weight_cache[power]=distance_weights(sxy,allxy,power)
-            return weight_cache[power]
+        def interpolate(values, power):
+            return interpolate_weighted_values(values, sxy, allxy, power)
         def operation(op):
             def run(inputs,p,external):
                 token=self.account.before(op,phase,p,requires_training=op in {'spatial.affine','spatial.ratio','spatial.aux_affine'})
@@ -752,7 +751,7 @@ class SpatialGraph:
                         result=cohort['sources'][i].copy()
                         detail.update(source_index=i, source_id=cohort['source_ids'][i] if cohort.get('source_ids') else f'paired-{i}',
                                       source_attrs=cohort['source_attrs'][i] if cohort.get('source_attrs') else {})
-                    elif op=='spatial.idw': result=weighted_values(y,weights(p['power']))
+                    elif op=='spatial.idw': result=interpolate(y,p['power'])
                     elif op=='spatial.aux_affine':
                         x=inputs['covariate'].value;slope,intercept,failed=fit_affine_frames(x[:,nq:],y)
                         result=slope*x+intercept
@@ -772,10 +771,12 @@ class SpatialGraph:
                             ratio,ok=fit_ratio_frames(station,y);result=ratio*a
                             detail['unidentifiable_dates_identity']=int((~ok).sum())
                         elif op=='spatial.residual_idw':
-                            delta=residual_difference(y,station);correction=weighted_values(delta,weights(p['power']))
-                            result=residual_addition(a,correction)
-                            # Explicit missing-background fallback, not a zero-rain assumption.
-                            result=np.where(np.isfinite(a),result,weighted_values(y,weights(p['power'])))
+                            delta = residual_difference(y, station)
+                            correction = interpolate(delta, p['power'])
+                            result = residual_addition(a, correction)
+                            # Compute fallback only when the background actually has gaps.
+                            if not np.isfinite(a).all():
+                                result = np.where(np.isfinite(a), result, interpolate(y, p['power']))
                         else:raise ValueError('Unregistered spatial operation')
                     self.account.after(token)
                     metadata=dict(operation=op,units=self.request['unit'],**detail) if 'units' not in detail else dict(operation=op,**detail)
@@ -1754,9 +1755,19 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
                 confirm=dict(status='NOT_EVALUATED_RESOURCE_LIMIT',used_for_selection=False)
             else:confirm=dict(status='FAILED',error=str(exc),used_for_selection=False)
     else:confirm=dict(status='NO_SEPARATE_DATE_BLOCK',used_for_selection=False)
-    from ecodata.evaluation.blocked_confirmation import review_spatial
+    from ecodata.evaluation.blocked_confirmation import apply_recommendation_isolation, review_spatial
     review=review_spatial(search,comparison,assessment,best)
-    baseline_key=comparison['families']['SINGLE_SOURCE']['best_key']
+    apply_recommendation_isolation(review, request.get('recommendation_isolation'))
+    baseline_family=comparison['families']['SINGLE_SOURCE']
+    baseline_key=baseline_family['best_key']
+    isolation=request.get('recommendation_isolation') or {}
+    missing_days=isolation.get('confirmation_days_shortfall',0)
+    if (request.get('accept_declared_block_risk') is True and missing_days > 0 and baseline_key
+            and best.get('source_family')=='MULTISOURCE' and best['metrics']['objective'] < baseline_family['metrics']['objective']
+            and review['status'] in {'EVIDENCE_INSUFFICIENT', 'TRIAL_AVAILABLE'}):
+        review.update(status='TRIAL_AVAILABLE', decision='TRIAL', candidate_trial_available=True,
+                      confirmation_days_shortfall=missing_days,
+                      reason=f'Candidate improved common selection error; independent confirmation needs {missing_days} more complete day(s)')
     delivered_graph=dict(key=best['key']);candidate_product=None;delivery_status='ENHANCEMENT_RECOMMENDED' if review['recommended'] else 'EXPLORATORY_ONLY'
     if not review['recommended'] and baseline_key:
         if baseline_key==best['key']:delivery_status='BASELINE_RETAINED'

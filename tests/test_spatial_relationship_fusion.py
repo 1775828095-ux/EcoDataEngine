@@ -140,6 +140,34 @@ def test_idw_missingness_and_paired_geometry():
     assert np.isfinite(actual).all() and actual.shape==(2,3)
 
 
+def test_indexed_location_mask_matches_axiswise_tolerance():
+    from ecodata.fusion.point_weights import coincident_positions
+
+    source = np.array([[110., 30.], [120., 35.], [110., 30.]])
+    query = np.array([[110., 30.], [110. + 8e-10, 30. - 8e-10],
+                      [120. - 1.2e-9, 35.], [120., 35.], [110., 35.]])
+    expected = np.isclose(query[:, None, :], source[None, :, :], atol=1e-9, rtol=0).all(axis=2).any(axis=1)
+    np.testing.assert_array_equal(coincident_positions(query, source), expected)
+
+
+@pytest.mark.parametrize("pair_limit", [2, 5])
+def test_blocked_idw_preserves_global_projection_and_missingness(monkeypatch, pair_limit):
+    from ecodata.fusion import point_weights
+
+    source = np.array([[110., 30.], [111., 31.], [120., 35.], [108., 32.]])
+    query = np.array([[110., 30.], [120., 35.], [109., 33.], [115., 30.]])
+    values = np.array([[1., np.nan, 3., 4.], [np.nan, np.nan, np.nan, np.nan], [-2., 0., 8., 3.]])
+    expected = weighted_values(values, distance_weights(source, query, 1.5))
+    cdist = point_weights.cdist
+    def bounded(target_block, source_block):
+        assert len(target_block) * len(source_block) <= pair_limit
+        return cdist(target_block, source_block)
+    monkeypatch.setattr(point_weights, "_MAX_WEIGHT_ENTRIES", pair_limit)
+    monkeypatch.setattr(point_weights, "cdist", bounded)
+    actual = point_weights.interpolate_weighted_values(values, source, query, 1.5)
+    np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-14, equal_nan=True)
+
+
 def test_batched_affine_matches_existing_least_squares():
     from ecodata.algorithms.quality_aware import fit_affine_frames,fit_affine_source
     rng=np.random.default_rng(41);x=rng.normal(size=(7,6));y=2*x+1+rng.normal(size=x.shape)*.01

@@ -25,7 +25,7 @@ from ecodata.temporal.semantic import (
     recommend_time_frequency,
 )
 
-from .scan import read_selected
+from .scan import AUTOMATIC_DEEP_READ_BYTES, read_selected
 
 SPACE = {
     "raster_task.spatial.nearest": "nearest",
@@ -41,7 +41,7 @@ SPATIAL_SEEDS = ("spatial.blend", "spatial.residual_idw", "spatial.idw")
 def fields(scan, task):
     from ecodata.recognition import recognise_file
 
-    payloads = [read_selected(scan["rows"][i], limit=64*1024**2) for i, _ in task["fields"]]
+    payloads = [read_selected(scan["rows"][i], limit=AUTOMATIC_DEEP_READ_BYTES) for i, _ in task["fields"]]
     datasets = [recognise_file(scan["rows"][i]["name"], raw, record_read_source=False)[0]
                 for (i, _), raw in zip(task["fields"], payloads)]
     from ecodata.core.recovery import scan_dataset,coordinate_conflicts
@@ -522,10 +522,15 @@ def apply_time(datasets, variable, method, *, target_frequency=None, physical_qu
 def artifact(ds, name, variable):
     from ecodata.algorithms.autonomous_decision import clean
 
-    raw = bytes(clean(ds).to_netcdf(engine="h5netcdf"))
+    cleaned = clean(ds)
+    if "time_bounds" in ds and np.issubdtype(ds.time.dtype, np.datetime64):
+        encoding = "seconds since 1970-01-01"
+        cleaned.time.encoding["units"] = encoding
+        cleaned.time_bounds.encoding["units"] = encoding
+    raw = bytes(cleaned.to_netcdf(engine="h5netcdf"))
     with xr.open_dataset(io.BytesIO(raw)) as opened:
         xr.testing.assert_allclose(ds[variable], opened[variable])
-        for key in ("uncertainty","time_bounds","time_qc"):
+        for key in ("uncertainty", "time_bounds", "time_qc", "ecodata_gap_donor", "ecodata_gap_interpolated"):
             if key in ds:
                 xr.testing.assert_allclose(ds[key],opened[key])
     return (name,raw), dict(name=name,dimensions=dict(ds.sizes),fields=list(ds.data_vars),
@@ -652,6 +657,15 @@ def run(scan, task_id, task, folder, model_id, progress):
     if task["action"] == "fusion" and len(set(hashes)) != len(hashes):
         raise ValueError("同一内容不能作为多个独立来源")
     target_grid = task.get("target_grid")
+    from .gap_comparison import MODEL_IDS
+    if model_id in MODEL_IDS and task["action"] == "fusion" and len(datasets) == 2:
+        from .wrf_grid_gaps import run as run_grid_gaps, static_references
+
+        if all(set(ds[variable].dims) == {"lat", "lon"} for ds in datasets):
+            task = dict(task, **static_references(scan, task, datasets[0], variable))
+        if (task.get("dual_source_gap_recovery") or not np.isfinite(datasets[0][variable]).all()) and all(
+                set(ds[variable].dims) in ({"lat", "lon"}, {"lat", "lon", "time"}) for ds in datasets):
+            return run_grid_gaps(scan, task_id, task, datasets, folder, progress, model_id=model_id)
     if target_grid is not None or (task["action"] == "fusion" and any(not _is_epsg4326(d) and {"y", "x"} <= set(d[variable].dims) for d in datasets)):
         datasets = _ensure_4326_rectilinear(datasets, variable)
     raw_prepared = datasets
@@ -903,13 +917,17 @@ def run(scan, task_id, task, folder, model_id, progress):
                 request.pop("initial_algorithms")
             request=with_frozen_graphs(request,graphs)
             search_folder = folder/f"method-{index}"
-            search = submit(inputs,request,search_folder,model_id=model_id,progress=progress)
+            static_selection = task.get("static_selection_reference") if static_pair else None
+            static_confirmation = task.get("static_independent_reference") if static_pair else None
+            references = dict(validation=static_selection, evaluation=static_confirmation) if (
+                static_selection is not None or static_confirmation is not None) else {}
+            search = submit(inputs,request,search_folder,model_id=model_id,progress=progress,**references)
             if search.get("status") != "PASS" or not search.get("product"):
                 raise ValueError("原版变异寻优未生成合格产物")
             rankings = ranked_candidates(search_folder,search)
-            searches[f"{task_id} · {index}"] = dict(best=search["best"],
+            searches[f"{task_id} · {index}"] = dict(best=search.get("delivered_best") or search["best"],
                 recommendation_validation=search.get('recommendation_validation',[]),
-                selected_graph=search["selected_graph"],evidence=fusion_evidence(search),
+                selected_graph=search.get("delivered_graph") or search["selected_graph"],evidence=fusion_evidence(search),
                 confirmed_initial=search["confirmed_initial"],rankings=rankings,
                 pareto_comparison=pareto_comparison(rankings),alignment_method=method,alignment_steps=alignments,
                 portrait_strategy=search.get("portrait_strategy"),soft_guidance=search.get("soft_guidance",False))

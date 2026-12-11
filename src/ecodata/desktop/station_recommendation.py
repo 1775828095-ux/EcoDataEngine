@@ -204,23 +204,7 @@ class Trial:
                 try:
                     contract = dict(request, recommended_graphs=[option])
                     fit = self.training.loc[self.training.station.isin(partition.station.unique())]
-                    history = self.fitting_history.get(option.get('time_matching'))
-                    additions = []
-                    for station, group in fit.groupby('station', sort=False):
-                        needed = station_training_minimum(contract, group.grid_time)
-                        extra = needed-len(group)
-                        if extra > 0 and history is not None:
-                            unused = history.loc[history.station.eq(station) & ~history.grid_time.isin(group.grid_time)]
-                            if 'time' in unused and 'time' in group:
-                                unused = unused.loc[~unused.time.isin(group.time)].drop_duplicates('time')
-                            supplement = unused.sort_values('grid_time').tail(extra)
-                            additions.append(supplement)
-                            extra -= len(supplement)
-                        if extra > 0:
-                            raise ValueError(f'{station} 拟合期需要 {needed} 个有效时刻，'
-                                             f'还缺 {extra} 个。')
-                    if additions:
-                        fit = pd.concat([fit,*additions],ignore_index=True)
+                    fit = fit_graph_history(self, fit, contract, option, partition, station_training_minimum)
                     self.predictions[key]=predict_partition(
                         option['graph'],fit,partition[columns],
                         request['variable'],request['unit'],
@@ -271,6 +255,58 @@ def sample_development_times(evaluation, times):
         covered.update(station_sets[companion])
         sampled.extend((anchor, companion))
     return sampled
+
+
+def fit_graph_history(trial, training, contract, option, scoring, minimum):
+    """Choose complete, authorized pairs by the candidate graph's fitting contract."""
+    graph = option['graph']
+    algorithms = {node['algorithm'] for node in graph['nodes']}
+    if 'bias.dynamic_regime' in algorithms:
+        raise ValueError('bias.dynamic_regime 需要多个真实位置上的背景场变化；逐站试跑每次只提供一个位置。'
+                         '增加该站历史时刻可支持时间序列订正，无法代替该节点所需的空间训练支持。')
+    monthly = 'bias.prior_series_monthly_ratio' in algorithms
+    method = option.get('time_matching')
+    methods = [method]
+    if method == station_grid.EXACT and contract.get('temporal_semantics', 'instantaneous') == 'instantaneous':
+        methods.append(station_grid.NEAREST)
+    output = []
+    for station, application in scoring.groupby('station', sort=False):
+        fitted = training.loc[training.station.eq(station)].copy()
+        required = minimum(contract, fitted.grid_time)
+        geometry = [c for c in ('latitude', 'longitude', 'native_y', 'native_x') if c in application]
+        for pairing in methods:
+            pool = trial.fitting_history.get(pairing)
+            if pool is None:
+                continue
+            candidates = pool.loc[pool.station.eq(station)
+                                  & ~pool.grid_time.isin(fitted.grid_time)]
+            if 'time' in candidates and 'time' in fitted:
+                candidates = candidates.loc[~candidates.time.isin(fitted.time)].drop_duplicates('time')
+            if geometry:
+                candidates = candidates.loc[candidates[geometry].eq(application.iloc[0][geometry]).all(axis=1)]
+            candidates = candidates.drop_duplicates('grid_time').sort_values('grid_time')
+            if monthly:
+                candidates = candidates.loc[candidates.observed.ge(0) & candidates.background.ge(0)]
+            selected = []
+            if monthly:
+                eligible = candidates.loc[candidates.observed.ge(0) & candidates.background.gt(0)]
+                known = set(fitted.loc[fitted.observed.ge(0) & fitted.background.gt(0)].grid_time.dt.month)
+                missing = eligible.loc[~eligible.grid_time.dt.month.isin(known)]
+                selected = missing.groupby(missing.grid_time.dt.month).tail(1).index.tolist()
+            needed = max(0, required - len(fitted) - len(selected))
+            selected.extend(candidates.loc[~candidates.index.isin(selected)].tail(needed).index)
+            if selected:
+                fitted = pd.concat([fitted, candidates.loc[selected]], ignore_index=True)
+        if monthly:
+            from ecodata.algorithms.paired_station_search import _monthly_prior_vectors
+            absent = (np.flatnonzero(~np.isfinite(_monthly_prior_vectors(fitted)[0])) + 1).tolist()
+            if absent:
+                raise ValueError(f'{station} 缺少可计算月比例的历史实测—网格配对，月份 {absent}')
+        if len(fitted) < required:
+            raise ValueError(f'{station} 拟合期需要 {required} 个有效实测—网格配对时刻，'
+                             f'已找到 {len(fitted)} 个，还缺 {required-len(fitted)} 个。')
+        output.append(fitted.sort_values('grid_time'))
+    return pd.concat(output, ignore_index=True)
 
 
 def partition(rows, *, training_length=None):
@@ -364,10 +400,10 @@ def reserve_trial(scan, execution):
             station_preflight.reconcile(execution, rows, station_preflight.conflicts(protected), retry=False)
         rows = station_preflight.screening_rows(rows, execution, protected)
         result = screening_trial(rows, execution)
-        records = defaultdict(set)
+        records, scored_records = defaultdict(set), defaultdict(set)
         if result[1]:
-            station_preflight.record_screen(result[0], execution, records)
-        station_preflight.attach_screen_records(execution, records)
+            station_preflight.record_screen(result[0], execution, records, scored_records)
+        station_preflight.attach_screen_records(execution, records, scored_records)
         return result
     return screening_trial(rows, execution)
 
@@ -378,8 +414,9 @@ def screening_trial(rows, execution):
         scoring = pd.concat([trial.development,trial.formal],ignore_index=True)
         cutoff = scoring.grid_time.min()
         clock_cutoff = scoring.get('time',scoring.grid_time).min()
-        for method in methods:
-            frame = rows[method]
+        # The scoring rule stays frozen. An independently approved nearby-time
+        # method can contribute only older fit pairs, never scoring labels.
+        for method, frame in rows.items():
             if 'preflight_fit_allowed' not in frame:
                 continue
             candidate = frame.loc[frame.preflight_fit_allowed & frame.grid_time.lt(cutoff)
@@ -875,7 +912,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 progress(f"{task_id} 已在试跑前划分拟合、选型和确认时刻。当前预留范围内 {ready}/{len(plans)} 个站满足时间块要求。")
                 for station, p in plans.items():
                     if not p['can_confirm']:
-                        progress(f"{station} 当前预留范围不足。{p['split']['reason']}。全量处理时先核对剩余观测。")
+                        progress(f"{station} 在已核验的时间配对范围内仍有缺口。{p['split']['reason']}。")
         except READ_ERRORS as error:
             outcomes[task_id] = pending(str(error), "station_holdout_unavailable")
             continue

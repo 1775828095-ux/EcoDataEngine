@@ -5,7 +5,7 @@ import pandas as pd
 
 from ecodata.models.task_dispatch import discover, dispatch_preparation, normalise
 
-from .scan import read_selected
+from .scan import AUTOMATIC_DEEP_READ_BYTES, read_selected
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ def selected(scan, task):
         raise ValueError("观测缺失恢复核验超过 64 MiB，请提供字段子集")
     for index, variable in task["fields"]:
         row = rows[index]
-        upload = SelectedUpload(row["name"], read_selected(row, limit=64*1024**2))
+        upload = SelectedUpload(row["name"], read_selected(row, limit=AUTOMATIC_DEEP_READ_BYTES))
         uploads.append(upload)
         keys.add((upload.name, variable))
     return uploads, keys
@@ -43,6 +43,48 @@ def verify(scan, task):
     raise ValueError("原版观测缺失恢复需要带质量标记的实际缺失及匹配的 CF 背景场")
 
 
+def run_dual_gap(uploads, keys, task_id, task, progress):
+    import numpy as np
+    from scipy.spatial import Delaunay, cKDTree
+    from .gap_comparison import compare_series, donor_graph, series_result
+
+    candidates, _ = discover(uploads)
+    matches = [(table, field) for table, fields in candidates for field in fields
+               if (table["file"],table["field"]) in keys and (field["file"],field["field"]) in keys]
+    if len(matches) != 1:
+        raise ValueError("观测补缺需要明确唯一的原观测与已核对背景场")
+    table, source = matches[0]
+    model, observations, _, gaps, _, contract = normalise(table, source)
+    records = pd.concat([observations.rename(columns={"value":"measured"}),
+                         gaps[["station_id","time","longitude","latitude"]]],ignore_index=True)
+    if records.station_id.isna().any() or records.duplicated(["station_id","time"]).any():
+        raise ValueError("观测补缺存在缺失或重复的站点与时刻")
+    coords = np.column_stack([model.lon.values, model.lat.values])
+    hull = Delaunay(coords)
+    values = np.full(len(records), np.nan)
+    # Restrict donor samples to an actual observation clock and the source hull.
+    for timestamp, group in records.groupby("time"):
+        xy = group[["longitude","latitude"]].to_numpy(float)
+        field = model[table["quantity"]].sel(time=timestamp).values
+        visible = np.isfinite(field)
+        inside = hull.find_simplex(xy)>=0
+        if visible.any() and inside.any():
+            _, nearest = cKDTree(coords[visible]).query(xy[inside])
+            values[group.index[inside]] = field[visible][nearest]
+    records["background"] = values
+    frame = records.set_index(["station_id","time"])
+    result, report = compare_series(frame.measured,frame.background,variable=table["quantity"],unit=table["unit"],
+                                    graph=donor_graph(task),station=True)
+    for axis in ("longitude","latitude"):
+        result[axis] = frame[axis].reindex(result.index)
+    report["alignment"] = "declared_CF_exact_time_nearest_within_hull"
+    report["input_contract"] = contract
+    if progress:
+        progress(f"已核对 CF 背景共同时间与空间覆盖；复跑主源与双源补缺。")
+    return series_result([result],report,task_id=task_id,variable=table["quantity"],unit=table["unit"],
+                         formats=["CSV","NetCDF"])
+
+
 def run(scan, task_id, task, folder, model_id, progress):
     from ecodata.algorithms.platform_search import with_frozen_graphs
     from .local_search import model_request, pareto_comparison
@@ -50,6 +92,9 @@ def run(scan, task_id, task, folder, model_id, progress):
     from .service import fusion_evidence
 
     uploads, keys = selected(scan,task)
+    from .gap_comparison import MODEL_IDS
+    if model_id in MODEL_IDS and task.get("dual_source_gap_recovery"):
+        return run_dual_gap(uploads, keys, task_id, task, progress)
     folder.mkdir(parents=True)
     original = dispatch_preparation(uploads,model_id,folder,progress,
         task=dict(type="observation_gap_recovery",quantity=task["quantity"]),

@@ -5,7 +5,7 @@ import re
 
 from ecodata.models.scientific_schema import compare_units, identity
 from ecodata.core.exceptions import EcoDataError
-from .scan import assert_current, kind
+from .scan import AUTOMATIC_DEEP_READ_BYTES, AUTOMATIC_DEEP_READ_MIB, assert_current, kind
 from .engineering_excerpt import associate_documents
 from .service import field_type, prepare
 from ecodata.models.task_dispatch import OBSERVATION_COLUMNS
@@ -556,7 +556,7 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
         nonlocal loaded_bytes
         row=scan["rows"][index]
         if index not in datasets:
-            if len(datasets)>=8 or loaded_bytes+row["bytes"]>64*1024**2:
+            if len(datasets)>=8 or loaded_bytes+row["bytes"]>AUTOMATIC_DEEP_READ_BYTES:
                 raise ValueError("已达自动深读文件或字节上限")
             loaded_bytes+=row["bytes"]
             raw=read_selected(row)
@@ -668,6 +668,8 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
         else:
             results.append(dict(candidate=cid,action=action,status="与任务目标不符",
                                 reason="逐格比较只需核验对齐。评估融合需明确补缺、订正或对比收益的目标。"))
+    gap_candidates = {item.get("candidate") for item in proposals
+                      if isinstance(item, dict) and item.get("goal") == "gap_fill"}
     seen=set()
     station_matches={} if station_matches is None else station_matches
     for cid,action,online_action in work:
@@ -701,8 +703,8 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                 row.update(block_code="coordinate_field",disposition="SKIPPED_NOT_PROCESSING_VARIABLE",reason="已自动排除坐标字段；坐标仍保留供定位使用")
                 continue
             try:
-                if ar["bytes"]>64*1024**2:
-                    raise ValueError("核验输入超过 64 MiB，请准备字段子集")
+                if ar["bytes"]>AUTOMATIC_DEEP_READ_BYTES:
+                    raise ValueError(f"核验输入超过 {AUTOMATIC_DEEP_READ_MIB} MiB，请准备字段子集")
                 ds=read_for_check(ai,a)
                 qa,basis=field_identity(ar,a)
                 qty=(next(iter(proposed_quantities.get(cid,())),None) or qa or a["name"])
@@ -1002,7 +1004,7 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     from .gap_search import verify
                     task=dict(action=action,route="observation_gap_search",
                         fields=[(ai,a["name"]),(bi,b["name"])],quantity=unit_check["quantity"])
-                    if loaded_bytes+ar["bytes"]+br["bytes"]>64*1024**2:
+                    if loaded_bytes+ar["bytes"]+br["bytes"]>AUTOMATIC_DEEP_READ_BYTES:
                         raise ValueError("已达自动深读字节上限")
                     loaded_bytes+=ar["bytes"]+br["bytes"]
                     verify(scan,task)
@@ -1028,7 +1030,7 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                     row["block_code"]="different_time_support" if temporal and b.get("temporal_semantics") else "time_support_unknown"
                     raise ValueError("两来源须声明相同的时间语义")
                 selection=[(i,"observations" if "observations" in scan["rows"][i]["roles"] else "primary") for i in (ai,bi)]
-                if loaded_bytes+ar["bytes"]+br["bytes"]>64*1024**2:
+                if loaded_bytes+ar["bytes"]+br["bytes"]>AUTOMATIC_DEEP_READ_BYTES:
                     raise ValueError("已达自动深读字节上限")
                 loaded_bytes+=ar["bytes"]+br["bytes"]
                 primary=a if selection[0][1]=="primary" else b
@@ -1040,8 +1042,8 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
             elif action in {"align_time","align_space"}:
                 if not same_quantity:
                     raise ValueError("未能通过标准名、物理变量声明或原版科学别名确认相同物理量")
-                if ar["bytes"]+br["bytes"]>64*1024**2:
-                    raise ValueError("核验输入超过 64 MiB，请准备字段子集")
+                if ar["bytes"]+br["bytes"]>AUTOMATIC_DEEP_READ_BYTES:
+                    raise ValueError(f"核验输入超过 {AUTOMATIC_DEEP_READ_MIB} MiB，请准备字段子集")
                 from .pair_processing import methods
                 task=dict(action=action,route="pair_processing",fields=[(ai,a["name"]),(bi,b["name"])],
                     quantity=unit_check["quantity"],unit=unit_check["target_unit"],
@@ -1136,7 +1138,7 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
         unsupported=[]
         def charge(size):
             nonlocal loaded_bytes
-            if loaded_bytes+size>64*1024**2:
+            if loaded_bytes+size>AUTOMATIC_DEEP_READ_BYTES:
                 raise ValueError('已达桌面自动深读字节上限。')
             loaded_bytes+=size
         reviewed_station_fields={fid for (pair_id,action),paired in prepared.items()
@@ -1232,6 +1234,9 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
                 for row in results:
                     if (row.get('candidate'),row.get('action'))==key:
                         row['target_format']=req_fmt
+    for (candidate, action), task in prepared.items():
+        if action == "fusion" and (task_goal == "gap_fill" or not task_goal and candidate in gap_candidates):
+            task["dual_source_gap_recovery"] = True
     return results,prepared
 
 

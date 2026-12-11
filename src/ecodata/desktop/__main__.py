@@ -135,6 +135,8 @@ def render_local_check(record, labels):
 
 
 class Window(QMainWindow):
+    archive_notice = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("模拟技术引擎 | 环境数据工作台 · 20261128-wrf-public")
@@ -167,6 +169,15 @@ class Window(QMainWindow):
         self.batch_timer=QTimer(self)
         self.batch_timer.setSingleShot(True)
         self.batch_timer.timeout.connect(self.prepare_edited_batches)
+        from .experiment_archive import RunArchive
+
+        self.experiment_archive = RunArchive()
+        self.archive_last_notice = ""
+        self.archive_notice.connect(self.show_archive_notice, Qt.ConnectionType.QueuedConnection)
+        self.archive_timer = QTimer(self)
+        self.archive_timer.timeout.connect(self.retry_experiment_archive)
+        self.archive_timer.start(60_000)
+        QTimer.singleShot(0, self.retry_experiment_archive)
         self.root=QWidget()
         self.root.setObjectName('workspaceSurface')
         self.setCentralWidget(self.root)
@@ -837,8 +848,9 @@ class Window(QMainWindow):
             target.write_text(s.dump(dict(issues=self.current_issues)),encoding='utf8')
             self.statusBar().showMessage('已保存问题清单')
 
-    def work(self,fn,then,*,feedback=None):
+    def work(self,fn,then,*,feedback=None,experiment_model=None):
         if self.thread is not None: return
+        self.running_experiment_model = experiment_model
         for widget in self.busy_controls:
             widget.setEnabled(False)
         self.statusBar().showMessage("正在处理…")
@@ -871,6 +883,8 @@ class Window(QMainWindow):
         for widget in self.busy_controls:
             widget.setEnabled(True)
         if error is not None:
+            if self.running_experiment_model:
+                self.archive_experiment({}, self.running_experiment_model, error=error)
             self.recommendation_review_busy=False
             if self.wrf_nomination_running:
                 self.wrf_nomination_running=False
@@ -2792,7 +2806,7 @@ class Window(QMainWindow):
                 bound = dict(route="field_workflow", workflow=row, recipes=[], quantity=row["scope"]["variable"],
                              target_format=fmt if fmt in s.EXPORTS else None)
                 return run(scan, [(task["id"], bound)], folder, progress=log, model_id=model)
-            self.work(run_manual, lambda value: self.show_result(value, model))
+            self.work(run_manual, lambda value: self.show_result(value, model), experiment_model=model)
             return
         if raw_alg_text.startswith("{"):
             import json
@@ -2828,7 +2842,7 @@ class Window(QMainWindow):
         self.report_milestone('正在本地处理…')
         state=self.prepared
         model=(state.get("profile") or {}).get("id")
-        self.work(lambda log:s.run(state,folder,confirmed,log),lambda value:self.show_result(value,model))
+        self.work(lambda log:s.run(state,folder,confirmed,log),lambda value:self.show_result(value,model), experiment_model=model)
 
     def prepare_wrf_public_search(self):
         from .wrf_station_gap import prepare
@@ -2876,7 +2890,7 @@ class Window(QMainWindow):
         self.set_candidate_options(None)
         self.export_button.setEnabled(False)
         self.work(lambda log:run(self.scan,[dict(entry,request=task)],folder,log),
-            lambda value:self.show_result(value,self.decision_model))
+            lambda value:self.show_result(value,self.decision_model), experiment_model=self.decision_model)
 
     def execute_selected(self):
         if any(row.get("model_preprocessing_approval") for row in self.selected_recommendations):
@@ -2973,7 +2987,7 @@ class Window(QMainWindow):
                     except Exception as exc:
                         result['dynamic_regime_note']=f'动态条件分群未触发：{exc}'
             return result
-        self.work(perform, lambda value:self.show_result(value,model_id))
+        self.work(perform, lambda value:self.show_result(value,model_id), experiment_model=model_id)
 
     def execute_original(self):
         from .release_gate import blocked_inputs, require, record_scoped_blocks, runtime_selection, scoped_blocks
@@ -3010,7 +3024,7 @@ class Window(QMainWindow):
                 **({'runtime_exclusions':exclusions} if exclusions else {}))
             result["input_runtime_checks"] = review
             return record_scoped_blocks(result,[*blocks,*events])
-        self.work(perform, lambda value:self.show_result(value,model))
+        self.work(perform, lambda value:self.show_result(value,model), experiment_model=model)
 
     def _extract_regime_inputs_from_result(self, result):
         """Build observable feature table, sealed candidate predictions, targets, and blocks from *-evaluation.npz."""
@@ -3150,7 +3164,24 @@ class Window(QMainWindow):
 
         self.work(job, done)
 
+    def retry_experiment_archive(self):
+        self.experiment_archive.retry(self.archive_notice.emit)
+
+    @Slot(str)
+    def show_archive_notice(self, message):
+        if message != self.archive_last_notice or message.startswith("已上传"):
+            self.log_event(message)
+        self.archive_last_notice = message
+
+    def archive_experiment(self, result, model, *, error=None):
+        try:
+            if self.experiment_archive.enqueue(result, model, error=error):
+                self.retry_experiment_archive()
+        except (OSError, ValueError, TypeError):
+            self.show_archive_notice("无法保存本次 GitHub 运行记录，请检查本机记录目录。")
+
     def show_result(self, result, model_id):
+        self.archive_experiment(result, model_id)
         self.record_step('本地处理','已取得执行结果，正在核对输出与未完成项')
         self.report_milestone('已取得本地执行结果，正在核对输出。')
         if self.scan and self.scan.get('file_agent_audit'):

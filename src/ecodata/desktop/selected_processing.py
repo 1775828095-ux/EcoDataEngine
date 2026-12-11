@@ -8,12 +8,14 @@ def run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=F
     from contextlib import nullcontext
     from ecodata.algorithms.registered_graph import recommendation_session
     from .service import prepared_graph_provider
-    graph_tasks = any(task.get('autonomous_recommendation') or
+    graph_tasks = any(task.get('autonomous_recommendation') or task.get('dual_source_gap_recovery') or
                       (api_key and task.get('route') == 'pair_processing' and task.get('recommended_graphs')
                        and task.get('action') in {'align_time', 'align_space', 'convert_units'})
                       for _, task in tasks)
     provider = prepared_graph_provider(api_key, progress) if not mock and graph_tasks else None
     variables={v for _,task in tasks for v in task.get('autonomous_variables',[]) if v}
+    variables.update(task["quantity"] for _, task in tasks
+                     if task.get("dual_source_gap_recovery") and task.get("quantity"))
     with session(api_key=api_key,progress=progress) as recovery, (recommendation_session(provider,variables=variables) if provider else nullcontext()):
         result=_run(scan,tasks,folder,progress,model_id=model_id,api_key=api_key,mock=mock,
                     runtime_exclusions=runtime_exclusions)
@@ -131,6 +133,10 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         notes.append(result["local"]["reason"])
         prefix = f"group-{index}-"
         report = result["original_report"]
+        if isinstance(report, list):
+            from .gap_comparison import rename_default_file
+
+            report = rename_default_file(report, lambda name: prefix + name)
         if isinstance(report, list) and result.get("station_score_coverage"):
             report = [dict(item, station_score_coverage=dict(item["station_score_coverage"],
                           score_file=prefix + item["station_score_coverage"]["score_file"]))

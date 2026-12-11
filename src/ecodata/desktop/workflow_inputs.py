@@ -279,7 +279,7 @@ def _resource_field(scan, binding, role, stack, full, bindings):
     return _dataset(row, field, stack, full)
 
 
-def _find_task_resources(scan, bindings, wanted, primary, variable, full):
+def _find_task_resources(scan, bindings, wanted, primary, variable, full, *, grid_history=None):
     """Use only declared resource files attached to the same application, with task-scoped field IDs."""
     if not wanted:
         return {}
@@ -335,6 +335,11 @@ def _find_task_resources(scan, bindings, wanted, primary, variable, full):
         name = ("value" if role == "observations" else variable
                 if role in {"training_reference", "historical_simulation", "coarse_reference"} else None)
         possible = [item for item in candidates if name is None or item["variable"] == name]
+        if role == "training_reference" and grid_history is not None:
+            if len(possible) > 1:
+                raise ValueError("A grid training file has multiple possible targets; bind its specific field ID")
+            grid_history.extend(possible)
+            continue
         if len(possible) > 1 and role != "fitted_state" or possible and role in matches:
             raise ValueError(f"Multiple approved task fields declare {role}; bind the specific field ID")
         if possible:
@@ -426,7 +431,13 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
     primary = primary_ds[source_name]
     required_roles = needed_resources(executable, registry)
     missing_roles = required_roles - resources.keys()
-    discovered = {} if scoped else _find_task_resources(scan, bindings, missing_roles, primary_ds, primary_name, full)
+    grid_history = [] if not scoped and registry is not None and any(
+        registry.get(node["algorithm"]).spec.input_contract.get("training_resource_profile") == "prior_labeled_grid_cells"
+        for node in executable["nodes"]) else None
+    if grid_history is not None:
+        missing_roles.add("training_reference")
+    discovered = {} if scoped else _find_task_resources(
+        scan, bindings, missing_roles, primary_ds, primary_name, full, grid_history=grid_history)
     parameters = dict(task_parameters or {})
     target_lat = target_lon = target_clock = None
     declared = {}
@@ -531,5 +542,14 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
         primary_source = next(supplied[ref] for ref in used if supplied[ref]["variable"] == source_name)
         primary_row = rows_by_id[primary_source["id"]]
         if not scoped:
-            context = attach_resources(context, declared, scan, executable, registry, primary_row, stack, full=full)
+            def uploaded_grid_history():
+                for binding in grid_history or ():
+                    if binding["field_id"] == resources.get("training_reference"):
+                        continue
+                    dataset = _resource_field(scan, binding, "training_reference", stack, full, bindings)
+                    yield dataset, dict(file=_field(scan, binding)[0]["name"],
+                                        field_id=binding["field_id"], method="uploaded_task_field", status="BOUND")
+
+            context = attach_resources(context, declared, scan, executable, registry, primary_row, stack, full=full,
+                                       uploaded_grid_history=uploaded_grid_history() if grid_history else None)
     return context, executable, receipts

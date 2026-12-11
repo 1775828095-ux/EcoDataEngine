@@ -162,12 +162,14 @@ def needed_resources(graph, registry):
             wanted.add("auxiliary")
         if required & {"degradation_operator", "coarse_reference"}:
             wanted.add("coarse_reference")
-        if required & {"fitted_state", "entity_history"} or spec.requires_training and not spec.requires_observations:
+        if spec.input_contract.get("training_resource_profile") == "prior_labeled_grid_cells":
+            wanted.add("training_reference")
+        elif required & {"fitted_state", "entity_history"} or spec.requires_training and not spec.requires_observations:
             wanted.update(_PRIOR)
     return wanted
 
 
-def _catalogue(scan, primary, variable, missing, stack):
+def _catalogue(scan, primary, variable, missing, stack, *, grid_history=None):
     found = {}
     source_id = primary.attrs.get("source_id")
     if not missing or not source_id:
@@ -183,6 +185,10 @@ def _catalogue(scan, primary, variable, missing, stack):
                 continue
             grouped.setdefault(role, []).append(candidate)
         for role, matches in grouped.items():
+            if role == "training_reference" and grid_history is not None:
+                grid_history.extend((match.upload.path, dict(match.receipt, method=method, status="BOUND"))
+                                    for match in matches)
+                continue
             if len(matches) != 1:
                 raise ValueError(f"Multiple {role} resources match {source_id}/{variable}; bind a task field explicitly")
             match, = matches
@@ -247,7 +253,126 @@ def _check_prior(role, ds, primary, variable, cutoff):
     _prior_series(ds, primary, variable, simulation=role == "historical_simulation")
 
 
-def attach_resources(context, declared, scan, graph, registry, primary_row, stack, *, full):
+def assemble_grid_training(primary, variable, history, covariates, cutoff):
+    """Assemble exact cell/time pairs from explicitly retained grid targets and covariates."""
+    from pyproj import CRS
+    from pyproj.exceptions import CRSError
+
+    if cutoff is None:
+        raise ValueError("Cannot establish the original application start for grid training")
+    if "training_target" in covariates:
+        raise ValueError("Conflicting bundled and separate grid training targets")
+    target = history[variable]
+    source = primary[variable]
+    labels = {value for value in (history.attrs.get("split"), target.attrs.get("split")) if value is not None}
+    if labels != {"train"}:
+        raise ValueError("Grid training targets must explicitly declare split=train")
+    origin = history.attrs.get("ecodata_resource_provenance") or history.attrs.get("source_role")
+    if str(origin).casefold() not in _MEASURED:
+        raise ValueError("Grid training targets require measured provenance")
+    dims = ("time", "lat", "lon")
+    if target.dims != dims or source.dims != dims or not all(d in covariates.coords for d in dims):
+        raise ValueError("Grid training targets, covariates and application require time/lat/lon axes")
+    for key in ("units", "physical_variable", "temporal_semantics", "spatial_semantics"):
+        if not source.attrs.get(key) or target.attrs.get(key) != source.attrs[key]:
+            raise ValueError(f"Grid training target/application {key} differs or is unknown")
+    for key in ("physical_definition", "time_basis"):
+        declared = (target.attrs.get(key, history.attrs.get(key)), source.attrs.get(key, primary.attrs.get(key)))
+        if any(value is not None for value in declared) and declared[0] != declared[1]:
+            raise ValueError(f"Grid training target/application {key} differs")
+    try:
+        grids = [CRS.from_user_input(ds.attrs.get("crs", "")) for ds in (primary, history, covariates)]
+    except CRSError as exc:
+        raise ValueError("Grid training inputs require declared valid CRS") from exc
+    if any(not grid.equals(grids[0]) for grid in grids[1:]) or any(
+            not target[axis].equals(source[axis]) or not covariates[axis].equals(source[axis])
+            for axis in ("lat", "lon")):
+        raise ValueError("Grid training inputs have different grid coordinates or CRS")
+    prior = _clock(target)
+    active = _clock(source)
+    covariate_times = _clock(covariates.time)
+    if prior[-1] >= cutoff:
+        raise ValueError("Grid training targets overlap the original application period")
+    end = pd.to_datetime(history.attrs.get("training_end", prior[-1]), errors="coerce")
+    if pd.isna(end) or not prior[-1] <= end < cutoff:
+        raise ValueError("Grid training end conflicts with the retained target dates")
+    if not active.isin(covariate_times).all():
+        raise ValueError("Covariates do not cover every application timestamp")
+    common = prior.intersection(covariate_times)
+    if common.empty:
+        raise ValueError("No exact historical timestamps pair grid training targets and covariates")
+    # For interval-valued data, a matching timestamp alone is insufficient.
+    # Compare declared bounds wherever the history and feature file provide them.
+    history_bounds = history.time.attrs.get("bounds") or ("time_bounds" if "time_bounds" in history else None)
+    auxiliary_bounds = covariates.time.attrs.get("bounds") or ("time_bounds" if "time_bounds" in covariates else None)
+    if history_bounds or auxiliary_bounds:
+        if (history_bounds not in history or auxiliary_bounds not in covariates
+                or not np.array_equal(history[history_bounds].sel(time=common).values,
+                                      covariates[auxiliary_bounds].sel(time=common).values)
+                or np.any(history[history_bounds].sel(time=common).values > cutoff.to_datetime64())):
+            raise ValueError("Grid training covariate and target interval bounds differ, exceed the cutoff or are missing")
+    merged = covariates.assign(training_target=target.sel(time=common).reindex(time=covariates.time))
+    merged.training_target.attrs = dict(target.attrs, split="train")
+    merged = merged.assign_attrs(training_end=end.isoformat())
+    return merged, dict(status="ASSEMBLED", method="exact_grid_time_training_pairs",
+                        matched_historical_times=len(common), unmatched_historical_times=len(prior) - len(common),
+                        application_times=len(active), training_end=end.isoformat())
+
+
+def supplement_grid_training(primary, variable, histories, auxiliary, cutoff, features, *, full):
+    """Use additional declared prior files only while the graph lacks usable fitting rows."""
+    from ecodata.algorithms.raster_gap_prediction import MIN_PRIOR_GRID_CELLS, prior_grid_training_rows
+    from xarray import MergeError
+
+    combined = None
+    receipts, excluded = [], []
+    suitable = 0
+    historical_times = set()
+    latest = None
+    total_size = sum(field.size for field in auxiliary.data_vars.values())
+    for history, receipt in histories:
+        total_size += sum(field.size for field in history.data_vars.values())
+        if not full and total_size > 2_000_000:
+            excluded.append(dict(file=receipt.get("file"), reason="grid_training_trial_sample_limit"))
+            break
+        try:
+            reject_protected(history)
+            if (history.attrs.get("ecodata_resource_role") not in (None, "training_reference")
+                    or history.attrs.get("ecodata_resource_for") not in (None, primary.attrs.get("source_id"))
+                    or history.attrs.get("ecodata_resource_variable") not in (None, variable)):
+                raise ValueError("Grid training history is declared for a different source, role or variable")
+            assembled, evidence = assemble_grid_training(primary, variable, history, auxiliary, cutoff)
+        except (ValueError, KeyError, TypeError) as exc:
+            if receipt.get("method") in {"task_field", "declared_task_field"}:
+                raise
+            excluded.append(dict(file=receipt.get("file"), reason=str(exc)))
+            continue
+        part = assembled[["training_target"]]
+        try:
+            combined = part if combined is None else xr.merge([combined, part], compat="no_conflicts", join="exact")
+        except MergeError as exc:
+            raise ValueError("Conflicting historical grid labels for the same cell and timestamp") from exc
+        historical_times.update(_clock(history[variable]).intersection(_clock(auxiliary.time)))
+        end = pd.Timestamp(evidence["training_end"])
+        latest = end if latest is None else max(latest, end)
+        receipts.append(receipt)
+        merged = auxiliary.assign(training_target=combined.training_target).assign_attrs(training_end=latest.isoformat())
+        reports = [prior_grid_training_rows(merged, names, latest)[2] for names in features]
+        suitable = min(int(valid.sum()) for valid in reports)
+        if suitable >= MIN_PRIOR_GRID_CELLS:
+            break
+    if suitable < MIN_PRIOR_GRID_CELLS:
+        reasons = "; ".join(item["reason"] for item in excluded[:4])
+        raise ValueError(f"At least twenty prior labelled grid cells required; found {suitable} usable pairs "
+                         f"after checking the declared history{': ' + reasons if reasons else ''}")
+    return merged, dict(status="ASSEMBLED", method="exact_grid_time_training_pairs",
+                        matched_historical_times=len(historical_times), application_times=primary.sizes["time"],
+                        training_end=latest.isoformat(), usable_pairs=suitable,
+                        history_files=receipts, excluded_history=excluded)
+
+
+def attach_resources(context, declared, scan, graph, registry, primary_row, stack, *, full,
+                     uploaded_grid_history=None):
     from ecodata.algorithms.platform_search import make_context
 
     variable = context.variable
@@ -261,17 +386,24 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
     if wanted & _TERRAIN_PORTS.keys() and not (declared.keys() & _TERRAIN_PORTS.keys()):
         # Previously integrated catalogue files may already contain an entire auxiliary dataset.
         missing.add("auxiliary")
-    found = _catalogue(scan, primary, variable, missing - declared.keys(), stack)
+    grid_nodes = [node for node in graph["nodes"] if registry is not None and
+                  registry.get(node["algorithm"]).spec.input_contract.get("training_resource_profile") ==
+                  "prior_labeled_grid_cells"]
+    grid_history = [] if grid_nodes else None
+    if grid_nodes:
+        missing.add("training_reference")
+    found = _catalogue(scan, primary, variable, missing, stack, grid_history=grid_history)
     found.update(declared)
     terrain = {role: found.pop(role) for role in tuple(found) if role in _TERRAIN_PORTS}
-    if not found:
+    has_grid_history = bool(grid_history) or uploaded_grid_history is not None
+    if not found and not has_grid_history:
         return _attach_terrain(context, terrain, graph, registry, full=full)
     # A simple resource binding refers to one application. Explicit node-level
     # assignment is required when separate application identities share a graph.
-    if len(matching) > 1 and any(role in _PRIOR for role in found):
+    if len(matching) > 1 and (has_grid_history or any(role in _PRIOR for role in found)):
         raise ValueError("Prior resources require an unambiguous application source")
     cutoff = None
-    if set(found) & _PRIOR:
+    if has_grid_history or set(found) & _PRIOR:
         extent = primary_row.get("time_coverage")
         if extent and extent[3] in {"gregorian", "proleptic_gregorian", "standard"}:
             cutoff = pd.Timestamp(extent[0], unit="s")
@@ -279,6 +411,33 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
             cutoff = _clock(primary[variable])[0]
     parsed = [("primary", primary)]
     receipts = {}
+    if grid_nodes and (has_grid_history or "training_reference" in found):
+        if "auxiliary" not in found:
+            raise ValueError("Grid training needs aligned prior and application covariates")
+        auxiliary, auxiliary_receipt = found["auxiliary"]
+        explicit = found.pop("training_reference", None)
+        if "training_target" not in auxiliary or explicit is not None:
+            reject_protected(auxiliary)
+            features = [node["parameters"].get("grid_predictor_features", []) for node in grid_nodes]
+            available = {name for name, field in auxiliary.data_vars.items()
+                         if field.attrs.get("feature_role") == "covariate" and field.attrs.get("units")
+                         and field.dims == ("time", "lat", "lon")}
+            if any(not names or not set(names) <= available for names in features):
+                raise ValueError("Grid training requires the named typed covariates in the selected auxiliary resource")
+
+            def histories():
+                if explicit is not None:
+                    yield explicit
+                if uploaded_grid_history is not None:
+                    yield from uploaded_grid_history
+                for path, receipt in grid_history:
+                    yield stack.enter_context(xr.open_dataset(path)), receipt
+
+            assembled, evidence = supplement_grid_training(
+                primary, variable, histories(), auxiliary, cutoff, features, full=full)
+            found["auxiliary"] = (assembled, auxiliary_receipt)
+            receipts["training_reference"] = dict(evidence["history_files"][0], files=evidence["history_files"])
+            receipts["grid_training_pairs"] = evidence
     for role, (ds, receipt) in found.items():
         reject_protected(ds)
         # A trial must never materialize an unbounded catalogue input.
@@ -311,7 +470,8 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
     request = dict(task="spatial" if spatial else "temporal", variable=variable,
                    unit=primary[variable].attrs.get("units"), semantic_type=context.semantic_type,
                    target_lat=context.target_lat, target_lon=context.target_lon,
-                   allow_training=bool(set(found) & _PRIOR or "observations" in found),
+                   allow_training=bool(set(found) & _PRIOR or "observations" in found
+                                       or "grid_training_pairs" in receipts),
                    requirements={"require_coarse_consistency": spatial}, **settings)
     prepared, _, _ = make_context(parsed, request)
     prepared_receipts = dict(prepared.parameters.get("resource_preparation", {}))

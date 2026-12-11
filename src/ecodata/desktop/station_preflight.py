@@ -4,7 +4,7 @@ from collections import defaultdict
 import pandas as pd
 
 from .shared_samples import point_keys
-from .station_bulk import eligible_station_rows, plan_station_matches
+from .station_bulk import eligible_station_rows, plan_before_station_trial, reserved_station_keys
 from .station_grid import EXACT, NEAREST
 
 
@@ -12,7 +12,15 @@ def reserve(execution, rows, protected):
     methods = {step for recipe in execution['recipe_steps'] for step in recipe if step in (EXACT, NEAREST)}
     if not methods:
         raise ValueError('此任务没有登记可用于验收的站点时间配对方法')
-    plans = plan_station_matches(rows, methods, execution)
+    if execution.get("station_screening_keys"):
+        # A new preparation round cannot reuse the previous score reserve.
+        scored = reserved_station_keys(execution, ('station_screening_score_keys', 'station_preflight_protected_keys'))
+        execution["station_screening_score_keys"] = {side: sorted(keys) for side, keys in scored.items()}
+        from .shared_samples import independent_station_rows
+
+        rows = {method: independent_station_rows(frame, dict(shared_development_keys=scored))
+                for method, frame in rows.items()}
+    plans = plan_before_station_trial(rows, methods, execution)
     execution['station_acceptance_plans'] = plans
     execution.setdefault('mutation_reservation', {'status': 'INSUFFICIENT'})[
         'station_preflight'] = 'native_record_reservation_v1'
@@ -79,17 +87,24 @@ def reconcile(task, rows, collisions, *, retry):
     return result
 
 
-def record_screen(trial, task, records):
+def record_screen(trial, task, records, scored_records):
     for frame in (trial.training, trial.development, trial.formal, *trial.fitting_history.values()):
         if not frame.empty:
             for grid, source in sources(task):
                 records[source].update(point_keys(frame, grid))
+    for frame in (trial.development, trial.formal):
+        if not frame.empty:
+            for grid, source in sources(task):
+                scored_records[source].update(point_keys(frame, grid))
 
 
-def attach_screen_records(task, records):
-    task['station_screening_keys'] = {
-        side: sorted(set().union(*(records[source] for grid, source in sources(task) if grid == is_grid)))
-        for side, is_grid in [('grid', True), ('observation', False)]}
+def attach_screen_records(task, records, scored_records):
+    for name, ledger in (("station_screening_keys", records), ("station_screening_score_keys", scored_records)):
+        previous = reserved_station_keys(task, (name,))
+        task[name] = {
+            side: sorted(set(previous.get(side, ())).union(*(ledger[source] for grid, source in sources(task)
+                                                             if grid == is_grid)))
+            for side, is_grid in [('grid', True), ('observation', False)]}
 
 
 def screening_rows(rows, execution, protected):
@@ -104,6 +119,11 @@ def screening_rows(rows, execution, protected):
         if method not in allowed:
             continue
         frame = eligible_station_rows(frame, method, execution) if not frame.empty else frame
+        plans = execution["station_acceptance_plans"]
+        alternatives = {key for key, plan in plans.items()
+                        if plan.get("pretrial_sampling") and plan["method"] != method}
+        if alternatives:
+            frame = frame.loc[~frame.station.astype(str).isin(alternatives)]
         confirmation = pd.Series(False, index=frame.index)
         evaluation = confirmation.copy()
         if not frame.empty:

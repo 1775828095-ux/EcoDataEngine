@@ -67,10 +67,12 @@ class StationGridFusion:
         self.method=method
         self.spec=AlgorithmSpec('fusion.station_grid_'+method,'Prior grid-to-station '+method+' estimate and missing fallback','1',
             'multi_source_fusion','available',('point_series','gridded_precipitation'),('continuous',),requires_training=True,
-            input_contract=dict(source_arity=2),capabilities=('multi_source_fusion','temporal_missing_recovery',
+            input_contract=dict(source_arity=2,requires_parameters=["sampling"]),capabilities=('multi_source_fusion','temporal_missing_recovery',
                 'station_grid_support_estimation','retained_observation_protection'),
             backend='xarray sampling + existing fit_affine_source/PriorSeriesCalibration + SeriesMissingFallback',
-            notes='Empirical point prediction from strictly prior paired data; not exact support equivalence or independent sensor evidence')
+            notes=('Daily precipitation amounts in mm/day only. Bind the current grid and current station point series '
+                   'as the two parents. Provide prior station training_reference and matching historical_simulation '
+                   'as task resources. Fits strictly on prior paired dates; does not establish exact support equivalence.'))
 
     def parameter_proposals(self,context,rng):
         if any(context.variable not in source.dataset for source in context.sources):

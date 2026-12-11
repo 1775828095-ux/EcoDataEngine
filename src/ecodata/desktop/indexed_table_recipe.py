@@ -431,6 +431,27 @@ def review(scan, task, steps, *, independent=False):
 def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     from ecodata.io.structures import export_structure, table_dataset
 
+    from .gap_comparison import MODEL_IDS, combine_series_reports, compare_series, donor_graph, series_result
+
+    if model_id in MODEL_IDS and task.get("dual_source_gap_recovery"):
+        outputs, evidence = [], []
+        with ExitStack() as stack:
+            left, right = pair(stack, scan, task)
+            groups = sorted(set(left.groups) & set(right.groups))
+            reserved = set(task["locked_holdout"]["groups"]) if task.get("locked_holdout") else None
+            for group in groups:
+                a,b = rows_for(left,group), rows_for(right,group)
+                if a.empty:
+                    continue
+                scores = a.index.union(b.index)[:0] if reserved is not None and group not in reserved else None
+                output, report = compare_series(a,b,variable=task["quantity"],unit=task["unit"],
+                                                graph=donor_graph(task),scored_index=scores)
+                outputs.append(output)
+                evidence.append(report)
+        if not outputs:
+            raise ValueError("表格双源补缺没有可核验的共同分组")
+        return series_result(outputs,combine_series_reports(evidence,outputs),task_id=task_id,variable=task["quantity"],
+                             unit=task["unit"],formats=[scan["rows"][index]["format"] for index, _ in task["fields"]])
     if task.get("search_after_rejection") or task.get('recommended_graphs') or task.get('allow_grouped_regime_mutation'):
         return run_search(scan, task_id, task, folder, progress, regime_key=regime_key)
     steps, = task["recipes"]
