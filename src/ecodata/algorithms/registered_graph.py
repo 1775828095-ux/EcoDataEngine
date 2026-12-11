@@ -28,7 +28,7 @@ def has_recommender():
     return _recommendation_session.get() is not None
 
 
-def apply_prepared_recommendation(registry,context,request,folder,*,components=None,resources=()):
+def apply_prepared_recommendation(registry,context,request,folder,*,components=None,resources=(),trial=None,on_wait=None,initial_failure=None):
     """The single late-binding consumer, after preparation and label isolation.
 
     Adapters declare ports. They do not choose algorithms, weights or search
@@ -45,21 +45,85 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
         payload['components']=components
         payload['resources']['named_ports']=list(resources)
         payload['graph_schema']['parents']='source:N, declared named resource, or preceding node'
-        payload['binding_scope']='Paired spatial estimates; only declared component ports can execute here'
+        payload['binding_scope']='Native task ports are execution hints. Other Registry algorithms may be proposed and checked locally.'
     save(folder/'prepared_recommendation_request.json',payload)
     key=hashlib.sha256(json.dumps(payload,sort_keys=True,default=str).encode()).hexdigest()
     result=dict(request,initial_algorithms=[],recommended_recipes=[],recommended_graphs=[])
-    receipt=dict(protocol='prepared-registry-recommendation-v2',request_sha256=key,attempts=[],cache_hit=key in session['cache'])
+    receipt=dict(protocol='prepared-registry-recommendation-v2',request_sha256=key,attempts=[],
+                 cache_hit=not initial_failure and key in session['cache'])
+    if trial is not None:
+        attempts = receipt["attempts"]
+        seen = set()
+        if initial_failure:
+            try:
+                seen.add(graph_signature(initial_failure["graph"]))
+            except (KeyError, TypeError):
+                pass  # A malformed first proposal can still be repaired.
+            message = dict(payload, previous_feedback=initial_failure, remaining_proposals=4)
+        else:
+            message = payload
+        for index in range(1, 5):
+            try:
+                if index == 1 and receipt["cache_hit"]:
+                    proposed = session["cache"][key]
+                else:
+                    sent = perf_counter()
+                    try:
+                        proposed = session["provider"](message)
+                    finally:
+                        if on_wait is not None:
+                            on_wait(perf_counter() - sent)
+                save(folder/f"prepared_recommendation_response_{index}.json", proposed)
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+                attempts.append(dict(status="PROVIDER_FAILED", reason=str(exc)))
+                break
+            if isinstance(proposed, dict) and proposed.get("action") == "stop":
+                attempts.append(dict(status="MODEL_STOPPED", reason=str(proposed.get("reason", ""))[:800]))
+                break
+            proposal = dict(id=f"prepared-ds-graph-{index}", scope=dict(variable=context.variable))
+            try:
+                if not isinstance(proposed, dict):
+                    raise ValueError("Recommendation must be a JSON object")
+                graph = validate(proposed.get("graph"), registry, len(context.sources),
+                                 components=components, resources=resources, for_recommendation=True)
+                proposal.update(graph=graph, reason=str(proposed.get("reason", ""))[:1200])
+                signature = graph_signature(graph)
+                if signature in seen:
+                    raise ValueError("Graph was already tried; change the algorithm, binding or parameters")
+                seen.add(signature)
+                receipt["status"] = "SEARCH_PROPOSAL"  # Structural admission only; trial status is tracked separately.
+                outcome = trial(proposal)
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+                outcome = dict(status="REJECTED", error=str(exc), failure=failure_feedback(exc))
+            attempt = dict(outcome, graph=proposal.get("graph"))
+            attempts.append(attempt)
+            if outcome["status"] == "PASS":
+                session["cache"][key] = proposed
+                result["recommended_graphs"] = [proposal]
+                receipt.update(status="SEARCH_PROPOSAL", numerically_verified=True)
+                break
+            if outcome["status"] == "BUDGET_STOP":
+                break
+            message = dict(payload, previous_feedback=attempt, previous_trials=list(attempts),
+                           remaining_proposals=4-index)
+        receipt.setdefault("status", "RECOMMENDATION_FAILED_OPEN_SEARCH_CONTINUES")
+        receipt.setdefault("numerically_verified", False)
+        receipt["trial_status"] = "PASS" if receipt["numerically_verified"] else "NO_VERIFIED_PATH"
+        seconds = perf_counter() - started
+        receipt["seconds"] = seconds
+        save(folder/"prepared_recommendation.json", receipt)
+        return result, seconds
+
     try:
         if receipt['cache_hit']:
             proposed=session['cache'][key]
-            graph=validate(proposed.get('graph'),registry,len(context.sources),components=components,resources=resources)
+            graph=validate(proposed.get('graph'),registry,len(context.sources),components=components,resources=resources, for_recommendation=True)
         else:
             for attempt in range(2):
                 proposed=session['provider'](payload)
                 save(folder/f'prepared_recommendation_response_{attempt+1}.json',proposed)
                 try:
-                    graph=validate(proposed.get('graph'),registry,len(context.sources),components=components,resources=resources)
+                    graph=validate(proposed.get('graph'),registry,len(context.sources),components=components,resources=resources, for_recommendation=True)
                     receipt['attempts'].append(dict(status='STRUCTURE_ADMITTED'))
                     session['cache'][key]=proposed
                     break
@@ -75,6 +139,31 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
     receipt['seconds']=seconds
     save(folder/'prepared_recommendation.json',receipt)
     return result,seconds
+
+
+def failure_feedback(error):
+    """Send bounded diagnostics without artifacts, sample values or full traces."""
+    details = getattr(error, "details", None) or {}
+    report = getattr(error, "report", None) or {}
+    attempts = details.get("connection_attempts") or report.get("connection_attempts") or []
+    last = attempts[-1] if attempts else {}
+    trace = getattr(error, "trace", ())
+    failed = next((row for row in reversed(trace) if row.get("status") == "FAIL"), {})
+    result = dict(reason=str(error)[:800], category=last.get("failure_kind", details.get("kind", "execution")),
+                  step=last.get("node") or details.get("step") or failed.get("node"),
+                  algorithm=last.get("algorithm") or details.get("algorithm") or failed.get("operation"))
+    if last.get("planning_status"):
+        result["planning_status"] = last["planning_status"]
+    for name in ("requirements", "actual_inputs", "expected_inputs"):
+        if name in details:
+            result[name] = details[name]
+    return result
+
+
+def named_products(graph, registry):
+    """Published product names for operators that create a different physical field."""
+    return {node["id"]: name for node in graph["nodes"]
+            if isinstance(name := registry.get(node["algorithm"]).spec.output_contract.get("variable"), str)}
 
 
 def graph_signature(graph):
@@ -158,14 +247,7 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
             record['proposed_graph'] = proposal['graph']
             try:
                 graph = validate(proposal['graph'], registry, len(context.sources),
-                                 components=components, resources=resources)
-                for node in graph['nodes']:
-                    if node['algorithm'] not in components:
-                        raise ValueError('Algorithm has no bound execution port: '+node['algorithm'])
-                    for name, value in node['parameters'].items():
-                        domain = components[node['algorithm']]['parameter_domains'].get(name)
-                        if not isinstance(value, (float, int)) or isinstance(value, bool) or domain is None or value not in domain:
-                            raise ValueError('Parameter outside registered domain: '+name)
+                                 components=components, resources=resources, for_recommendation=True)
                 proposal['graph'] = graph
                 signature = graph_signature(graph)
                 if signature in seen:
@@ -179,11 +261,18 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
                 outcome = trial(proposal)
                 seen[signature] = proposal['id']
             except (ValueError, KeyError, TypeError) as exc:
-                outcome = dict(status='REJECTED', error=str(exc))
+                outcome = dict(status='REJECTED', error=str(exc), failure=failure_feedback(exc))
             trials.append(dict(id=proposal['id'], graph=proposal['graph'], **outcome))
             record['trial'] = trials[-1]
             previous_feedback = dict(status=outcome['status'], trial_id=proposal['id'])
-            if 'action' not in response:  # Compatibility with the original single-graph transport.
+            if outcome.get('error'):
+                previous_feedback['reason'] = str(outcome['error'])[:800]
+            if outcome.get('failure'):
+                previous_feedback['failure'] = outcome['failure']
+            if outcome['status'] == 'BUDGET_STOP':
+                stop_reason = 'TRIAL_BUDGET_EXHAUSTED'
+                break
+            if 'action' not in response and outcome['status'] == 'PASS':
                 stop_reason = 'LEGACY_SINGLE_GRAPH'
                 break
         except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
@@ -421,40 +510,34 @@ def resolve_bridges(graph, registry, context, *, components=None, resources=()):
             steps.append(step)
         if steps:
             by_pair[(diagnostic['node'], parent)] = steps
+    preview = plan_port_adapters(validated, by_pair)
+    return validate(preview, registry, len(context.sources), components=components, resources=resources, max_nodes=16)
+
+
+def plan_port_adapters(graph, by_pair):
+    """Compile port diagnostics for APE and retain the references on each input."""
+    from .ape_planner import plan_operations
+    from .graph_bridges import materialize_parent_bridges
+
     if not by_pair:
-        return validated
-    new_nodes = []
-    used_ids = {f'source:{i}' for i in range(len(context.sources))} | set(resources) | {n['id'] for n in validated['nodes']}
-    rewire: dict[tuple[str, str], str] = {}
-    for idx, node in enumerate(validated['nodes']):
-        updated_parents = []
-        for p in node['parents']:
-            steps = by_pair.get((node['id'], p))
-            cur = p
-            if steps and (node['id'], p) not in rewire:
-                for b_idx, step in enumerate(steps):
-                    bid = f"bridge_{node['id']}_{b_idx}"
-                    while bid in used_ids:
-                        bid = bid + '_'
-                    used_ids.add(bid)
-                    step_parents = [cur]
-                    for ep in step.get('parents_extra', ()):
-                        mapped = rewire.get((node['id'], ep), ep)
-                        if mapped not in step_parents:
-                            step_parents.append(mapped)
-                    new_nodes.append(dict(id=bid, algorithm=step['algorithm'], parents=step_parents, parameters=dict(step.get('parameters') or {})))
-                    cur = bid
-                rewire[(node['id'], p)] = cur
-            elif (node['id'], p) in rewire:
-                cur = rewire[(node['id'], p)]
-            updated_parents.append(cur)
-        new_nodes.append(dict(id=node['id'], algorithm=node['algorithm'], parents=updated_parents, parameters=dict(node['parameters'])))
-    if len(new_nodes) > 16:
-        raise ValueError('Auto-bridged graph exceeds 16-node limit')
-    return validate(dict(nodes=new_nodes, output=validated['output']), registry, len(context.sources), components=components, resources=resources, max_nodes=16)
+        return graph
+    used = {n["id"] for n in graph["nodes"]}
+    nodes = []
+    for node in graph["nodes"]:
+        ports = node["parents"]
+        options = {}
+        for position, parent in enumerate(ports):
+            for step in by_pair.get((node["id"], parent), ()):
+                # The execution materializer accepts references relative to this consumer.
+                references = [f"source:{ports.index(ref)}" for ref in step.get("parents_extra", ())]
+                atom = dict(step, parents_extra=references) if references else step
+                options.setdefault(position, []).append(atom)
+        routes = plan_operations(options, {}) if options else ()
+        nodes.extend(materialize_parent_bridges(node, routes[0], used) if routes else [node])
+    return dict(nodes=nodes, output=graph["output"])
 
 
-def validate(graph, registry, source_count, *, components=None, resources=(), source_states=None, strict_ports=False, max_nodes=8):
+def validate(graph, registry, source_count, *, components=None, resources=(), source_states=None, strict_ports=False, max_nodes=8, for_recommendation=False):
     """Validate a small explicit DAG, including every node's real source parents.
 
     Sources use source:0, source:1, ... within the prepared public request. No
@@ -476,26 +559,40 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         if not isinstance(identifier, str) or not identifier or identifier in known:
             raise ValueError('Duplicate, absent or reserved node identity')
         from types import SimpleNamespace
-        algorithm=node.get('algorithm')
-        if components and algorithm in components:
-            plugin = None
-            spec = SimpleNamespace(id=algorithm,status='available',category='task_component',input_contract=components[algorithm])
-            contract_domains = set()
-        else:
-            plugin = registry.get(algorithm)
-            spec = plugin.spec
-            if not is_executable_plugin(spec, plugin) or spec.category == 'validation':
-                raise ValueError('Algorithm unavailable for processing: ' + spec.id)
-            contract_domains = set(contract_for_spec(spec, plugin).parameter_domains)
-        if spec.status != 'available' or spec.category == 'validation':
-            raise ValueError('Algorithm unavailable for processing: ' + spec.id)
+        from .contracts import accepts_source_count
+
+        algorithm = node.get('algorithm')
         parents = node.get('parents')
         if not isinstance(parents, list) or not parents or any(p not in known for p in parents):
             raise ValueError('Explicit topological source/parent bindings required')
-        from .contracts import accepts_source_count
         if len(set(parents)) != len(parents):
-            raise ValueError('Duplicate input edges to '+spec.id)
-        if not accepts_source_count(spec.input_contract,len(parents)):
+            raise ValueError('Duplicate input edges to '+str(algorithm))
+        native = (components or {}).get(algorithm)
+        plugin = None
+        if for_recommendation and native is not None and not accepts_source_count(native, len(parents)):
+            try:
+                plugin = registry.get(algorithm)
+            except KeyError:
+                pass
+            else:
+                native = None  # The registered operator can support more bindings than its native task shortcut.
+        if native is not None:
+            spec = SimpleNamespace(id=algorithm, status='available', category='task_component', input_contract=native)
+            contract_domains = set()
+        else:
+            plugin = plugin or registry.get(algorithm)
+            spec = plugin.spec
+            if not for_recommendation and (not is_executable_plugin(spec, plugin) or spec.category == 'validation'):
+                raise ValueError('Algorithm unavailable for processing: '+spec.id)
+            contract_domains = set(contract_for_spec(spec, plugin).parameter_domains)
+        # A retained-observation edge is separate from field arguments in
+        # paired tasks. The runtime still verifies its role and availability.
+        count = len(parents)
+        if (plugin is not None and components is not None and spec.requires_observations
+                and parents[-1] == "observations" and "observations" in resources
+                and not accepts_source_count(spec.input_contract, count)):
+            count -= 1
+        if not accepts_source_count(spec.input_contract,count):
             raise ValueError('Parent arity conflict: ' + spec.id)
         parameters = node.get('parameters', {})
         if not isinstance(parameters, dict):
@@ -510,6 +607,10 @@ def validate(graph, registry, source_count, *, components=None, resources=(), so
         if plugin is not None:
             from .port_contracts import validate_parameter_values
             validate_parameter_values(spec, parameters)
+        else:
+            for name, domain in spec.input_contract.get('parameter_domains', {}).items():
+                if name in parameters and isinstance(domain, (list, tuple)) and parameters[name] not in domain:
+                    raise ValueError('Parameter outside registered domain: ' + name)
         normalized.append(dict(id=identifier, algorithm=spec.id, parents=list(parents), parameters=parameters))
         known.add(identifier)
     by_id = {n['id']: n for n in normalized}
@@ -570,7 +671,29 @@ def method_replacement(registry, context, algorithm, parameters, reason):
                 cause=reason)
 
 
-def execute_recommendation(search, recommendation):
+def _output_unit_step(registry, context, output, target):
+    """Ask APE for a delivery conversion only when the real output admits it."""
+    from .ape_planner import plan_operations
+    from ecodata.core.schemas import EcoDataBundle
+
+    field = output.get(context.variable)
+    current = field.attrs.get('units') if field is not None else None
+    if not current or not target or current == target:
+        return None
+    try:
+        bridge = registry.get('units.harmonize')
+    except KeyError:
+        return None
+    params = {'target_unit': target}
+    local = replace(context, sources=(EcoDataBundle(output),), validation_reference=None,
+                    parameters={**context.parameters, **params})
+    if bridge.spec.status != 'available' or not bridge.compatibility(local).eligible:
+        return None
+    atom = dict(algorithm=bridge.spec.id, parameters=params)
+    return next((atom for route in plan_operations({0: [atom]}, {}) if route.get(0) == [atom]), None)
+
+
+def execute_recommendation(search, recommendation, *, counters=None):
     """Consume explicit edges using the existing compatibility, executor and ledger."""
     from .ape_capabilities import plan_connection
     from .ape_planner import ApePlanningError
@@ -584,20 +707,53 @@ def execute_recommendation(search, recommendation):
         for parameters in options:
             if search.exhausted():
                 raise ValueError('Recommendation stopped by shared search budget')
-            key = search.intern(spec.id, parents, parameters)
+            key = search.intern(spec.id, parents, parameters, preserve_parents=True)
             assessed = search.evaluated.get(key)
             if assessed is None:
                 trial = search.candidate(None, None, spec, parents, parameters, 'registered_graph_recommendation')
                 if not trial:
                     continue
                 assessed = search.execute(trial['child'], 'registered_graph_recommendation')
+            elif counters is not None:
+                counters['cache_hits'] = counters.get('cache_hits', 0) + 1
             if key in search.states:
                 produced = True
                 if not terminal or (assessed or {}).get('status') == 'ELIGIBLE_OUTPUT':
                     return key, None, produced
+                converted = adapt_output_unit(key)
+                if converted is not None:
+                    return converted, None, produced
             assessed = assessed or {}
             reason = assessed.get('terminal_reason') or assessed.get('error') or 'No usable field'
         return None, reason, produced
+
+    def adapt_output_unit(key):
+        """Plan on the actual terminal field, keeping threshold/scaling operations in their declared units."""
+        if search.evaluated.get(key, {}).get('status') != 'INTERMEDIATE_ONLY' or search.exhausted():
+            return None
+        output = search.states[key]
+        target = search.context.model_constraints.get('unit') or search.request.get('unit')
+        try:
+            step = _output_unit_step(search.registry, search.context, output, target)
+        except ApePlanningError as exc:
+            recommendation.setdefault('adaptation', []).append(dict(node=graph['output'], edge='task_output',
+                planner='APE', target_unit=target, status='PLANNING_FAILED', reason=str(exc)))
+            return None
+        if step is None:
+            return None
+        receipt = dict(node=graph['output'], edge='task_output', planner='APE',
+                       from_unit=output[search.context.variable].attrs['units'], target_unit=target)
+        recommendation.setdefault('adaptation', []).append(receipt)
+        if search.exhausted():
+            receipt.update(status='BUDGET_STOP', reason='Shared search budget exhausted before applying output conversion')
+            return None
+        converted, reason, _ = trial_node(search.registry.get(step['algorithm']).spec, [key], [step['parameters']])
+        result = search.evaluated.get(converted, {})
+        if result.get('status') == 'ELIGIBLE_OUTPUT':
+            receipt.update(status='EXECUTED', algorithm=step['algorithm'], output_key=converted)
+            return converted
+        receipt.update(status='REJECTED', reason=reason or result.get('terminal_reason') or result.get('status'))
+        return None
 
     bindings = {f'source:{i}': root for i, root in enumerate(search.roots)}
     for node in graph['nodes']:
@@ -605,9 +761,16 @@ def execute_recommendation(search, recommendation):
             raise ValueError('Recommendation stopped by shared search budget')
         parents = [bindings[p] for p in node['parents']]
         spec = search.registry.get(node['algorithm']).spec
-        options = [node['parameters']] if node['parameters'] else list(search.options(spec, parents))
+        option_error = None
+        try:
+            options = [node['parameters']] if node['parameters'] else list(search.options(spec, parents))
+        except (KeyError, TypeError, ValueError) as exc:
+            # A parameter domain may only be defined on the adapted parent.
+            options, option_error = [], str(exc)
         terminal = node['id'] == graph['output']
         key, reason, produced = trial_node(spec, parents, options, terminal)
+        if option_error:
+            reason += ': ' + option_error
         if key is None and not produced:
             local = replace(search.context, sources=tuple(EcoDataBundle(search.states[p]) for p in parents),
                             validation_reference=None)
@@ -640,16 +803,25 @@ def execute_recommendation(search, recommendation):
                         break
                 if blocked:
                     continue
-                options = [node['parameters']] if node['parameters'] else list(search.options(spec, bridged))
+                try:
+                    options = [node['parameters']] if node['parameters'] else list(search.options(spec, bridged))
+                except (KeyError, TypeError, ValueError) as exc:
+                    reason = f"No parameter binding after adaptation for {spec.id}: {exc}"
+                    continue
                 key, reason, _ = trial_node(spec, bridged, options, terminal)
                 if key is not None:
                     parents = bridged
                     break
         if key is None and node['parameters'] and not search.exhausted():
-            alternatives = [option for option in islice(search.options(spec, parents), 8)
-                            if option != node['parameters']]
+            try:
+                alternatives = [option for option in islice(search.options(spec, parents), 8)
+                                if option != node['parameters']]
+            except (KeyError, TypeError, ValueError) as exc:
+                reason = f"{reason}; alternative parameter binding failed: {exc}"
+                alternatives = []
             if alternatives:
                 key, reason, _ = trial_node(spec, parents, alternatives, terminal)
+        missing = []
         if key is None and not search.exhausted():
             from .task_resources import missing_resource_reasons, required_resources, resolve_context_resources
 
@@ -657,27 +829,52 @@ def execute_recommendation(search, recommendation):
                             validation_reference=None)
             roles = required_resources(spec)
             local = resolve_context_resources(local, roles)
-            replacement = method_replacement(search.registry, local, spec.id, node["parameters"],
-                                             "; ".join(missing_resource_reasons(local, roles)))
+            missing = missing_resource_reasons(local, roles)
+            replacement = method_replacement(search.registry, local, spec.id, node["parameters"], "; ".join(missing))
             if replacement:
                 alternate = search.registry.get(replacement["algorithm"]).spec
                 key, reason, _ = trial_node(alternate, parents, [replacement["parameters"]], terminal)
                 recommendation.setdefault("replanning", []).append(dict(replacement, node=node["id"],
                     status="EXECUTED" if key is not None else "FAILED", failure=None if key is not None else reason))
         if key is None:
-            raise ValueError(f'Recommended node {node["id"]} ({spec.id}), '
-                             f'parents {node["parents"]}, cannot be used: {reason}')
+            from .dag import DAGError
+            from .port_contracts import PortState, contract_for_spec
+            expected = contract_for_spec(spec, search.registry.get(spec.id))
+            raise DAGError(f'Recommended node {node["id"]} ({spec.id}), '
+                           f'parents {node["parents"]}, cannot be used: {reason}',
+                           details=dict(kind="missing_resource" if missing else
+                                        "output_quality" if produced else "incompatible_or_execution_failed",
+                                        step=node["id"], algorithm=spec.id, requirements=missing,
+                                        actual_inputs=[PortState.from_dataset(search.states[p], search.context.variable,
+                                            semantic_type=search.context.semantic_type).model_dump() for p in parents],
+                                        expected_inputs={name: port.model_dump() for name, port in expected.input_ports.items()}))
         bindings[node['id']] = key
     sink = bindings[graph['output']]
+    if not graph['nodes']:
+        if sink not in search.evaluated and not search.exhausted():
+            search.execute(sink, 'recommended_source')
+        converted = adapt_output_unit(sink)
+        if converted is not None:
+            sink = converted
     assessed=search.evaluated.get(sink,{})
     if assessed.get('status') != 'ELIGIBLE_OUTPUT':
         reason=assessed.get('terminal_reason') or assessed.get('error') or assessed.get('status','not evaluated')
-        raise ValueError('Recommended output failed final requirements or numerical evaluation: '+str(reason))
+        from .dag import DAGError
+        from .port_contracts import PortState
+        terminal = next((node for node in graph["nodes"] if node["id"] == graph["output"]), {})
+        raise DAGError('Recommended output failed final requirements or numerical evaluation: '+str(reason),
+                       details=dict(kind="output_quality", step=graph["output"],
+                                    algorithm=terminal.get("algorithm"),
+                                    actual_inputs=[PortState.from_dataset(search.states[sink], search.context.variable,
+                                        semantic_type=search.context.semantic_type).model_dump()],
+                                    expected_inputs=dict(unit=search.context.model_constraints.get("unit"),
+                                                         scope="task output and validation coordinates")))
     return sink
 
 
 def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridged=False,
-                        resource_acquisition=None, output_check=None):
+                        resource_acquisition=None, output_check=None, measure_coverage=False,
+                        account=None, phase='search', delivery_unit=None):
     """Execute direct first, then replan failing edges from their actual values."""
     from heapq import heappop, heappush
     from itertools import count
@@ -691,7 +888,7 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
     from ecodata.core.schemas import EcoDataBundle
 
     graph = validate(graph, registry, len(context.sources), max_nodes=16 if prebridged else 8)
-    executor = Executor(context, registry, resource_acquisition=resource_acquisition,
+    executor = Executor(context, registry, account=account, phase=phase, resource_acquisition=resource_acquisition,
                         defer_resource_preparation=auto_bridge)
     budget = 16
     tie = count()
@@ -700,6 +897,19 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
     trials = []
     last_error = None
     last_quality_error = None
+
+    def enqueue(candidate, route, approved):
+        signature = graph_signature(candidate), frozenset(approved)
+        if signature in seen:
+            return
+        if len(seen) >= budget:
+            trials[-1]["budget_exhausted"] = f"{budget} distinct graph routes"
+            return
+        seen.add(signature)
+        distortion, work = bridge_cost(step["algorithm"] for item in route for step in item["steps"])
+        method_changes = sum("replacement" in item for item in route)
+        heappush(alternatives, ((method_changes, distortion, work), next(tie), candidate, route))
+
     while alternatives:
         _, _, graph, path = heappop(alternatives)
         bindings = {f"source:{i}": f"s{i}" for i in range(len(context.sources))}
@@ -720,7 +930,12 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
         sink = bindings[graph["output"]]
         kind = "output_quality"
         try:
-            result, trace = executor.execute(records, sink)
+            result, trace = (executor.execute(records, sink, measure_variable=context.variable) if measure_coverage
+                             else executor.execute(records, sink))
+            if measure_coverage:
+                for step in trace:
+                    if step['node'] in by_key:
+                        step['graph_node'] = by_key[step['node']]['id']
             quality = output_check(result, graph) if output_check is not None else None
         except ValidationError as exc:
             last_quality_error = exc
@@ -731,12 +946,35 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
             # A convertible output-unit mismatch can be addressed on the
             # selected consumer inputs. Other quality failures only try already
             # admitted alternatives; they cannot downgrade the acceptance gate.
-            if not auto_bridge or node is None or not any(
+            if not auto_bridge or not any(
                     check["id"] == "output.unit" and check["status"] == "BLOCK"
                     for check in (exc.report or {}).get("checks", ())):
                 continue
+            if delivery_unit:
+                if any(item.get('edge') == 'task_output' for item in path):
+                    continue
+                try:
+                    step = _output_unit_step(registry, context, result, delivery_unit)
+                    if not step:
+                        continue
+                    identifier = 'delivery_unit'
+                    while identifier in bindings:
+                        identifier += '_'
+                    adapter = dict(step, id=identifier, parents=[graph['output']])
+                    candidate = validate(dict(nodes=[*graph['nodes'], adapter], output=identifier),
+                                         registry, len(context.sources), max_nodes=16)
+                except ValueError as error:
+                    trials[-1]['planning_issue'] = str(error)
+                    continue
+                entry = dict(node=identifier, edge='task_output', planner='APE', steps=[adapter])
+                enqueue(candidate, [*path, entry], approved | {identifier})
+                continue
+            if node is None:
+                continue
             reason = str(exc)
         except DAGError as exc:
+            if exc.details.get('budget_exhausted'):
+                raise
             key = exc.trace[-1].get("node") if exc.trace else None
             node = by_key.get(key)
             if node is None or not (auto_bridge or context.parameters.get("allow_method_replanning") is True):
@@ -822,17 +1060,8 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
             candidate_approved = frozenset(approved)
             if details.get("planner") == "APE":
                 candidate_approved = candidate_approved.union([node["id"], *(step["id"] for step in inserted[:-1])])
-            signature = graph_signature(candidate), candidate_approved
-            if signature in seen:
-                continue
-            if len(seen) >= budget:
-                trials[-1]["budget_exhausted"] = f"{budget} distinct graph routes"
-                continue
-            seen.add(signature)
             route = [*path, dict(node=node["id"], steps=inserted[:-1], **details)]
-            distortion, work = bridge_cost(step["algorithm"] for item in route for step in item["steps"])
-            method_changes = sum("replacement" in item for item in route)
-            heappush(alternatives, ((method_changes, distortion, work), next(tie), candidate, route))
+            enqueue(candidate, route, candidate_approved)
     if last_quality_error is not None:
         raise ValidationError(str(last_quality_error),
                               dict(last_quality_error.report or {}, connection_attempts=trials)) from last_quality_error
@@ -844,6 +1073,25 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
     raise ValueError("No registered graph was executed")
 
 
+def profile_sample(dataset, *, limit=4096):
+    """Take a bounded, deterministic subset before any numeric field inspection."""
+    from math import prod
+
+    sizes = dict(dataset.sizes)
+    counts = dict(sizes)
+    while prod(max(size, 1) for size in counts.values()) > limit:
+        axis = max(counts, key=counts.get)
+        counts[axis] = (counts[axis] + 1) // 2
+    # Contiguous hyperslabs stay bounded at disk level, including on backends
+    # that implement multi-axis fancy indexing by reading a large bounding box.
+    indexers = {}
+    for axis, size in sizes.items():
+        if counts[axis] < size:
+            start = (size - counts[axis]) // 2
+            indexers[axis] = slice(start, start + counts[axis])
+    return dataset.isel(indexers) if indexers else dataset
+
+
 def proposal_request(registry, context, request):
     """Reference-free public decision payload for any recommendation transport."""
     from ecodata.algorithms.semantic_requirements import DataSemantics, EvidenceValue, SemanticFeatureExtractor, UNKNOWN
@@ -853,8 +1101,21 @@ def proposal_request(registry, context, request):
         parameters=dict(context.parameters,**({'raster_target_times':request['target_times']} if request.get('target_times') else {})))
     extractor=SemanticFeatureExtractor()
     confirmed = dict(nonnegative=bool(context.model_constraints.get('nonnegative')))
+    from ecodata.core.schemas import EcoDataBundle
+    samples = [profile_sample(source.dataset) for source in context.sources]
+    sampled = [sample is not source.dataset for sample, source in zip(samples, context.sources)]
     def field_semantics(dataset):
         return extractor.extract(dataset, context.variable, confirmed=confirmed)
+
+    def coordinates(dataset):
+        result = {}
+        for axis in ("time", "lat", "lon", "x", "y"):
+            coord = dataset.coords.get(axis)
+            if coord is not None and coord.ndim == 1 and coord.size:
+                endpoints = coord.isel({coord.dims[0]: [0, -1]}).values
+                result[axis] = dict(count=coord.size, first=str(endpoints[0]), last=str(endpoints[-1]),
+                                    basis="axis_endpoints", coverage_continuity="unverified")
+        return result
 
     def describe_source(dataset):
         if context.variable in dataset:
@@ -863,9 +1124,9 @@ def proposal_request(registry, context, request):
                     variables={name: dict(dimensions=list(field.dims), unit=field.attrs.get('units'))
                                for name, field in dataset.data_vars.items()})
 
-    features = [describe_source(source.dataset) for source in context.sources]
+    features = [describe_source(sample) for sample in samples]
     target=extractor.task_target(context,request)
-    semantic_input = next((source.dataset for source in context.sources if context.variable in source.dataset), None)
+    semantic_input = next((sample for sample in samples if context.variable in sample), None)
     if semantic_input is None and not context.sources and context.observations is not None and not context.observations.empty:
         import xarray as xr
         semantic_input=xr.Dataset({context.variable:('record',context.observations.value.to_numpy())})
@@ -881,7 +1142,10 @@ def proposal_request(registry, context, request):
                                   EvidenceValue(confirmed, evidence, UNKNOWN), unknown_axes, context.variable)
     else:
         raise ValueError('No actual data for a recommendation context')
-    discovery = discover(registry, context)
+    discovery_context = replace(context, sources=tuple(EcoDataBundle(sample) for sample in samples)) if any(sampled) else context
+    discovery = discover(registry, discovery_context)
+    if any(sampled):
+        discovery["evidence_scope"] = "sampled_root_probe; full execution decides compatibility and coverage"
     root_matches = {}
     if not context.input_quality or context.input_quality.get('status') != 'BLOCK':
         for row in discovery['algorithms']:
@@ -892,6 +1156,9 @@ def proposal_request(registry, context, request):
     decision=AlgorithmSelector(registry).decide(context,target,adapter_compatibility=root_matches,
         semantics=semantics).as_dict()
     decision.pop('seconds',None)
+    for value, sample_only in zip(features, sampled):
+        if sample_only:
+            value["evidence_scope"] = "bounded_sample; counts, quality and inferred resolution describe the sample"
     observation_summary=None
     if context.observations is not None:
         table=context.observations
@@ -903,9 +1170,15 @@ def proposal_request(registry, context, request):
     return dict(stage='registered_graph',protocol=VERSION,task=request['task'],
         variable=context.variable,semantic_type=context.semantic_type,
         sources=[dict(id=f'source:{i}',features=value,
-            port_state=PortState.from_dataset(context.sources[i].dataset,context.variable,semantic_type=context.semantic_type).model_dump(),
-            provenance=context.sources[i].dataset.attrs.get('feature_scope','Actual parsed/isolated input')) for i,value in enumerate(features)],
+            data_profile=dict(dimensions=dict(source.dataset.sizes), sampled_dimensions=dict(samples[i].sizes),
+                              sample_only=sampled[i], coordinates=coordinates(source.dataset),
+                              continuity_inferred_from_samples=False),
+            port_state=PortState.from_dataset(source.dataset,context.variable,semantic_type=context.semantic_type).model_dump(),
+            provenance=source.dataset.attrs.get('feature_scope','Actual parsed/isolated input'))
+            for i,(source,value) in enumerate(zip(context.sources, features))],
         requirements=decision,discovery=discovery,algorithms=catalogue(registry),
+        recommendation_scope=dict(selection='full_registry', components_are='native execution hints',
+                                  conditional_candidates='Allowed to propose; local execution verifies prerequisites'),
         target=dict(latitude=list(context.target_lat) if context.target_lat is not None else None,
             longitude=list(context.target_lon) if context.target_lon is not None else None,
             times=request.get('target_times'),unit=context.model_constraints.get('unit'),

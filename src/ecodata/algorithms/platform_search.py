@@ -965,8 +965,16 @@ def _process_with_stability(inputs,request,folder,*,budget=None,seed=11,progress
 def _process_current_input(inputs,request,folder,*,budget=None,seed=11,progress=None):
     """Normal reconstruction entry: new input, new decision, no old graph."""
     if {'fixed_graph','composition'}&set(request):raise ValueError('Declare the target, not a prescribed graph, for current-input search')
+    paired = request.get('adapter') == 'paired_station_calibration'
+    if paired:
+        # The paired adapter measures continuous observations against their matched background.
+        request = dict(request)
+        request.setdefault('semantic_type', 'continuous')
     if request.get('semantic_type')!='continuous':raise ValueError('Current-input reconstruction requires a continuous variable and a defined numerical error metric')
     if request.get('mutation_control','random')!='random':raise ValueError('Current-input reconstruction uses the random mutation backend')
+    if paired:
+        return submit_search(inputs, dict(request, decision_policy='current_input'), None, folder,
+                             budget=budget, mode='PortraitMutation', seed=seed, progress=progress)
     parsed,_=parse_inputs(inputs)
     from ecodata.algorithms.spatial_fusion_task import applies
     if applies(parsed,request):

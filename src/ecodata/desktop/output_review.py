@@ -429,6 +429,38 @@ def cards(result, check):
         if entry.get('backend')=='statistical_preprocessing' and isinstance(reports,dict):
             reports=[reports]
         for report in reports if isinstance(reports,list) else []:
+            if grid_coverage := report.get('joint_grid_coverage'):
+                possible = sum(row['window_cells'] for row in grid_coverage)
+                valid = sum(row['joint_cells'] for row in grid_coverage)
+                tested = len(report.get('searched_joint_coverage', ()))
+                items.append(dict(task=entry['task'],title='双网格共同有效区',selected=False,
+                    metrics={},methods=[],parameters='',proxy=False,performed=True,format_line=format_line,
+                    reason=f'共同有效格点占 {valid / possible:.2%}（{valid}/{possible} 个格点时次）。'
+                           f'在预留范围内使用 {tested} 个切片寻优。逐时次覆盖率见运行报告。'))
+                station = report.get('station_comparison') or {}
+                if station.get('status') == 'SCORED':
+                    errors = '、'.join(f"{name} {station[key]['RMSE']:.4g}" for name,key in
+                                     [('双源候选','candidate'),('主网格','primary'),('备网格','backup')])
+                    items.append(dict(task=entry['task'],title='双网格与实测站点对照',selected=False,
+                        metrics={},methods=[],parameters='',proxy=False,performed=True,format_line=format_line,
+                        reason=f"在 {station['station_count']} 个站的 {station['points']} 个相同记录上比较 RMSE。{errors}。"))
+            if coverage := report.get("station_score_coverage"):
+                search_detail = (f"本轮分配了 {coverage['search_slots']} 个融合寻优名额。"
+                                 if coverage.get("search_slots") else "")
+                missing_id = (f"另有 {coverage['unidentified_rows']} 条记录缺少站点编号。"
+                              if coverage.get("unidentified_rows") else "")
+                preflight = (f"拟合与六个评分时间块均有足够时刻的站点 {coverage['ready']} 个，"
+                             f"时刻不足仅可试用 {coverage['trial_only']} 个，预检无法完成 {coverage['unavailable']} 个。"
+                             if any(coverage.get(k) for k in ('ready', 'trial_only', 'unavailable')) else "")
+                diagnostic = (f"其中 {coverage['development_only']} 个站只有开发期背景诊断。"
+                              if coverage.get('development_only') else "")
+                items.append(dict(task=entry["task"], title="站点背景评分覆盖", selected=False,
+                    metrics={}, methods=[], parameters="", proxy=False, performed=True, format_line=format_line,
+                    reason=(f"共 {coverage['total']} 个站点，{coverage['scored']} 个有背景评分，"
+                            f"{coverage['unscored']} 个未能评分。{diagnostic}{missing_id}{preflight}{search_detail}逐站分数、样本数与原因见 "
+                            f"{coverage['score_file']}。")))
+                if not report.get("methods") and not report.get("mutation_search"):
+                    continue
             if entry.get('backend') in {'statistical_preprocessing','structure_conversion'} and report.get('methods'):
                 items.append(dict(task=entry['task'],title=recipe_name(report['methods']),selected=False,
                     metrics={},methods=report['methods'],parameters='',proxy=False,performed=True,
@@ -458,7 +490,7 @@ def cards(result, check):
                         methods=[], parameters="", proxy=False, format_line=format_line,
                         reason=f"补位 {gap['filled']} 个像元记录，剩余缺测 {gap['unresolved']} 个。"))
                 continue
-            if entry.get("backend")=="station_grid":
+            if entry.get("backend")=="station_grid" or report.get("mutation_search") is not None:
                 methods=report["methods"]
                 title=recipe_name(methods)
                 mutation=report.get('mutation_search')
@@ -469,7 +501,9 @@ def cards(result, check):
                     final=mutation.get('independent_evaluation') or {}
                     baseline=mutation.get('baseline_final') or {}
                     review=mutation.get('recommendation_review')
-                    recommended=bool(best) if review is None else review['recommended']
+                    has_product=bool(mutation.get('product'))
+                    recommended=bool(best) and has_product and (review is None or review['recommended'])
+                    retained=has_product and mutation.get('delivery_status')=='BASELINE_RETAINED'
                     confirmation=(f"后段复核 RMSE {final['RMSE']:.4g}；背景对照 {baseline['RMSE']:.4g}；样本 {final['denominator']}（不参与选型）"
                         if 'RMSE' in final and 'RMSE' in baseline else '后段复核未完成')
                     audit=[f"公共搜索：{mutation.get('status')}；实际新变异执行 {mutation.get('mutation_actual_new_executions',0)}；提议/筛选尝试 {mutation.get('attempts',0)}",
@@ -488,20 +522,37 @@ def cards(result, check):
                             'RECOMMENDED_WITHIN_OBSERVED_WINDOWS':'已通过当前观测窗口的复检，不保证未来效果'}.get(review['status'],review['status'])
                         audit.append('分块初筛＋一次独立复检：'+review_label+'（'+review['status']+'）；时间块不是独立统计重复')
                         audit.append('搜索目标：各时间块RMSE等权平均；缺块时只作探索诊断，不能推荐')
+                    if not has_product:
+                        reason='该站点未生成可交付产品。'
+                        if detail := mutation.get('baseline_score_reason') or mutation.get('error') or mutation.get('stop_reason') or mutation.get('reason'):
+                            reason += ' 停止原因：' + ('搜索预算已用完' if detail=='RESOURCE_BUDGET_EXHAUSTED' else str(detail))
+                    elif retained:
+                        reason='增强方案未获推荐，本次交付原始背景。'
+                    elif review is not None and not recommended:
+                        reason='本次增强候选未获推荐。'
+                    else:
+                        reason='精度改善以独立复核记录为准。'
                     items.append(dict(task=entry['task'],title='公共变异选型 · '+str(mutation.get('station','')),
                         family='实际数值变异',rank=1,selected=recommended,metrics=metrics,methods=operations,steps=operations,
                         parameters='',proxy=False,format_line=format_line,performed=bool(mutation.get('product')),audit=audit,
                         selection_reason='从已注册且契约相容的算法生成图，以真实验证误差选型；不是全局最优保证。',
-                        selection_reference='隔离的中段验证观测',reason=('仅作探索候选；默认下载保留背景，候选另存，不代表增强已推荐。' if review is not None and not recommended else '状态与失败如实显示；不把有产品等同于变异已验收或精度提高。')))
-                    if review is not None and not recommended:
-                        raw=dict(mutation['baseline_selection']);raw['count']=raw['denominator']
+                        selection_reference='隔离的中段验证观测',reason=reason))
+                    if review is not None and not recommended and retained:
+                        score=mutation.get('baseline_selection') or {}
+                        raw=dict(score,count=score['denominator']) if {'RMSE','MAE','denominator'} <= score.keys() else {}
                         items.append(dict(task=entry['task'],title='默认背景 · 候选可试用但未确认' if review.get('candidate_trial_available') else '背景保留 · 增强方案未通过推荐关卡',family='保守交付',rank=2,
                             selected=True,metrics=raw,methods=['source'],steps=['source'],parameters='',proxy=False,
                             selection_label='默认保留',selection_reason='增强方案未通过预先固定的分块复检关卡；不重新选图、不重抽样，默认保留背景。',
                             selection_reference='相同队列背景对照',
                             format_line=format_line,performed=bool(mutation.get('product')),audit=['推荐状态：'+review['status'],
                             '原始背景保留，不保证其绝对准确；不是利用复检重新挑选另一算法'],
-                            reason='验证或复检证据不足、收益不稳定时按预先固定规则保留背景；原始文件不变。'))
+                            reason='按预定规则保留原始背景。' if raw else '已保留原始背景，本次未记录完整的中段背景评分。'))
+                    elif mutation.get('baseline_score_status')=='SCORED':
+                        score=mutation['baseline_selection']
+                        items.append(dict(task=entry['task'],title='背景评分 · '+str(mutation['station']),
+                            selected=False,metrics=dict(score,count=score['denominator']),methods=['source'],
+                            parameters='',proxy=False,format_line=format_line,performed=True,
+                            reason='在该站点的中段配对观测上计算，用作候选融合方案的对照。'))
                     continue
                 score=report.get("heldout_correction")
                 baseline=report.get("heldout_baseline")

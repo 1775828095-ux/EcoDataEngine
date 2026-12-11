@@ -137,6 +137,20 @@ def test_algorithm_selector_discovers_dynamic_multistep_dags():
     assert any(len(d["graph"]["nodes"]) >= 2 for d in dags)
 
 
+def test_public_recommendation_keeps_discovered_source_and_executes_it():
+    reg = platform_registry()
+    grid = _sample_grid(np.arange(36, dtype=float).reshape(6, 6))
+    unrelated = EcoDataBundle(grid.dataset.rename(temperature="different_quantity"))
+    ctx = AlgorithmContext((unrelated, grid), "temperature", "continuous",
+                           parameters={"target_unit": "K"}, model_constraints={"unit": "K"})
+
+    plan = next(p for p in AlgorithmSelector(reg).recommend(ctx) if p.id == "units.harmonize")
+    assert plan.graph["nodes"][0]["parents"] == ["source:1"]
+    result = UnifiedAlgorithmPipeline(reg).run(ctx, plan)
+    assert result.report["source_bindings"] == {"source:1": "source:0"}
+    np.testing.assert_allclose(result.data.dataset.temperature, grid.dataset.temperature + 273.15)
+
+
 def test_spatial_graph_and_desktop_expose_full_registry_not_three_presets():
     reg = platform_registry()
     fops = field_operations(reg)

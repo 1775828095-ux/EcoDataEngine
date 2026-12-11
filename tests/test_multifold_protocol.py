@@ -51,11 +51,14 @@ def test_five_visible_dates_produce_three_loo_folds_with_four_retained(monkeypat
 
 
 def test_folds_repeat_and_cache_identity_includes_input_and_goal(monkeypatch,tmp_path):
+    from dataclasses import replace
+    from time import sleep
     original,_,inputs,q=setup(monkeypatch,tmp_path,t=10)
     fine=original.isel(time=[0,2,4,6,9])
     inputs[0]=api.SearchInput('fine.nc','primary',fine.to_netcdf())
     request,ctx=context(inputs,q)
     first,p1=raster_validation_folds(inputs,request,ctx)
+    sleep(1.05)  # Independent container creation timestamps must not alter a scientific fold.
     second,p2=raster_validation_folds(inputs,request,ctx)
     assert p1==p2 and len({f['id'] for f in first})==3
     for a,b in zip(first,second):
@@ -64,6 +67,17 @@ def test_folds_repeat_and_cache_identity_includes_input_and_goal(monkeypatch,tmp
     q2=dict(request,target_times=[*request['target_times'],str(original.time.values[-1]+np.timedelta64(1,'D'))])
     third,_=raster_validation_folds(inputs,q2,ctx)
     assert [f['id'] for f in first]!=[f['id'] for f in third]
+    ids={fold['id'] for fold in first}
+    repacked=[replace(inputs[0],content=fine.to_netcdf()),*inputs[1:]]
+    packed,_=raster_validation_folds(repacked,request,ctx)
+    assert {fold['id'] for fold in packed}==ids
+    changed=fine.copy(deep=True)
+    changed.ndvi.values[1,0,0]=.125
+    for item in (replace(inputs[0],content=changed.to_netcdf()),replace(inputs[0],filename='another-source.nc')):
+        new=[item,*inputs[1:]]
+        _,new_ctx=context(new,request)
+        distinct,_=raster_validation_folds(new,request,new_ctx)
+        assert ids.isdisjoint(fold['id'] for fold in distinct)
 
 
 @pytest.mark.parametrize('value',[0,-1,True,1.2,'3'])

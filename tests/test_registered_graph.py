@@ -51,6 +51,82 @@ def test_recommended_node_tries_next_parameter_binding(tmp_path, monkeypatch):
         search.close()
 
 
+def test_mutation_bridges_actual_parents_before_fusion(tmp_path):
+    from ecodata.algorithms.bridges import UnitHarmonizeBridge
+
+    search = engine(tmp_path)
+    try:
+        search.registry.register(UnitHarmonizeBridge())
+        support = search.states['s1'].precipitation
+        support.values[:] = .2
+        support.attrs['units'] = 'cm/day'
+        spec = search.registry.get('fusion.series_missing_fallback').spec
+        candidate = search.candidate(None, None, spec, search.roots, {'primary_index': 0}, 'insert_node')
+        assert candidate['adaptation'] == {'planner': 'APE', 'steps': ['units.harmonize']}
+        result = search.execute(candidate['child'], 'mutation')
+        assert result['status'] == 'ELIGIBLE_OUTPUT'
+        upstream = search.records[candidate['child']]['parents'][1]
+        assert search.records[upstream]['parents'] == ['s1']
+        np.testing.assert_allclose(search.states[candidate['child']].precipitation.values.ravel(), [1, 2, 3, 5, 2])
+        assert support.attrs['units'] == 'cm/day'
+    finally:
+        search.close()
+
+
+def test_mutation_derives_parameter_domain_after_exact_time_bridge(tmp_path):
+    import xarray as xr
+    from ecodata.algorithms.bridges import ExactTimeWindowBridge
+    from ecodata.algorithms.composition_decision import PrimaryWeightedMean
+    from ecodata.algorithms.field_mutation import GraphMutation
+    from ecodata.algorithms.registry import AlgorithmRegistry
+    from test_field_mutation import model
+    from test_series_fusion import context, data
+
+    primary = data([1, 2, 3, 4, 5])
+    support = data([5, 6, 7, 8, 9, 10], source='support')
+    registry = AlgorithmRegistry()
+    plugin = PrimaryWeightedMean()
+    registry.register(plugin)
+    registry.register(ExactTimeWindowBridge())
+    search = GraphMutation(context(primary, support), registry, dict(soft_guidance=False), model(),
+                           primary.precipitation.copy(), tmp_path,
+                           dict(objective_limit=20, proposal_limit=100, wall_seconds=60), 7)
+    try:
+        assert not search.options(plugin.spec, search.roots)
+        parents, params = next(search.option_bindings(plugin.spec, search.roots))
+        assert search.records[parents[1]]['operation'] == 'bridge.select_time'
+        proposal = search.candidate(None, None, plugin.spec, parents, params, 'insert_node')
+        result = search.execute(proposal['child'], 'mutation')
+        assert result['status'] == 'ELIGIBLE_OUTPUT'
+        assert params['primary_index'] == 0
+        expected = params['primary_share'] * primary.precipitation + (1-params['primary_share']) * support.precipitation
+        xr.testing.assert_allclose(search.states[proposal['child']].precipitation, expected)
+    finally:
+        search.close()
+
+
+def test_legacy_recipe_preserves_requested_steps_even_with_an_identity_output(tmp_path):
+    search = engine(tmp_path)
+    try:
+        search.states['s1'].precipitation.values[0] = -2
+        search.request['recommended_recipes'] = [dict(
+            scope={'variable': 'precipitation'}, steps=['constraint.series_nonnegative'] * 2)]
+        search.initialize_recommendations()
+        receipt, = search.recommendation_receipts
+        assert receipt['status'] == 'PASS'
+        assert [trial['root'] for trial in receipt['trials']] == search.roots
+        rejected, accepted = receipt['trials']
+        assert rejected['status'] == 'REJECTED' and 'fixed reference support' in rejected['error']
+        key, = receipt['keys']
+        records = accepted['executed_graph']['records']
+        first, = records[key]['parents']
+        assert records[first]['parents'] == ['s1']
+        assert records[first]['operation'] == records[key]['operation'] == 'constraint.series_nonnegative'
+        assert search.states[key].precipitation.values.ravel()[0] == 0
+    finally:
+        search.close()
+
+
 def test_recommended_graph_records_and_executes_an_automatic_unit_adapter(tmp_path):
     from ecodata.algorithms.bridges import UnitHarmonizeBridge
 

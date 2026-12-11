@@ -145,10 +145,16 @@ def sample(ds, variable, times, query):
             raise ValueError('Changing cell-average support requires conservative remapping, not point sampling')
         return values[:,index]
     if dims == ('lat','lon'):
+        distance, index = cKDTree(xy).query(query)
+        exact = distance < 1e-9
+        if exact.all():
+            return values[:,index]
         a=xr.DataArray(values.reshape(len(times),len(ds.lat),len(ds.lon)),dims=('time','lat','lon'),
             coords=dict(time=times,lat=ds.lat,lon=ds.lon))
-        return a.interp(lon=xr.DataArray(query[:,0],dims='query'),
-                        lat=xr.DataArray(query[:,1],dims='query'),method='linear').values
+        result = a.interp(lon=xr.DataArray(query[:,0],dims='query'),
+                          lat=xr.DataArray(query[:,1],dims='query'),method='linear').values
+        result[:,exact] = values[:,index[exact]]
+        return result
     # This selects supplied locations, not unknown native pixel centres.
     distance,index = cKDTree(xy).query(query)
     inside = distance < 1e-9
@@ -526,7 +532,17 @@ class SpatialTask:
         for ds in self.auxiliary:
             for name in ds.data_vars:
                 if name!='time_bounds': aux.append((name,sample(ds,name,times,allxy),ds[name].attrs['units']))
-        return dict(y=y,query_count=len(query),sources=sources,aux=aux,sxy=sxy,allxy=allxy,times=pd.DatetimeIndex(times),auxiliary_fields=self.auxiliary)
+        variable = self.request['variable']
+        geometry = ({name: tuple(self.template[name].values) for name in ('lat', 'lon')}
+                    if all(name in self.template.coords and self.template[name].dims == (name,)
+                           for name in ('lat', 'lon')) else {})
+        return dict(y=y,query_count=len(query),sources=sources,aux=aux,sxy=sxy,allxy=allxy,times=pd.DatetimeIndex(times),auxiliary_fields=self.auxiliary,
+                    conditioning_role='degraded_product' if self.self_reference else 'station_observations',
+                    source_attrs=[dict(ds[variable].attrs) for ds in self.fields],
+                    source_ids=[ds.attrs.get('source_id', f'paired-{i}') for i,ds in enumerate(self.fields)],
+                    source_bounds={i:ds.time_bounds.sel(time=times) for i,ds in enumerate(self.fields)
+                                   if 'time_bounds' in ds and 'time' in ds.time_bounds.dims and pd.Index(times).isin(ds.time.values).all()},
+                    **{f'target_{name}': values for name, values in geometry.items()})
 
 
 def development_block_feedback(candidate, baseline, source):
@@ -593,21 +609,57 @@ class SpatialGraph:
 
     def bind_recommendation(self,proposal,sources,components,resources):
         from ecodata.algorithms.registered_graph import validate
-        graph=validate(proposal,self.registry,len(sources),components=components,resources=resources)
+        graph=validate(proposal,self.registry,len(sources),components=components,resources=resources,
+                       for_recommendation=True)
         bindings={f'source:{i}':key for i,key in enumerate(sources)}
         bindings.update(resources)
         for node in graph['nodes']:
             operation=node['algorithm']
-            if operation not in components:raise ValueError('Algorithm needs a different actual output port binding: '+operation)
-            if len(node['parents'])!=len(self.input_names(operation)):raise ValueError('Task port arity mismatch')
-            parameters=node['parameters']
+            parents = [bindings[p] for p in node['parents']]
+            parameters = node['parameters']
+            if operation not in components or len(parents) != len(self.input_names(operation)):
+                if operation in COMPONENTS:
+                    raise ValueError('Task operation requires its declared resources or training permission: '+operation)
+                bindings[node['id']] = self.intern_registry_proposal(operation, parents, parameters)
+                continue
             if operation in {'spatial.idw','spatial.residual_idw'}:parameters={'power':2.,**parameters}
             if operation=='spatial.blend':parameters={'weight':.5,**parameters}
-            bindings[node['id']]=self.intern(operation,[bindings[p] for p in node['parents']],parameters)
+            bindings[node['id']]=self.intern(operation,parents,parameters)
         return bindings[graph['output']]
+
+    def intern_registry_proposal(self, operation, parents, parameters):
+        """Bind an explicitly proposed Registry operation without changing mutation pools."""
+        from ecodata.algorithms.contracts import accepts_source_count
+        from ecodata.algorithms.port_contracts import is_executable_plugin
+
+        plugin = self.registry.get(operation)
+        spec = plugin.spec
+        if not is_executable_plugin(spec, plugin) or spec.category == 'validation':
+            raise ValueError(f'{operation} is unavailable for processing ({spec.status})')
+        if spec.requires_training and not self.request.get('allow_training'):
+            raise ValueError(f'{operation} needs training permission')
+        roles = [self.records[parent]['operation'] for parent in parents]
+        uses_observations = 'spatial.observations' in roles
+        if uses_observations and (roles[-1] != 'spatial.observations' or roles.count('spatial.observations') != 1
+                                  or not spec.requires_observations):
+            raise ValueError(f'{operation} has no matching explicit retained-observation edge')
+        if 'spatial.auxiliary' in roles:
+            raise ValueError(f'{operation} needs a task binding that preserves auxiliary variable identity and unit')
+        count = len(parents) - uses_observations
+        if count < 1 or not accepts_source_count(spec.input_contract, count):
+            raise ValueError(f'{operation} cannot use {count} paired field parents')
+        if spec.requires_observations and not uses_observations:
+            raise ValueError(f'{operation} requires an explicit observations parent')
+        row = dict(operation=operation, parents=list(parents), parameters=parameters,
+                   registry_proposal=True, uses_observations=uses_observations)
+        key = sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()[:20]
+        self.records.setdefault(key, row)
+        return key
 
     def intern(self,op,parents,parameters):
         parents=list(parents)
+        if op in self.field_operations and self.field_operations[op].requires_training and not self.request.get('allow_training'):
+            raise ValueError(f'{op} needs training permission')
         if op in self.registry_operations and not parents:
             parents=[self.intern('spatial.observations',[],{})]
         if op in {'spatial.idw','spatial.aux_affine','spatial.affine','spatial.ratio','spatial.residual_idw'}:
@@ -620,18 +672,38 @@ class SpatialGraph:
         if op=='spatial.blend' and parents[0]==parents[1]:return parents[0]
         if op in {'spatial.affine','spatial.ratio'} and self.records.get(parents[0],{}).get('operation')==op:return parents[0]
         row=dict(operation=op,parents=list(parents),parameters=parameters)
-        key=sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()[:20];self.records[key]=row
+        key=sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()[:20];self.records.setdefault(key,row)
         return key
 
     def nodes(self,key):
-        result=[];seen=set()
+        result=[];seen=set();paired={key};datasets=set()
+        def is_registry(row):
+            return row.get('registry_proposal') or row['operation'] in self.field_operations
         def visit(k):
             if k in seen:return
             seen.add(k);r=self.records[k]
-            for p in r['parents']:visit(p)
-            names=self.input_names(r['operation'])
-            result.append(Node(k,r['operation'],dict(zip(names,[(p,'field') for p in r['parents']])),r['parameters']))
-        visit(key);return result
+            for p in r['parents']:
+                if not is_registry(r):paired.add(p)
+                elif is_registry(self.records[p]):datasets.add(p)
+                visit(p)
+            params = r['parameters']
+            if r.get('registry_proposal'):
+                count = len(r['parents']) - r['uses_observations']
+                names = [f'field_{i}' for i in range(count)]
+                if r['uses_observations']:
+                    names.append('observations')
+            else:
+                names = self.input_names(r['operation'])
+            edges = {name:(p, 'dataset' if is_registry(r) and is_registry(self.records[p]) else 'field')
+                     for name,p in zip(names,r['parents'])}
+            result.append(Node(k,r['operation'],edges,params))
+        visit(key)
+        # One branch can feed a second registered algorithm while another feeds the paired scorer.
+        for node in result:
+            if is_registry(self.records[node.id]):
+                node.parameters = dict(node.parameters, _registry_node=node.id, _paired_output=node.id in paired,
+                                       _dataset_output=node.id in datasets)
+        return result
 
     def input_names(self,op):
         if op in self.registry_operations:return ['observations']
@@ -669,18 +741,17 @@ class SpatialGraph:
                                 self.account.seconds-self.account.deployment_time_reserve-(perf_counter()-self.account.started))
                             deadline=max(.001,min(float(deadline),remaining))
                         result,detail=execute(self.registry.get(op),y,cohort,self.request,parameters=p,timeout=deadline)
-                    elif op in self.field_operations:
-                        from ecodata.algorithms.spatial_registry_binding import execute_field_op
-                        names = self.input_names(op)
-                        parent_arrays = [inputs[name].value for name in names]
-                        result,detail=execute_field_op(self.registry.get(op),parent_arrays,cohort,self.request,parameters=p)
                     elif op=='spatial.observations':
                         result=cohort['y'].copy();output_kind='spatial_conditioning_matrix'
                         detail.update(coordinates=sxy.tolist(),role='retained observations only')
                     elif op=='spatial.auxiliary':
                         result=cohort['aux'][p['index']][1].copy();output_kind='spatial_covariate_matrix'
                         detail.update(name=cohort['aux'][p['index']][0],units=cohort['aux'][p['index']][2],role='covariate; never a target observation')
-                    elif op=='spatial.source': result=cohort['sources'][p['index']].copy()
+                    elif op=='spatial.source':
+                        i = p['index']
+                        result=cohort['sources'][i].copy()
+                        detail.update(source_index=i, source_id=cohort['source_ids'][i] if cohort.get('source_ids') else f'paired-{i}',
+                                      source_attrs=cohort['source_attrs'][i] if cohort.get('source_attrs') else {})
                     elif op=='spatial.idw': result=weighted_values(y,weights(p['power']))
                     elif op=='spatial.aux_affine':
                         x=inputs['covariate'].value;slope,intercept,failed=fit_affine_frames(x[:,nq:],y)
@@ -720,7 +791,55 @@ class SpatialGraph:
             ports={n:observations if n=='observations' else covariate if n=='covariate' else port for n in names}
             adapters[op,'run']=NodeAdapter(ports,{'field':output},operation(op),version=VERSION,
                 decision_contract=dict(self.components[op],scope='paired spatial-estimate task component; not a new scientific method'))
-        return NumericalDAGExecutor(adapters,version=VERSION)
+        runtime = self
+
+        class PairedProposalExecutor(NumericalDAGExecutor):
+            def adapter(self, node):
+                if '_registry_node' not in node.parameters:
+                    return super().adapter(node)
+                names = tuple(name for name in node.inputs if name != 'observations')
+                uses_observations = 'observations' in node.inputs
+                as_paired = node.parameters['_paired_output']
+                as_dataset = node.parameters['_dataset_output']
+                key = (node.id, tuple(node.inputs.items()), as_paired, as_dataset)
+                if key not in self.adapters:
+                    from ecodata.algorithms.spatial_registry_binding import execute_registry_field, adapt_paired_output
+
+                    plugin = runtime.registry.get(node.operation)
+                    dataset_port = Port('spatial_registry_dataset', ())
+                    inputs = {name: dataset_port if node.inputs[name][1] == 'dataset' else port for name in names}
+                    if uses_observations:
+                        inputs['observations'] = observations
+
+                    def run(bound, parameters, external):
+                        p = {name: value for name, value in parameters.items() if name not in ('_registry_node','_paired_output','_dataset_output')}
+                        row = runtime.records[node.id]
+                        can_plan = not row.get('frozen_route') and phase not in {'deploy','validation_audit','fixed_control_audit'}
+                        data, detail = execute_registry_field(runtime.registry, plugin.spec.id,
+                            [(bound[name].value,bound[name].metadata) for name in names], cohort, runtime.request,
+                            parameters=p, retained=bound['observations'].value if uses_observations else None,
+                            native_binding=not row.get('registry_proposal'),
+                            frozen_graph=row.get('resolved_field_graph'), allow_planning=can_plan,
+                            account=runtime.account, phase=phase)
+                        metadata=dict(operation=plugin.spec.id, **detail)
+                        output={}
+                        if as_dataset:
+                            output['dataset']=Artifact(dataset_port.kind, data, metadata)
+                        if as_paired:
+                            values, boundary=adapt_paired_output(runtime.registry,data,cohort,runtime.request,
+                                frozen_graph=row.get('resolved_paired_graph'), allow_planning=can_plan,
+                                account=runtime.account, phase=phase)
+                            evidence=metadata if not as_dataset else {'operation':plugin.spec.id}
+                            output['field']=Artifact(port.kind,values,dict(units=runtime.request['unit'],**evidence,**boundary))
+                            row.setdefault('resolved_paired_graph',boundary['resolved_paired_graph'])
+                        row.setdefault('resolved_field_graph',detail['resolved_field_graph'])
+                        return output
+
+                    outputs = {**({'dataset':dataset_port} if as_dataset else {}), **({'field':port} if as_paired else {})}
+                    self.adapters[key] = NodeAdapter(inputs, outputs, run, version=VERSION)
+                return self.adapters[key]
+
+        return PairedProposalExecutor(adapters, version=VERSION)
 
 
 def predict_cohort_graph(graph,cohort,request):
@@ -773,9 +892,11 @@ class SpatialSearch(SpatialGraph):
             self.search_times=task.times.difference(self.confirm_times)
             if len(self.confirm_times)!=len(requested):
                 raise ValueError('Reserved confirmation times are absent from actual search input')
+            temporal_proxy = task.self_reference and self.request.get('aligned_joint_support') and self.request.get('temporal_semantics') == 'instantaneous'
             if len(requested) and (not len(self.search_times) or
-                    self.confirm_times.min().normalize()<=self.search_times.max().normalize()):
-                raise ValueError('Reserved confirmation dates must be strictly after all selection dates')
+                    (self.confirm_times.min() <= self.search_times.max() if temporal_proxy else
+                     self.confirm_times.min().normalize() <= self.search_times.max().normalize())):
+                raise ValueError('Reserved confirmation must be strictly later than selection')
             self.date_protocol.update(version='explicit_reserved_dates',
                 selection_times=[str(t) for t in self.search_times],confirmation_times=[str(t) for t in self.confirm_times],
                 selection_dates=int(self.search_times.normalize().nunique()),confirmation_dates=int(self.confirm_times.normalize().nunique()),
@@ -817,8 +938,11 @@ class SpatialSearch(SpatialGraph):
         save(self.folder/'evaluation_protocol.json',self.evaluation_plan)
         from ecodata.algorithms.spatial_registry_binding import compatible_field_operations
 
+        self.bridge_field_candidates = {}
+        self.bridge_field_rejections = {}
         self.compatible_field_operations = (
-            compatible_field_operations(self.registry, self.folds[0]['cohort'], self.request)
+            compatible_field_operations(self.registry, self.folds[0]['cohort'], self.request,
+                                        bridge_candidates=self.bridge_field_candidates,bridge_rejections=self.bridge_field_rejections)
             if self.folds and self.request.get('registry_expansion', True)
             else {}
         )
@@ -930,7 +1054,7 @@ class SpatialSearch(SpatialGraph):
                 self.validate_recommendations(graphs_only=True)
                 row = self.recommendation_receipts[-1]
                 return self.development_trial(row['keys'][0], comparator=comparator) if row['keys'] else dict(
-                    status=row['status'], error=row.get('error'), coverage=None)
+                    status=row['status'], error=row.get('error'), failure=row.get('failure'), coverage=None)
             finally:
                 self.request['recommended_graphs'] = previous_graphs
 
@@ -956,6 +1080,8 @@ class SpatialSearch(SpatialGraph):
                       objective=metrics.get('objective'),
                       coverage=metrics.get('coverage', row.get('failed_coverage')),
                       error=error, reference_basis=self.evaluation_plan['mode'])
+        if row.get('failure'):
+            result['failure'] = row['failure']
         if comparator and row['status'] == 'PASS':
             baseline = next(item for item in self.rows if item['key'] == comparator['key'])
             if row['fixed_support_sha256'] == baseline['fixed_support_sha256']:
@@ -988,7 +1114,9 @@ class SpatialSearch(SpatialGraph):
                 row=next((r for r in self.rows if r['key']==key),None)
                 receipt.update(keys=[key],status=row['status'] if row else 'BUDGET_STOP',error=row.get('error') if row else None)
                 if row and row['status']=='PASS':self.recommended_parents.append(key)
-            except (ValueError,KeyError,TypeError) as exc:receipt['error']=str(exc)
+            except (ValueError,KeyError,TypeError) as exc:
+                from .registered_graph import failure_feedback
+                receipt.update(error=str(exc), failure=failure_feedback(exc))
             self.recommendation_receipts.append(receipt)
         if graphs_only:
             return
@@ -1219,8 +1347,18 @@ class SpatialSearch(SpatialGraph):
             if key in rebound:return rebound[key]
             if key in visiting:raise ValueError('Cycle in spatial graph')
             visiting.add(key);row=graph['records'][key]
-            if row['operation'] not in self.components:raise ValueError('Unknown spatial component')
-            rebound[key]=self.intern(row['operation'],[bind(p) for p in row['parents']],row['parameters'])
+            parents = [bind(p) for p in row['parents']]
+            if row.get('registry_proposal'):
+                rebound[key] = self.intern_registry_proposal(row['operation'], parents, row['parameters'])
+            else:
+                if row['operation'] not in self.components:raise ValueError('Unknown spatial component')
+                rebound[key]=self.intern(row['operation'],parents,row['parameters'])
+            if row.get('registry_proposal') or row['operation'] in self.field_operations:
+                restored=self.records[rebound[key]]
+                restored['frozen_route']=True
+                for route in ('resolved_field_graph','resolved_paired_graph'):
+                    if route in row:
+                        restored[route]=row[route]
             visiting.remove(key);return rebound[key]
         return bind(graph['key'])
 
@@ -1234,6 +1372,7 @@ class SpatialSearch(SpatialGraph):
             source_family='MULTISOURCE' if len(identities)>1 else 'SINGLE_SOURCE',
             fixed_support_sha256=[f['support_sha256'] for f in self.folds]+(
                 [self.evaluation_plan['fixed_support_sha256']] if self.reconstruction is not None else []))
+        row['bridge_field_candidates']=sorted({node.operation for node in nodes if node.operation in self.bridge_field_candidates})
         if self.portraits is not None:row['candidate_prior']=self.portraits.score(key)
         predictions=[];labels=[];traces=[];blocked_parts=[]
         try:
@@ -1323,7 +1462,8 @@ class SpatialSearch(SpatialGraph):
         except SearchBudgetExceeded: return
         except Exception as exc:
             if getattr(exc,'details',{}).get('budget_exhausted'):return
-            row.update(status='FAILED',error=str(exc) or type(exc).__name__)
+            from .registered_graph import failure_feedback
+            row.update(status='FAILED',error=str(exc) or type(exc).__name__,failure=failure_feedback(exc))
         self.rows.append(row);self.novel_executions+=1
         if self.progress:
             best=self.best()
@@ -1365,7 +1505,7 @@ class SpatialSearch(SpatialGraph):
             options=['spatial.residual_idw','spatial.blend','delete']
             if self.request.get('allow_training'):
                 options+=['spatial.affine','spatial.ratio']
-            # Admit ALL truly compatible field operations (QC, bias calibration, filters, fusion, unit/temporal bridges) into graph mutation.
+            # Keep directly eligible operations in their original mutation slots.
             pool_fops = getattr(self, 'compatible_field_operations', self.field_operations)
             dynamic_ops = []
             for fid, spec_f in pool_fops.items():
@@ -1381,7 +1521,14 @@ class SpatialSearch(SpatialGraph):
                 if rid.endswith('3d') or (rspec.requires_auxiliary and not self.folds[0]['cohort']['aux']):
                     continue
                 options.append(rid)
+            # Reserve one choice among the ordinary mutations for all bridge-dependent
+            # candidates together. They consume the same search budget when drawn.
+            bridged=getattr(self,'bridge_field_candidates',{})
+            if bridged:
+                options.append('registered_bridge_candidate')
             op=str(rng.choice(options))
+            if op=='registered_bridge_candidate':
+                op=str(rng.choice(list(bridged)))
             anchor=str(rng.choice([current,*self.leaves]))
             if op=='delete':
                 candidates=[p for p in row['parents'] if self.records[p]['operation'] not in {'spatial.observations','spatial.auxiliary'}]
@@ -1432,7 +1579,17 @@ class SpatialSearch(SpatialGraph):
         executed=executor.run(self.nodes(key),key);trace=executed['trace'];a=executed['outputs']['field'].value[:,:len(xy)]
         projected=int(np.sum(a<0)) if self.request.get('nonnegative') else 0
         if self.request.get('nonnegative'):a=np.maximum(a,0.)
-        if not np.isfinite(a).all():raise ValueError('Final field incomplete; no silent source-only substitution')
+        if self.request.get('aligned_joint_support'):
+            if len(task.fields) != 2 or not task.self_reference or any(
+                    not np.array_equal(positions(source)[0],xy) for source in task.fields):
+                raise ValueError('Joint grid support requires two pre-aligned grids on the product geometry')
+            support = np.logical_and.reduce([np.isfinite(_values(source,self.request['variable'],task.times))
+                                            for source in task.fields])
+            if not support.any() or not np.isfinite(a[support]).all():
+                raise ValueError('Final field is incomplete on the fixed joint support')
+            a = np.where(support,a,np.nan)
+        elif not np.isfinite(a).all():
+            raise ValueError('Final field incomplete; no silent source-only substitution')
         bounds=self.request.get('parameters',{}).get('target_valid_range')
         if bounds is not None and ((a<bounds[0])|(a>bounds[1])).any():
             raise ValueError('Final estimate outside declared application range')
@@ -1542,6 +1699,21 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
     if backend not in {'random','none'}:raise ValueError('Spatial task supports random mutation or explicit no-mutation control')
     if progress:progress('开始变异搜索；缓存复用不重复记为新候选评价' if backend=='random' else '本请求关闭变异，仅比较实际候选')
     optimizer=random_graph_search(search,request,dict(portraits_enabled=search.portraits is not None)) if backend=='random' else dict(backend='none')
+    if (backend=='random' and request.get('continue_proposal_search') and search.attempts>=search.budget['proposal_limit']
+            and not search.stopper.reason and search.account.can_search(1,search.account.reserve) and not search.account.exhausted()):
+        search.budget=dict(search.budget,proposal_limit=2*search.budget['proposal_limit'])
+        optimizer=random_graph_search(search,request,dict(portraits_enabled=search.portraits is not None))
+        optimizer['continued_after_proposal_limit']=True
+    search_coverage=None
+    if request.get('continue_proposal_search'):
+        from collections import Counter
+        tried={row['key'] for row in search.rows}
+        actual=Counter(search.records[key]['operation'] for key in tried)
+        search_coverage=dict(evaluated_by_output_algorithm=dict(actual),
+            proposed_not_evaluated=sorted(set(search.records)-tried),
+            budget_exhausted=backend=='random' and search.exhausted() and search.stopper.reason in (None,'RESOURCE_BUDGET_EXHAUSTED'),
+            continued=bool(optimizer.get('continued_after_proposal_limit')),global_space_complete=False)
+        save(folder/'search_coverage.json',search_coverage)
     best=search.best()
     if progress:progress(f"搜索停止 · 已评价 {len(search.rows)} 图，提议 {search.attempts} 次，真实节点调用 {search.account.receipt()['used']}；预算内最佳 {best['key']}，RMSE {best['metrics']['RMSE']:.5g}。正在生成产品及回读。")
     comparison=search.comparison_report(best)
@@ -1603,6 +1775,8 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
     delivered_graph['records']={n.id:search.records[n.id] for n in search.nodes(delivered_key)}
     retained_products=[];exported={delivered_key:str(path)}
     alternatives=[('baseline',baseline_key),('structure_preferred',structure_key)]
+    if request.get('aligned_joint_support'):
+        alternatives.insert(1,('multisource_candidate',comparison['families']['MULTISOURCE']['best_key']))
     alternatives.extend(('ds_recommendation_'+str(i),key) for i,key in enumerate(recommended_keys[:2]))
     alternatives.append(('intermediate_preferred',intermediate_key))
     for label,key in alternatives:
@@ -1619,12 +1793,16 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
         except (SearchBudgetExceeded,DAGError,ValueError) as exc:
             retained_products.append(dict(role=label,key=key,status='NOT_EXPORTED',reason=str(exc)))
     groups=[dict(held_station_ids=f['held'],training_station_ids=f['train'],reference_sha256=sha256(f['reference'].tobytes()).hexdigest()) for f in search.folds]
-    result=dict(status='PASS',version=VERSION,product=str(path),best=best,initial_key=initial_key,
+    result=dict(status='PASS',version=VERSION,product=str(path),best=best,initial_key=initial_key,search_coverage=search_coverage,
         recommendation_review=review,delivery_status=delivery_status,delivered_graph=delivered_graph,retained_products=retained_products,
         delivered_best=next(r for r in search.rows if r['key']==delivered_key),
         candidate_product=str(candidate_product) if candidate_product else None,
         recommendation_validation=search.recommendation_receipts,
         confirmed_initial=seed_receipt,optimizer=optimizer,counts=dict(evaluated=len(search.rows),proposals=search.attempts),
+        spatial_mutation_discovery=dict(direct=sorted(search.compatible_field_operations),
+            registered_bridge_candidates=sorted(search.bridge_field_candidates),
+            excluded_on_development_cohort=search.bridge_field_rejections,
+            untested=sorted(set(search.bridge_field_candidates)-{op for row in search.rows for op in row.get('bridge_field_candidates',())})),
         stop_reason=search.stopper.reason or ('BUDGET_OR_PROPOSAL_LIMIT' if backend=='random' else 'NO_MUTATION_CONTROL'),
         selected_graph=dict(key=best['key'],records={n.id:search.records[n.id] for n in search.nodes(best['key'])}),
         deployment_trace=trace,current_input_deployment=dict(status='PASS'),total_cost=search.account.receipt(),

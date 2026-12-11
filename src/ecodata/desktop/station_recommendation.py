@@ -43,9 +43,13 @@ def components(execution):
 def proposal_task(task, execution, methods):
     available = components(execution)
     available["time_matching"] = {method: available["time_matching"][method] for method in methods}
+    protocol = task.get("graph_protocol") or dict(
+        version="registered_graph_v1", source_count=1, variable=execution["quantity"],
+        sources=[dict(id="source:0", role="prepared_station_background")],
+        evaluation="Local chronological trial with retained training and independent validation")
     return {**{key: task[key] for key in ("id", "context", "verified_checks", "engineering_note")},
-            "executable_components": available,
-            **({"graph_protocol":task["graph_protocol"]} if task.get("graph_protocol") else {}),
+            "executable_components": available, "graph_protocol": protocol,
+            **({"field_workflow_protocol": task["field_workflow_protocol"]} if "field_workflow_protocol" in task else {}),
             "source_sample_counts": task["pretrial_evidence"]["source_sample_counts"]}
 
 
@@ -58,6 +62,8 @@ def training_evidence(task, execution, trial):
     training = trial.training.iloc[distributed(range(len(trial.training)), RECOMMENDATION_SAMPLE_LIMIT)]
     for field in task["context"].get("pair_details", ()):
         fid = field["id"]
+        if field.get("recommendation_sample_basis") == "shared_development_partition":
+            continue
         source = fid.split(".", 1)[0]
         if source == f"D{execution['grid_index'] + 1}":
             values = training.background
@@ -77,16 +83,41 @@ def training_evidence(task, execution, trial):
     if task.get("graph_protocol") and not trial.training.empty:
         from ecodata.algorithms.paired_station_search import _monthly_prior_vectors
 
-        months_ok = all(
-            np.isfinite(_monthly_prior_vectors(grp)[0]).all()
-            for _, grp in trial.training.groupby("station")
-        )
+        groups = trial.training.groupby("station")
+        counts = groups.size()
+        months_available = 0
+        ratio_available = 0
+        constant_background = 0
+        nonnegative_background = 0
+        steps = set()
+        for _, group in groups:
+            months_available += int(np.isfinite(_monthly_prior_vectors(group)[0]).all())
+            ratio_available += int(np.isfinite(correction_coefficients(group)[1]))
+            constant_background += int(group.background.nunique() == 1)
+            nonnegative_background += int((group.background >= 0).all())
+            times = pd.DatetimeIndex(group.grid_time).sort_values()
+            steps.update((times[1:] - times[:-1]).total_seconds().unique())
+        located = {"latitude", "longitude"} <= set(trial.training)
         task["graph_protocol"] = dict(
             task["graph_protocol"],
+            prepared_input=dict(source="source:0", role="paired_station_background",
+                                variable=execution["quantity"], unit=execution["unit"],
+                                dimensions=["time", "lat", "lon"] if located else ["time"],
+                                horizontal_support="one_station_per_run" if located else "unlocated_series",
+                                application_observations_available=False,
+                                required_output="finite prediction at each scored station/time"),
             training_summary=dict(
-                min_station_training_samples=int(trial.training.groupby("station").size().min()),
+                basis="paired_finite_training_points_only",
+                station_count=len(counts), matched_points=len(trial.training),
+                zero_observation_points=int(trial.training.observed.eq(0).sum()),
+                zero_background_points=int(trial.training.background.eq(0).sum()),
+                min_station_training_samples=int(counts.min()), max_station_training_samples=int(counts.max()),
                 months_covered=sorted(int(m) for m in pd.DatetimeIndex(trial.training.grid_time).month.unique()),
-                monthly_ratio_available=bool(months_ok),
+                monthly_ratio_available=months_available == len(counts),
+                stations_with_monthly_ratio=months_available, stations_with_mean_ratio=ratio_available,
+                stations_with_constant_background=constant_background,
+                stations_with_nonnegative_background=nonnegative_background,
+                uniform_training_step_seconds=float(next(iter(steps))) if len(steps) == 1 and min(steps) > 0 else None,
             ),
         )
     return task
@@ -116,7 +147,7 @@ def proposals(reply, tasks, *, mock=False,rejections=None):
                 from .recommendations import validate_graph_option,recipe_name
                 from ecodata.algorithms.registered_graph import graph_signature
                 try:
-                    option=validate_graph_option(choice,task["graph_protocol"])
+                    option=validate_graph_option(choice,task["graph_protocol"],for_recommendation=True)
                 except (KeyError,ValueError,TypeError) as exc:
                     if rejections is not None:rejections.setdefault(task["id"],[]).append(str(exc))
                     continue
@@ -152,13 +183,14 @@ class Trial:
     formal: pd.DataFrame
     method_counts: dict
     predictions: dict = field(default_factory=dict,repr=False)
+    fitting_history: dict = field(default_factory=dict,repr=False)
 
     def score(self, option, points, request):
         baseline = points.background.to_numpy(float)
         correction = option["correction"]
         candidate = baseline
         if option.get("graph") is not None:
-            from ecodata.algorithms.paired_station_search import predict_partition
+            from ecodata.algorithms.paired_station_search import predict_partition, station_training_minimum
             from ecodata.algorithms.registered_graph import graph_signature
             ids=['station','grid_time']
             selected=pd.MultiIndex.from_frame(points[ids])
@@ -166,19 +198,41 @@ class Trial:
                 if len(selected) and selected.isin(pd.MultiIndex.from_frame(partition[ids])).all():
                     break
             else:return None,'station_graph_outside_locked_partition'
-            key=(stage,graph_signature(option['graph']),request['variable'],request['unit'])
+            key=(stage,graph_signature(option['graph']),request['variable'],request['unit'],option.get('time_matching'))
             if key not in self.predictions:
-                columns=ids+['background']+[axis for axis in ['latitude','longitude'] if axis in partition]
+                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','interval_start','interval_end','temporal_semantics'] if axis in partition]
                 try:
+                    contract = dict(request, recommended_graphs=[option])
+                    fit = self.training.loc[self.training.station.isin(partition.station.unique())]
+                    history = self.fitting_history.get(option.get('time_matching'))
+                    additions = []
+                    for station, group in fit.groupby('station', sort=False):
+                        needed = station_training_minimum(contract, group.grid_time)
+                        extra = needed-len(group)
+                        if extra > 0 and history is not None:
+                            unused = history.loc[history.station.eq(station) & ~history.grid_time.isin(group.grid_time)]
+                            if 'time' in unused and 'time' in group:
+                                unused = unused.loc[~unused.time.isin(group.time)].drop_duplicates('time')
+                            supplement = unused.sort_values('grid_time').tail(extra)
+                            additions.append(supplement)
+                            extra -= len(supplement)
+                        if extra > 0:
+                            raise ValueError(f'{station} 拟合期需要 {needed} 个有效时刻，'
+                                             f'还缺 {extra} 个。')
+                    if additions:
+                        fit = pd.concat([fit,*additions],ignore_index=True)
                     self.predictions[key]=predict_partition(
-                        option['graph'],self.training,partition[columns],
+                        option['graph'],fit,partition[columns],
                         request['variable'],request['unit'],
+                        measure_coverage=(stage=='development'),
                         nonnegative=request.get('nonnegative'),
                         temporal_semantics=request.get('temporal_semantics','instantaneous'))
                 except READ_ERRORS as exc:
-                    self.predictions[key]=str(exc)
+                    from ecodata.algorithms.registered_graph import failure_feedback
+                    self.predictions[key] = failure_feedback(exc)
             predicted=self.predictions[key]
-            if isinstance(predicted,str):return None,'station_graph_incompatible: '+predicted
+            if isinstance(predicted, dict):
+                return None, 'station_graph_incompatible: '+predicted['reason']
             candidate=predicted.reindex(selected).to_numpy(float)
         elif correction != UNCALIBRATED:
             coefficients = {station: correction_coefficients(group)
@@ -219,7 +273,7 @@ def sample_development_times(evaluation, times):
     return sampled
 
 
-def partition(rows):
+def partition(rows, *, training_length=None):
     # Require the exact same station/time labels and original grid on each trial.
     finite = {method: frame.loc[np.isfinite(frame[["observed", "background"]]).all(axis=1)
                                 & frame.matched_observations.eq(1)]
@@ -237,8 +291,11 @@ def partition(rows):
         raise ValueError("不同方案在同一站点和时刻匹配到了不同格点原值，无法使用共同基线。")
     frame = reference.sort_values(["grid_time", "station"])
     clocks = pd.DatetimeIndex(frame.grid_time.unique())
-    training_length = max(MIN_TRAIN, min(len(clocks) // 3, len(clocks) - MIN_DEVELOPMENT - MIN_FORMAL))
+    if training_length is None:
+        training_length = max(MIN_TRAIN, min(len(clocks) // 3, len(clocks) - MIN_DEVELOPMENT - MIN_FORMAL))
     training = frame[frame.grid_time.isin(clocks[:training_length])]
+    if 'preflight_fit_allowed' in training:
+        training = training.loc[training.preflight_fit_allowed]
     trained = training.groupby("station").size()
     min_station_req = MIN_TRAIN
     if len(clocks) >= 120 and int((trained >= 40).sum()) >= 10:
@@ -246,7 +303,7 @@ def partition(rows):
         if len(cand_eval) >= MIN_DEVELOPMENT + MIN_FORMAL:
             min_station_req = 40
             training = training.loc[training.station.isin(trained[trained >= min_station_req].index)]
-    evaluation = frame.loc[~frame.index.isin(training.index) & frame.station.isin(trained[trained >= min_station_req].index)]
+    evaluation = frame.loc[~frame.grid_time.isin(clocks[:training_length]) & frame.station.isin(trained[trained >= min_station_req].index)]
     # Put whole timestamps on the same side of each boundary.
     counts_by_time = evaluation.groupby("grid_time", sort=True).size().cumsum()
     cuts = counts_by_time[counts_by_time.ge(MIN_DEVELOPMENT) & counts_by_time.le(len(evaluation) - MIN_FORMAL)]
@@ -281,7 +338,8 @@ def matched_rows(scan, execution):
     if table.empty:
         frame = pd.DataFrame(columns=["station", "grid_time", "observed", "background", "matched_observations"], dtype=float)
         return dict.fromkeys(TIME_METHODS, frame)
-    rows = station_grid.load(scan, execution, table_data=table, minimum_grid_index=definition["minimum_grid_index"])
+    rows = station_grid.load(scan, execution, table_data=table, minimum_grid_index=definition["minimum_grid_index"],
+                             acceptance=True)
     assert_current(scan)
     return rows
 
@@ -294,10 +352,48 @@ def prepare(scan, execution, methods):
 def reserve_trial(scan, execution):
     """Freeze a comparable scoring queue before any algorithm is proposed."""
     rows = matched_rows(scan, execution)
+    if execution.get('route') == 'station_grid' and execution.get('action') == 'fusion':
+        from collections import defaultdict
+        from . import station_preflight
+        protected = station_preflight.protected_records()
+        station_preflight.reserve(execution, rows, protected)
+        if collisions := station_preflight.conflicts(protected):
+            rows = station_preflight.reconcile(execution, rows, collisions, retry=True)
+            protected = station_preflight.protected_records()
+            station_preflight.reserve(execution, rows, protected)
+            station_preflight.reconcile(execution, rows, station_preflight.conflicts(protected), retry=False)
+        rows = station_preflight.screening_rows(rows, execution, protected)
+        result = screening_trial(rows, execution)
+        records = defaultdict(set)
+        if result[1]:
+            station_preflight.record_screen(result[0], execution, records)
+        station_preflight.attach_screen_records(execution, records)
+        return result
+    return screening_trial(rows, execution)
+
+
+def screening_trial(rows, execution):
+    trial, methods = _screening_trial(rows,execution)
+    if methods and not trial.development.empty:
+        scoring = pd.concat([trial.development,trial.formal],ignore_index=True)
+        cutoff = scoring.grid_time.min()
+        clock_cutoff = scoring.get('time',scoring.grid_time).min()
+        for method in methods:
+            frame = rows[method]
+            if 'preflight_fit_allowed' not in frame:
+                continue
+            candidate = frame.loc[frame.preflight_fit_allowed & frame.grid_time.lt(cutoff)
+                                  & frame.get('time',frame.grid_time).lt(clock_cutoff)]
+            trial.fitting_history[method] = candidate
+    return trial, methods
+
+
+def _screening_trial(rows, execution):
     common = partition(rows)
+    available = tuple(method for method in TIME_METHODS if method in rows)
     if len(common.formal) >= MIN_FORMAL and not common.development.empty:
-        return common, TIME_METHODS
-    individual = {method: partition({method: rows[method]}) for method in TIME_METHODS}
+        return common, available
+    individual = {method: partition({method: rows[method]}) for method in available}
     viable = [method for method, trial in individual.items()
               if len(trial.formal) >= MIN_FORMAL and not trial.development.empty]
     if viable:
@@ -305,6 +401,27 @@ def reserve_trial(scan, execution):
         trial = individual[method]
         trial.method_counts = common.method_counts
         return trial, (method,)
+    if execution.get('shared_sample_partition') or execution.get('station_acceptance_plans'):
+        from .sampling_plan import distributed
+
+        # All choices below use station/time support only, before any proposal or score.
+        # A file can have many leading timestamps with too few observations per station.
+        best = None
+        for method in available:
+            frame = rows[method]
+            n = frame.grid_time.nunique()
+            for cut in distributed(range(MIN_TRAIN, n - 1), 12):
+                candidate = partition({method: frame}, training_length=cut)
+                if len(candidate.formal) >= MIN_FORMAL and not candidate.development.empty:
+                    if best is None or len(candidate.formal) > len(best[0].formal):
+                        best = candidate, method
+        if best is not None:
+            trial, method = best
+            execution['prospective_resampling'] = dict(method=method, training=len(trial.training),
+                development=len(trial.development), formal=len(trial.formal), original_formal=len(individual[method].formal),
+                original_development=len(individual[method].development))
+            trial.method_counts = common.method_counts
+            return trial, (method,)
     best = max(individual.values(), key=lambda trial: len(trial.formal))
     best.method_counts = common.method_counts
     return best, ()
@@ -315,6 +432,7 @@ def score_request(task, target):
 
     nonneg = infer_nonnegative(task["quantity"], unit=task["unit"], explicit=task.get("nonnegative"))
     return model_request(dict(task="multisource", variable=task["quantity"], unit=task["unit"],
+                              temporal_semantics=task.get('temporal_semantics', 'instantaneous'),
                               semantic_type="continuous", nonnegative=nonneg), target)
 
 
@@ -356,6 +474,20 @@ def block_score(trial, option, descriptor, points, request):
     return result
 
 
+def _repairable_trial(result):
+    reason = result.get("failure_reason") or ""
+    return reason.startswith("station_graph_incompatible:") or reason == "recipe_output_missing_on_reference"
+
+
+def _prediction_coverage(points, prediction):
+    expected = points.loc[np.isfinite(points.observed)]
+    keys = pd.MultiIndex.from_frame(expected[['station', 'grid_time']])
+    present = keys.isin(prediction.index)
+    valid = np.isfinite(prediction.reindex(keys).to_numpy(float))
+    return dict(required=len(keys), finite=int(valid.sum()), missing_keys=int((~present).sum()),
+                nonfinite=int((present & ~valid).sum()))
+
+
 def trial_scores(trial, options, request):
     from ecodata.evaluation.blocked_confirmation import trial_comparison
 
@@ -373,8 +505,30 @@ def trial_scores(trial, options, request):
                   for block in time_blocks]
         assessment = trial_comparison(paired, phase="selection", unit=request.get("unit"),
                                       sufficient=len(blocks) >= 3 and all(d["timestamps"] >= 2 for d, _ in blocks))
+        diagnosis = dict(time_matching=option.get('time_matching'),steps=option.get('steps',[]),
+                         trial_round=option.get('trial_round','initial'))
+        if option.get("graph") is not None:
+            from ecodata.algorithms.registered_graph import graph_signature
+            key = ("development", graph_signature(option["graph"]), request["variable"], request["unit"], option.get('time_matching'))
+            failure = trial.predictions.get(key)
+            diagnosis['graph'] = option['graph']
+            if issue:
+                diagnosis = dict(graph=option["graph"], failure=failure if isinstance(failure, dict) else None)
+            if isinstance(failure, pd.Series):
+                routes = failure.attrs.get('execution_routes', ())
+                if any(route['route'] == 'adapted' for route in routes):
+                    diagnosis.update(graph=option['graph'], execution_routes=routes)
+            if issue == 'recipe_output_missing_on_reference' and isinstance(failure, pd.Series):
+                diagnosis['failure'] = dict(kind='output_coverage', coverage=_prediction_coverage(trial.development, failure),
+                                            step_outputs=failure.attrs.get('step_output_coverage', []))
+                measured = failure.attrs.get('measured_graph')
+                if measured is not None and measured != option['graph']:
+                    diagnosis['failure']['measured_equivalent_graph'] = measured
+                for entry, (_, points) in zip(time_blocks, blocks):
+                    entry['prediction_coverage'] = _prediction_coverage(points, failure)
         summaries.append(dict(recipe=option["id"], status="failed" if issue else "scored",
-                              failure_reason=issue, time_blocks=time_blocks, blocked_comparison=assessment, **metrics))
+                              failure_reason=issue, time_blocks=time_blocks, blocked_comparison=assessment,
+                              **diagnosis, **metrics))
     return summaries
 
 
@@ -484,6 +638,7 @@ def local_fusion_challenger(task, trial, request, *, protocol=None):
 
 
 def revised_option(row, task, *, protocol=None):
+    from ecodata.algorithms.registered_graph import graph_signature
     revision = row.get("revision")
     if not isinstance(revision, dict):
         return None
@@ -491,13 +646,20 @@ def revised_option(row, task, *, protocol=None):
     task_spec = {"id": task_id, "executable_components": task["revision_components"]}
     if protocol:
         task_spec["graph_protocol"] = protocol
-    options = proposals({"proposals": [dict(revision, task=task_id)]}, [task_spec])[task_id]
+    rejected = {}
+    options = proposals({"proposals": [dict(revision, task=task_id)]}, [task_spec], rejections=rejected)[task_id]
     if not options:
+        task['revision_trial_status'] = dict(status='rejected',reason='；'.join(rejected.get(task_id,()))
+                                             or '重荐未绑定合法时间配对、算法或资源')
         return None
     option, = options
-    if any(item["steps"] == option["steps"] for item in task["allowed_recipes"]):
+    def identity(item):
+        graph = item.get('graph')
+        return (item.get('time_matching'),graph_signature(graph) if graph is not None else tuple(item['steps']))
+    if any(identity(item) == identity(option) for item in task["allowed_recipes"]):
+        task['revision_trial_status'] = dict(status='duplicate',reason='重荐与已试跑的图及时间配对重复')
         return None
-    return dict(option, id="DS-revision")
+    return dict(option, id="DS-revision",trial_round='selection_revision')
 
 
 def formal_review(trial, option, request, *, scope=None):
@@ -577,6 +739,8 @@ def review_revisions(rows, selection_tasks, trials, requests, target, send, prog
         if option is None:
             continue
         score, = trial_scores(trials[task_id], [option], requests[task_id])
+        task['revision_trial_status'] = dict(status=score['status'],recipe=score['recipe'],
+                                             reason=score.get('failure_reason'))
         task["allowed_recipes"].append(option)
         task["development_trials"].append(score)
         updated = {key: value for key, value in task.items() if key != "revision_components"}
@@ -622,7 +786,7 @@ def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections)
                     reason = "；".join(local_rejections.get(tid, ())) or "未提供满足契约的候选方案"
                     repair_query = dict(query, repair_feedback=dict(
                         error=reason,
-                        instruction="请严格从 executable_components 或 graph_protocol 支持的算子重新返回 proposals。",
+                        instruction="请从完整算法目录重新构图，按 graph_protocol 绑定真实来源或上游产物。",
                     ))
                     retry_reply = send("proposal_repair:"+tid+":"+label, repair_query)
                     local_rejections = {}
@@ -651,39 +815,97 @@ def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections)
 def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     from . import recommendations, service
 
-    receipts, digests, outcomes = [], {}, {}
+    receipts, digests, outcomes, round_catalogues = [], {}, {}, []
+    workflow_rows = {}
+    workflow_errors = []
     tasks = {task["id"]: task for task in plan["tasks"]}
 
     def send(phase, summary):
+        import json
+        if summary.get('stage') in ('station_proposal','recommendation','bayesian_revision'):
+            summary = dict(summary)
+            if 'shared_algorithm_catalogue' not in summary:
+                summary['shared_algorithm_catalogue'] = plan.get('shared_algorithm_catalogue') or recommendations.shared_algorithm_catalogue()
         request = service.preview(summary)
         digests[phase] = request.digest
+        actual_payload = json.loads(json.loads(request.body)['messages'][1]['content'])
+        round_catalogues.append(dict(phase=phase,request_sha256=request.digest,
+                                     **service.recommendation_catalogue_counts(actual_payload)))
         if on_request is not None:
             on_request(request)
-        return service.send(request, request.digest, mock, api_key=api_key,
-                            on_progress=progress, on_receipt=receipts.append)
+        reply = service.send(request, request.digest, mock, api_key=api_key,
+                             on_progress=progress, on_receipt=receipts.append)
+        if summary.get("stage") == "station_proposal" and isinstance(reply.get("field_workflows"), list):
+            from ecodata.algorithms.registered_graph import graph_signature
+            offered = {item["id"]: item for item in summary.get("tasks", ())}
+            for entry in reply["field_workflows"][:8]:
+                task = offered.get(entry.get("task")) if isinstance(entry, dict) and isinstance(entry.get("task"), str) else None
+                if not task or not task.get("field_workflow_protocol"):
+                    continue
+                try:
+                    row = recommendations.field_workflow_option(entry, task)
+                except (ValueError, TypeError, KeyError) as exc:
+                    workflow_errors.append(dict(task=task["id"], reason=str(exc)))
+                    continue
+                identity = (task["id"], graph_signature(row["graph"]), row["scope"]["variable"],
+                            tuple(sorted(row["resource_bindings"].items())))
+                if identity not in workflow_rows:
+                    row["recommendation_origin"] = "simulated" if mock else "deepseek"
+                    row["id"] = "field_workflow_" + str(len(workflow_rows) + 1)
+                    workflow_rows[identity] = row
+        return reply
 
     proposal_tasks, trials = [], {}
     for task_id, task in tasks.items():
+        scan.get("station_workflow_views", {}).pop(task_id, None)
         if progress is not None:
             progress("正在本地匹配站点与网格，准备留出评分样本")
         try:
-            trial, methods = reserve_trial(scan, executions[task_id])
+            if task_id in scan.get('_shared_station_preflight_errors', {}):
+                raise ValueError(scan['_shared_station_preflight_errors'][task_id])
+            prepared = scan.get('_prepared_shared_trials', {}).get(task_id)
+            if prepared:
+                assert_current(scan)
+            trial, methods = (prepared[1] if prepared and prepared[0] is executions[task_id]
+                              else reserve_trial(scan, executions[task_id]))
+            plans = executions[task_id].get('station_acceptance_plans', {})
+            if progress and plans:
+                ready = sum(p['can_confirm'] for p in plans.values())
+                progress(f"{task_id} 已在试跑前划分拟合、选型和确认时刻。当前预留范围内 {ready}/{len(plans)} 个站满足时间块要求。")
+                for station, p in plans.items():
+                    if not p['can_confirm']:
+                        progress(f"{station} 当前预留范围不足。{p['split']['reason']}。全量处理时先核对剩余观测。")
         except READ_ERRORS as error:
             outcomes[task_id] = pending(str(error), "station_holdout_unavailable")
             continue
         if methods:
             trials[task_id] = trial
             proposal = proposal_task(task, executions[task_id], methods)
+            if "field_workflow_protocol" in proposal:
+                from .station_workflow_views import training_protocol
+                proposal["field_workflow_protocol"] = training_protocol(
+                    scan, task_id, proposal["field_workflow_protocol"], executions[task_id], trial)
             proposal_tasks.append(training_evidence(proposal, executions[task_id], trial))
         else:
             reason = (f"共同覆盖内最多有 {max(trial.method_counts.values())} 个可配对实测点。"
                       f"需要分别留出至少 {MIN_TRAIN} 个拟合点、{MIN_DEVELOPMENT} 个小样本试跑点"
                       f"和 {MIN_FORMAL} 个正式初筛点。当前未能划出互不重叠的三批点。")
+            ready_for_local = sum(p['can_confirm'] and p.get('confirmation_sealed', False)
+                                  for p in executions[task_id].get('station_acceptance_plans', {}).values())
+            trial_only = sum(p.get('partial_scores_reserved', False) and len(p['times']) >= 9
+                             for p in executions[task_id].get('station_acceptance_plans', {}).values())
+            if ready_for_local:
+                reason += f"已为 {ready_for_local} 个站留足逐站选型和确认时刻，可直接进入本地候选试跑。"
+            if trial_only:
+                reason += f"另有 {trial_only} 个站可在已预留的部分时间块上试用。"
             outcomes[task_id] = pending(reason, "station_formal_minimum", matched_counts=trial.method_counts,
-                                        training_count=len(trial.training), available_formal_count=len(trial.formal))
+                                        training_count=len(trial.training), available_formal_count=len(trial.formal),
+                                        stations_with_separate_reserve=ready_for_local, stations_with_partial_reserve=trial_only)
     if not proposal_tasks:
+        # This entrance has no retained cohort for a valid station trial.
         return [advisory(tasks[key], value) for key, value in outcomes.items()], dict(
-            status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests)
+            status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests,
+            station_round_catalogues=round_catalogues)
     if api_key and not mock:
         for proposal in proposal_tasks:
             tid = proposal["id"]
@@ -699,8 +921,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             except (ValueError, KeyError, OSError, TypeError) as exc:
                 proposal["classification_unavailable"] = str(exc)
     outbound = dict(plan, stage="station_proposal", tasks=proposal_tasks, can_request_recommendation_evidence=True)
-    if not any(task.get("graph_protocol") for task in proposal_tasks):
-        outbound.pop("shared_algorithm_catalogue", None)
+    if not outbound.get("shared_algorithm_catalogue"):
+        outbound["shared_algorithm_catalogue"] = recommendations.shared_algorithm_catalogue()
     selected = []
     requests, selection_tasks = {}, {}
     try:
@@ -753,19 +975,33 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             execution = executions[task_id]
             request = score_request(execution, plan["target_model"]["id"])
             scores = trial_scores(trial, recipes, request)
-            if (not mock and task_meta.get("graph_protocol")
-                    and (any(str(s.get("failure_reason") or "").startswith("station_graph_incompatible:") for s in scores)
-                         or (not any(s.get("status") == "scored" for s in scores) and len(trial.training) >= 12))):
+            latest = scores
+            duplicate_reply = False
+            def improves(items):
+                return any(s['status']=='scored' and s['candidate_loss'] < s['baseline_loss'] - s['loss_tolerance']
+                           for s in items)
+            for revision in range(3):
+                if (mock or not task_meta.get("graph_protocol")
+                        or not (any(_repairable_trial(s) for s in latest)
+                                or (not improves(scores) and len(trial.training) >= 12))):
+                    break
                 if progress:
                     progress("检测到初筛试跑报错或未选出得分方案，正在将试跑诊断回传 DeepSeek 改图重选…")
                 repair_task = dict(task_meta, previous_development_trials=scores)
                 repair_outbound = dict(outbound, tasks=[repair_task], can_request_recommendation_evidence=False,
                                        repair_feedback=dict(
                                            development_trials=scores,
-                                           instruction="上一轮试跑有方案报错或未打赢原网格，请结合 failure_reason 与分块误差从 graph_protocol.components 返回新的 proposals（优先尝试 bias.xsdba_eqm/dqm/qdm/scaling、bias.prior_series_monthly_ratio 等）。",
+                                           previous_reply_only_repeated_trials=duplicate_reply,
+                                           instruction="结合 failure_reason、分块误差和实际步骤输出重新选图。若 failure.kind 为 output_coverage，"
+                                               "请比较 coverage 中必需、有效、缺键与非有限值数量，检查 step_outputs 中从哪一步开始缺值。"
+                                               "如已试方案均未改善，优先提出算法或数据流拓扑不同的方案，不要只改节点名。"
+                                               "保留固定评分位置；从已有资源和目录中选择有依据的处理，禁止删除难预测的样本或虚构观测。",
                                        ))
                 try:
-                    repaired_reply = send("proposal_trial_repair:" + task_id, repair_outbound)
+                    suffix = "" if revision == 0 else f":{revision + 1}"
+                    repaired_reply = send("proposal_trial_repair:" + task_id + suffix, repair_outbound)
+                    if repaired_reply.get("action") == "stop":
+                        break
                     repaired_opts = proposals(repaired_reply, [task_meta], rejections=rejections).get(task_id, [])
                     from ecodata.algorithms.registered_graph import graph_signature
                     seen_graph_sigs = {
@@ -784,17 +1020,28 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                             if ssig in seen_steps:
                                 continue
                             seen_steps.add(ssig)
-                        new_opts.append(dict(opt, id=f"DS_R{len(recipes) + len(new_opts) + 1}"))
-                    if new_opts:
-                        new_scores = trial_scores(trial, new_opts, request)
-                        recipes.extend(new_opts)
-                        scores.extend(new_scores)
+                        new_opts.append(dict(opt, id=f"DS_R{len(recipes) + len(new_opts) + 1}",
+                                             trial_round=f'proposal_trial_repair:{revision+1}'))
+                    if not new_opts:
+                        duplicate_reply = bool(repaired_opts)
+                        if duplicate_reply:
+                            continue
+                        break
+                    duplicate_reply = False
+                    latest = trial_scores(trial, new_opts, request)
+                    recipes.extend(new_opts)
+                    scores.extend(latest)
+                    if improves(latest):
+                        break
                 except READ_ERRORS as rep_err:
                     rejections.setdefault(task_id, []).append(str(rep_err))
+                    break
             requests[task_id] = request
             selection_tasks[task_id] = dict(id=task_id, operation="fusion", context={}, unit=execution["unit"],
                                             allowed_recipes=recipes, development_trials=scores,
                                             revision_components=revision_components[task_id])
+            if task_meta.get('graph_protocol'):
+                selection_tasks[task_id]['graph_protocol']=task_meta['graph_protocol']
         if selection_tasks:
             if progress:
                 progress("正在把各时间块的试跑分数发给 DeepSeek，比较收益、退化与修改方案…")
@@ -918,6 +1165,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 row.setdefault("scope", dict(variable=executions[task_id]["quantity"]))
                 row.update(station_two_stage=True, station_report=report,
                            rejected_graph_reasons=rejections.get(task_id,[]),
+                           revision_trial_status=selection_tasks[task_id].get('revision_trial_status'),
                            explanation=recommendations.explanation(tasks[task_id], row["reason"]),
                            development_trials=[*selection_tasks[task_id]["development_trials"], *local_scores],
                            proposal_options=selection_tasks[task_id]["allowed_recipes"],
@@ -932,5 +1180,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
 
     chosen = {row["task"] for row in selected}
     selected.extend(advisory(tasks[task_id], report) for task_id, report in outcomes.items() if task_id not in chosen)
-    return selected, dict(status="SIMULATED" if mock else "COMPLETED" if chosen else "STATION_PENDING",
-                          api_receipts=receipts, station_request_sha256=digests)
+    selected.extend(workflow_rows.values())
+    return selected, dict(field_workflow_rejections=workflow_errors,
+                          status="SIMULATED" if mock else "COMPLETED" if chosen else "STATION_PENDING",
+                          api_receipts=receipts, station_request_sha256=digests,station_round_catalogues=round_catalogues)

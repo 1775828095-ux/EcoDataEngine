@@ -349,7 +349,8 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
 
     structural_cards = scan.get("file_cards", [])
     files = [dict(id=f"F{number}", format=card["format"], member_bytes=card["bytes"],
-                  structure_hint=card["basis"], columns=card.get("columns"))
+                  structure_hint=card["basis"], columns=card.get("columns"),
+                  data_profile=card.get("data_profile"))
              for number, card in enumerate(structural_cards, 1)]
     receipts = tools.api_receipts
     classifications = dict(api_receipts=receipts, failures=[], reused_batches=0)

@@ -10,6 +10,31 @@ from ecodata.core.exceptions import SchemaError, SemanticError
 from ecodata.core.schemas import EcoDataBundle, TransformRecord, TransformResult
 
 
+TOTAL_REPROJECTION_REASON = (
+    "Cell totals require conservative allocation by source/target cell overlap; "
+    "nearest and bilinear CRS reprojection cannot preserve per-cell totals."
+)
+
+
+def requires_total_conservation(dataset, variable, semantic_type=None):
+    """Identify extensive spatial support without treating temporal sums as spatial totals."""
+    import re
+
+    field = dataset[variable]
+    # Field declarations override dataset-wide defaults on mixed-variable grids.
+    support = field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics"))
+    kind = field.attrs.get("data_kind", dataset.attrs.get("data_kind"))
+    if support == "cell_total" or kind in {"integer_count", "cell_total"} or semantic_type in {"integer_count", "cell_total"}:
+        return True
+    methods = str(field.attrs.get("cell_methods", "")).casefold()
+    # CF can write either "area: sum" or grouped coordinate axes ("lat: lon: sum").
+    for axes in re.findall(r"((?:\b[a-z_]\w*\s*:\s*)+)sum\b", re.sub(r"\([^)]*\)", "", methods)):
+        names = {value.strip() for value in axes.split(":") if value.strip()}
+        if names & {"area", "lat", "lon", "latitude", "longitude", "x", "y"}:
+            return True
+    return False
+
+
 def normalize_grid_axes(dataset: xr.Dataset, axes=("lat", "lon")):
     """Reverse descending axes together with all dependent arrays."""
     reversed_axes = []

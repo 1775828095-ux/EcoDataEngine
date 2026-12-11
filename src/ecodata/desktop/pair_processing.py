@@ -556,13 +556,28 @@ def alignment_mutations(graphs,registry,components,allow_interpolation=False):
 def graph_trial_error(error):
     """Carry edge diagnostics into the existing desktop trial report."""
     report = getattr(error, "report", None) or getattr(error, "details", None) or {}
-    result = {"reason": str(error)}
+    from ecodata.algorithms.registered_graph import failure_feedback
+    result = {"reason": str(error), "failure": failure_feedback(error)}
     if report.get("connection_attempts"):
         result["connection_attempts"] = report["connection_attempts"]
     return result
 
 
-def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
+def revise_alignment(task_id, registry, context, folder, failed, evaluate):
+    from ecodata.algorithms.registered_graph import apply_prepared_recommendation
+
+    def trial(proposal):
+        result = evaluate(proposal["graph"], "deepseek_repair")
+        return {key: value for key, value in result.items() if key in {"graph", "status", "reason", "failure"}}
+
+    request = dict(task=task_id, operation="alignment")
+    if context.parameters.get("target_time_frequency"):
+        request["target_time_frequency"] = context.parameters["target_time_frequency"]
+    feedback = {key: value for key, value in failed.items() if key in {"graph", "status", "reason", "failure"}}
+    apply_prepared_recommendation(registry, context, request, folder, trial=trial, initial_failure=feedback)
+
+
+def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline,folder=None):
     from ecodata.core.exceptions import EcoDataError
     from ecodata.algorithms.contracts import AlgorithmContext
     from .recommendations import alignment_graph_components, validate_graph_option
@@ -573,7 +588,7 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
     baseline,_=apply_time(datasets,variable,methods[0],target_frequency=frequency,physical_quantity=variable)
     times=clock(baseline[0])
     components=alignment_graph_components(pipeline.registry,per_source_time=True)
-    protocol=dict(components=components,source_count=1,variable=variable)
+    protocol=dict(source_count=1,variable=variable)
     trials=[]; best=None; best_score=-1.
     def evaluate(graph,origin):
         nonlocal best,best_score
@@ -586,7 +601,11 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
                 result=pipeline.run_graph(ctx,checked,auto_bridge=True)
                 ds=result.data.dataset
                 if not clock(ds.sel(time=slice(times[0],times[-1]))).equals(times):
-                    raise ValueError('Output timestamps differ from required target grid')
+                    from ecodata.algorithms.dag import DAGError
+                    raise DAGError("Output timestamps differ from required target time axis",
+                                   details=dict(kind="output_contract", step=checked["output"],
+                                                actual_inputs=dict(time_count=ds.sizes.get("time")),
+                                                expected_inputs=dict(time_count=len(times), frequency=frequency)))
                 ds=ds.sel(time=times)
                 reference=target[variable]
                 xr.align(ds[variable],reference,join='exact')
@@ -601,7 +620,14 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
             if score>best_score:best_score=score;best=products
         except (EcoDataError,ValueError,KeyError,TypeError,RuntimeError) as exc:
             trials.append(dict(origin=origin,graph=graph,status='REJECTED',**graph_trial_error(exc)))
-    for item in graphs:evaluate(item['graph'],'recommendation')
+        return trials[-1]
+    for item in graphs:
+        evaluate(item.get('requested_graph', item['graph']), 'recommendation')
+    if best is None and folder is not None and trials:
+        context = AlgorithmContext((EcoDataBundle(datasets[0]),), variable, 'continuous',
+                                   parameters=dict(target_time_frequency=frequency),
+                                   model_constraints=dict(unit=task['unit']))
+        revise_alignment(task_id, pipeline.registry, context, folder, trials[-1], evaluate)
     for child in alignment_mutations(graphs,pipeline.registry,components,len(methods)>1):evaluate(child,'mutation')
     if best is None:raise ValueError('No valid time alignment graph: '+str([row.get('reason') for row in trials]))
     files=[];artifacts=[]
@@ -654,7 +680,7 @@ def run(scan, task_id, task, folder, model_id, progress):
                 parents=['source:0'],parameters=dict(temporal_interpolation=TIME[method]))],output='aligned'))
                 for recipe in recipes for method in recipe if method in TIME]
         if graphs:
-            return run_time_graphs(scan,task_id,task,datasets,graphs,UnifiedAlgorithmPipeline(platform_registry()))
+            return run_time_graphs(scan,task_id,task,datasets,graphs,UnifiedAlgorithmPipeline(platform_registry()),folder=folder)
     if graphs:
         if task['action'] in {'align_space','align_time','convert_units'}:
             from ecodata.algorithms.contracts import AlgorithmContext
@@ -689,11 +715,12 @@ def run(scan, task_id, task, folder, model_id, progress):
                 from ecodata.core.exceptions import EcoDataError
                 from .recommendations import alignment_graph_components,validate_graph_option
                 components=alignment_graph_components(registry)
-                protocol=dict(components=components,source_count=len(bundles),variable=variable)
-                candidates=[('recommendation',item['graph'])]
+                protocol=dict(source_count=len(bundles),variable=variable)
+                candidates=[('recommendation', item.get('requested_graph', item['graph']))]
                 candidates.extend(('mutation',child) for child in alignment_mutations([item],registry,components))
                 trials=[]; best_score=-1; res=None
-                for origin,graph in candidates:
+                def evaluate(graph, origin):
+                    nonlocal res, best_score
                     try:
                         checked=validate_graph_option(dict(graph=graph),protocol)['graph']
                         harmonized_targets = [n.get('parameters', {}).get('target_unit') for n in checked.get('nodes', ())
@@ -708,15 +735,28 @@ def run(scan, task_id, task, folder, model_id, progress):
                         out=candidate.data.dataset
                         if task['action']=='align_space' and tlat is not None and (
                             not np.array_equal(out.lat,tlat) or not np.array_equal(out.lon,tlon)):
-                            raise ValueError('Output differs from target spatial grid')
+                            from ecodata.algorithms.dag import DAGError
+                            raise DAGError("Output differs from target spatial grid",
+                                           details=dict(kind="output_contract", step=checked["output"],
+                                               actual_inputs=dict(dimensions=dict(out[variable].sizes), crs=out.attrs.get("crs")),
+                                               expected_inputs=dict(grid_shape=[len(tlat), len(tlon)])))
                         if effective_unit and out[variable].attrs.get('units')!=effective_unit:
-                            raise ValueError('Output unit differs from target unit')
+                            from ecodata.algorithms.dag import DAGError
+                            raise DAGError("Output unit differs from target unit",
+                                           details=dict(kind="output_contract", step=checked["output"],
+                                               actual_inputs=dict(unit=out[variable].attrs.get("units")),
+                                               expected_inputs=dict(unit=effective_unit)))
                         score=float(np.isfinite(out[variable]).mean())
                         trials.append(dict(origin=origin,graph=checked,executed_graph=candidate.report['graph'],
                                            status='PASS',coverage=score,connection=candidate.report["connection"]))
                         if score>best_score:res=candidate;best_score=score
                     except (EcoDataError,ValueError,TypeError,KeyError,RuntimeError) as exc:
                         trials.append(dict(origin=origin,graph=graph,status='REJECTED',**graph_trial_error(exc)))
+                    return trials[-1]
+                for origin, graph in candidates:
+                    evaluate(graph, origin)
+                if res is None:
+                    revise_alignment(task_id, registry, ctx, folder/f"alignment-{index}", trials[0], evaluate)
                 if res is None:raise ValueError('No valid alignment graph: '+str(trials))
                 ds = res.data.dataset.copy()
                 ds.attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds.attrs.items()}

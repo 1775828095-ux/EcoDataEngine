@@ -13,11 +13,17 @@ def random_graph_search(search, request, selection_policy=None):
     """Shared best-parent random mutation loop; task engines own real execution."""
     empty_families = set()
     budget_blocked = False
+    pending_families = []
     while not search.exhausted():
         current = search.best()['key']
         recommended=search.recommendation_parent() if hasattr(search,'recommendation_parent') else None
         families = ['algorithm', 'parameters', 'structure', 'source'] + (['joint'] if request.get('joint_destroy_repair', True) else [])
-        family = str(search.rng.choice(families))
+        if request.get('continue_proposal_search'):
+            if not pending_families:
+                pending_families = search.rng.permutation(families).tolist()
+            family = pending_families[0]
+        else:
+            family = str(search.rng.choice(families))
         plan = search.destroy(current, search.rng) if family == 'joint' else None
         strategy = str(search.rng.choice(['random', 'portrait']))
         if selection_policy is not None and not selection_policy['portraits_enabled']:
@@ -26,6 +32,8 @@ def random_graph_search(search, request, selection_policy=None):
             current= recommended
             family=search.recommendation_mutation_family(current) if hasattr(search,'recommendation_mutation_family') else 'recommendation_parameters'
             strategy='random'
+        elif pending_families:
+            pending_families.pop(0)
         before_calls = len(search.account.events)
         search.propose(current, family, strategy, search.rng, destruction=plan)
         if len(search.account.events) > before_calls:

@@ -91,7 +91,7 @@ def open_netcdf_for_sampling(path):
     return xr.open_dataset(path, decode_times=False, cache=False, **options)
 
 
-def netcdf(row, field, holdout, spatial=False):
+def netcdf(row, field, holdout, spatial=False, *, capture=None):
     from math import prod
 
     import numpy as np
@@ -143,8 +143,13 @@ def netcdf(row, field, holdout, spatial=False):
                 position = int((limit - tile) * (0.5 if holdout else portion))
                 selection[dim] = slice(position, position + tile) if tile > 1 else position
             selection[partition] = slice(lower, upper)
+            if capture is not None and not holdout:
+                tile = {d: slice(k, k + 1) if isinstance(k, int) else k for d, k in selection.items()}
+                capture(dataset, field, tile)
             groups.append(array.isel(selection).values.reshape(-1))
             region = {"axis": partition, "start_index": lower, "stop_index": upper, "interval": interval}
+            region["index_ranges"] = {dim: [sel.start, sel.stop] if isinstance(sel, slice)
+                                      else [sel, sel + 1] for dim, sel in selection.items()}
             if holdout:
                 region["local_values"] = numerics(groups[-1])
             if coordinate is not None:
@@ -347,7 +352,7 @@ def records(row, field, encoding, sheet_name=None):
             yield csv.reader(stream, delimiter="\t" if row["format"] == "TSV" else ","), None, []
 
 
-def table(row, field, holdout, *, future=False):
+def table(row, field, holdout, *, future=False, capture=None):
     from .csv_index import indexed_records, load, month
 
     for encoding in ("utf-8-sig", "gb18030"):
@@ -417,6 +422,7 @@ def table(row, field, holdout, *, future=False):
                         return dict(basis="worksheet_groups", partition=dict(held_sheet=reserved),
                                     unit=field.get("unit"), values=numerics(cells,field))
                 groups = {}
+                record_keys = {}
                 stamps = {}
                 category = "station" if station is not None else "month" if time is not None else None
                 if holdout and category and row["format"] in {"CSV", "TSV"}:
@@ -500,7 +506,16 @@ def table(row, field, holdout, *, future=False):
                             group = (group, str(record[station_col]).strip())
                         bucket = groups.setdefault(group, [])
                         if len(bucket) < VALUE_LIMIT:
+                            if capture is not None and not holdout:
+                                capture(header, record, col)
                             bucket.append(numerics([record[col]],field)[0])
+                            if not holdout:
+                                record_keys.setdefault(group, []).append({
+                                    "row_index": index,
+                                    **({"station": str(record[station_col]).strip()}
+                                       if station_col is not None and station_col < len(record) else {}),
+                                    **({"time": str(record[time])}
+                                       if time is not None and time < len(record) else {})})
                             if time is not None and time < len(record):
                                 stamps.setdefault(group, []).append((record[time], numerics([record[col]],field)[0]))
                 values = numerics(islice((value for batch in zip_longest(*groups.values())
@@ -508,6 +523,8 @@ def table(row, field, holdout, *, future=False):
                 return dict(basis=basis, unit=field.get("unit"), sheet=sheet,
                             partition=dict(held_month=held_month, coverage="indexed_file" if indexed else "bounded_prefix"),
                             sampled_group_keys=list(groups) if not holdout else [],
+                            record_keys=list(islice((key for batch in zip_longest(*record_keys.values())
+                                                    for key in batch if key is not None), VALUE_LIMIT)),
                             dates_valid=valid_dates([clock for batch in stamps.values() for clock, _ in batch]) if holdout and time is not None else None,
                             groups=len(groups), values=values, observation_groups=list(stamps.values()) if holdout else [])
         except UnicodeDecodeError:

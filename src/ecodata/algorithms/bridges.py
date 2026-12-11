@@ -128,6 +128,10 @@ class CRSReprojectBridge:
         if not context.sources or context.variable not in context.sources[0].dataset:
             return Compatibility(False, (f"Missing variable {context.variable} in source:0",))
         ds = context.sources[0].dataset
+        from ecodata.spatial.regridding import TOTAL_REPROJECTION_REASON, requires_total_conservation
+
+        if requires_total_conservation(ds, context.variable, context.semantic_type):
+            return Compatibility(False, (TOTAL_REPROJECTION_REASON,))
         if not ds.attrs.get("crs"):
             return Compatibility(False, ("Source dataset missing explicit CRS",))
         dims = set(ds[context.variable].dims)
@@ -287,7 +291,10 @@ class GridToPointsBridge:
         coords = {"point": np.arange(len(plat)), "lat": ("point", np.asarray(qy, float)), "lon": ("point", np.asarray(qx, float))}
         if "time" in sampled.dims:
             coords["time"] = sampled["time"]
-        out = xr.Dataset({context.variable: (sampled.dims, np.asarray(sampled.values, float), dict(field.attrs))},
+        attrs = dict(field.attrs)
+        if attrs.get("spatial_semantics") == "grid_estimate":
+            attrs["spatial_semantics"] = "point"
+        out = xr.Dataset({context.variable: (sampled.dims, np.asarray(sampled.values, float), attrs)},
                          coords=coords, attrs={**ds.attrs, "crs": str(grid_crs)})
         if "time_bounds" in ds and "time" in sampled.dims:
             out["time_bounds"] = ds.time_bounds
@@ -319,13 +326,21 @@ class PointsToGridBridge:
     )
 
     @staticmethod
-    def _target_axes(context: AlgorithmContext, px: np.ndarray, py: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        if len(context.sources) >= 2 and {"lat", "lon"}.issubset(context.sources[1].dataset.coords):
+    def _target_axes(context: AlgorithmContext) -> tuple[np.ndarray, np.ndarray]:
+        if len(context.sources) >= 2:
             ref = context.sources[1].dataset
-            return np.asarray(ref["lat"].values, dtype=float), np.asarray(ref["lon"].values, dtype=float)
-        if context.target_lat is not None and context.target_lon is not None:
-            return np.asarray(context.target_lat, dtype=float), np.asarray(context.target_lon, dtype=float)
-        return np.linspace(float(np.min(py)), float(np.max(py)), 8), np.linspace(float(np.min(px)), float(np.max(px)), 8)
+            if any(axis not in ref.coords or ref[axis].dims != (axis,) for axis in ("lat", "lon")):
+                raise ValueError("Target grid parent requires separate labelled lat and lon axes")
+            axes = (ref.lat.values, ref.lon.values)
+        elif context.target_lat is not None and context.target_lon is not None:
+            axes = (context.target_lat, context.target_lon)
+        else:
+            raise ValueError("Point interpolation requires an explicit target grid")
+        lat, lon = (np.asarray(axis, dtype=float) for axis in axes)
+        if any(axis.ndim != 1 or not axis.size or not np.isfinite(axis).all()
+               or np.unique(axis).size != axis.size for axis in (lat, lon)):
+            raise ValueError("Target grid requires nonempty, finite and unique coordinate axes")
+        return lat, lon
 
     def compatibility(self, context: AlgorithmContext) -> Compatibility:
         if not context.sources or context.variable not in context.sources[0].dataset:
@@ -338,6 +353,10 @@ class PointsToGridBridge:
         size = field.size // max(1, field.sizes.get("time", 1))
         if size != len(points[0]):
             return Compatibility(False, ("Point coordinates must match the field values at each time",))
+        try:
+            self._target_axes(context)
+        except (TypeError, ValueError) as exc:
+            return Compatibility(False, (str(exc),))
         return Compatibility(True, ())
 
     def run(self, context: AlgorithmContext) -> AlgorithmResult:
@@ -352,8 +371,8 @@ class PointsToGridBridge:
         ds = context.sources[0].dataset
         field = ds[context.variable]
         plat, plon, src_crs = _point_coords(ds)
-        tlat, tlon = self._target_axes(context, plon, plat)
-        target_crs = src_crs
+        tlat, tlon = self._target_axes(context)
+        target_crs = context.parameters.get("target_crs") or src_crs
         if len(context.sources) >= 2 and {"lat", "lon"}.issubset(context.sources[1].dataset.coords):
             target_crs = context.sources[1].dataset.attrs.get("crs") or src_crs
         if not CRS.from_user_input(src_crs).equals(CRS.from_user_input(target_crs)):

@@ -28,6 +28,8 @@ def capability_inventory(registry):
         plugin = registry.get(spec.id)
         contract = contract_for_spec(spec, plugin)
         effect = _EFFECTS.get(spec.id)
+        if spec.output_contract.get("ape_effect") and callable(getattr(plugin, "bind_ape_adapter", None)):
+            effect = ("processor", spec.output_contract["ape_effect"])
         runnable = (contract.executable and callable(getattr(plugin, "run", None))
                     and callable(getattr(plugin, "compatibility", None)))
         items.append(dict(algorithm=spec.id, name=spec.name, status=spec.status, executable=runnable,
@@ -246,6 +248,31 @@ def _complete_cell_lattice(fine, coarse):
             and offsets[0] >= -1e-7 and offsets[1] <= len(fine) + 1e-7)
 
 
+def _registered_grid_adapters(registry, context, states):
+    """Bind independently registered kernels only when a peer supplies the same target."""
+    if not context.parameters.get("resampling"):
+        return
+    target = context.parameters.get("target_grid")
+    if target is None and context.target_lat is not None and context.target_lon is not None:
+        axes = (context.target_lat, context.target_lon)
+    elif hasattr(target, "coords") and all(axis in target.coords for axis in ("lat", "lon")):
+        axes = (target.lat, target.lon)
+    else:
+        return
+    for i, (source, state) in enumerate(zip(context.sources, states)):
+        if not any(j != i and other.crs == state.crs and all(axis in peer.dataset.coords
+                   and np.array_equal(peer.dataset[axis], labels) for axis, labels in zip(("lat", "lon"), axes))
+                   for j, (peer, other) in enumerate(zip(context.sources, states))):
+            continue
+        local = replace(context, sources=(source,))
+        for spec in registry.specs():
+            if spec.status != "available" or spec.output_contract.get("ape_effect") != "curvilinear_to_declared_grid":
+                continue
+            binder = getattr(registry.get(spec.id), "bind_ape_adapter", None)
+            if callable(binder) and (atom := binder(local, state)):
+                yield i, atom
+
+
 def plan_connection(registry, context, algorithm, parameters, *, rejected, resource_only=False):
     """Compile independently bound atomic capabilities and let APE synthesize."""
     from .ape_planner import plan_operations
@@ -288,9 +315,40 @@ def plan_connection(registry, context, algorithm, parameters, *, rejected, resou
                     actions[:] = [action for action in actions if action["algorithm"] != "bridge.reproject_crs"]
                     if i in spatial:
                         actions.insert(0, spatial[i])
+        grid_options = {}
+        for i, adapter in _registered_grid_adapters(registry, local, states):
+            grid_options.setdefault(i, []).append(dict(adapter, effect="curvilinear_to_declared_grid"))
+        if grid_options:
+            from itertools import islice, product
+            for i, options in grid_options.items():
+                actions = steps.setdefault(i, [])
+                actions[:] = [a for a in actions if a["algorithm"] != "bridge.reproject_crs"]
+                actions.append(options[0])
+            # Each choice supplies the same declared effect once per affected port.
+            choices = product(*grid_options.values())
+            alternatives["curvilinear_to_declared_grid"] = [
+                {port: [atom] for port, atom in zip(grid_options, selection)}
+                for selection in islice(choices, 1, 12)]
         vertical = _vertical_steps(registry, local, states, algorithm, rejected)
         for i, step in vertical.items():
             steps.setdefault(i, []).append(step)
     else:
         alternatives = {}
-    return plan_operations(steps, alternatives, resource_only=resource_only)
+    plans = plan_operations(steps, alternatives, resource_only=resource_only)
+    runnable = {}
+    accepted = []
+    for plan in plans:
+        missing = []
+        for port, actions in plan.items():
+            for action in actions:
+                name = action['algorithm']
+                if name not in runnable:
+                    runnable[name] = _runnable(registry, name) is not None
+                if not runnable[name]:
+                    missing.append(dict(parent=f'source:{port}', bridge=name,
+                                        reason='adapter is absent or not executable in this registry'))
+        if missing:
+            rejected.extend(item for item in missing if item not in rejected)
+        else:
+            accepted.append(plan)
+    return tuple(accepted)

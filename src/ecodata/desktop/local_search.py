@@ -67,18 +67,19 @@ def pareto_comparison(rankings):
                 objectives=objectives, candidates=[rankings[int(index)] for index in front])
 
 
-def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *, source_indices, regime_key=None):
+def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *, source_indices, regime_key=None,
+               include_native=True, digest_cache=None, persist_scores=True):
     """Common real paired-series mutation and product export, no selection policy."""
     from pathlib import Path
     import json
     import pandas as pd
     from ecodata.algorithms.platform_search import SearchInput, submit_search
-    from ecodata.algorithms.paired_station_search import DEFAULT_BUDGET
+    from .station_bulk import coverage, save_scores, score_row
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     if task.get('review_risk_limits'):
         request=dict(request,review_risk_limits=task['review_risk_limits'])
     result=submit_search([SearchInput('paired.csv','paired_observations',frame.to_csv(index=False).encode())],request,None,
-        folder/'mutation',budget=dict(DEFAULT_BUDGET,**task.get('mutation_budget',{})),seed=task.get('seed',11),progress=progress)
+        folder/'mutation',budget=task.get('mutation_budget'),seed=task.get('seed',11),progress=progress)
     files=[];artifacts=[];reports=[]
     native_updates=[]
     for index,station in enumerate(result['stations'],1):
@@ -107,26 +108,35 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
             import xarray as xr
             with xr.open_dataset(path) as ds:
                 artifacts.append(dict(name=name,dimensions=dict(ds.sizes),fields=list(ds.data_vars)))
-                if (task.get('route')=='station_grid' and not task.get('wind_components')
+                if (include_native and task.get('route')=='station_grid' and not task.get('wind_components')
                         and {'native_t','native_y','native_x'}<=set(frame)):
                     from .station_grid import native_update
                     matched=frame[frame.station.astype(str)==str(station['station'])].set_index('grid_time')
                     selected=matched.loc[pd.DatetimeIndex(ds.time.values)].reset_index()
                     native_updates.append(native_update(scan,task,selected,ds[request['variable']].values.reshape(-1),
-                        station.get('delivery_status'),task_id))
+                        station.get('delivery_status'),task_id,digest_cache=digest_cache))
         root=folder/'mutation'/f'station-{index}'/'search'
         candidate=station.get('candidate_product')
         if candidate and candidate!=product:
             files.append((f'station-{index}-exploratory-candidate.nc',Path(candidate).read_bytes()))
         review=folder/'mutation'/f'station-{index}'/'recommendation_review.json'
         if review.exists():files.append((f'station-{index}-recommendation-review.json',review.read_bytes()))
-        for leaf in ['graphs.json','mutation_trace.json','recommendation_validation.json','selection_freeze.json','summary.json']:
+        for leaf in ['graphs.json','mutation_trace.json','recommendation_validation.json','selection_freeze.json','summary.json',
+                     'search_coverage.json','resume_candidates.json']:
             if (root/leaf).exists():files.append((f'station-{index}-'+leaf,(root/leaf).read_bytes()))
         reports.append(dict(mutation_search=station,methods=task['recipes'][0],queue_audit=queues,
             unit=task['unit'],matched_records=len(frame),stations=frame.station.nunique()))
     files.append(('paired-mutation-summary.json',json.dumps(result,ensure_ascii=False,indent=2,default=str).encode()))
-    if not artifacts:raise ValueError('No paired station mutation product: '+str(result['stations']))
+    record_counts=frame.groupby(frame.station.astype(str)).size()
+    summary,score_file=coverage(score_row(dict(station,paired_records=int(record_counts.get(str(station["station"]),0))))
+                                for station in result["stations"])
+    if persist_scores:
+        save_scores(folder, score_file)
+    files.append(score_file)
+    if len(result['stations']) > 64:
+        reports = []
+    reports.append(dict(station_score_coverage=summary))
     return dict(files=files,source_formats=[scan['rows'][i]['format'] for i in source_indices],
-        target_format='NetCDF',original_report=reports,local=dict(artifacts=artifacts,native_ready=False,
+        target_format='NetCDF' if artifacts else 'CSV',original_report=reports,local=dict(artifacts=artifacts,native_ready=False,
             reason='公共变异服务已执行；产品为未定位序列预测，不推断地理坐标或模型运行。' if request.get('unlocated_series') else '公共变异服务已执行；产品为站点位置的时间预测，不是原生网格写回或模型运行。'),
-        mutation_status=result['status'],native_updates=native_updates)
+        mutation_status=result['status'],native_updates=native_updates,score_only=not artifacts,station_score_coverage=summary)

@@ -195,6 +195,9 @@ def reproject_fields(source, target, variables, method):
     target_crs = CRS.from_user_input(target.attrs["crs"])
     if crs == target_crs and np.array_equal(source.lat,target.lat) and np.array_equal(source.lon,target.lon):
         return source, None
+    from ecodata.spatial.regridding import TOTAL_REPROJECTION_REASON, requires_total_conservation
+    if any(requires_total_conservation(source, name) for name in variables):
+        raise SchemaError(TOTAL_REPROJECTION_REASON)
     variable = variables[0]
     spatial = ("lat", "lon")
     template = target[[variable]].isel({dim: 0 for dim in target[variable].dims if dim not in spatial}, drop=True)

@@ -9,6 +9,18 @@ ALIGN='raster_task.spatial.bilinear'
 PROTOCOL=dict(version='registered_graph_v1',source_count=2,alignments=[ALIGN],variable='air_temperature')
 
 
+def test_sampling_exact_grid_cells_does_not_spread_adjacent_nan():
+    import pandas as pd
+    from ecodata.algorithms.spatial_fusion_task import sample
+
+    times = pd.date_range('2022-06-10',periods=2)
+    values = np.array([[[1.,np.nan],[3.,4.]],[[5.,np.nan],[7.,8.]]])
+    ds = xr.Dataset({'temperature':(('time','lat','lon'),values)},
+                    coords={'time':times,'lat':[1.,2.],'lon':[3.,4.]},attrs={'crs':'EPSG:4326'})
+    actual = sample(ds,'temperature',times,np.array([[3.,1.],[4.,1.],[3.5,1.5],[4.,2.]]))
+    np.testing.assert_array_equal(actual,[[1.,np.nan,np.nan,4.],[5.,np.nan,np.nan,8.]])
+
+
 def option(parents,share=.8):
     return dict(task='C1:fusion',recipe='generated_graph',alignment=ALIGN,
                 graph=dict(nodes=[dict(id='filter',algorithm='spatial.median_filter',
@@ -155,3 +167,79 @@ def test_retry_bayesian_reviews_recovers_joint_grid_holdout_unavailable(tmp_path
     recommendations.retry_bayesian_reviews(scan, approved, plan, rows, gated, mock=True, api_key='', progress=None)
     assert any(release_gate.selectable(item) for item in rows)
     assert any(item.get('search_admission', {}).get('status') == 'SEARCH_ONLY' for item in rows)
+
+
+@pytest.mark.parametrize("numeric_first", [False, True], ids=["initial-execution-error", "execution-error-after-scoring"])
+def test_graph_repair_keeps_execution_errors_out_of_sampling(monkeypatch, numeric_first):
+    import json
+    from ecodata.desktop import sampling_risk, service
+
+    reason = "Source index exceeds the number of available inputs"
+    unavailable = dict(status="pending", basis="joint_grid_holdout_unavailable", reason=reason)
+
+    def scored_report(failed):
+        audit = sampling_risk.evaluate_bayesian_recipe(
+            4, "window", lambda i: {"rule": "recipe_score_below_single_source"} if failed else None, seed=1)
+        return dict(status=audit["status"], acceptance_sampling=audit, sampled_scores=[])
+
+    initial = scored_report(True) if numeric_first else unavailable
+    task = dict(id="C1:fusion", candidate="C1", operation="fusion", bayesian_recipe_gate=True,
+                graph_protocol=PROTOCOL, allowed_recipes=[])
+    plan = dict(target_model={"id": "test"}, tasks=[task])
+    gated = {("C1", "fusion"): {"route": "windowed_grid_recipe"}}
+    first = recommendations.validate_graph_option(option(["source:0", "source:1"]), PROTOCOL)
+    rows = [dict(first, task=task["id"], local_holdout_review=[initial],
+                 execution_release={"status": initial["status"]})]
+    requests, scopes = [], []
+
+    def send(preview, *args, **kwargs):
+        requests.append(json.loads(preview.summary))
+        return option(["source:1", "source:0"]) if len(requests) == 1 else {"recipe": None}
+
+    def review(scan, approved, plan, candidates, executions):
+        scopes.append(executions["C1", "fusion"].get("bayesian_review_scope"))
+        report = unavailable if numeric_first else scored_report(False)
+        candidates[0].update(local_holdout_review=[report],
+                             execution_release={"status": "pending" if numeric_first else "released"})
+
+    monkeypatch.setattr(service, "send", send)
+    monkeypatch.setattr(recommendations, "review_holdouts", review)
+    monkeypatch.setattr(recipe_trials, "review", lambda *args, **kwargs: initial)
+    recommendations.retry_bayesian_reviews({}, {}, plan, rows, gated, mock=False, api_key="test", progress=None)
+    assert len(requests) == len(scopes) == 1
+    if numeric_first:
+        assert scopes[0]["population"] == 4
+        assert requests[0]["bias_evidence"]["population"] == 4
+        assert rows[0]["local_holdout_review"][0]["reason"] == reason
+        assert rows[0]["bayesian_revision_status"] == "scoring_unavailable"
+        history, = rows[0]["bayesian_revision_history"]
+        assert history["development_trial"]["formal_review"]["reason"] == reason
+        assert any(row.get("search_admission", {}).get("status") == "SEARCH_ONLY" for row in rows)
+    else:
+        assert scopes[0] is None
+        evidence = requests[0]["bias_evidence"]
+        assert evidence["reason"] == reason
+        assert requests[0]["current_development"] is None
+        assert all(evidence.get(key) is None for key in ("population", "scored", "failed", "posterior_probability"))
+        assert rows[0]["execution_release"]["status"] == "released"
+
+
+@pytest.mark.parametrize(("population", "indices", "prior_size", "prior_indices"), [
+    (2, [0], 3, [0]),   # Same index can belong to a different population.
+    (2, [2], 2, [0]),
+    (2, [0], 2, [-1]),
+])
+def test_revision_scope_declines_incompatible_sampling_history(population, indices, prior_size, prior_indices):
+    audit = dict(population=population, inspected_indices=indices)
+    previous = dict(population=prior_size, previous=prior_indices, development_new=[])
+    assert recipe_trials.revision_scope(audit, previous) is None
+
+
+def test_same_size_different_review_units_cannot_share_a_scope():
+    from ecodata.desktop import sampling_risk
+
+    audit = dict(population=4, inspected_indices=[0], unit="station")
+    scope = recipe_trials.revision_scope(audit)
+    assert recipe_trials.revision_scope(dict(audit, unit="grid_block"), scope) is None
+    with pytest.raises(ValueError, match="回检单元与锁定总体不一致"):
+        sampling_risk.evaluate_revision_sample(4, "grid_block", lambda index: None, scope)

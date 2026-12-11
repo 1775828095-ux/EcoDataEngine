@@ -118,6 +118,9 @@ def allowed(recommendation):
 def selectable(recommendation):
     """Permission to submit a search, distinct from permission to execute a recipe."""
     from .recipe_trials import SEARCH_CONTINUATION_ROUTES,PUBLIC_SEARCH_ROUTES
+    if recommendation.get("field_workflow"):
+        return (recommendation.get("field_trial_passed") is True and
+                recommendation.get("execution_release", {}).get("status") == "workflow_trial")
     admission = recommendation.get("search_admission", {})
     if admission.get('protocol')=='prepared-registry-search-v2':
         return (admission.get('status')=='SEARCH_ONLY' and admission.get('route') in PUBLIC_SEARCH_ROUTES

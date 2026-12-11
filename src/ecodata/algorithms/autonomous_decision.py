@@ -48,6 +48,44 @@ def canonical(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,default=str).encode()).hexdigest()
 
 
+def candidate_record_routes(registry, local, algorithm, parameters, parents, records, diagnostics, exhausted):
+    """Yield a direct binding, then APE alternatives if the caller resumes after failure."""
+    from .ape_planner import ApePlanningError
+    from .graph_bridges import planned_record_bindings
+
+    primary = parents[0]
+    while records[primary]['operation'] != 'source':
+        producer = registry.get(records[primary]['operation'])
+        semantic = producer.spec.output_contract.get('semantic_type')
+        if semantic:
+            local = replace(local, semantic_type=semantic)
+            break
+        primary = records[primary]['parents'][0]
+    if parameters is not None:
+        check = registry.get(algorithm).compatibility(local)
+        if check.eligible:
+            yield list(parents), []
+        else:
+            diagnostics['reasons'] = list(check.reasons)
+    if exhausted():
+        return
+
+    def intern(operation, inputs, params):
+        registry.get(operation)
+        row = dict(operation=operation, parents=list(inputs), parameters=dict(params))
+        key = 'b' + canonical(row)
+        records.setdefault(key, row)
+        return key
+
+    rejected = []
+    try:
+        yield from planned_record_bindings(registry, local, algorithm, parameters or {}, parents, intern, rejected)
+    except (ApePlanningError, KeyError) as exc:
+        diagnostics.update(planning_status='APE_FAILED', planner_error=str(exc))
+    if rejected:
+        diagnostics['rejected_bridges'] = rejected
+
+
 def positive_compositions(total,count):
     if count==1:
         if total>=1:yield (total,)
@@ -198,8 +236,20 @@ class Executor:
             {'state':Port('fitted_state',('source_id','training_end'))},update)
         self.engine=NumericalDAGExecutor(self.adapters,version=CONTRACT)
 
-    def execute(self,records,sink):
+    def execute(self,records,sink, *, measure_variable=None):
+        # Search records contain sibling proposals, including failed branches.
+        # Only the requested subgraph may supply adapters and named channels.
+        reachable=set()
+        pending=[sink]
+        while pending:
+            key=pending.pop()
+            if key not in reachable:
+                reachable.add(key)
+                pending.extend(records[key]['parents'])
+        records={key:row for key,row in records.items() if key in reachable}
         self.current_sink=sink
+        self.named_targets = {self.registry.get(row["operation"]).spec.output_contract.get("variable")
+                              for row in records.values() if row["operation"] != "source"} - {None}
         for row in records.values():
             if row['operation']=='source':continue
             identifier=row['operation'];arity=len(row['parents']);mode='arity_'+str(arity)
@@ -218,6 +268,7 @@ class Executor:
                 scientific={k:v for k,v in self.context.parameters.items() if k not in self.context_resources and k!='fitted_state'}
                 scientific.update({k:v for k,v in resources.items() if k not in {'observations','auxiliaries'}})
                 context=replace(self.context,sources=tuple(inputs['p'+str(i)].value for i in range(arity)),
+                    semantic_type=inputs['p0'].metadata.get('output_semantic_type', self.context.semantic_type),
                     observations=resources.get('observations'),auxiliaries=resources.get('auxiliaries',()),
                     parameters=dict(scientific,**{k:v for k,v in parameters.items()
                                                    if k not in {"mode", "_ape_resources"}}),
@@ -226,10 +277,22 @@ class Executor:
                     context=replace(context,parameters=dict(context.parameters,fitted_state=inputs['state'].value,
                         _observation_state_bound=inputs['state'].metadata.get('producer')=='resource.observation_state_update'))
                 plugin=self.registry.get(identifier)
+                named_output = plugin.spec.output_contract.get("variable")
+                if named_output and self.context.variable in self.named_targets:
+                    context = replace(context, variable=named_output)
+                elif context.variable in self.named_targets and all(context.variable not in s.dataset for s in context.sources):
+                    # Preprocessing the inputs of a feature-producing node uses
+                    # the actual bound channel. Mixed channels require explicit ports.
+                    channels = {s.dataset.attrs.get("workflow_field_name") for s in context.sources}
+                    if len(channels) == 1:
+                        channel = channels.pop()
+                        if channel and all(channel in s.dataset for s in context.sources):
+                            context = replace(context, variable=channel)
+                from .dag import DAGError
                 from ecodata.algorithms.task_resources import missing_resource_reasons, required_resources, resolve_context_resources
                 roles = required_resources(plugin.spec)
                 prepare_edge = not self.defer_resource_preparation or parameters.get("_ape_resources") is True
-                if (self.defer_resource_preparation and identifier == "bridge.points_to_grid"
+                if (identifier == "bridge.points_to_grid"
                         and len(context.sources) == 1
                         and (context.target_lat is None or context.target_lon is None)):
                     from ecodata.algorithms.task_resources import bind_edge_target
@@ -244,8 +307,6 @@ class Executor:
                     context = acquire_edge_training(self, context)
                 missing = missing_resource_reasons(context, roles)
                 if missing:
-                    from ecodata.algorithms.dag import DAGError
-
                     raise DAGError('Missing required resource edges: ' + '; '.join(missing),
                                    details={"kind": "missing_resource", "requirements": missing,
                                             "resource_preparation": context.parameters.get("resource_preparation", {})})
@@ -255,9 +316,11 @@ class Executor:
                     for position, state in enumerate(PortState.from_context(context)):
                         _, failures = port_compatible(state, ports[min(position, len(ports)-1)])
                         if failures:
-                            raise ValueError('Actual parent contract at parent ' + str(position) + ': ' + ', '.join(failures))
+                            expected = ports[min(position, len(ports)-1)]
+                            raise DAGError('Actual parent contract at parent ' + str(position) + ': ' + ', '.join(failures),
+                                           details=dict(kind="input_contract", actual_inputs={expected.name: state.model_dump()},
+                                                        expected_inputs={expected.name: expected.model_dump()}))
                 if identifier == "temporal.xclim_statistics" and "ape_daily_window" in context.parameters:
-                    from ecodata.algorithms.dag import DAGError
                     from ecodata.core.exceptions import SchemaError
 
                     policy = self.resource_acquisition or {}
@@ -272,7 +335,13 @@ class Executor:
                     context = replace(context, parameters={key: value for key, value in context.parameters.items()
                                                            if key != "ape_daily_window"})
                 check=plugin.compatibility(context)
-                if not check.eligible:raise ValueError('Actual parent contract: '+str(check.reasons))
+                if not check.eligible:
+                    raise DAGError('Actual parent contract: '+str(check.reasons),
+                                   details=dict(kind="input_contract",
+                                                expected_inputs=dict(ports=plugin.spec.input_contract.get("ports", {}),
+                                                    parameters={key: parameters[key] for key in
+                                                                ("target_unit", "target_time_frequency", "target_crs")
+                                                                if key in parameters})))
                 token=self.account.before(identifier,self.phase,parameters,graph=self.current_sink,requires_training=plugin.spec.requires_training) if self.account is not None else None
                 self.calls+=1
                 try:
@@ -300,14 +369,17 @@ class Executor:
                         dataset=dataset.copy();dataset[context.variable]=field.transpose('time','lat','lon')
                         result=replace(result,data=EcoDataBundle(dataset,result.data.history),
                             report=dict(result.report,axis_order_normalized='time,lat,lon; values unchanged'))
-                state = PortState.from_dataset(dataset, context.variable, semantic_type=context.semantic_type)
+                output_semantic = plugin.spec.output_contract.get('semantic_type', context.semantic_type)
+                state = PortState.from_dataset(dataset, context.variable, semantic_type=output_semantic)
                 declaration = plugin.spec.output_contract.get('port')
                 if declaration:
                     _, failures = port_compatible(state, PortSpec(name='output', **declaration))
                     if failures:
-                        raise ValueError('Actual output contract: ' + ', '.join(failures))
+                        raise DAGError('Actual output contract: ' + ', '.join(failures),
+                                       details=dict(kind="output_contract", actual_inputs={"output": state.model_dump()},
+                                                    expected_inputs={"output": declaration}))
                 return {'field':Artifact('working_field',result.data,dict(contract=CONTRACT,algorithm=identifier,
-                    report=result.report, field_state=state.model_dump(),
+                    report=result.report, field_state=state.model_dump(), output_semantic_type=output_semantic,
                     task_resources=context.parameters.get('resource_preparation',{})))}
             self.adapters[identifier,mode]=NodeAdapter(
                 dict({'p'+str(i):Port('working_field',('contract',)) for i in range(arity)},
@@ -373,6 +445,13 @@ class Executor:
             external['conditioning_observations']=Artifact('conditioning_observations',self.context.observations,
                 dict(units=self.context.sources[0].dataset[self.context.variable].attrs.get('units')))
         result=self.engine.run(nodes,sink,external=external)
+        if measure_variable is not None:
+            for step in result['trace']:
+                field = result['intermediates'][step['node']].get('field')
+                if field is not None and measure_variable in field.value.dataset:
+                    values = field.value.dataset[measure_variable].values
+                    finite = int(np.count_nonzero(np.isfinite(values)))
+                    step['output_coverage'] = dict(values=int(values.size), nonfinite=int(values.size) - finite)
         return result['outputs']['field'].value.dataset,result['trace']
 
 
@@ -426,6 +505,8 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,progress=None):
     ledger=(folder/'attempts.jsonl').open('x',encoding='utf-8')
     def exhausted():
         return perf_counter()-started>=limits['wall_seconds'] or attempts>=limits['proposals'] or candidate_count>=limits['executions']
+    def execution_budget_used():
+        return perf_counter()-started>=limits['wall_seconds'] or candidate_count>=limits['executions']
     def log(row):ledger.write(json.dumps(row,ensure_ascii=False,default=str)+'\n');ledger.flush()
     available=[s for s in specs if s.status=='available' and s.category!='validation']
     declared=bool(available) and all(isinstance(s.input_contract.get('source_arity'),int) and s.input_contract['source_arity']>=1
@@ -445,6 +526,37 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,progress=None):
                             yield spec,parents,parameters,None
                     except Exception as exc:yield spec,parents,{},str(exc)
         yield from round_robin([producer(spec) for spec in available])
+    def evaluate(spec, requested, parents, parameters, bridges, tree_size):
+        nonlocal candidate_count, best, baseline
+        candidate_count+=1;key='g'+str(candidate_count)
+        records[key]=dict(operation=spec.id,parents=list(parents),parameters=parameters)
+        row=dict(key=key,algorithm=spec.id,parents=list(parents),parameters=parameters,tree_nodes=tree_size,algorithm_nodes=algorithm_nodes(records,key))
+        if bridges:
+            row.update(planner='APE', requested_parents=list(requested), bridge_steps=bridges)
+        outputs=[];traces=[];begin=perf_counter()
+        try:
+            for engine in executors:
+                ds,trace=engine.execute(records,key);outputs.append(ds);traces.append(trace)
+            row['execution_status']='PASS'
+            try:row['metrics']=assessment.metrics(outputs);row['status']='ELIGIBLE_OUTPUT'
+            except Exception as exc:row.update(status='INTERMEDIATE_ONLY',terminal_reason=str(exc))
+            fingerprint=canonical([Artifact('state',EcoDataBundle(ds)).fingerprint() for ds in outputs])
+            equivalent=seen.get(fingerprint)
+            if equivalent is None:
+                seen[fingerprint]=key;states[key]=outputs;levels.setdefault(tree_size,[]).append(key)
+            else:row['equivalent_state']=equivalent;aliases.append(dict(alias=key,representative=equivalent))
+            if row['status']=='ELIGIBLE_OUTPUT':
+                ranking=(row['metrics']['objective'],row['algorithm_nodes'],key)
+                if best is None or ranking<(best['metrics']['objective'],best['algorithm_nodes'],best['key']):best=row
+                if row['algorithm_nodes']==1 and (baseline is None or ranking<(baseline['metrics']['objective'],baseline['algorithm_nodes'],baseline['key'])):baseline=row
+        except Exception as exc:row.update(status='EXECUTION_FAILED',error=str(exc),trace=getattr(exc,'trace',[]))
+        row.update(seconds=perf_counter()-begin,panel_traces=traces);rows.append(row);log(row)
+        save(folder/'candidates'/(key+'.json'),row)
+        if progress:progress(dict(candidate=key,status=row['status'],attempts=attempts))
+        return row['status'] != 'EXECUTION_FAILED'
+
+    def tree_size(key):
+        return 1 + sum(tree_size(parent) for parent in records[key]['parents'])
     try:
         while not exhausted():
             if not available:stop='NO_AVAILABLE_ALGORITHMS';break
@@ -453,37 +565,32 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,progress=None):
                 if error is not None:
                     unresolved_contract=True
                     attempts+=1;log(dict(algorithm=spec.id,parents=parents,status='DOMAIN_UNKNOWN',error=error));continue
-                attempts+=1;local_context=replace(contexts[0],sources=tuple(EcoDataBundle(states[p][0]) for p in parents),parameters=dict(contexts[0].parameters,**parameters))
+                local_context=replace(contexts[0],sources=tuple(EcoDataBundle(states[p][0]) for p in parents),
+                    parameters=dict(contexts[0].parameters,**parameters),validation_reference=None,validation_role=None)
+                diagnostics={}
                 try:
-                    check=registry.get(spec.id).compatibility(local_context)
-                    if not check.eligible:
-                        log(dict(algorithm=spec.id,parents=parents,parameters=parameters,status='INCOMPATIBLE',reasons=list(check.reasons)));continue
+                    routes=candidate_record_routes(registry,local_context,spec.id,parameters,parents,records,diagnostics,execution_budget_used)
+                    attempts+=1
+                    attempted=False
+                    for bound,bridges in routes:
+                        if execution_budget_used():
+                            break
+                        if attempted:
+                            if exhausted():break
+                            attempts+=1
+                        attempted=True
+                        size=1+sum(tree_size(parent) for parent in bound) if bridges else depth
+                        if evaluate(spec,parents,bound,parameters,bridges,size):
+                            break
+                    if not attempted:
+                        status=('SEARCH_BUDGET_EXHAUSTED' if execution_budget_used() else
+                                'PLANNING_FAILED' if diagnostics.get('planning_status')=='APE_FAILED' else 'INCOMPATIBLE')
+                        log(dict(algorithm=spec.id,parents=parents,parameters=parameters,status=status,**diagnostics))
+                    if diagnostics.get('planning_status')=='APE_FAILED':
+                        unresolved_contract=True
                 except Exception as exc:
                     unresolved_contract=True
-                    log(dict(algorithm=spec.id,parents=parents,parameters=parameters,status='CONTRACT_ERROR',error=str(exc)));continue
-                candidate_count+=1;key='g'+str(candidate_count)
-                records[key]=dict(operation=spec.id,parents=list(parents),parameters=parameters)
-                row=dict(key=key,algorithm=spec.id,parents=list(parents),parameters=parameters,tree_nodes=depth,algorithm_nodes=algorithm_nodes(records,key))
-                outputs=[];traces=[];begin=perf_counter()
-                try:
-                    for engine in executors:
-                        ds,trace=engine.execute(records,key);outputs.append(ds);traces.append(trace)
-                    row['execution_status']='PASS'
-                    try:row['metrics']=assessment.metrics(outputs);row['status']='ELIGIBLE_OUTPUT'
-                    except Exception as exc:row.update(status='INTERMEDIATE_ONLY',terminal_reason=str(exc))
-                    fingerprint=canonical([Artifact('state',EcoDataBundle(ds)).fingerprint() for ds in outputs])
-                    equivalent=seen.get(fingerprint)
-                    if equivalent is None:
-                        seen[fingerprint]=key;states[key]=outputs;levels.setdefault(depth,[]).append(key)
-                    else:row['equivalent_state']=equivalent;aliases.append(dict(alias=key,representative=equivalent))
-                    if row['status']=='ELIGIBLE_OUTPUT':
-                        ranking=(row['metrics']['objective'],row['algorithm_nodes'],key)
-                        if best is None or ranking<(best['metrics']['objective'],best['algorithm_nodes'],best['key']):best=row
-                        if all(p=='s0' for p in parents) and (baseline is None or ranking<(baseline['metrics']['objective'],baseline['algorithm_nodes'],baseline['key'])):baseline=row
-                except Exception as exc:row.update(status='EXECUTION_FAILED',error=str(exc),trace=getattr(exc,'trace',[]))
-                row.update(seconds=perf_counter()-begin,panel_traces=traces);rows.append(row);log(row)
-                save(folder/'candidates'/(key+'.json'),row)
-                if progress:progress(dict(candidate=key,status=row['status'],attempts=attempts))
+                    log(dict(algorithm=spec.id,parents=parents,parameters=parameters,status='CONTRACT_ERROR',error=str(exc)))
             if exhausted():stop='RESOURCE_BUDGET_EXHAUSTED';break
             maximum=max(levels)
             if declared and depth>=max(s.input_contract['source_arity'] for s in available)*maximum+1:

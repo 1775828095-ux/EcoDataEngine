@@ -12,7 +12,7 @@ from ecodata.algorithms.router import AlgorithmPlan
 from ecodata.core.exceptions import ValidationError
 
 
-def _input_quality(context, variable, expected_unit):
+def _input_quality(context, variable, expected_unit, *, units_only=False):
     """Check geometry required by the input field and target, regardless of source count."""
     from ecodata.evaluation.quality_gates import RawInputQualityGate
 
@@ -29,6 +29,10 @@ def _input_quality(context, variable, expected_unit):
                             (("lat", "lon"), ("latitude", "longitude"), ("y", "x"))
                             if a in field.coords and b in field.coords), ())
         spatial = bool(coordinates and any(set(coord.dims) - {"time"} for coord in coordinates))
+    # Unit arithmetic preserves site/grid positions. A missing datum still
+    # blocks spatial operators and any explicitly requested target geometry.
+    if units_only and context.target_lat is None and context.target_lon is None:
+        spatial = False
     return RawInputQualityGate().validate(
         source, variable=variable, expected_unit=expected_unit,
         intended_operation="spatial" if spatial else "temporal" if "time" in field.coords else "conversion",
@@ -82,15 +86,8 @@ class UnifiedAlgorithmPipeline:
         from ecodata.engines.units import UnitEngine
         from ecodata.algorithms.registered_graph import suggest_bridges
 
-        graph_probe = build_composition_graph(self.registry, context, plan.steps)
-        if suggest_bridges(graph_probe, self.registry, context):
-            bridged = self.compose(context, plan.steps, auto_bridge=True)
-            rep = dict(bridged.report)
-            rep["plan"] = plan.id
-            rep["steps"] = [{"algorithm": s, "compatibility": {"eligible": True}, "report": rep.get("trace")} for s in plan.steps]
-            rep["selection_reasons"] = list(plan.reasons)
-            rep["warnings"] = list(plan.warnings)
-            return AlgorithmResult(bridged.data, plan.id, rep, bridged.metrics)
+        if plan.graph is not None:
+            return self._run_plan_graph(context, plan, plan.graph)
 
         input_variable = context.variable if context.variable in context.sources[0].dataset else None
         expected_unit = context.model_constraints.get("unit")
@@ -105,27 +102,28 @@ class UnifiedAlgorithmPipeline:
         steps = tuple(plan.steps)
         if can_harmonize and "units.harmonize" not in steps:
             steps = ("units.harmonize", *steps)
+        graph = build_composition_graph(self.registry, context, steps, legacy_sources=True)
+        # A derived parent can change geometry, units or coverage at execution time
+        # even when the input metadata predicts a valid connection.
+        if len(steps) != 1 or len(graph["nodes"][0]["parents"]) > 1 or suggest_bridges(graph, self.registry, context):
+            return self._run_plan_graph(context, plan, graph)
         raw_expected_unit = None if (can_harmonize or "units.harmonize" in steps) else expected_unit
-        input_quality = _input_quality(context, input_variable, raw_expected_unit)
+        units_only = bool(steps) and all(self.registry.get(aid).spec.category == "unit_conversion" for aid in steps)
+        input_quality = _input_quality(context, input_variable, raw_expected_unit, units_only=units_only)
         if input_quality["status"] == "BLOCK":
             raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
-        current = replace(context, input_quality=input_quality)
-        step_reports = []
-        final = None
-        for algorithm_id in steps:
-            plugin = self.registry.get(algorithm_id)
-            step_ctx = current
-            if algorithm_id == "units.harmonize" and expected_unit and not step_ctx.parameters.get("target_unit"):
-                step_ctx = replace(step_ctx, parameters=dict(step_ctx.parameters, target_unit=expected_unit))
-            compatibility = plugin.compatibility(step_ctx)
-            if not compatibility.eligible:
-                raise ValidationError(f"{algorithm_id} 不可执行：{'；'.join(compatibility.reasons)}")
-            final = plugin.run(step_ctx)
-            step_reports.append({"algorithm": algorithm_id, "compatibility": asdict(compatibility), "report": final.report})
-            current = replace(current, sources=(final.data,) + current.sources[1:],
-                semantic_type=plugin.spec.output_contract.get("semantic_type", current.semantic_type))
-        gate_context = replace(context, semantic_type=current.semantic_type)
-        if "units.harmonize" in steps and expected_unit:
+        algorithm_id = steps[0]
+        plugin = self.registry.get(algorithm_id)
+        step_ctx = replace(context, input_quality=input_quality)
+        if algorithm_id == "units.harmonize" and expected_unit and not step_ctx.parameters.get("target_unit"):
+            step_ctx = replace(step_ctx, parameters=dict(step_ctx.parameters, target_unit=expected_unit))
+        compatibility = plugin.compatibility(step_ctx)
+        if not compatibility.eligible:
+            return self._run_plan_graph(context, plan, graph)
+        final = plugin.run(step_ctx)
+        step_reports = [{"algorithm": algorithm_id, "compatibility": asdict(compatibility), "report": final.report}]
+        gate_context = replace(context, semantic_type=plugin.spec.output_contract.get("semantic_type", context.semantic_type))
+        if algorithm_id == "units.harmonize" and expected_unit and not gate_context.model_constraints.get("output_unit"):
             gate_context = replace(gate_context, model_constraints=dict(gate_context.model_constraints, output_unit=expected_unit))
         quality = self.quality.validate(gate_context, final)
         if quality["status"] == "BLOCK":
@@ -137,7 +135,37 @@ class UnifiedAlgorithmPipeline:
                   "runtime_seconds": perf_counter() - started}
         return AlgorithmResult(final.data, plan.id, report, quality["metrics"])
 
-    def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = False,
+    def _run_plan_graph(self, context, plan, graph):
+        # Preserve the public source bindings even when the chosen first input
+        # isn't source:0. Only selected inputs should drive quality checks.
+        public_ids = list(dict.fromkeys(parent for node in graph["nodes"] for parent in node["parents"]
+                                        if parent.startswith("source:")))
+        if not public_ids and graph["output"].startswith("source:"):
+            public_ids = [graph["output"]]
+        mapping = {source: f"source:{i}" for i, source in enumerate(public_ids)}
+        selected = replace(context, sources=tuple(context.sources[int(source.split(":")[1])] for source in public_ids))
+        bound_graph = {**graph, "output": mapping.get(graph["output"], graph["output"]), "nodes": [
+            {**node, "parents": [mapping.get(parent, parent) for parent in node["parents"]]}
+            for node in graph["nodes"]]}
+        result = self.compose(selected, bound_graph)
+        report = dict(result.report)
+        if plan.graph is not None:
+            # Existing explicitly bound plans expose the full branch trace per
+            # requested step; individual execution reports remain in that trace.
+            steps = [{"algorithm": identifier, "compatibility": {"eligible": True}, "report": report["trace"]}
+                     for identifier in plan.steps]
+        else:
+            steps = []
+            for entry in report["trace"]:
+                metadata = entry.get("outputs", {}).get("field", {}).get("metadata", {})
+                if "report" in metadata:
+                    steps.append({"algorithm": entry["operation"], "compatibility": {"eligible": True},
+                                  "report": metadata["report"]})
+        report.update(plan=plan.id, source_bindings=mapping, steps=steps,
+                      selection_reasons=list(plan.reasons), warnings=list(plan.warnings))
+        return AlgorithmResult(result.data, plan.id, report, result.metrics)
+
+    def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = True,
                   resource_acquisition: dict | None = None, allow_method_replanning: bool | None = None) -> AlgorithmResult:
         """Execute an arbitrary multi-branch registered_graph DAG with quality gates."""
         from ecodata.algorithms.port_contracts import _units_convertible
@@ -168,7 +196,9 @@ class UnifiedAlgorithmPipeline:
         can_adapt_unit = bool(auto_bridge and required_unit and source_unit and required_unit != source_unit
                               and _units_convertible(source_unit, required_unit))
         raw_expected_unit = None if declared_conversion or can_adapt_unit else required_unit
-        input_quality = _input_quality(recovered_context, input_variable, raw_expected_unit)
+        units_only = bool(graph["nodes"]) and all(
+            self.registry.get(node["algorithm"]).spec.category == "unit_conversion" for node in graph["nodes"])
+        input_quality = _input_quality(recovered_context, input_variable, raw_expected_unit, units_only=units_only)
         if input_quality["status"] == "BLOCK":
             raise ValidationError(f"原始数据质量检查阻止执行：{[c['message'] for c in input_quality['checks'] if c['status'] == 'BLOCK']}")
         active_context = replace(recovered_context, input_quality=input_quality)
@@ -182,7 +212,11 @@ class UnifiedAlgorithmPipeline:
             if target_unit is None and (can_adapt_unit or any(
                     node["algorithm"] == "units.harmonize" for node in executed["nodes"])):
                 target_unit = required_unit
-            gate_context = replace(active_context, model_constraints=dict(
+            semantics = {f"source:{i}": active_context.semantic_type for i in range(len(active_context.sources))}
+            for node in executed["nodes"]:
+                declared = self.registry.get(node["algorithm"]).spec.output_contract
+                semantics[node["id"]] = declared.get("semantic_type", semantics[node["parents"][0]])
+            gate_context = replace(active_context, semantic_type=semantics[sink], model_constraints=dict(
                 active_context.model_constraints, output_unit=target_unit))
             result = AlgorithmResult(EcoDataBundle(dataset), terminal_algorithm, {"graph": executed})
             quality = self.quality.validate(gate_context, result)
@@ -226,7 +260,7 @@ class UnifiedAlgorithmPipeline:
                               allow_method_replanning=False)
 
 
-def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmContext, steps_or_graph) -> dict:
+def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmContext, steps_or_graph, *, legacy_sources=False) -> dict:
     """Normalize a DAG dict, step sequence, or arrow string into an executable registered_graph."""
     if isinstance(steps_or_graph, dict) and {"nodes", "output"} <= set(steps_or_graph):
         return steps_or_graph
@@ -257,16 +291,28 @@ def build_composition_graph(registry: AlgorithmRegistry, context: AlgorithmConte
         plugin = registry.get(algo_id)
         contract = contract_for_spec(plugin.spec, plugin)
         arity = contract.source_arity or contract.min_sources or 1
+        if legacy_sources:
+            # Legacy sequence calls retain the original companion sources for
+            # each consumer. Variadic fusion steps receive every selected source.
+            next_source = 1
+            if contract.source_arity is None and contract.min_sources > 1:
+                arity = min(len(context.sources), contract.max_sources or len(context.sources))
         if algo_id == "units.harmonize" and "target_unit" not in params:
             inferred_unit = context.model_constraints.get("output_unit") or context.model_constraints.get("unit")
+            if legacy_sources:
+                inferred_unit = context.parameters.get("target_unit") or inferred_unit
             if inferred_unit:
                 params["target_unit"] = inferred_unit
         parents = [current]
         while len(parents) < arity and next_source < len(context.sources):
             parents.append(f"source:{next_source}")
             next_source += 1
-        while len(parents) < arity and len(context.sources) > 1:
-            parents.append("source:1")
+        for source in range(1, len(context.sources)):
+            if len(parents) >= arity:
+                break
+            candidate = f"source:{source}"
+            if candidate not in parents:
+                parents.append(candidate)
         nid = f"step_{idx}"
         nodes.append({"id": nid, "algorithm": algo_id, "parents": parents, "parameters": params})
         current = nid

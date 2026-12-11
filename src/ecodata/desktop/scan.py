@@ -530,7 +530,9 @@ def scientific(row, path):
                     variables={name:{} for name in ("Times","TFLAG") if name in ds.variables})
             row["metadata"] = {k:str(ds.getncattr(k))[:300] for k in
                                ("title","Conventions","crs","source","source_id","source_role","institution","naming_authority",
-                                "product_version","version") if k in ds.ncattrs()}
+                                "product_version","version","ecodata_resource_role","ecodata_resource_for",
+                                "ecodata_resource_variable","ecodata_resource_provenance","split","protected") if k in ds.ncattrs()}
+            row["resource_metadata_scanned"] = True
             row["native_product"]=str(getattr(ds,"product",""))
             grid_attrs=("GDTYP","P_ALP","P_BET","P_GAM","XCENT","YCENT",
                         "XORIG","YORIG","XCELL","YCELL","NCOLS","NROWS")
@@ -542,7 +544,7 @@ def scientific(row, path):
                 row["declared_time_resolution"]=declared
             from ecodata.models.scientific_schema import REFERENCE_ATTRIBUTES
             from .soil_depth import netcdf_depth_axes, netcdf_support as soil_support
-            from .time_metadata import cell_methods
+            from .time_metadata import cell_methods, netcdf_reporting_clock
             facts={name:dict(dimensions=list(var.dimensions),attributes={
                 key:str(getattr(var,key)) for key in (*REFERENCE_ATTRIBUTES,*REFERENCE_METADATA) if key in var.ncattrs()})
                 for name,var in ds.variables.items()}
@@ -553,11 +555,15 @@ def scientific(row, path):
             coordinate_kinds={name:coordinate_kind(name,{key:getattr(var,key,"") for key in ("axis","standard_name","units")})
                               for name,var in ds.variables.items()}
             time_axes={"time"}
+            clocks_by_dimension = {}
+            clock_attrs = dict(source=row["metadata"].get("source"), time_basis=getattr(ds, "time_basis", None))
             for name,var in ds.variables.items():
                 if coordinate_kinds[name]=="time":
                     time_axes.add(name)
                     if var.ndim==1:
                         time_axes.update(var.dimensions)
+                        clock = netcdf_reporting_clock(clock_attrs, getattr(var, "bounds", None), ds.variables)
+                        clocks_by_dimension.setdefault(var.dimensions[0], []).append(clock)
             for k,v in ds.variables.items():
                 coordinate=coordinate_kinds[k]
                 if coordinate and v.ndim in (1,2,3):
@@ -568,6 +574,11 @@ def scientific(row, path):
                     getattr(v,"source_fill_value",None) is not None)
                 row["fields"].append(dict(name=k,type=str(v.dtype),unit=str(getattr(v,"units","")).strip(),
                     standard_name=str(getattr(v,"standard_name","")), physical_variable=str(getattr(v,"physical_variable","")), long_name=str(getattr(v,"long_name","")).strip(), var_desc=str(getattr(v,"var_desc","")).strip(), raw_companion=raw_companion, temporal_semantics=str(getattr(v,"temporal_semantics","")), dimensions=list(v.dimensions), axis=bool(coordinate) or k.casefold() in AXES or (k.casefold()=="tflag" and tuple(d.casefold() for d in v.dimensions)==("tstep","var","date-time")) or k in bounds or k.casefold().endswith(("_bounds","_bnds")) or v.dimensions==(k,)))
+                row["fields"][-1].update({key: str(v.getncattr(key))[:80] for key in ("role", "split", "protected")
+                                          if key in v.ncattrs()})
+                clocks = [clock for dim in v.dimensions for clock in clocks_by_dimension.get(dim, ())]
+                if clocks and all(clock == clocks[0] for clock in clocks):
+                    row["fields"][-1]["reporting_clock"] = clocks[0]
                 if methods:=cell_methods(getattr(v,"cell_methods",""),time_axes):
                     row["fields"][-1]["time_cell_methods"]=methods
                 if k not in depth_axes and k not in bounds and not row["fields"][-1]["axis"]:
@@ -669,7 +680,10 @@ def scientific(row, path):
         import pyarrow.parquet as pq
         row["fields"]=[]
         pf = pq.ParquetFile(path)
-        for field in pf.schema_arrow:
+        from .time_metadata import parquet_reporting_clock
+        schema = pf.schema_arrow
+        row["reporting_clock"] = parquet_reporting_clock(schema)
+        for field in schema:
             attributes = {name: (field.metadata or {}).get(name.encode(), b"").decode("utf-8", errors="replace")
                           for name in ("units", "physical_variable", "standard_name", "temporal_semantics")}
             row["fields"].append(dict(name=field.name, type=str(field.type), unit=attributes.pop("units"),
@@ -1017,6 +1031,17 @@ def mark_engineering_netcdf(rows, docs):
         folder=any(row["name"].casefold().startswith(prefix) for prefix in referenced_dirs)
         if exact or folder:
             row["engineering_probe"]=True
+
+
+def member_identity(row, revisions):
+    """Opaque confirmation of the scanned archive member and its source revision."""
+    import hashlib
+    import json
+    ref = row.get("ref")
+    if not ref or ref[0] not in revisions:
+        return None
+    value = (ref, row.get("containers", ()), row.get("bytes"), revisions[ref[0]])
+    return hashlib.sha256(json.dumps(value, default=str).encode("utf8")).hexdigest()
 
 
 def assert_current(scan, exclude=None):

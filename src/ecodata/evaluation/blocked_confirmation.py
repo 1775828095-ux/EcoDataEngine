@@ -59,6 +59,20 @@ def ordered_reference(reference,axes):
     return reference.transpose(*(['time'] if 'time' in reference.dims else []),*spatial_dims)
 
 
+def time_block_edges(ticks, start, stop):
+    """Offsets of equal elapsed-time blocks in an increasing nanosecond axis."""
+    count = POLICY['blocks']
+    if start == stop:
+        return [start] * (count + 1)
+    first, last = int(ticks[start]), int(ticks[stop - 1])
+    span = max(1, last - first)
+    # Each interior edge is the first timestamp at or past its rational boundary.
+    thresholds = [first + (span * i + count - 1) // count for i in range(1, count)]
+    if start + 1 == stop:
+        return [start] + [stop] * count
+    return [start, *map(int, np.searchsorted(ticks, thresholds)), stop]
+
+
 def time_blocks(reference):
     """Equal elapsed-time windows, not row parity or value-dependent sampling."""
     clock=reference.indexes.get('time')
@@ -67,12 +81,11 @@ def time_blocks(reference):
     if clock.hasnans or clock.has_duplicates or not clock.is_monotonic_increasing:
         raise ValueError('Blocked evaluation requires unique increasing real timestamps')
     if not len(clock):raise ValueError('No evaluation times')
-    elapsed=clock.asi8-clock.asi8[0];span=int(elapsed[-1])
-    labels=np.minimum((elapsed.astype(object)*POLICY['blocks']//max(1,span)).astype(int),POLICY['blocks']-1)
+    edges=time_block_edges(clock.asi8,0,len(clock))
     finite=np.isfinite(reference).any(dim=[d for d in reference.dims if d!='time']).values
     rows=[]
-    for index in range(POLICY['blocks']):
-        selected=np.flatnonzero((labels==index)&finite)
+    for index,(start,stop) in enumerate(zip(edges,edges[1:])):
+        selected=np.flatnonzero(finite[start:stop])+start
         rows.append(dict(id='time-block-'+str(index),indices=selected.tolist(),times=[str(t) for t in clock[selected]],
             unique_times=len(selected),status='SUFFICIENT_MINIMUM' if len(selected)>=POLICY['min_times_per_block'] else 'INSUFFICIENT'))
     digest=hashlib.sha256(json.dumps(dict(policy=POLICY,blocks=rows),sort_keys=True).encode()).hexdigest()

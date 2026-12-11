@@ -13,7 +13,7 @@ from ecodata.desktop.sampling_plan import station_reserved
 from ecodata.desktop.scan import Scanner
 
 
-def station_input(folder, *, withheld, changed_after_trial=False, offset_times=False, missing_record=False, observed_value=282):
+def station_input(folder, *, withheld, change_at=None, offset_times=False, missing_record=False, observed_value=282):
     dates = pd.date_range("2024-01-01", periods=96, freq="h")
     variable = "air_temperature"
     station = next(f"s{i}" for i in range(100) if station_reserved(f"s{i}"))
@@ -27,7 +27,7 @@ def station_input(folder, *, withheld, changed_after_trial=False, offset_times=F
         if missing_record:
             writer.writerow((station, dates[-withheld-1].strftime("%Y-%m-%dT%H:%M:%SZ"), 1., 2., ""))
         for i, date in enumerate(dates[-withheld:]):
-            value = 278 if changed_after_trial and i >= withheld - 6 else observed_value
+            value = 278 if change_at is not None and i >= change_at else observed_value
             if offset_times and i < withheld - 1:
                 date += pd.Timedelta(minutes=10)
             writer.writerow((station, date.strftime("%Y-%m-%dT%H:%M:%SZ"), 1., 2., value))
@@ -69,7 +69,7 @@ def test_verified_station_baseline_is_selectable_and_fills_only_missing(tmp_path
         payload = json.loads(json.loads(request.data)["messages"][1]["content"])
         task, = payload["tasks"]
         if stage == "station_proposal":
-            method = next(iter(task["executable_components"]["time_matching"]))
+            method = next(iter(task["time_matching_rules"]))
             reply = dict(proposals=[dict(task=task["id"], time_matching=method, correction=correction)
                                     for correction in (station_recommendation.UNCALIBRATED, station_grid.BIAS)])
         else:
@@ -94,7 +94,11 @@ def test_verified_station_baseline_is_selectable_and_fills_only_missing(tmp_path
         return
     assert row["station_baseline"] and not recommendations.is_private_fusion_candidate(row)
     audit = row["station_report"]["acceptance_sampling"]
-    assert audit["inspected"] == 11 and audit["failed"] == 0 and audit["posterior_probability"] == 1
+    # Seven of the 25 actual timestamps stay sealed for the later station
+    # confirmation. The earlier independent recipe screen uses six.
+    reservation, = gated["C1", "fusion"]["station_acceptance_plans"].values()
+    assert sum(reservation["split"]["confirmation_counts"]) == 7
+    assert audit["inspected"] == 6 and audit["failed"] == 0 and audit["posterior_probability"] == 1
     if mandatory:
         assert not release_gate.selectable(row)
         assert "工程明确要求完成融合" in issues.recommendation_checks(rows)[0]["problem"]
@@ -161,13 +165,13 @@ def test_camx_wind_magnitude_is_scored_on_reserved_station_points(tmp_path):
             station_grid.wind_variables(dataset, task["wind_components"])
 
 
-@pytest.mark.parametrize("withheld, expected", [(12, "released"), (12, "failed"), (8, "pending")],
+@pytest.mark.parametrize("withheld, expected", [(18, "released"), (18, "failed"), (8, "pending")],
                          ids=["six-formal-pass", "six-formal-reject", "insufficient"])
 def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_path, monkeypatch, withheld, expected):
     source = tmp_path / "inputs"
     source.mkdir()
     scan, approved, decisions, plan, gated = station_input(
-        source, withheld=withheld, changed_after_trial=expected == "failed", offset_times=expected == "released")
+        source, withheld=withheld, change_at=6 if expected == "failed" else None, offset_times=expected == "released")
     calls = []
     report_calls = []
     formal_review = station_recommendation.formal_review
@@ -195,10 +199,11 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
         if stage == "station_proposal":
             assert "allowed_recipes" not in task
             assert set(task["source_sample_counts"].values()) == {3}
-            components = task["executable_components"]
-            assert station_recommendation.RATIO in components["correction"]
+            assert "executable_components" not in task
+            assert "components" not in task["graph_protocol"]
+            assert station_recommendation.RATIO in payload["shared_algorithm_catalogue"]
             if expected == "released":
-                assert list(components["time_matching"]) == [station_grid.NEAREST]
+                assert list(task["time_matching_rules"]) == [station_grid.NEAREST]
             if "can_request_recommendation_evidence" in payload:
                 output = dict(evidence_requests=[dict(task=task["id"], kind="field_metadata",
                                                      target=task["context"]["fields"][0])])
@@ -248,7 +253,7 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
         assert report_calls == []
         assert calls == []
         assert row["station_report"]["basis"] == "station_formal_minimum"
-        assert row["station_report"]["count"] == 0 and row["station_report"]["available_formal_count"] == 5
+        assert row["station_report"]["count"] == 0 and row["station_report"]["available_formal_count"] == 0
     else:
         assert report_calls == ([6] if expected == "released" else [6, 6])
         assert calls == ["station_proposal", "station_proposal", "recommendation"] + (
@@ -265,7 +270,12 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
         assert result["processing_completed"], result["failed_tasks"]
         run = result["original_report"][0]["report"][0]["mutation_search"]
         assert run["recommendation_validation"][0]["status"] == "PASS", run["recommendation_validation"]
-        assert run["delivery_status"] == "BASELINE_RETAINED"
+        # This larger cohort includes six untouched confirmation times. The
+        # constant offset improves both scored phases on every block.
+        assert len(run["paired_protocol"]["test_times"]) == 6
+        assert run["recommendation_isolation"]["status"] == "RESERVED"
+        assert run["recommendation_review"]["recommended"] is True
+        assert run["delivery_status"] == "ENHANCEMENT_RECOMMENDED"
     assert len(receipt["api_receipts"]) == len(calls)
 
 
@@ -275,6 +285,36 @@ def test_formal_review_does_not_count_missing_observations():
     trial = station_recommendation.Trial(frame, frame, frame, {})
     report = station_recommendation.formal_review(trial, {"correction": station_recommendation.UNCALIBRATED}, {})
     assert report["basis"] == "station_formal_minimum" and report["count"] == 0
+
+
+@pytest.mark.parametrize('count', [12, 13, 15])
+def test_keep_local_confirmation_when_early_screen_has_too_few(tmp_path, count):
+    scan, approved, decisions, plan, gated = station_input(tmp_path, withheld=count)
+    rows, _ = recommendations.recommend_plan(plan, decisions, scan=scan, gated=gated, mock=True)
+    recommendations.review_holdouts(scan, approved, plan, rows, gated)
+    task = gated["C1", "fusion"]
+    saved, = task["station_acceptance_plans"].values()
+    assert saved["confirmation_sealed"] == (count == 15)
+    assert saved["partial_scores_reserved"] == (count < 15)
+    assert saved["split"]["training_count"] == 3
+    gaps = saved["split"]["selection_shortfalls"] + saved["split"]["confirmation_shortfalls"]
+    assert sum(gaps) == 15 - count
+    assert {ts for _, ts in task["station_screening_keys"]["observation"]}.isdisjoint(
+        saved["observation_times"][saved["split"]["selection_end"]:])
+    continuation, = [r for r in rows if r.get("id") == "station_reserved_search"]
+    assert release_gate.selectable(continuation) and not release_gate.allowed(continuation)
+    if count == 13:
+        detail = station_grid.run(scan, continuation['task'], dict(
+            task, recipes=[continuation['steps']], mutation_budget={
+                'proposal_limit': 4, 'objective_limit': 4, 'total_call_limit': 8, 'wall_seconds': 40}),
+            tmp_path / 'partial-run', 'data_only', None)
+        station, = (r['mutation_search'] for r in detail['original_report'] if 'mutation_search' in r)
+        protocol = station['paired_protocol']
+        actual = [pd.Timestamp(t).isoformat() for phase in ('train_times', 'validation_times', 'test_times')
+                  for t in protocol[phase]]
+        assert actual == saved['times']
+        assert detail['station_score_coverage']['trial_only'] == 1
+        assert station['delivery_status'] == 'BASELINE_RETAINED'
 
 
 def test_early_statistical_rejection_preserves_failure_and_search_admission(monkeypatch):
@@ -425,7 +465,7 @@ def test_station_trial_selection_recovers_when_deepseek_selects_failed_recipe(tm
             return dict(id="r", choices=[dict(message=dict(content=json.dumps({"groups": []})))])
         task, = payload["tasks"]
         if stage == "station_proposal":
-            method = next(iter(task["executable_components"]["time_matching"]))
+            method = next(iter(task["time_matching_rules"]))
             reply = dict(proposals=[dict(task=task["id"], time_matching=method, correction=station_grid.BIAS)])
         else:
             # Simulate DS refusing retain_grid and picking a 'failed' recipe ID twice, which previously triggered STATION_PENDING.
@@ -663,11 +703,15 @@ def test_non_uncalibrated_failed_formal_review_admits_grouped_regime_mutation(tm
         "spatial_semantics": "point",
         "temporal_semantics": "accumulation",
     }
-    xr.Dataset(
-        {"precipitation": (("time", "lat", "lon"), grid_vals, attrs)},
+    grid_ds = xr.Dataset(
+        {"precipitation": (("time", "lat", "lon"), grid_vals, attrs),
+         "time_bounds": (("time","bounds"), np.column_stack([dates.values, (dates + pd.Timedelta(days=1)).values]))},
         coords={"time": dates, "lat": [30.0, 31.0, 32.0, 33.0], "lon": [110.0, 111.0, 112.0, 113.0]},
         attrs={"crs": "EPSG:4326"},
-    ).to_netcdf(tmp_path / "grid.nc", engine="h5netcdf")
+    )
+    grid_ds.time.attrs["bounds"] = "time_bounds"
+    grid_ds.time.encoding["units"] = "days since 2024-01-01"
+    grid_ds.to_netcdf(tmp_path / "grid.nc", engine="h5netcdf")
     rows_csv = []
     st_names = [next(f"s{k}" for k in range(100) if station_reserved(f"s{k}")), "ST0", "ST1", "ST2"]
     # Development block agrees with a constant scaling factor, but formal block has flipped regime so global formal fails
@@ -677,6 +721,7 @@ def test_non_uncalibrated_failed_formal_review_admits_grouped_regime_mutation(tm
             val = g * 0.7 + rng.normal(0, 0.05) if i < 110 else g * 1.8 + 5.0
             rows_csv.append({
                 "station_id": sname, "time_utc": d.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "interval_start": d.isoformat()+"Z", "interval_end": (d+pd.Timedelta(days=1)).isoformat()+"Z",
                 "latitude": lat, "longitude": lon,
                 "precipitation": max(0.0, val),
             })
@@ -696,6 +741,20 @@ def test_non_uncalibrated_failed_formal_review_admits_grouped_regime_mutation(tm
     decisions = [dict(candidate="C1", action="fusion", physical_quantity="precipitation")]
     checked, gated = discovery.check(scan, {"C1": local}, {"decisions": decisions}, approved, sampled_workflow=True)
     plan = recommendations.make_request(scan, approved, checked, gated, sampled_workflow=True)
+
+    from ecodata.algorithms import paired_station_search
+    predict = paired_station_search.predict_partition
+    model_intervals = []
+
+    def checked_prediction(graph, training, application, *args, **kwargs):
+        assert kwargs['temporal_semantics'] == 'accumulation'
+        for frame in (training, application):
+            assert frame.interval_start.eq(frame.grid_time).all()
+            assert (frame.interval_end - frame.interval_start).eq(pd.Timedelta(days=1)).all()
+        model_intervals.append(len(application))
+        return predict(graph, training, application, *args, **kwargs)
+
+    monkeypatch.setattr(paired_station_search, 'predict_partition', checked_prediction)
 
     def fetch(request, opener, stage, digest, progress):
         payload = json.loads(json.loads(request.data)["messages"][1]["content"])
@@ -723,3 +782,48 @@ def test_non_uncalibrated_failed_formal_review_admits_grouped_regime_mutation(tm
     assert row.get("starting_proposal") is True
     assert row.get("search_admission", {}).get("status") == "SEARCH_ONLY"
     assert release_gate.selectable(row) is True
+    assert model_intervals
+
+
+@pytest.mark.parametrize('support', ['valid', 'missing_station_end', 'missing_cf_bounds', 'shifted_end'])
+def test_station_interval_preflight_preserves_verified_parquet_support(tmp_path, support):
+    from ecodata.desktop.station_bulk import station_columns
+
+    dates = pd.date_range('2024-01-01', periods=16, freq='D')
+    ends = dates + pd.Timedelta(days=1)
+    grid = xr.Dataset(
+        {'rain': (('time','lat','lon'), np.full((len(dates),2,2),8.), {'units':'mm'}),
+         'time_bounds': (('time','bounds'), np.column_stack([dates.values, ends.values]))},
+        coords=dict(time=dates, lat=[10.,11.], lon=[20.,21.]))
+    if support != 'missing_cf_bounds':
+        grid.time.attrs['bounds'] = 'time_bounds'
+    grid.time.encoding['units'] = 'days since 2024-01-01'
+    grid.to_netcdf(tmp_path/'grid.nc', engine='h5netcdf')
+    measured = pd.DataFrame(dict(station_id=next(f's{i}' for i in range(100) if station_reserved(f's{i}')),
+                                 time_utc=dates.tz_localize('UTC'), latitude=10., longitude=20., rain=9.,
+                                 interval_start=dates.tz_localize('UTC'), interval_end=ends.tz_localize('UTC')))
+    if support == 'missing_station_end':
+        measured = measured.drop(columns='interval_end')
+    elif support == 'shifted_end':
+        measured.interval_end += pd.Timedelta(hours=1)
+    measured.to_parquet(tmp_path/'stations.parquet', index=False)
+    scan,_ = Scanner().scan(tmp_path)
+    scan['on_demand'] = True
+    gi,ti = (next(i for i,r in enumerate(scan['rows']) if r['format']==fmt) for fmt in ('NetCDF','Parquet'))
+    field = next(f for f in scan['rows'][ti]['fields'] if f['name']=='rain')
+    field['unit'] = 'mm'
+    task = dict(grid_index=gi, table_index=ti, table_name='rain', grid_name='rain', unit='mm', obs_unit='mm',
+                table_header='rain', quantity='precipitation_amount', temporal_semantics='accumulation')
+    from ecodata.desktop.holdout_plan import field_key
+    scan['station_reserved_fields'] = {field_key(ti,field)}
+    task['locked_holdout'] = station_grid.freeze_holdout(scan,task)
+    if support == 'valid':
+        assert {'interval_start','interval_end'} <= set(station_columns(measured.columns,task))
+        for inputs in (station_grid.load(scan,task), station_recommendation.matched_rows(scan,task)):
+            confirmed = inputs[station_grid.EXACT]
+            np.testing.assert_equal(confirmed.interval_start.to_numpy(), dates.to_numpy())
+            np.testing.assert_equal(confirmed.interval_end.to_numpy(), ends.to_numpy())
+    else:
+        message = {'missing_station_end':'interval_end', 'missing_cf_bounds':'CF bounds', 'shifted_end':'不一致'}[support]
+        with pytest.raises(station_grid.NoStationMatches, match=message):
+            station_recommendation.matched_rows(scan,task)

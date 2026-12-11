@@ -45,6 +45,48 @@ def submit(datasets,req,folder,**options):
     return api.submit_search(inputs,req,options.pop("evaluation",None),folder,mode="Profile",budget=dict(objective_limit=300,wall_seconds=180),**options)
 
 
+def test_profile_runs_registered_bridge_before_unary_step(tmp_path):
+    from dataclasses import replace
+
+    datasets, request = fixture()
+    engine = Composition([('primary', ds) for ds in datasets], request, api.platform_registry())
+    field = engine.fields[0]
+    ctx = field['contexts']['A']
+    source = datasets[0]
+    variable = field['variable']
+    lon, lat = np.meshgrid(source.lon.values, source.lat.values)
+    ctx = replace(ctx, target_lat=tuple(source.lat.values), target_lon=tuple(source.lon.values),
+                  parameters=dict(ctx.parameters, points_lat=lat.ravel(), points_lon=lon.ravel()))
+    trace = []
+    result = engine.run_chain(source, [dict(algorithm='bridge.points_to_grid', parameters={})],
+                              ctx, trace, [variable, 'all', 'A'])
+    adapted = next(row['adaptation'] for row in trace if 'adaptation' in row)
+    assert adapted['planner'] == 'APE' and adapted['steps'] == ['bridge.grid_to_points']
+    xr.testing.assert_allclose(result[variable], source[variable])
+
+
+def test_profile_keeps_shifted_grid_for_measured_fusion_trial(tmp_path):
+    datasets, request = fixture()
+    a, b = datasets
+    variable = request['variable']
+    for ds in datasets:
+        ds[variable].attrs['spatial_semantics'] = 'grid_estimate'
+    request.update(target_lat=a.lat.values.tolist(), target_lon=a.lon.values.tolist(),
+                   spatial_semantics='grid_estimate')
+    request['composition']['source_stages'] = {'A': [], 'B': []}
+    # The support grid covers A, including both boundary cells.
+    b = b.assign_coords(lon=np.linspace(float(a.lon.min())-0.5, float(a.lon.max())+0.5, a.lon.size))
+    engine = Composition([('primary', a), ('primary', b)], request, api.platform_registry())
+    genome = engine.decode(0)
+    assert engine.preflight(genome)['status'] == 'NEEDS_BRIDGE_TRIAL'
+    output, _, trace, _ = engine.execute(genome)
+    bridge = next(event['adaptation'] for event in trace if 'adaptation' in event)
+    assert bridge['steps'] == ['bridge.reproject_crs']
+    assert bridge['attempts'][-1]['status'] == 'EXECUTED'
+    expected = .75 * a[variable] + .25 * b[variable].interp(lon=a.lon)
+    np.testing.assert_allclose(output[variable], expected, atol=1e-6)
+
+
 def test_exact_counts_orders_roles_and_real_numeric_execution(tmp_path):
     datasets,req=fixture()
     parsed=[("primary",ds) for ds in datasets]

@@ -165,6 +165,7 @@ class Composition:
     def __init__(self, parsed, request, registry):
         from ecodata.algorithms.profile_matching import prepare_model_request, validate_model_context
         self.registry = registry
+        self.search_deadline = None
         self.request = deepcopy(request)
         self.config = request["composition"]
         allowed = {"source_stages", "post_stages", "windows", "fusion_options", "search", "coordination", "fields","reconstruction","response_profile","parallel_scoring"}
@@ -303,6 +304,8 @@ class Composition:
     def preflight(self,genome):
         """Cheap structural legality, not a claim of numerical success."""
         from ecodata.algorithms.portrait_rules import algorithm_properties
+        from .graph_bridges import needs_aligned_parents
+        needs_trial = False
         chosen={slot:self.axes[i][g] for i,(slot,g) in enumerate(zip(self.slots,genome))}
         for field in self.fields:
             req=field["request"];var=field["variable"]
@@ -337,14 +340,21 @@ class Composition:
                     grids.append(grid)
                 option=chosen[var,window["id"],"fusion"]
                 known=[g for g in grids if g is not None]
-                if known and any(g!=known[0] for g in known):return dict(status="REJECT",reason="fusion input grids differ")
-                if option.get("join_grid","target")=="target" and any(g is not None and g!=target for g in grids):return dict(status="REJECT",reason="fusion requires target grid")
+                differing = any(g != known[0] for g in known)
+                off_target = option.get("join_grid","target") == "target" and any(g != target for g in known)
+                adapt_join = ((differing or off_target) and option.get("join_grid","target") == "target"
+                              and needs_aligned_parents(option['algorithm']))
+                if differing and not adapt_join:return dict(status="REJECT",reason="fusion input grids differ")
+                if off_target and not adapt_join:return dict(status="REJECT",reason="fusion requires target grid")
                 output=known[0] if len(known)==len(grids) else None
+                if adapt_join:
+                    needs_trial = True
+                    output = None
                 for step in chosen[var,window["id"],"post"]:
                     plugin=self.registry.get(step["algorithm"])
                     if algorithm_properties(plugin)["transfer"] in {"nearest","bilinear","pchip","cubic"}:output=target
                 if output is not None and output!=target:return dict(status="REJECT",reason="terminal grid differs from requested target")
-        return dict(status="CONTRACT_COMPATIBLE",numerical_success="NOT_YET_ASSESSED")
+        return dict(status="NEEDS_BRIDGE_TRIAL" if needs_trial else "CONTRACT_COMPATIBLE",numerical_success="NOT_YET_ASSESSED")
 
     def axis(self, slot, alternatives):
         self.slots.append(slot)
@@ -499,6 +509,62 @@ class Composition:
             raise ValueError("Source has no observations in the required time window")
         return output.copy(deep=True)
 
+    def _check_planning_budget(self):
+        if self.search_deadline is not None and perf_counter() >= self.search_deadline:
+            raise TimeoutError("Composition search wall-time budget exhausted")
+
+    def _adapt_parents(self, local, algorithm, parameters, validate, original_error, trace, owner):
+        """Retry a rejected profile edge with real products from the common planner."""
+        from .autonomous_decision import Executor, canonical
+        from .graph_bridges import planned_record_bindings
+        from ecodata.core.exceptions import EcoDataError
+
+        local = replace(local, validation_reference=None)
+        executor = Executor(local, self.registry)
+        parents = [f'source:{i}' for i in range(len(local.sources))]
+        records = {p: dict(operation='source', parents=[], parameters={'source': f'source{i}'})
+                   for i, p in enumerate(parents)}
+
+        def intern(operation, inputs, values):
+            self._check_planning_budget()
+            if self.registry.get(operation).spec.requires_training and not local.parameters.get("composition_allow_training"):
+                raise ValueError("Training stage requires explicit training permission/resources")
+            row = dict(operation=operation, parents=inputs, parameters=values)
+            key = canonical(row)
+            records[key] = row
+            return key
+
+        rejected = []
+        errors = []
+        receipt = dict(planner='APE', initial_failure=str(original_error), attempts=[], rejected=rejected)
+        event = dict(owner=owner, algorithm=algorithm, adaptation=receipt, kernel_calls=0)
+        trace.append(event)
+        self._check_planning_budget()
+        for bound, steps in planned_record_bindings(self.registry, local, algorithm, parameters,
+                                                    parents, intern, rejected):
+            attempt = dict(steps=steps, inputs=bound)
+            receipt['attempts'].append(attempt)
+            try:
+                datasets = []
+                for key in bound:
+                    self._check_planning_budget()
+                    datasets.append(executor.execute(records, key)[0])
+                self._check_planning_budget()
+                result = validate(datasets)
+            except (TypeError, KeyError, ValueError, EcoDataError) as exc:
+                attempt.update(status='REJECTED', reason=str(exc))
+                errors.append(str(exc))
+                continue
+            finally:
+                event['kernel_calls'] = executor.calls
+            attempt['status'] = 'EXECUTED'
+            receipt.update(steps=steps, inputs=bound, records=records.copy())
+            return result
+        details = [*errors, *(r['reason'] for r in rejected)]
+        if details:
+            raise ValueError(f"{original_error}; APE: {'; '.join(dict.fromkeys(details))}") from original_error
+        raise original_error
+
     def run_chain(self, ds, chain, ctx, trace, owner):
         from ecodata.algorithms.dag import Artifact
         cache_key=(tuple(owner),digest(chain),Artifact("composition_stage_input",ds).fingerprint())
@@ -529,12 +595,21 @@ class Composition:
                             a=a.sel(time=stamp.to_datetime64())
                         auxiliaries.append(a)
                     local=replace(local,observations=observations,auxiliaries=tuple(auxiliaries))
-                if plugin.spec.category == "raster_constraint":
+                if plugin.spec.category == "raster_constraint" and {"lat","lon"}.issubset(part.coords):
                     local = replace(local,target_lat=tuple(part.lat.values),target_lon=tuple(part.lon.values))
-                check = plugin.compatibility(local)
-                if not check.eligible:
-                    raise ValueError(plugin.spec.id+": "+str(check.reasons))
-                result = plugin.run(local).data.dataset
+                from ecodata.core.exceptions import EcoDataError
+
+                def run_adapted(datasets):
+                    adapted = replace(local, sources=tuple(EcoDataBundle(ds) for ds in datasets))
+                    eligibility = plugin.compatibility(adapted)
+                    if not eligibility.eligible:
+                        raise ValueError(plugin.spec.id+": "+str(eligibility.reasons))
+                    return plugin.run(adapted).data.dataset
+                try:
+                    result = run_adapted([part])
+                except (ValueError, KeyError, TypeError, EcoDataError) as error:
+                    result = self._adapt_parents(local, plugin.spec.id, step["parameters"], run_adapted, error,
+                                                 trace, owner)
                 kernel_calls += 1
                 for name,coordinate in part.coords.items():
                     if coordinate.ndim==0 and name not in result.coords:result=result.assign_coords({name:coordinate})
@@ -695,9 +770,23 @@ class Composition:
                 for key in self.ids:
                     ctx = field["contexts"][key]
                     ds = self.run_chain(self.slice(self.sources[key],window),chosen[variable,window["id"],key],ctx,trace,[variable,window["id"],key])
-                    branches[key] = self.check_source(ds,field,window,require_target=fusion_option.get("join_grid","target")=="target")
-                checks.append(dict(field=variable,window=window["id"],**self.coordination_check(branches,field)))
-                fused,roles = self.fuse(branches,field,fusion_option)
+                    branches[key] = ds
+                def check_and_fuse(datasets):
+                    checked = {k:self.check_source(ds, field, window, require_target=fusion_option.get("join_grid","target")=="target")
+                               for k, ds in zip(self.ids, datasets)}
+                    coordination = self.coordination_check(checked, field)
+                    return self.fuse(checked, field, fusion_option), coordination
+                from ecodata.core.exceptions import EcoDataError
+                try:
+                    (fused, roles), coordination = check_and_fuse(branches.values())
+                except (ValueError, KeyError, TypeError, EcoDataError) as exc:
+                    # Source controls and native-common experiments prescribe the join support.
+                    if fusion_option['algorithm'].startswith('prepare.') or fusion_option.get('join_grid') == 'native_common':
+                        raise
+                    local = replace(field['contexts'][self.ids[0]], sources=tuple(EcoDataBundle(branches[k]) for k in self.ids))
+                    (fused, roles), coordination = self._adapt_parents(local, fusion_option['algorithm'], {},
+                        check_and_fuse, exc, trace, [variable,window["id"],'fusion'])
+                checks.append(dict(field=variable,window=window["id"],**coordination))
                 trace.append(dict(owner=[variable,window["id"],"fusion"],roles=roles,parents=self.ids,join_grid=fusion_option.get("join_grid","target")))
                 ctx = field["contexts"][self.ids[0]]
                 final = self.run_chain(fused,chosen[variable,window["id"],"post"],ctx,trace,[variable,window["id"],"post"])
@@ -863,7 +952,11 @@ def submit(inputs, request, evaluation, folder, *, budget, seed, progress=None,v
         genome = engine.decode(index); key = digest(engine.plan(genome)); local = folder/"executions"/key
         execution_started=perf_counter()
         try:
-            ds,matching,trace,checks = engine.execute(genome)
+            engine.search_deadline = started + seconds
+            try:
+                ds,matching,trace,checks = engine.execute(genome)
+            finally:
+                engine.search_deadline = None
             local.mkdir(parents=True,exist_ok=True)
             product_path = local/"product.nc"
             for obj in [ds,*ds.variables.values()]:

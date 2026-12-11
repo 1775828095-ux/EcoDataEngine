@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import ceil, floor
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
@@ -40,6 +41,8 @@ class Grid:
     outbound: dict | None = None
     physical_definition: str | None = None
     source_index: int | None = None
+    native_x_reversed: bool = False
+    native_y_reversed: bool = False
 
     @property
     def whole(self):
@@ -140,7 +143,8 @@ def source(stack, row, field, unit):
 
     return Grid(CRS.from_user_input(crs_value), affine, len(xx), len(yy), read, held, times, holdout_time,
                 attrs.get("spatial_semantics") or "grid_estimate", temporal, intervals,
-                "time" if times is not None else held_axis, physical_definition=attrs.get("physical_definition"))
+                "time" if times is not None else held_axis, physical_definition=attrs.get("physical_definition"),
+                native_x_reversed=bool(dx[0] < 0), native_y_reversed=bool(dy[0] > 0))
 
 
 def intersection(base, other, base_window, other_window, *, contained):
@@ -208,8 +212,7 @@ def available(scan, task):
     return [[*temporal, step] for step in space]
 
 
-def read_pair(a, b, window, time, method, *, limit=None):
-    i, j = time
+def backup_window(a, b, window, method, *, limit=None):
     limit = limit or b.whole
     source_window = intersection(b, a, limit, window, contained=False)
     if method != Resampling.nearest and source_window.width and source_window.height:
@@ -218,6 +221,12 @@ def read_pair(a, b, window, time, method, *, limit=None):
         right = min(int(limit.col_off + limit.width), int(source_window.col_off + source_window.width)+1)
         bottom = min(int(limit.row_off + limit.height), int(source_window.row_off + source_window.height)+1)
         source_window = Window(left, top, right-left, bottom-top)
+    return source_window
+
+
+def read_pair(a, b, window, time, method, *, limit=None):
+    i, j = time
+    source_window = backup_window(a, b, window, method, limit=limit)
     left = a.read(window, i)
     aligned = np.full(left.shape, np.nan)
     target_affine = transform(window, a.transform)
@@ -278,7 +287,7 @@ def window_algorithm_graph(registry, graph, task, grid, affine, time, left, righ
     return actual.sel(**coords).transpose('lat','lon').values,trace
 
 
-def held_grid(a, b, shared, times):
+def held_grid(a, b, shared, times, *, allow_topup=False):
     from .holdout_plan import time_boundary
 
     if a.times is None and a.crs != b.crs:
@@ -304,13 +313,27 @@ def held_grid(a, b, shared, times):
         limits.append(boundary)
     if a.times is None:
         return intersection(a, b, a.held, b.held, contained=True), times
-    return shared, [(i, j) for i, j in times if i >= limits[0] and
-                    (min(j[:2]) if isinstance(j, tuple) else j) >= limits[1]]
+    held = [(i, j) for i, j in times if i >= limits[0] and
+            (min(j[:2]) if isinstance(j, tuple) else j) >= limits[1]]
+    # Reserve a review and a confirmation time before sampling. A later interpolated
+    # pair may reuse the same source time, so only independent native indices count.
+    if allow_topup and len(held) < 2 and not (a.outbound or b.outbound):
+        occupied = {v for _, j in held for v in (j[:2] if isinstance(j, tuple) else (j,))}
+        for i, j in reversed(times[1:]):
+            native = j[:2] if isinstance(j, tuple) else (j,)
+            if any(t == i for t, _ in held) or occupied.intersection(native):
+                continue
+            held.append((i, j))
+            occupied.update(native)
+            if len(held) == 2:
+                break
+        held.sort(key=lambda item: item[0])
+    return shared, held
 
 
 def freeze_holdout(scan, task):
     with ExitStack() as stack:
-        window, times = held_grid(*pair(stack, scan, task))
+        window, times = held_grid(*pair(stack, scan, task), allow_topup=task.get('shared_sample_partition', False))
     return {"window": [window.col_off, window.row_off, window.width, window.height], "times": times}
 
 
@@ -329,7 +352,7 @@ def review(scan, task, steps, *, independent=False):
             if not a.physical_definition or a.physical_definition!=b.physical_definition:
                 raise ValueError("两份背景需要已核实且一致的物理定义才能评价同变量图")
         if not independent:
-            shared, times = held_grid(a, b, shared, times)
+            shared, times = held_grid(a, b, shared, times, allow_topup=task.get('shared_sample_partition', False))
             if (plan := task.get("locked_holdout")) is not None:
                 actual = {"window": [shared.col_off, shared.row_off, shared.width, shared.height], "times": times}
                 if plan != actual:
@@ -351,8 +374,10 @@ def review(scan, task, steps, *, independent=False):
             left, right, affine = read_pair(a, b, w, times[time], method,
                                             limit=b.held if a.times is None and not independent else b.whole)
             group = f"{time}/{y}/{x}"
-            if min(left.shape) < 3 or not np.isfinite(left).any() or not np.isfinite(right).any():
+            support = np.isfinite(left) & np.isfinite(right)
+            if min(left.shape) < 3 or not support.any():
                 return group, None, "insufficient_score_support"
+            left, right = np.where(support, left, np.nan), np.where(support, right, np.nan)
             def execute(first,second,phase):
                 if graph is None:return combine(first,second,task,steps,a.temporal)
                 values,trace=window_algorithm_graph(registry,graph,task,a,affine,times[time][0],first,second,other_grid=b)
@@ -360,10 +385,10 @@ def review(scan, task, steps, *, independent=False):
                     traces.append(dict(unit=group,phase=phase,trace=trace))
                 return values
             candidate_output = execute(left,right,'coverage')
-            if ((np.isfinite(left) | np.isfinite(right)) & ~np.isfinite(candidate_output)).any():
+            if (support & ~np.isfinite(candidate_output)).any():
                 return group, None, "recipe_output_missing_on_reference"
             predictions = [reconstruction_grid_input(values,affine,a.crs,method) for values in (left,right)]
-            mask = np.isfinite(predictions[0]) & np.isfinite(predictions[1])
+            mask = support & np.isfinite(predictions[0]) & np.isfinite(predictions[1])
             if phase is not None:
                 points = recipe_trials.reference_positions(left.size, phase, index)
                 partition = np.zeros_like(mask)
@@ -469,6 +494,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
 
 
 def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
+    import json
     from .pair_processing import artifact
 
     search = None
@@ -497,14 +523,27 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
             raise ValueError("双源物理定义缺失或冲突，不能冒充同变量融合")
         if continuation and not seeds:
             raise ValueError("当前网格变异支持EPSG:4326静态栅格，或至少三个真实共同时间的已声明瞬时量/带日区间累计量；未执行被拒方案")
-        results, shared_times, shared_fields, valid_times = [], [], [], []
+        results, shared_times, shared_fields, valid_times, coverage = [], [], [], [], []
+        locked = task.get('locked_holdout', {}).get('times')
+        search_times = {repr(tuple(time)) for time in locked} if continuation and locked is not None else None
+        search_window = Window(*task['locked_holdout']['window']) if search_times is not None else window
+        row = int(search_window.row_off-window.row_off)
+        col = int(search_window.col_off-window.col_off)
+        yslice = slice(row, row+int(search_window.height))
+        xslice = slice(col, col+int(search_window.width))
         for time in times:
             left, right, affine = read_pair(a, b, window, time, method)
-            values = left.copy() if graphs else combine(left, right, task, steps, a.temporal)
+            support = np.isfinite(left) & np.isfinite(right)
+            count = int(support.sum())
+            coverage.append(dict(time=str(a.times[time[0]]) if a.times is not None else None,
+                                 joint_cells=count, window_cells=support.size, fraction=count / support.size))
+            if seeds:
+                left, right = np.where(support, left, np.nan), np.where(support, right, np.nan)
+            values = left.copy() if continuation else combine(left, right, task, steps, a.temporal)
             results.append(values)
-            if seeds and np.isfinite(left).all() and np.isfinite(right).all():
+            if seeds and support[yslice, xslice].any() and (search_times is None or repr(tuple(time)) in search_times):
                 if a.times is not None:shared_times.append(a.times[time[0]])
-                shared_fields.append((left, right))
+                shared_fields.append((left[yslice,xslice], right[yslice,xslice]))
                 valid_times.append(time)
         axes = dict(x=affine.c + (np.arange(int(window.width))+.5)*affine.a,
                     y=affine.f + (np.arange(int(window.height))+.5)*affine.e)
@@ -523,30 +562,47 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
             ds.time.attrs["bounds"] = "time_bounds"
             ds.time.encoding["units"] = ds.time_bounds.encoding["units"] = "seconds since 1970-01-01"
         minimum = 1 if a.times is None else 3
+        execution['joint_grid_coverage'] = coverage
         if continuation and len(shared_fields) < minimum:
-            raise ValueError(f"合法网格变异需要至少 {minimum} 个完整共同输入切片")
-        if graphs and len(shared_fields)!=len(times):
-            raise ValueError("推荐图的正式输出包含未通过公共搜索输入契约的时间切片，无法交付整段")
+            raise ValueError(f"合法网格变异需要至少 {minimum} 个含双源有效格点的时间切片，当前有 {len(shared_fields)} 个")
         if seeds and len(shared_fields) >= minimum:
-            updated, search, decision = mutate(task_id, dict(task,prepared_spatial_support=[a.support,b.support]), ds,
+            template = ds.isel(y=yslice,x=xslice)
+            updated, search, decision = mutate(task_id, dict(task,prepared_spatial_support=[a.support,b.support]), template,
                 shared_times if a.times is not None else None, shared_fields, folder, model_id, progress)
-            if a.times is None:ds[variable] = updated
-            else:ds[variable].loc[dict(time=shared_times)] = updated
+            scope = dict(x=template.x,y=template.y)
+            if a.times is not None:scope['time']=shared_times
+            ds[variable].loc[scope] = updated
             execution["mutation_status"] = decision
+            if search and a.times is not None:
+                from .station_recommendation import READ_ERRORS
+                try:
+                    execution['station_comparison'] = compare_with_station_holdout(
+                        scan,task,a,template,shared_times,shared_fields,search)
+                except READ_ERRORS as error:
+                    execution['station_comparison'] = dict(status='COMPARISON_FAILED',reason=str(error))
+            execution["searched_joint_coverage"] = [
+                dict(time=str(stamp),joint_cells=int(np.isfinite(pair[0]).sum()),window_cells=pair[0].size,
+                     fraction=float(np.isfinite(pair[0]).mean()))
+                for stamp,pair in zip(shared_times if a.times is not None else [None],shared_fields)]
         grouped_file = None
         grouped_details = None
-        if regime_key and graphs and len(shared_fields) >= 6:
+        if regime_key and graphs and len(shared_fields) >= 6 and all(np.isfinite(pair[0]).all() for pair in shared_fields):
             from ecodata.core.exceptions import EcoDataError
             try:
                 review, grouped = grouped_window_product(task, graphs, a, b, affine, valid_times,
-                    shared_fields, ds, method, api_key=regime_key, progress=progress)
+                    shared_fields, template, method, api_key=regime_key, progress=progress)
                 if grouped is not None:
                     grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review
         file, details = artifact(ds, "aligned-filled-fusion.nc", variable)
-    files=[file]
+    files=[file,('joint-grid-coverage.json',json.dumps({
+        'by_time':execution['joint_grid_coverage'],
+        'searched':execution.get('searched_joint_coverage',[]),
+        'station_comparison':execution.get('station_comparison'),
+        'search_coverage':(search or {}).get('search_coverage'),
+    },ensure_ascii=False,indent=2).encode('utf8'))]
     artifacts=[details]
     if grouped_file is not None:
         files.append(grouped_file)
@@ -554,9 +610,74 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     if search and search.get('candidate_trial_available') and search.get('candidate_product'):
         from pathlib import Path
         files.append(('trial-candidate.nc', Path(search['candidate_product']).read_bytes()))
+    if search and search.get('multisource_diagnostic_product'):
+        from pathlib import Path
+        files.append(('multisource-diagnostic.nc',Path(search['multisource_diagnostic_product']).read_bytes()))
     return dict(files=files, source_formats=[scan["rows"][index]["format"] for index, _ in task["fields"]],
                 target_format="NetCDF", original_report=[execution], grid_searches={task_id: search} if search else {},
                 local=dict(artifacts=artifacts, reason="已执行公共网格变异和最终交付检查。" if continuation else "已执行验收通过的网格对齐、备源补位及融合方案。"))
+
+
+def compare_with_station_holdout(scan, task, primary, template, times, pairs, search):
+    """Compare the frozen multisource candidate and both sources on identical observed points."""
+    from . import station_grid
+    from .shared_samples import independent_station_rows
+    from .station_bulk import eligible_station_rows, reserved_station_keys
+    from .station_recommendation import matched_rows, READ_ERRORS
+
+    candidate = search.get('multisource_diagnostic_product')
+    if not candidate or not search.get('confirmation_times'):
+        return dict(status='UNAVAILABLE', reason='缺少已导出的多源候选或封存确认时刻')
+    validation = [row for row in task.get('validation_station_tasks', ())
+                  if row['grid_index'] == primary.source_index and row.get('locked_holdout')]
+    if not validation:
+        return dict(status='UNAVAILABLE', reason='未绑定主网格对应的站点观测留出任务')
+    rows = []
+    stamp = pd.DatetimeIndex(times)
+    confirm = stamp.intersection(pd.to_datetime(search['confirmation_times']))
+    for source in validation:
+        methods = [m for m in (station_grid.EXACT,station_grid.NEAREST)
+                   if any(m in steps for steps in source['recipe_steps'])]
+        if not methods:
+            continue
+        if source['unit'] != task['unit'] or source.get('temporal_semantics','instantaneous') != 'instantaneous':
+            continue
+        try:
+            matched = matched_rows(scan,source)
+        except READ_ERRORS:
+            continue
+        usable = pd.concat([eligible_station_rows(matched[method],method,source) for method in methods])
+        usable = usable.loc[usable.grid_time.isin(confirm)].drop_duplicates(['station','grid_time'])
+        keys = reserved_station_keys(source,('shared_development_keys','station_screening_keys'))
+        usable = independent_station_rows(usable,dict(shared_development_keys=keys))
+        columns = ['station','grid_time','observed','grid_lon','grid_lat']
+        rows.append(usable[columns])
+    if not rows:
+        return dict(status='UNAVAILABLE', reason='封存时段没有可核对的站点观测')
+    reference = pd.concat(rows,ignore_index=True)
+    key = ['station','grid_time']
+    conflict = reference.groupby(key)[['observed','grid_lon','grid_lat']].transform('nunique').gt(1).any(axis=1)
+    reference = reference.loc[~conflict].drop_duplicates(key)
+    t = stamp.get_indexer(reference.grid_time)
+    y = pd.Index(template.y.values).get_indexer(reference.grid_lat,method='nearest',tolerance=1e-4)
+    x = pd.Index(template.x.values).get_indexer(reference.grid_lon,method='nearest',tolerance=1e-4)
+    inside = (x>=0) & (y>=0) & (t>=0)
+    t,y,x = t[inside],y[inside],x[inside]
+    first,second = (np.stack(source)[t,y,x] for source in zip(*pairs))
+    joint = np.isfinite(first) & np.isfinite(second)
+    obs = reference.loc[inside,'observed'].to_numpy()[joint]
+    if not len(obs):
+        return dict(status='UNAVAILABLE',reason='封存站点与双源有效格点没有交集')
+    with xr.open_dataset(candidate) as field:
+        predicted = field[task['quantity']].sel(time=stamp).transpose('time','lat','lon').values[t,y,x][joint]
+    if not np.isfinite(predicted).all():
+        return dict(status='INCOMPLETE_CANDIDATE',required=len(obs),predicted=int(np.isfinite(predicted).sum()))
+    def errors(values):
+        residual = values-obs
+        return dict(RMSE=float(np.sqrt(np.mean(residual**2))),MAE=float(np.mean(np.abs(residual))))
+    return dict(status='SCORED',basis='sealed_station_observations',used_for_selection=False,
+                points=len(obs),station_count=int(reference.loc[inside].iloc[np.flatnonzero(joint)].station.nunique()),
+                candidate=errors(predicted),primary=errors(first[joint]),backup=errors(second[joint]))
 
 
 def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
@@ -584,7 +705,8 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
                                   bytes(frame.to_netcdf(engine="h5netcdf"))))
     request = dict(task="multisource", variable=variable, physical_variable=variable, unit=task["unit"],
                    semantic_type="continuous", temporal_semantics=template[variable].attrs.get("temporal_semantics", "UNKNOWN"), processing_goal="spatial_fusion",
-                   initial_algorithms=[recipe_trials.BLEND], observation_crs="EPSG:4326", mutation_control="random")
+                   initial_algorithms=[recipe_trials.BLEND], observation_crs="EPSG:4326", mutation_control="random",
+                   aligned_joint_support=True,continue_proposal_search=True)
     if graphs:
         request['initial_algorithms']=[]
         request['bound_grid_alignment']=graphs[0]['alignment']
@@ -598,7 +720,11 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
         request['initial_algorithms'] = []
     if task.get('mutation_reservation'):
         request['recommendation_isolation']=task['mutation_reservation']
-        request['confirmation_times']=task.get('mutation_confirmation_times',[])
+        reserved = task.get('mutation_confirmation_times',[])
+        if times is not None and not set(pd.to_datetime(reserved)) <= set(pd.to_datetime(times)):
+            request['recommendation_isolation'] = dict(status='INSUFFICIENT',reason='Reserved times lack joint source support')
+            reserved = []
+        request['confirmation_times']=reserved
     if task.get('review_risk_limits'):
         request['review_risk_limits']=task['review_risk_limits']
     path = folder/"spatial-search"
@@ -613,8 +739,11 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
         with xr.open_dataset(result["product"]) as product:
             aligned = product[variable].rename({"lat": "y", "lon": "x"})
             aligned = (aligned.transpose("y", "x").sel(y=template.y, x=template.x) if times is None else aligned.transpose("time", "y", "x").sel(y=template.y, x=template.x, time=times)).load()
-            if not np.isfinite(aligned).all():
-                raise ValueError("寻优产物存在未恢复的观测缺口")
+            masks = [np.isfinite(left) & np.isfinite(right) for left, right in pairs]
+            support = masks[0] if times is None else np.stack(masks)
+            if not np.isfinite(aligned.values[support]).all():
+                raise ValueError("寻优产物在预先固定的双源有效格点上缺失")
+            aligned = aligned.where(xr.DataArray(support, dims=aligned.dims, coords=aligned.coords))
     except (EcoDataError, OSError, ValueError, RuntimeError, KeyError) as error:
         if task.get("search_after_rejection") or autonomous:
             raise
@@ -625,7 +754,12 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
                     best=result.get("delivered_best") or result["best"], selected_graph=result.get("delivered_graph") or result["selected_graph"], evidence=fusion_evidence(result),
                     confirmed_initial=result["confirmed_initial"], rankings=rankings, pareto_comparison=pareto_comparison(rankings))
     evidence.update(delivery_status=result.get('delivery_status'),post_mutation_acceptance=result.get('post_mutation_acceptance'),
+                    search_coverage=result.get('search_coverage'),
                     recommendation_validation=result.get('recommendation_validation'),transfer_trace=result.get('transfer_trace'))
+    evidence['confirmation_times']=request.get('confirmation_times',[])
+    evidence['multisource_diagnostic_product']=next(
+        (entry['product'] for entry in result.get('retained_products',())
+         if entry['role']=='multisource_candidate' and entry['status']=='QUALITY_VALID'),None)
     if result.get('delivery_status')=='BASELINE_RETAINED':
         evidence['search_selected_graph']=result.get('selected_graph')
         evidence['selected_graph']=result.get('delivered_graph') or {'output':'source:0','nodes':[]}

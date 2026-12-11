@@ -21,7 +21,7 @@ _EXTENSIONS = {
     "JSON": ".json",
 }
 
-_SKIP_CONVERSION_MARKERS = ("trial", "evaluation", "candidate")
+_SKIP_CONVERSION_MARKERS = ("trial", "evaluation", "candidate", "station-baseline-scores")
 
 
 def _primary_variable(dataset: xr.Dataset, variable: str | None = None) -> str:
@@ -154,6 +154,10 @@ def convert_result_outputs(result: dict, target_format: str, variable: str | Non
 
     for name, raw in result.get("files", []):
         p = PurePosixPath(name)
+        if p.name == "station-baseline-scores.csv":
+            # This table documents station coverage independently of the product format.
+            new_files.append((name, raw))
+            continue
         suffix = p.suffix.lower()
         is_primary = (name in artifact_names) or (
             suffix in {".nc", ".nc4", ".parquet", ".csv"} and not any(m in name for m in _SKIP_CONVERSION_MARKERS)
