@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 from collections import OrderedDict
 from copy import deepcopy
@@ -20,6 +20,7 @@ class AlgorithmPlan:
     score: float
     reasons: tuple[str, ...]
     warnings: tuple[str, ...] = ()
+    graph: dict | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,30 @@ class AlgorithmSelector:
                 results[spec.id] = Compatibility(False, (f"Compatibility error {type(exc).__name__}: {exc}",))
         return results
 
+    def _bound_candidate(self, context, spec, discovery):
+        """Retain the exact discovered parents, adapter ports and inferred parameters."""
+        from ecodata.algorithms.ape_capabilities import plan_connection
+        from ecodata.algorithms.ape_planner import ApePlanningError
+        from ecodata.algorithms.graph_bridges import materialize_parent_bridges
+
+        trials = discovery.get("trials", ())
+        eligible = next((trial for trial in trials if trial.get("eligible") is True), None)
+        for trial in ([eligible] if eligible else trials):
+            indices = trial["parents"]
+            node = dict(id="consumer", algorithm=spec.id, parents=[f"source:{i}" for i in indices],
+                        parameters=dict(trial.get("parameters", {})))
+            if eligible:
+                return dict(nodes=[node], output=node["id"]), False
+            local = replace(context, sources=tuple(context.sources[i] for i in indices))
+            try:
+                routes = plan_connection(self.registry, local, spec.id, node["parameters"], rejected=[])
+            except ApePlanningError:
+                continue
+            if routes:
+                nodes = materialize_parent_bridges(node, routes[0], {node["id"]})
+                return dict(nodes=nodes, output=node["id"]), True
+        return None, False
+
     def recommend(self, context: AlgorithmContext) -> tuple[AlgorithmPlan, ...]:
         if context.input_quality and context.input_quality.get("status") == "BLOCK":
             return ()
@@ -116,18 +141,20 @@ class AlgorithmSelector:
         disc = discover(self.registry, context)
         disc_by_id = {row["id"]: row for row in disc["algorithms"]}
 
+        direct_checks = self.screen(context)
         plans = []
         eligible_singles: list[tuple[str, float, tuple[str, ...]]] = []
         for spec in self.registry.specs():
             plugin = self.registry.get(spec.id)
             if not is_executable_plugin(spec, plugin) or spec.category == "validation":
                 continue
-            result = plugin.compatibility(context)
-            drow = disc_by_id.get(spec.id, {})
-            bridged_steps = tuple(b["algorithm"] for b in drow.get("suggested_bridges", ()))
-            if not result.eligible and not bridged_steps:
-                continue
-            if result.eligible and not (spec.scale_range[0] <= scale <= spec.scale_range[1]):
+            result = direct_checks[spec.id]
+            graph, planned = None, False
+            if not result.eligible:
+                graph, planned = self._bound_candidate(context, spec, disc_by_id.get(spec.id, {}))
+                if graph is None:
+                    continue
+            if not (spec.scale_range[0] <= scale <= spec.scale_range[1]):
                 continue
             score = {"low": 4.0, "medium": 2.0, "high": 0.5, "gpu": 0.0}.get(spec.compute, 0.0)
             reasons = [f"输入语义 {context.semantic_type} 与插件声明相容"]
@@ -147,19 +174,15 @@ class AlgorithmSelector:
                 if spec.id in {"fusion.quality_aware", "quality.robust_spike_mask"}:
                     score += 2
                     reasons.append("存在噪声或质量警告时优先质量感知/异常隔离算子")
-            if bridged_steps:
-                unary_bridges = tuple(
-                    b["algorithm"] for b in drow.get("suggested_bridges", ()) if not b.get("parents_extra")
-                )
-                steps = (*unary_bridges, spec.id) if not result.eligible and unary_bridges else (spec.id,)
-                reasons.append("通过形态/单位/CRS/网格对齐桥接组合可执行")
-                score -= 0.25 * len(bridged_steps)
-            else:
-                steps = (spec.id,)
+            steps = tuple(node["algorithm"] for node in graph["nodes"]) if graph else (spec.id,)
+            if planned:
+                reasons.append("APE 已规划输入端口适配，需使用实际数据验证")
+                score -= 0.25 * (len(steps) - 1)
+            elif graph:
+                reasons.append("已保留通过兼容性检查的输入字段和参数，需使用实际数据验证")
             plan_id = "+".join(steps)
-            plans.append(AlgorithmPlan(plan_id, steps, score, tuple(reasons), decision.warnings + result.warnings))
-            if result.eligible or bridged_steps:
-                eligible_singles.append((spec.id, score, tuple(reasons)))
+            plans.append(AlgorithmPlan(plan_id, steps, score, tuple(reasons), decision.warnings + result.warnings, graph))
+            eligible_singles.append((spec.id, score, tuple(reasons)))
 
         # Dynamic multi-step composition across ALL compatible preprocessors, estimators, and post-constraints.
         eligible_map = {aid: sc for aid, sc, _ in eligible_singles}
@@ -221,7 +244,7 @@ class AlgorithmSelector:
         for plan in self.recommend(context)[:max(1, limit)]:
             try:
                 dags.append({"id": plan.id, "score": plan.score, "reasons": plan.reasons,
-                             "graph": build_composition_graph(self.registry, context, plan.steps)})
+                             "graph": deepcopy(plan.graph) if plan.graph else build_composition_graph(self.registry, context, plan.steps)})
             except Exception:
                 continue
         return tuple(dags)

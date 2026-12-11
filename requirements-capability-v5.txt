@@ -1,4 +1,6 @@
 # Optional isolated CPU backends; retain base project dependencies separately.
+# For only the four gridding/emission workers on Windows CPython 3.12, run
+# tools/setup_v5_runtime.py --verify with requirements-v5-grid-win-py312.txt.
 pyresample==1.35.0
 emiproc==2.10.0
 tensorboardX==2.6.5

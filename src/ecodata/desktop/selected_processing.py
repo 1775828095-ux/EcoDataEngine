@@ -8,7 +8,11 @@ def run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=F
     from contextlib import nullcontext
     from ecodata.algorithms.registered_graph import recommendation_session
     from .service import prepared_graph_provider
-    provider=prepared_graph_provider(api_key,progress) if not mock and any(task.get('autonomous_recommendation') for _,task in tasks) else None
+    graph_tasks = any(task.get('autonomous_recommendation') or
+                      (api_key and task.get('route') == 'pair_processing' and task.get('recommended_graphs')
+                       and task.get('action') in {'align_time', 'align_space', 'convert_units'})
+                      for _, task in tasks)
+    provider = prepared_graph_provider(api_key, progress) if not mock and graph_tasks else None
     variables={v for _,task in tasks for v in task.get('autonomous_variables',[]) if v}
     with session(api_key=api_key,progress=progress) as recovery, (recommendation_session(provider,variables=variables) if provider else nullcontext()):
         result=_run(scan,tasks,folder,progress,model_id=model_id,api_key=api_key,mock=mock,
@@ -25,7 +29,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
 
     assert_current(scan, exclude=folder)
     files, artifacts, reports, formats, outputs, notes = [], [], [], [], [], []
-    searches, failures = {}, []
+    searches, failures, score_only_tasks = {}, [], set()
     native_updates=[]
     regime_options = {"regime_key": api_key} if api_key and not mock else {}
     excluded=list(runtime_exclusions)
@@ -55,11 +59,21 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 if rejected:
                     raise ValueError(rejected[0]['reason'])
             task_regime_options = regime_options if task.get("enable_dynamic_regime", True) else {}
-            if route == "station_grid":
+            if route == "field_workflow":
+                from .field_workflows import selected_result
+                from .service import prepared_graph_provider
+                field_provider = prepared_graph_provider(api_key, progress) if api_key and not mock else None
+                result = selected_result(scan, task["workflow"], provider=field_provider, progress=progress)
+            elif route == "station_grid":
                 result = station_grid.run(scan,task_id,task,stage,model_id,progress, **task_regime_options)
             elif route == "windowed_grid_recipe":
                 from .windowed_grid_recipe import run as run_grid_recipe
-                result = run_grid_recipe(scan, task_id, task, stage, model_id, progress, **task_regime_options)
+                grids = set(map(tuple, task['fields']))
+                station_tasks = [other for _, other in tasks
+                                 if other.get('route') == 'station_grid' and other.get('action') == 'fusion'
+                                 and (other['grid_index'], other['grid_name']) in grids and other['quantity'] == task['quantity']]
+                result = run_grid_recipe(scan, task_id, dict(task, validation_station_tasks=station_tasks),
+                                         stage, model_id, progress, **task_regime_options)
             elif route == "indexed_table_recipe":
                 from .indexed_table_recipe import run as run_table_recipe
                 result = run_table_recipe(scan, task_id, task, stage, model_id, progress, **task_regime_options)
@@ -86,13 +100,25 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
             assert_current(scan, exclude=folder)
             excluded.extend(rejected or [dict(task_ids=[task_id],execution_fields=task.get('runtime_fields',()),
                                               reason=str(exc))])
-            failures.append(dict(task=task_id,reason=str(exc),issues=exception(exc)))
+            failures.append(dict(task=task_id,reason=str(exc),issues=exception(exc),
+                                 **({"workflow_trials": exc.workflow_trials} if getattr(exc, "workflow_trials", None) else {})))
             continue
-        if task.get("target_format"):
+        if result.get("score_only"):
+            score_only_tasks.add(task_id)
+            summary = result["station_score_coverage"]
+            failures.append(dict(task=task_id, stage="station_products",
+                                 reason=f"已记录 {summary['scored']}/{summary['total']} 个站点的背景评分，本次未产出可交付的融合产品。详见逐站评分表。"))
+        elif task.get("target_format"):
             from .format_export import convert_result_outputs
             try:
                 result = convert_result_outputs(result, task["target_format"], task.get("quantity"))
+                if route == "field_workflow" and result["target_format"] != task["target_format"]:
+                    raise ValueError("未能生成已选算法链要求的目标格式")
             except (EcoDataError, ValueError, TypeError, OSError, KeyError) as fmt_exc:
+                if route == "field_workflow":
+                    failures.append(dict(task=task_id, stage="target_format", reason=str(fmt_exc),
+                                         numerical_report=result["original_report"]))
+                    continue
                 # Preserve the validated native product instead of aborting the run batch.
                 result = dict(result)
                 local_meta = dict(result.get("local", {}))
@@ -103,16 +129,22 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         native_updates.extend(result.get('native_updates',[]))
         outputs.append(result["target_format"])
         notes.append(result["local"]["reason"])
-        reports.append(dict(task=task_id,backend=route or "station_search",report=result["original_report"],
+        prefix = f"group-{index}-"
+        report = result["original_report"]
+        if isinstance(report, list) and result.get("station_score_coverage"):
+            report = [dict(item, station_score_coverage=dict(item["station_score_coverage"],
+                          score_file=prefix + item["station_score_coverage"]["score_file"]))
+                      if isinstance(item, dict) and "station_score_coverage" in item else item for item in report]
+        reports.append(dict(task=task_id,backend=route or "station_search",report=report,
                             input_runtime_checks=runtime_report))
         for key, value in (result.get("grid_searches") or result.get("batch_searches") or {}).items():
             searches[key] = dict(value,backend=route or "station_search")
-        prefix = f"group-{index}-"
         files.extend((prefix+name,raw) for name,raw in result["files"])
         artifacts.extend(dict(row,name=prefix+row["name"]) for row in result["local"]["artifacts"])
     research = None
     research_tasks = scan.get("research_tasks",{}).get(model_id,[])
-    if research_tasks:
+    only_field_workflows = bool(tasks) and all(task.get("route") == "field_workflow" for _, task in tasks)
+    if research_tasks and not only_field_workflows:
         from .research_dispatch import run as run_research
         try:
             research = run_research(scan,research_tasks,folder/"research",progress,api_key=api_key,mock=mock)
@@ -120,7 +152,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
             failures.append(dict(task='研究附加步骤',reason=str(exc)))
     original = None
     native = scan.get("native_model_probes",{}).get(model_id,{})
-    if native.get("status")=="declared":
+    if native.get("status")=="declared" and not only_field_workflows:
         try:
             if progress:
                 progress("正在执行已声明的原版模型组件")
@@ -150,14 +182,14 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         research['continuation']=receipt([decision('operation',f['task'],f['reason']) for f in failures],['研究附加步骤'])
         return research
     continuation=receipt([decision('operation',f['task'],f['reason']) for f in failures],
-        [r['task'] for r in reports])
+        [r['task'] for r in reports if r['task'] not in score_only_tasks])
     if not files and not failures:
         continuation=receipt([decision('operation','processing','未找到满足契约的可执行步骤；未制造数据产品')])
     notes.extend(f"{item['task']} 处理失败：{item['reason']}" for item in failures)
     result = dict(mode="selected_operations",files=files,grid_searches=searches,search=None,
         source_formats=list(dict.fromkeys(formats)),target_format=" / ".join(dict.fromkeys(outputs)),
         original_report=reports,failed_tasks=failures,continuation=continuation,
-        processing_completed=bool(files),local=dict(artifacts=artifacts,native_ready=False,
+        processing_completed=bool(files) and bool(continuation.get("completed_steps")),local=dict(artifacts=artifacts,native_ready=False,
             reason=" ".join(dict.fromkeys(notes)),
             model_input=dict(whole_model_missing=notes if model_id and model_id!='data_only' else [])))
     import json

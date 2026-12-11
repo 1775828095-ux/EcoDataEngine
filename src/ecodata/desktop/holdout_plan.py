@@ -92,8 +92,9 @@ def record_exposure(scan, index, field, phase, record):
     events.setdefault(field_key(index, field), {})[phase] = {
         "basis": record["basis"], "partition": record.get("partition"),
         "groups": tuple(record.get("sampled_group_keys", ())),
+        "record_keys": tuple(record.get("record_keys", ())),
         "windows": tuple({key: window[key] for key in ("axis", "start_index", "stop_index",
-                                                      "row", "column", "width", "height") if key in window}
+                                                      "row", "column", "width", "height", "index_ranges") if key in window}
                          for window in record.get("windows", ())),
     }
 

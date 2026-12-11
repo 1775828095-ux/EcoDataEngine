@@ -10,9 +10,10 @@ import xarray as xr
 from ecodata.algorithms.autonomous_decision import clean,Executor,protect_observed
 
 
-def _raster_source(inputs,request,context):
+def _raster_source(inputs,request,context,*,parsed=None):
     from ecodata.algorithms.platform_search import parse_inputs,_observation_dataset
-    parsed,_=parse_inputs(inputs)
+    if parsed is None:
+        parsed,_=parse_inputs(inputs)
     sources=[]
     for i,(role,ds) in enumerate(parsed):
         if role not in {'primary','background'}:continue
@@ -92,9 +93,9 @@ def temporal_masks(a,targets,rng):
         limitation='Limited visible dates can reduce block length; no claim of validation coverage of unobserved seasons')
 
 
-def raster_validation(inputs,request,context):
+def raster_validation(inputs,request,context,*,parsed=None):
     from ecodata.algorithms.platform_search import SearchValidation
-    sources,source_index,input_index,ds,a=_raster_source(inputs,request,context);variable=context.variable
+    sources,source_index,input_index,ds,a=_raster_source(inputs,request,context,parsed=parsed);variable=context.variable
     seed=request.get('current_input_validation',{}).get('seed',704)
     if type(seed)!=int or seed<0:raise ValueError('Nonnegative visible-mask seed required')
     rng=np.random.default_rng(seed);valid=np.isfinite(a.values);remaining=valid.sum(axis=0)
@@ -139,8 +140,12 @@ def raster_validation(inputs,request,context):
 
 def raster_validation_folds(inputs,request,context):
     """Fixed visible-only folds; temporal LOO never removes a second confirmation frame."""
-    from ecodata.algorithms.platform_search import SearchValidation
-    sources,source_index,input_index,ds,a=_raster_source(inputs,request,context)
+    from ecodata.algorithms.platform_search import SearchValidation,parse_inputs
+    from ecodata.algorithms.scientific_state import signature
+    from ecodata.algorithms.autonomous_decision import canonical
+    parsed,_=parse_inputs(inputs)
+    sources,source_index,input_index,ds,a=_raster_source(inputs,request,context,parsed=parsed)
+    source_hashes=[signature(source) for _,source in parsed]
     times=np.asarray(a.time.values,dtype='datetime64[ns]')
     wanted=np.asarray(request.get('target_times',times),dtype='datetime64[ns]')
     if wanted.ndim!=1 or not len(wanted) or np.isnat(wanted).any() or (np.diff(wanted)<=np.timedelta64(0,'ns')).any():
@@ -166,17 +171,21 @@ def raster_validation_folds(inputs,request,context):
         visible_months=sorted({str(t.astype('datetime64[M]')) for t in times[frames]}),
         visible_finite_fraction=float(valid.mean()),natural_missing_used_as_truth=False)
 
-    def fingerprint(changed,design):
-        hashes=[hashlib.sha256(item.content).hexdigest() for item in changed]
-        value=dict(inputs=[dict(filename=i.filename,role=i.role,metadata=i.metadata,sha256=h) for i,h in zip(changed,hashes)],
+    def fingerprint(aliases,design,search,confirmation=None):
+        # Temporary NetCDF containers can encode their creation time. Identify
+        # each fold by original scientific inputs and the exact labelled masks.
+        masks=[signature(field.notnull().rename('mask').to_dataset()) for field in (search,confirmation) if field is not None]
+        hashes=[canonical([digest,context.variable,masks]) if i in aliases else digest for i,digest in enumerate(source_hashes)]
+        value=dict(version='scientific_input_and_labelled_masks_v1',task=request.get('task'),
+            inputs=[dict(filename=i.filename,role=role,metadata=i.metadata,sha256=h) for i,(role,_),h in zip(inputs,parsed,hashes)],
             variable=context.variable,semantic_type=context.semantic_type,target_times=[str(t) for t in wanted],
-            target_lat=context.target_lat,target_lon=context.target_lon,design=design)
-        return hashlib.sha256(json.dumps(value,sort_keys=True,default=str).encode()).hexdigest(),hashes
+            target_lat=context.target_lat,target_lon=context.target_lon,model_constraints=context.model_constraints,design=design)
+        return canonical(value),hashes
 
     if not runs and a.sizes['lat']*a.sizes['lon']>1:
-        changed,validation,legacy,confirmation=raster_validation(inputs,request,context)
-        identifier,hashes=fingerprint(changed,'point_missing')
-        fold_protocol=dict(legacy,fold_id=identifier,input_sha256=hashes)
+        changed,validation,legacy,confirmation=raster_validation(inputs,request,context,parsed=parsed)
+        identifier,hashes=fingerprint(legacy['masked_input_indices'],'point_missing',validation.reference,confirmation)
+        fold_protocol=dict(legacy,fold_id=identifier,input_sha256=hashes,input_sha256_basis='scientific_input_and_labelled_masks_v1')
         fold=dict(id=identifier,inputs=changed,validation=validation,protocol=fold_protocol,confirmation=confirmation)
         return [fold],dict(legacy,kind='current_visible_raster_multifold',fold_count=1,fold_ids=[identifier],
             task_profile=task,confirmation_available=True,independent_confirmation_available=False,
@@ -195,10 +204,11 @@ def raster_validation_folds(inputs,request,context):
         changed,aliases=_masked_raster_inputs(inputs,sources,input_index,ds,mask,context.variable)
         reference=a.isel(time=[int(held)]).copy(deep=True)
         reference.attrs=dict(a.attrs,split='search_validation',reference_origin='currently visible observations only')
-        identifier,hashes=fingerprint(changed,'whole_date_leave_one_out')
+        identifier,hashes=fingerprint(aliases,'whole_date_leave_one_out',reference)
         position=int(np.flatnonzero(frames==held)[0]);left,right=frames[position-1],frames[position+1]
         retained=valid.sum(axis=0)-valid[held]
         fold_protocol=dict(design='whole_date_leave_one_out',fold_id=identifier,input_sha256=hashes,
+            input_sha256_basis='scientific_input_and_labelled_masks_v1',
             target_source_index=source_index,target_source_id=ds.attrs.get('source_id'),masked_input_indices=aliases,
             held_dates=[str(times[held])],search_points=int(values.sum()),confirmation_points=0,
             retained_effective_dates=len(frames)-1,retained_anchor_dates=[str(t) for t in times[frames] if t!=times[held]],

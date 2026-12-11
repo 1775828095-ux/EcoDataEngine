@@ -113,6 +113,25 @@ def test_explicit_legacy_evaluation_keeps_archived_behavior(tmp_path):
     assert result['independent_evaluation']['RMSE']>result['baseline_final']['RMSE']
 
 
+def test_partial_station_results_only_show_delivered_background_and_recorded_scores():
+    from ecodata.desktop.output_review import cards
+
+    review = dict(status='EVIDENCE_INSUFFICIENT', recommended=False)
+    empty = dict(station='empty', recommendation_review=review, status='MUTATION_NOT_EXECUTED',
+                 stop_reason='RESOURCE_BUDGET_EXHAUSTED')
+    retained = dict(station='retained', recommendation_review=review, delivery_status='BASELINE_RETAINED',
+                    product='background.nc', baseline_final=dict(RMSE=0.123))
+    scored = dict(retained, station='scored', baseline_selection=dict(RMSE=0., MAE=0., denominator=12))
+    reports = [dict(mutation_search=station, methods=[]) for station in (empty, retained, scored)]
+    result = dict(mode='selected_operations', original_report=[dict(task='T', backend='station_grid', report=reports)])
+    rows = cards(result, dict(source_formats=['CSV'], target_format='NetCDF', conversion_reason='test'))
+    assert len(rows) == 5
+    assert not rows[0]['performed'] and not rows[0]['selected'] and '搜索预算' in rows[0]['reason']
+    baselines = [row for row in rows if row['selected']]
+    assert [row['metrics'] for row in baselines] == [{}, dict(RMSE=0., MAE=0., denominator=12, count=12)]
+    assert '未记录' in baselines[0]['reason']
+
+
 def test_fitting_state_and_predictor_do_not_contain_future_labels():
     a=inputs();x,state,val,test,protocol=prepare(a,'temperature','K')
     b=a.copy();b.loc[18:,'observed']+=10000

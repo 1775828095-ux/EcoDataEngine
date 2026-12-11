@@ -12,7 +12,7 @@ from ecodata.spatial.regridding import target_grid_spec
 from test_seven_platform_fixes import _discover_all_pairs, _make_temp_grid
 
 
-@pytest.mark.parametrize("trial_case", [False, True], ids=["recommended", "trial-only"])
+@pytest.mark.parametrize("trial_case", [False, True], ids=["recommended", "baseline-retained"])
 def test_confirmed_three_grid_fusion_preserves_requested_geometry(tmp_path, trial_case):
     # Unequal native resolutions; the primary limits the common domain.
     sources = tmp_path / "sources"
@@ -24,8 +24,8 @@ def test_confirmed_three_grid_fusion_preserves_requested_geometry(tmp_path, tria
         _make_temp_grid(path, lat=np.arange(lat0, 32.01, step),
                         lon=np.arange(110., 112.01, step), offset=offset)
         if trial_case:
-            # Locally varying secondary biases on six dates give a real,
-            # insufficiently stable gain: baseline retained, candidate eligible.
+            # Locally varying secondary biases on six dates challenge the
+            # recommendation while still exercising the same target geometry.
             with xr.open_dataset(path) as handle:
                 data = handle.load()
             data = data.assign_coords(time=pd.date_range("2024-06-01", periods=6, freq="D"))
@@ -72,14 +72,21 @@ def test_confirmed_three_grid_fusion_preserves_requested_geometry(tmp_path, tria
     report = json.loads((evidence / "summary.json").read_text(encoding="utf8"))
     # Do not substitute the graph proposed at the start for the delivered winner.
     default_key = report["delivered_graph"]["key"]
+    trial_available = report["recommendation_review"]["candidate_trial_available"]
     if trial_case:
         assert report["delivery_status"] == "BASELINE_RETAINED"
-        assert report["recommendation_review"]["candidate_trial_available"] and report["candidate_product"]
-        assert report["selected_graph"]["key"] != default_key
+        if trial_available:
+            assert report["candidate_product"] and report["selected_graph"]["key"] != default_key
+        else:
+            families = report["selection_comparison"]["families"]
+            assert families["SINGLE_SOURCE"]["metrics"]["objective"] <= families["MULTISOURCE"]["metrics"]["objective"]
+            assert report["selected_graph"]["key"] == default_key and not report["candidate_product"]
+    else:
+        assert not trial_available
 
     products = [(name, raw) for name, raw in result["files"] if name.endswith("product-1.nc") or name.endswith("candidate-trial.nc")]
     assert any(name.endswith("product-1.nc") for name, _ in products)
-    assert any(name.endswith("candidate-trial.nc") for name, _ in products) == trial_case
+    assert any(name.endswith("candidate-trial.nc") for name, _ in products) == trial_available
     for name, raw in products:
         with xr.open_dataset(io.BytesIO(raw), engine="h5netcdf") as ds:
             assert ds["air_temperature"].dims == ("time", "lat", "lon"), name

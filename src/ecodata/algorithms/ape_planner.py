@@ -6,8 +6,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
+
+from ecodata.core.temporary import TemporaryDirectory
 
 
 _VERSION = "2.6.0"
@@ -29,7 +30,7 @@ def _runtime():
     jar = Path(os.getenv("ECODATA_APE_JAR") or root / f"APE-{_VERSION}-executable.jar")
     if not java or not jar.is_file():
         raise ApePlanningError("APE is unavailable: specify ECODATA_APE_JAVA and ECODATA_APE_JAR or install the portable runtime")
-    return str(java), str(jar.resolve()), str(root if root.is_dir() else jar.resolve().parent)
+    return str(java), str(jar.resolve())
 
 
 def _ontology(path, goal):
@@ -48,9 +49,9 @@ def _state(mask):
 
 
 @lru_cache(maxsize=128)
-def _synthesize(java, jar, runtime, count, effects):
+def _synthesize(java, jar, count, effects):
     goal = (1 << count) - 1
-    with TemporaryDirectory(prefix="ape-edge-", dir=runtime) as directory:
+    with TemporaryDirectory(prefix="ape-edge-") as directory:
         root = Path(directory)
         _ontology(root / "edge.owl", goal)
         tools = []

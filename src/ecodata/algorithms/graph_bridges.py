@@ -136,8 +136,12 @@ def parent_bridge_steps(registry, context, algorithm, parameters, *, rejected=No
     frequency = context.parameters.get("target_time_frequency")
     if frequency and len(time_bases) <= 1 and algorithm in _ALIGNED_FUSION and all(state.has_time and not state.has_uncertainty for state in states) and (
             any(not sources[0].time.equals(ds.time) for ds in sources[1:])):
-        temporal = registry.get("temporal.semantic")
-        if all(temporal.compatibility(replace(context, sources=(source,))).eligible for source in context.sources):
+        try:
+            temporal = registry.get("temporal.semantic")
+        except KeyError:
+            temporal = None
+            unavailable(0, "temporal.semantic", "adapter is not registered")
+        if temporal is not None and all(temporal.compatibility(replace(context, sources=(source,))).eligible for source in context.sources):
             for plan in steps.values():
                 plan.append({"algorithm": "temporal.semantic", "parameters": {"target_time_frequency": str(frequency)}})
     return {i: plan for i, plan in steps.items() if plan}
@@ -177,3 +181,20 @@ def materialize_parent_bridges(node, steps, used_ids):
                              "parents": [parents[position], *extra], "parameters": step["parameters"]})
             parents[position] = identifier
     return [*inserted, {**node, "parents": parents}]
+
+
+def planned_record_bindings(registry, context, algorithm, parameters, parents, intern, rejected):
+    """Yield real APE plans in the caller's immutable graph representation."""
+    from .ape_capabilities import plan_connection
+
+    paths = plan_connection(registry, context, algorithm, parameters, rejected=rejected)
+    consumer = dict(id='consumer', algorithm=algorithm, parents=parents, parameters=parameters)
+    for path in paths:
+        nodes = materialize_parent_bridges(consumer, path, set(parents))
+        if len(nodes) == 1:
+            continue
+        bindings = {parent: parent for parent in parents}
+        for node in nodes[:-1]:
+            inputs = [bindings[parent] for parent in node['parents']]
+            bindings[node['id']] = intern(node['algorithm'], inputs, node['parameters'])
+        yield [bindings[p] for p in nodes[-1]['parents']], [n['algorithm'] for n in nodes[:-1]]

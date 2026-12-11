@@ -198,6 +198,30 @@ def fill(aligned, primary, variable):
     return dataset, dict(output.report, unresolved=int((availability == 0).sum()), fused=False)
 
 
+def _graph_evidence(trace):
+    """Retain executed bridge routes without copying input data or nested numerical traces."""
+    result = []
+    for node in trace:
+        row = {key: node[key] for key in ('node', 'operation', 'status') if key in node}
+        for output in node.get('outputs', {}).values():
+            metadata = output.get('metadata', {})
+            if 'resolved_field_graph' not in metadata:
+                continue
+            row['resolved_field_graph'] = metadata['resolved_field_graph']
+            local = metadata.get('registry_trace') or ()
+            if not local:
+                continue
+            terminal = local[-1]
+            if terminal.get('connection'):
+                row['connection'] = {key: terminal['connection'][key] for key in
+                                     ('status', 'route', 'planner', 'attempted_routes') if key in terminal['connection']}
+            if terminal.get('adaptation', {}).get('selected_path'):
+                row['selected_path'] = terminal['adaptation']['selected_path']
+            break
+        result.append(row)
+    return result
+
+
 def trial_recipe(aligned, primary, steps, variable="precipitation", *, scoring_request=None, native=None,
                  mask_phase=None, mask_seed=0, graph=None):
     """Run the frozen recipe and score a fixed reduced-grid reconstruction proxy."""
@@ -257,7 +281,7 @@ def trial_recipe(aligned, primary, steps, variable="precipitation", *, scoring_r
         request=dict(scoring_request or {},variable=variable,unit=left.attrs['units'],nonnegative=True)
         prediction,trace=predict_cohort_graph(graph,cohort['prediction_inputs'],request)
         candidate=prediction[:,selected]
-        evidence['graph_trace']=[dict(node=row['node'],operation=row['operation']) for row in trace]
+        evidence['graph_trace']=_graph_evidence(trace)
     else:
         candidate=blend_fields(*estimates,.5)
     # Stable fine-reference positions are assigned to disjoint assessment phases.

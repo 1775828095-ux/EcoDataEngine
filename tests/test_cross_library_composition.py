@@ -99,6 +99,7 @@ def test_cross_library_bridges_and_unified_pipeline_dag():
         (base_c, other_k),
         "temperature",
         "continuous",
+        parameters={"target_valid_range": [250.0, 320.0]},
         model_constraints={"unit": "K"},
     )
 
@@ -529,6 +530,7 @@ def test_validate_graph_option_auto_repairs_bridges_and_recommend_plan_self_repa
         protocol,
     )
     assert option.get("auto_repaired") is True
+    assert option["preview_planner"] == "APE"
     assert "units.harmonize" in option["steps"]
 
     # Test 1-turn DS repair loop when first reply omits a required parameter (`primary_share`).

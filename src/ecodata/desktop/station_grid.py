@@ -89,6 +89,26 @@ def eligible(grid,field,table):
             and names & {"time","time_utc","datetime","date","timestamp"})
 
 
+def station_temporal_semantics(fields, quantity):
+    from .time_metadata import cell_methods
+    aliases = {'point':'instantaneous', 'instant':'instantaneous', 'instantaneous':'instantaneous',
+               'mean':'mean', 'interval_mean':'mean', 'mean_rate':'mean',
+               'sum':'accumulation', 'accumulation':'accumulation', 'interval_total':'accumulation'}
+    declared = set()
+    for field in fields:
+        semantic = str(field.get('temporal_semantics') or '').strip().lower()
+        if semantic:
+            declared.add(aliases.get(semantic, 'unknown'))
+        operations = field.get('time_cell_methods') or cell_methods(field.get('cell_methods', ''), {'time'})
+        for operation in operations:
+            declared.add(aliases.get(operation, 'unknown'))
+    if len(declared) > 1:
+        return 'conflicting'
+    if declared:
+        return declared.pop()
+    return 'accumulation' if quantity == 'precipitation_amount' else 'instantaneous'
+
+
 def task_for(scan,pair,action,units):
     if units["status"] not in {"equivalent","convertible"}:
         raise ValueError("需先核对站点与格点的单位")
@@ -116,6 +136,7 @@ def task_for(scan,pair,action,units):
                 table_header=station[2].get("original_header",station[2]["name"]),
                 unit=WIND_SPEED_UNIT if components else grid[2]["unit"],
                 obs_unit=station[2]["unit"],quantity="wind_speed" if components else units["quantity"],
+                temporal_semantics=station_temporal_semantics((grid[2], station[2]), units["quantity"]),
                 **({"wind_components": components} if components else {}))
 
 def xyz(lon,lat):
@@ -169,19 +190,19 @@ def read_matched_cells(variable, times, y, x, center):
     result = np.empty(len(times), dtype=float)
     if not len(times):
         return result
-    tile_size = 128
-    tile_y, tile_x = y // tile_size, x // tile_size
-    order = np.lexsort((tile_x, tile_y, times))
-    t, ty, tx = times[order], tile_y[order], tile_x[order]
-    boundaries = np.flatnonzero((t[1:] != t[:-1]) | (ty[1:] != ty[:-1]) |
-                                (tx[1:] != tx[:-1])) + 1
-    for positions in np.split(order, boundaries):
-        ys, xs = y[positions], x[positions]
-        ymin, ymax = int(ys.min()), int(ys.max())
-        xmin, xmax = int(xs.min()), int(xs.max())
-        tile = variable[int(times[positions[0]]), *center,
-                        slice(ymin, ymax + 1), slice(xmin, xmax + 1)]
-        values = np.ma.asarray(tile[ys - ymin, xs - xmin], dtype=float)
+    # A temporal tile uses one backend read even when the same grid cells are
+    # requested at many times. Bound each read to 32 x 32 x 32 native values.
+    tile = 32
+    blocks = np.column_stack((times//tile, y//tile, x//tile))
+    order = np.lexsort((blocks[:,2], blocks[:,1], blocks[:,0]))
+    sorted_blocks = blocks[order]
+    cuts = np.flatnonzero((sorted_blocks[1:] != sorted_blocks[:-1]).any(axis=1))+1
+    for positions in np.split(order, cuts):
+        ts, ys, xs = times[positions], y[positions], x[positions]
+        t0, y0, x0 = int(ts.min()), int(ys.min()), int(xs.min())
+        chunk = variable[slice(t0, int(ts.max())+1), *center,
+                         slice(y0, int(ys.max())+1), slice(x0, int(xs.max())+1)]
+        values = np.ma.asarray(chunk[ts-t0, ys-y0, xs-x0], dtype=float)
         result[positions] = values.filled(np.nan)
     return result
 
@@ -233,7 +254,8 @@ def read_station_parquet(path, observation_name, fallback_header, *, grid_bbox=N
         value = observation_name if observation_name in names else fallback_header
         if value not in names:
             raise ValueError("站点表缺少观测字段：" + str(value))
-        columns = list(dict.fromkeys([*columns, value]))
+        columns = list(dict.fromkeys([*columns, value, *(name for lower,name in by_name.items()
+                                if lower in {'qc_flag','interval_start','interval_end','interval_start_utc','interval_end_utc'})]))
         num_rows = int(parquet.metadata.num_rows)
         if num_rows <= 500_000:
             return parquet.read(columns=columns).to_pandas()
@@ -299,7 +321,50 @@ def read_station_parquet(path, observation_name, fallback_header, *, grid_bbox=N
         return pd.concat(chunks, ignore_index=True)
 
 
-def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0):
+class NoStationMatches(ValueError):
+    """The supplied station records have no matches on this grid."""
+
+
+def observation_intervals(data, names, row):
+    bounds = {}
+    source_clock = row.get('reporting_clock') or {}
+    for column in ('interval_start', 'interval_end'):
+        name = names.get(column + '_utc') or names.get(column)
+        if name is None:
+            raise NoStationMatches('区间观测缺少原始起止字段 interval_start、interval_end，不能仅用日期推断实际统计时段')
+        raw = data[name].astype('string').str.strip()
+        if not name.casefold().endswith('_utc') and source_clock.get('label_basis') != 'utc':
+            raw = raw.where(raw.str.contains(r'(?:Z|[+-][0-9]{2}:?[0-9]{2})$', case=False, na=False))
+        bounds[column] = pd.to_datetime(raw, format='ISO8601', utc=True, errors='coerce').dt.tz_localize(None)
+    return bounds
+
+
+def cf_station_intervals(grid, variable):
+    """Decode both CF boundary columns with their declared epoch and calendar."""
+    from netCDF4 import num2date
+
+    axis = variable.dimensions[0]
+    time = next((v for k,v in grid.variables.items() if v.dimensions == (axis,)
+                 and (k.casefold() == 'time' or getattr(v, 'standard_name', '') == 'time')), None)
+    bounds = grid.variables.get(getattr(time, 'bounds', ''))
+    if (time is None or bounds is None or bounds.ndim != 2 or bounds.dimensions[0] != axis
+            or bounds.shape != (len(time), 2)):
+        raise NoStationMatches('网格时间轴缺少可绑定的 CF bounds 起止时刻，无法验证双方的实际统计时段')
+    values = np.ma.asarray(bounds[:])
+    valid = ~np.ma.getmaskarray(values) & np.isfinite(np.ma.getdata(values))
+    decoded = np.full(values.shape, np.datetime64('NaT','ns'), dtype='datetime64[ns]')
+    try:
+        if valid.any():
+            dates = num2date(np.ma.getdata(values)[valid], getattr(bounds, 'units', time.units),
+                             getattr(bounds, 'calendar', getattr(time, 'calendar', 'standard')),
+                             only_use_cftime_datetimes=False, only_use_python_datetimes=True)
+            decoded[valid] = pd.DatetimeIndex(dates).as_unit('ns').to_numpy()
+    except (ValueError, TypeError, OverflowError) as error:
+        raise NoStationMatches('无法将网格 CF bounds 的单位或日历核对到观测时间轴') from error
+    return decoded
+
+
+def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0, grid_cache=None, station_drops=None, methods=None, acceptance=False):
     from netCDF4 import Dataset
     from ecodata.io.structures import read_structure, table_frame
     from ecodata.models.scientific_schema import compare_units
@@ -331,7 +396,9 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
             source_column = COMPONENTS[obs_name][0]
             # Ignore unrelated raw columns, but never silently choose between
             # duplicate scientific/identity fields. Reuse the production codec.
-            selected = table_data.loc[:, table_data.columns.isin(SIGNATURE | {source_column})]
+            metadata = {name for name in table_data.columns if name.casefold() in
+                        {'qc_flag','interval_start','interval_end','interval_start_utc','interval_end_utc'}}
+            selected = table_data.loc[:, table_data.columns.isin(SIGNATURE | {source_column} | metadata)]
             for name in selected.columns[selected.columns.duplicated()].unique():
                 copies = selected.loc[:, selected.columns == name]
                 if not all(copies.iloc[:, 0].equals(copies.iloc[:, i]) for i in range(1, copies.shape[1])):
@@ -360,6 +427,23 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
         longitude=pd.to_numeric(column("longitude","lon"),errors="coerce"),
         latitude=pd.to_numeric(column("latitude","lat"),errors="coerce"),
         observed=pd.to_numeric(data[obs_name if obs_name in data else task["table_header"]],errors="coerce")))
+    intervals = task.get('temporal_semantics') in ('mean','accumulation')
+    if intervals:
+        observation = observation.assign(**observation_intervals(data, names, rows[table_idx]))
+        valid_bounds = (observation.interval_start.notna() & observation.interval_end.notna()
+                        & observation.interval_end.gt(observation.interval_start)
+                        & observation.time.between(observation.interval_start, observation.interval_end))
+        if station_drops is not None:
+            for sid in set(observation.station) - set(observation.loc[valid_bounds, 'station']):
+                station_drops[sid] = '观测统计时段缺失、时区不明或与记录时刻不符'
+        observation = observation.loc[valid_bounds]
+        if observation.empty:
+            raise NoStationMatches('观测统计时段缺失、时区不明或与记录时刻不符')
+    measured_qc = None
+    if "qc_flag" in names:
+        quality = observation[["station", "time"]].assign(qc_flag=data[names["qc_flag"]])
+        quality = quality.drop_duplicates().drop_duplicates(["station", "time"], keep=False)
+        measured_qc = quality.set_index(["station", "time"]).qc_flag
     report=compare_units(task["quantity"],task["unit"],task["quantity"],task["obs_unit"])
     if report["status"] not in {"equivalent","convertible"}:
         raise ValueError("站点单位无法换算到模型单位")
@@ -373,13 +457,40 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
     repeated_rows=len(observation)-len(unique)
     conflicts=unique.duplicated(["station","time"],keep=False)
     observation=unique.loc[~conflicts].reset_index(drop=True)
+    if acceptance and measured_qc is not None:
+        # Discard source-rejected or conflicting measurements before choosing the
+        # closest observation, so that a valid neighbour can still serve this grid time.
+        qc = measured_qc.reindex(pd.MultiIndex.from_frame(observation[['station','time']]))
+        valid_qc = qc.astype('string').str.strip().str.upper().eq('VALID').fillna(False).to_numpy(dtype=bool)
+        if station_drops is not None:
+            for sid in set(observation.station) - set(observation.loc[valid_qc, 'station']):
+                station_drops[sid] = '来源质量标记不合格、冲突或未能验证'
+        observation = observation.loc[valid_qc].reset_index(drop=True)
+    if station_drops is not None:
+        for sid in set(column("station_id","station","site_no","site_id").dropna().astype(str).str.strip()) - set(observation.station):
+            station_drops.setdefault(sid,"站点身份、时刻、坐标或数值缺失，或同站同时记录冲突")
     if observation.empty:
-        raise ValueError("站点表无可配对观测：站点身份、时刻、坐标或数值缺失，或同站同时记录冲突")
-    with local_member(rows[grid_idx]) as source, Dataset(str(source)) as grid:
+        raise NoStationMatches("站点表无可配对观测：站点身份、时刻、坐标或数值缺失，或同站同时记录冲突")
+    with ExitStack() as stack:
+        if grid_cache is None:
+            source=stack.enter_context(local_member(rows[grid_idx]))
+            grid=stack.enter_context(Dataset(str(source)))
+        else:
+            grid=grid_cache["dataset"]
         var=grid.variables[grid_name]
         if task.get("wind_components"):
             var, companion, scales = wind_variables(grid, task["wind_components"])
-        lon,lat,time,dims,offsets=coordinates(grid,var)
+        if grid_cache is not None and "coordinates" not in grid_cache:
+            grid_cache["coordinates"]=coordinates(grid,var)
+        lon,lat,time,dims,offsets=coordinates(grid,var) if grid_cache is None else grid_cache["coordinates"]
+        if intervals:
+            bound_key = ('cf_station_intervals', grid_name)
+            if grid_cache is None:
+                grid_bounds = cf_station_intervals(grid, var)
+            else:
+                if bound_key not in grid_cache:
+                    grid_cache[bound_key] = cf_station_intervals(grid, var)
+                grid_bounds = grid_cache[bound_key]
         if len(time)!=var.shape[0] or not len(time) or time.has_duplicates or not time.is_monotonic_increasing:
             raise ValueError("网格时间轴缺失、重复或未排序")
         if var.dimensions[-2:]!=dims or any(size!=1 for size in var.shape[1:-2]):
@@ -392,21 +503,43 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
         xy=np.column_stack((lon[finite],lat[finite]))
         if np.ptp(xy[:,0])>180:
             raise ValueError("跨日期变更线的空间配对需先统一经度轴")
-        inside=Delaunay(xy).find_simplex(observation[["longitude","latitude"]].to_numpy())>=0
+        if grid_cache is not None and "hull" not in grid_cache:
+            grid_cache.update(hull=Delaunay(xy), tree=cKDTree(xyz(lon[finite],lat[finite])))
+        hull=Delaunay(xy) if grid_cache is None else grid_cache["hull"]
+        inside=hull.find_simplex(observation[["longitude","latitude"]].to_numpy())>=0
+        if station_drops is not None:
+            for sid in set(observation.station) - set(observation.loc[inside, "station"]):
+                station_drops[sid]="站点在网格地理覆盖之外"
         observation=observation.loc[inside].reset_index(drop=True)
         if observation.empty:
-            raise ValueError("站点在网格地理覆盖之外")
-        _,cells=cKDTree(xyz(lon[finite],lat[finite])).query(xyz(observation.longitude,observation.latitude))
+            raise NoStationMatches("站点在网格地理覆盖之外")
+        tree=cKDTree(xyz(lon[finite],lat[finite])) if grid_cache is None else grid_cache["tree"]
+        _,cells=tree.query(xyz(observation.longitude,observation.latitude))
         yy,xx=np.unravel_index(flat[cells],lon.shape)
         tolerance=matching_tolerance(time)
         out={}
-        for method in (EXACT,NEAREST):
+        interval_mismatches = 0
+        for method in methods or (EXACT,NEAREST):
             actual=pd.DatetimeIndex(observation.time)
             indices=(time.get_indexer(actual) if method==EXACT else
                      time.get_indexer(actual,method="nearest",tolerance=tolerance))
             indices[(actual<time[0])|(actual>time[-1])]=-1
             keep=np.flatnonzero(indices>=minimum_grid_index)
+            if intervals:
+                model = grid_bounds[indices[keep]]
+                subset = observation.iloc[keep]
+                equal = ((subset.interval_start.to_numpy('datetime64[ns]') == model[:,0])
+                         & (subset.interval_end.to_numpy('datetime64[ns]') == model[:,1]))
+                mismatched = int((~equal).sum())
+                interval_mismatches += mismatched
+                if station_drops is not None:
+                    for sid in set(subset.station) - set(subset.loc[equal, 'station']):
+                        station_drops[sid] = '站点和网格的实际统计起止时刻不一致'
+                keep = keep[equal]
             frame=observation.iloc[keep].copy()
+            if station_drops is not None:
+                for sid in set(observation.station) - set(frame.station):
+                    station_drops.setdefault(sid,"站点观测时间不满足所选网格时间匹配规则：" + method)
             frame["grid_time"]=time[indices[keep]]
             frame["grid_lon"]=lon[yy[keep],xx[keep]]
             frame["grid_lat"]=lat[yy[keep],xx[keep]]
@@ -423,6 +556,9 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 background = np.hypot(background * scales[0], values(companion) * scales[1])
             frame["background"] = background
             missing_background=int((~np.isfinite(frame.background)).sum())
+            if station_drops is not None and missing_background:
+                for sid in set(frame.station) - set(frame.loc[np.isfinite(frame.background),"station"]):
+                    station_drops.setdefault(sid,"配对位置没有有效的网格背景值：" + method)
             frame=frame[np.isfinite(frame.background)]
             frame=frame.assign(delta_seconds=(frame.time-frame.grid_time).dt.total_seconds())
             frame["distance_seconds"]=frame.delta_seconds.abs()
@@ -433,7 +569,12 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 time=("time","first"),observed=("observed","mean"),background=("background","first"),
                 grid_lon=("grid_lon","first"),grid_lat=("grid_lat","first"),
                 native_t=('native_t','first'),native_y=('native_y','first'),native_x=('native_x','first'),
-                longitude=("longitude","first"),latitude=("latitude","first"),matched_observations=("observed","size"))
+                longitude=("longitude","first"),latitude=("latitude","first"),matched_observations=("observed","size"),
+                **({key:(key,'first') for key in ('interval_start','interval_end')} if intervals else {}))
+            if intervals:
+                out[method]['temporal_semantics'] = task['temporal_semantics']
+            if measured_qc is not None:
+                out[method]["qc_flag"] = measured_qc.reindex(pd.MultiIndex.from_frame(out[method][["station","time"]])).to_numpy()
             out[method].attrs['matching_audit']=dict(identical_duplicate_columns=duplicate_columns,
                 invalid_identity_or_measurement=invalid_identity_or_measurement,
                 identical_duplicate_rows=repeated_rows,conflicting_station_time_rows=int(conflicts.sum()),
@@ -443,8 +584,12 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 aggregation='Closest observation per station/model time; same-distance ties averaged and counted',
                 matched_station_times=len(out[method]),tolerance_seconds=float(tolerance.total_seconds()) if method==NEAREST else 0.,
                 **parquet_audit)
+            if intervals:
+                out[method].attrs['matching_audit']['mismatched_intervals'] = mismatched
             if task.get("wind_components"):
                 out[method].attrs["matching_audit"]["wind_speed_components"] = list(task["wind_components"])
+    if interval_mismatches and not any(len(frame) for frame in out.values()):
+        raise NoStationMatches('时间标签虽然可匹配，站点和网格的实际统计起止时刻不一致，无法评分')
     return out
 
 
@@ -487,7 +632,7 @@ def common_queue(rows):
         if frame.duplicated(keys).any():raise ValueError('Duplicate evaluation station/time')
         index=pd.MultiIndex.from_frame(frame[keys]);common=index if common is None else common.intersection(index)
         audits[name]=dict(raw_matched_records=len(frame),matching=frame.attrs.get('matching_audit',{}))
-    if common is None or not len(common):raise ValueError('No common actual evaluation queue')
+    if common is None or not len(common):raise NoStationMatches('No common actual evaluation queue')
     result={name:frame.set_index(keys).reindex(common).reset_index().sort_values(keys).reset_index(drop=True)
             for name,frame in rows.items()}
     reference=None
@@ -666,6 +811,8 @@ def review(scan, task, steps, *, independent=False):
             if len(data) < 6:
                 return index, None, "insufficient_score_support"
             matched = load(scan, task, table_data=data, keep_missing=True, minimum_grid_index=minimum)[method]
+            from .shared_samples import independent_station_rows
+            matched = independent_station_rows(matched, task)
             if len(matched) < 6:
                 return index, None, "insufficient_score_support"
             if phase is not None:
@@ -693,7 +840,7 @@ def review(scan, task, steps, *, independent=False):
         return recipe_trials.audit(len(keys), f"withheld_{source.category}", trial, scope=scope)
 
 
-def native_update(scan,task,frame,values,delivery_status,task_id,*,purpose='selected_product'):
+def native_update(scan,task,frame,values,delivery_status,task_id,*,purpose='selected_product',digest_cache=None):
     """The writer receives indices of the actual sampled native parent."""
     import hashlib
     if task.get("wind_components"):
@@ -702,23 +849,31 @@ def native_update(scan,task,frame,values,delivery_status,task_id,*,purpose='sele
     native_field=next(f for f in source['fields'] if f['name']==task['grid_name'])
     rank=len(native_field['dimensions'])
     if len(frame)!=len(values):raise ValueError('原生写回索引和实际产品长度不符')
-    with local_member(source) as original,original.open('rb') as stream:
-        digest=hashlib.file_digest(stream,'sha256').hexdigest()
+    key = task['grid_index']
+    digest = digest_cache.get(key) if digest_cache is not None else None
+    if digest is None:
+        with local_member(source) as original,original.open('rb') as stream:
+            digest=hashlib.file_digest(stream,'sha256').hexdigest()
+        if digest_cache is not None:
+            digest_cache[key] = digest
     return dict(source_sha256=digest,variable=task['grid_name'],unit=task['unit'],task=task_id,
         delivery_status=delivery_status,purpose=purpose,points=[dict(
             index=[int(row.native_t),*[0]*(rank-3),int(row.native_y),int(row.native_x)],
             expected=float(row.background),value=float(value)) for row,value in zip(frame.itertuples(),values)])
 
 
-def run_fixed(scan,task_id,task,folder,model_id,progress):
+def run_fixed(scan,task_id,task,folder,model_id,progress,*,prepared=None):
     from ecodata.io.structures import export_structure, read_structure, table_dataset
 
     from .recipe_trials import FILL
-    rows=load(scan,task,keep_missing=any(FILL in recipe for recipe in task["recipes"]))
     baseline = task.get("station_baseline")
-    matching_recipes = task["recipes"] if baseline else task["recipe_steps"]
-    requested={next(step for step in recipe if step in {EXACT,NEAREST}) for recipe in matching_recipes}
-    rows,queue_audit=common_queue({method:rows[method] for method in sorted(requested)})
+    if prepared is None:
+        rows=load(scan,task,keep_missing=any(FILL in recipe for recipe in task["recipes"]))
+        matching_recipes = task["recipes"] if baseline else task["recipe_steps"]
+        requested={next(step for step in recipe if step in {EXACT,NEAREST}) for recipe in matching_recipes}
+        rows,queue_audit=common_queue({method:rows[method] for method in sorted(requested)})
+    else:
+        rows,queue_audit=prepared
     files,artifacts,reports=[],[],[]
     native_updates=[]
     for index,recipe in enumerate(task["recipes"],1):
@@ -761,21 +916,20 @@ def run_fixed(scan,task_id,task,folder,model_id,progress):
 
 def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
     """Station correction reaches mutation; verified baseline uses fixed pairing."""
-    if task['action']!='fusion' or (task.get("station_baseline") and not task.get("allow_grouped_regime_mutation")):
+    if task['action']!='fusion':
         return run_fixed(scan,task_id,task,folder,model_id,progress)
-    rows=load(scan,task)
-    matching_recipes = task["recipes"] if task.get("station_two_stage") else task["recipe_steps"]
+    fixed = task.get("station_baseline") and not task.get("allow_grouped_regime_mutation")
+    matching_recipes = task["recipes"] if fixed or task.get("station_two_stage") else task["recipe_steps"]
     methods=set(task.get('station_graph_time_matching',())) or {
-        next(step for step in recipe if step in {EXACT,NEAREST}) for recipe in matching_recipes}
-    rows,queues=common_queue({method:rows[method] for method in sorted(methods)})
-    # Same fixed common labels/background values: time-matching options are
-    # preparation controls, not distinct new scientific information sources.
-    frame=rows[sorted(rows)[0]].copy();frame['unit']=task['unit']
-    if any((queues.get(m, {}).get("matching", {}) or {}).get("large_parquet_streaming") for m in rows) and frame.station.nunique() > 6:
-        top_stations = frame.groupby("station").size().sort_values(ascending=False).head(6).index
-        frame = frame[frame.station.isin(top_stations)].reset_index(drop=True)
-        for q_audit in queues.values():
-            q_audit["large_parquet_station_cohort_cap"] = 6
+        step for recipe in matching_recipes for step in recipe if step in {EXACT,NEAREST}}
+    if not fixed and task.get('evaluation_protocol') != 'legacy_single_v1':
+        # A recipe may name exact matching even when the task authorizes a nearest
+        # fallback. Choose on temporal support, before comparing station errors.
+        methods.update(step for recipe in task['recipe_steps'] for step in recipe if step in {EXACT,NEAREST})
+    if not methods:
+        raise ValueError('站点任务没有授权可执行的时间配对方法')
+    if not methods <= {EXACT,NEAREST}:
+        raise ValueError("所选站点时间配对方法未登记：" + str(sorted(methods - {EXACT,NEAREST})))
     recipes=[]
     for index,steps in enumerate([] if task.get('search_after_rejection') else task['recipes']):
         if not steps:continue
@@ -784,6 +938,9 @@ def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
             origin=task.get('recommendation_origin','confirmed_registered_recipe')))
     request=dict(task='temporal',adapter='paired_station_calibration',variable=task['quantity'],unit=task['unit'],
         recommended_recipes=recipes,evaluation_protocol=task.get('evaluation_protocol','blocked_confirmation_v1'))
+    for field in ('minimum_training', 'temporal_semantics', 'station_search_resume_plans'):
+        if field in task:
+            request[field] = task[field]
     if task.get("initial_classification"):
         request["initial_classification"] = task["initial_classification"]
         request["regime_candidates"] = [o for o in task.get("regime_candidates", ()) if o["time_matching"] in methods]
@@ -797,6 +954,6 @@ def run(scan,task_id,task,folder,model_id,progress,*,regime_key=None):
         request['recommended_recipes'] = []
         request['recommendation_isolation'] = task.get('mutation_reservation', dict(
             status='INSUFFICIENT', reason='No prospective separate recommendation/mutation reserve'))
-    from .local_search import run_paired
-    return run_paired(scan, task_id, task, frame, request, folder, progress, queues,
-                      source_indices=(task['grid_index'], task['table_index']), **({'regime_key':regime_key} if regime_key else {}))
+    from .station_bulk import run as run_all_stations
+    return run_all_stations(scan,task_id,task,folder,model_id,progress,sorted(methods),request,
+                            fixed=fixed,regime_key=regime_key)

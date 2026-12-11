@@ -25,6 +25,18 @@ SERIES_KINDS = (KIND_TIME_SERIES, KIND_STATION_TABLE, KIND_POINT_TABLE)
 FIELD_KINDS = (*GRID_KINDS, KIND_TIME_SERIES, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE)
 
 
+def field_geometry(dims: tuple[str, ...]) -> tuple[str, tuple[str, str] | None]:
+    """Classify the same named dimensions at preview and numerical execution."""
+    for axes in (("lat", "lon"), ("y", "x")):
+        if all(axis in dims for axis in axes):
+            return (KIND_TIMED_GRID if "time" in dims else KIND_RECTILINEAR), axes
+    if {"station", "station_id", "point"}.intersection(dims):
+        return KIND_POINT_TABLE, None
+    if "time" in dims:
+        return KIND_TIME_SERIES, None
+    return KIND_GRID, None
+
+
 class PortState(BaseModel):
     """Runtime or statically propagated data morphology flowing along a DAG edge."""
 
@@ -54,26 +66,18 @@ class PortState(BaseModel):
             return cls(semantic_type=semantic_type, variable_present=False)
         import numpy as np
 
+        from ecodata.spatial.regridding import requires_total_conservation
+
         field = dataset[variable]
+        spatial_support = field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics"))
+        if requires_total_conservation(dataset, variable, semantic_type):
+            spatial_support = "cell_total"
         dims = tuple(str(d) for d in field.dims)
         has_time = "time" in dims
         grid_shape: tuple[int, ...] = ()
         resolution: tuple[float, float] | None = None
-        if {"lat", "lon"}.issubset(dims):
-            kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
-            y_ax, x_ax = "lat", "lon"
-        elif {"y", "x"}.issubset(dims):
-            kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
-            y_ax, x_ax = "y", "x"
-        elif "station" in dims or "station_id" in dims or "point" in dims:
-            kind = KIND_POINT_TABLE
-            y_ax = x_ax = None
-        elif has_time:
-            kind = KIND_TIME_SERIES
-            y_ax = x_ax = None
-        else:
-            kind = KIND_GRID
-            y_ax = x_ax = None
+        kind, axes = field_geometry(dims)
+        y_ax, x_ax = axes or (None, None)
         if y_ax and x_ax and y_ax in dataset.coords and x_ax in dataset.coords:
             ny, nx = int(dataset.coords[y_ax].size), int(dataset.coords[x_ax].size)
             grid_shape = (ny, nx)
@@ -103,7 +107,7 @@ class PortState(BaseModel):
             grid_shape=grid_shape,
             resolution=resolution,
             semantic_type=str(field.attrs.get("data_kind", semantic_type)),
-            spatial_semantics=field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics")),
+            spatial_semantics=spatial_support,
             temporal_semantics=field.attrs.get("temporal_semantics", dataset.attrs.get("temporal_semantics")),
             unit=field.attrs.get("units"),
             crs=dataset.attrs.get("crs"),
@@ -255,7 +259,7 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
     },
     "bridge.reproject_crs": {
         "target_crs": _param_entry(str, "EPSG:4326", ["EPSG:4326", "EPSG:3857"], "Target CRS identifier"),
-        "resampling": _param_entry(Literal["nearest", "bilinear", "conservative"], "bilinear", ["nearest", "bilinear", "conservative"], "Warping resampling kernel"),
+        "resampling": _param_entry(Literal["nearest", "bilinear"], "bilinear", ["nearest", "bilinear"], "Warping resampling kernel for intensive fields"),
     },
     "bridge.grid_to_points": {
         "method": _param_entry(Literal["linear", "nearest"], "linear", ["linear", "nearest"], "Grid sampling kernel at target coordinates"),
@@ -296,6 +300,9 @@ def _family_parameter_specs(algorithm_id: str, input_contract: dict[str, Any]) -
         if algorithm_id.endswith("3d"):
             specs["vertical_unit"] = _param_entry(str, "m", ["m", "hPa"], "Vertical coordinate unit")
         return specs
+    if algorithm_id.startswith("v5.pyresample_"):
+        return {"radius_m": _param_entry(float, None, {"type": "number", "exclusiveMinimum": 0},
+                                         "Maximum search radius in metres on the declared geographic grid")}
     if algorithm_id.startswith("station.metpy_"):
         return {
             "minimum_neighbors": _param_entry(int, 3, [1, 3, 5], "Minimum neighbors for Barnes/Cressman"),
@@ -578,7 +585,8 @@ def suggest_bridge_sequence(
     want_unit = target_unit or obs_unit
     if want_unit and upstream.unit and upstream.unit != want_unit and _units_convertible(upstream.unit, want_unit):
         bridges.append({"algorithm": "units.harmonize", "parameters": {"target_unit": want_unit}, "reason": f"unit {upstream.unit} -> {want_unit}"})
-    if upstream.kind in GRID_KINDS and set(GRID_KINDS) & set(port.accepted_kinds):
+    permits_warp = upstream.spatial_semantics != "cell_total" and upstream.semantic_type not in {"integer_count", "cell_total"}
+    if permits_warp and upstream.kind in GRID_KINDS and set(GRID_KINDS) & set(port.accepted_kinds):
         if ref_state is not None and ref_state.kind in GRID_KINDS and _grids_misaligned(upstream, ref_state):
             bridges.append({
                 "algorithm": "bridge.reproject_crs",

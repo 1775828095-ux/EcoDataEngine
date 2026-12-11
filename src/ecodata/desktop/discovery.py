@@ -331,6 +331,9 @@ def discover(scan, model_id=None, task_goal="auto"):
                                if row.get("declared_output_print_period") else {})))
         if row.get("single_average_annual_window"):
             sources[-1]["single_average_annual_window"]=True
+    for source in sources:
+        row = scan["rows"][int(source["id"][1:]) - 1]
+        source["data_profile"] = source_profile(row)
     docs,document_refs=associate_documents(scan,{int(source["id"][1:]):source["id"] for source in sources})
     for source in sources:
         source["engineering_documents"]=document_refs.get(source["id"],[])
@@ -346,6 +349,21 @@ def discover(scan, model_id=None, task_goal="auto"):
                                     nested_members_read=row.get("nested_members_read",False))
                                for i,row in enumerate(scan["rows"],1)
                                if kind(row["name"]) or not row["fields"]]), {}
+
+
+def source_profile(row):
+    """Summarize existing header/coordinate evidence without reading field values."""
+    step, spatial = resolution(dict(row, resolution=row.get("resolution", {})))
+    return dict(format=row.get("format"), dimensions=row.get("dimensions"),
+                spatial_structure=row.get("roles", []), spatial_resolution=spatial,
+                coordinate_reference=row.get("coordinate_reference"),
+                time_resolution=step, coverage_window=coarse_time_coverage(row),
+                coverage_continuity="unverified",
+                fields=[dict(variable=field["name"], unit=field.get("unit"),
+                             shape=field.get("shape"), dimensions=field.get("dimensions"),
+                             temporal_semantics=field.get("temporal_semantics"))
+                        for field in row.get("fields", ()) if not field.get("axis")],
+                basis="header_and_coordinate_summary")
 
 
 def coarse_time_coverage(row):

@@ -98,6 +98,8 @@ class GraphMutation:
         self.empty_neighbourhoods=0;self.prefix_evaluations=0
         self.proposal_budget_blocked=False
         self._node_lists={};self._candidate_cache={};self.duplicate_proposals=0;self.novel_executions=0
+        self._raw_bridge_inputs={}
+        self._parameter_sources={}
         self.recommendation_receipts=[];self.recommended_parents=[]
         self.records={}; self.states={}; self.evaluated={}; self.edits={}; self.transitions=[];self.bank_keys=None
         self.account=account or SearchAccount(budget['objective_limit'],budget['wall_seconds'],probe_calls=budget.get('probe_call_limit'),total_calls=budget.get('total_call_limit'))
@@ -263,21 +265,21 @@ class GraphMutation:
         self._node_lists[sink]=found
         return found
 
-    def intern(self, operation, parents, parameters):
-        if not self.request.get('_diagnostic_bank'):
+    def intern(self, operation, parents, parameters, *, preserve_parents=False):
+        if not preserve_parents and not self.request.get('_diagnostic_bank'):
             parents=[self.representatives.get(self.state_keys.get(p),p) for p in parents]
         row=dict(operation=operation, parents=list(parents), parameters=parameters)
         key='m'+canonical(row)
         self.records.setdefault(key,row)
         return key
 
-    def replace_node(self, sink, target, replacement):
+    def replace_node(self, sink, target, replacement, *, preserve_parents=False):
         visited={}
         def rebuild(key):
             if key==target:return replacement
             if key not in visited:
                 row=self.records[key];parents=[rebuild(p) for p in row['parents']]
-                visited[key]=self.intern(row['operation'],parents,row['parameters']) if parents!=row['parents'] else key
+                visited[key]=self.intern(row['operation'],parents,row['parameters'],preserve_parents=preserve_parents) if parents!=row['parents'] else key
             return visited[key]
         return rebuild(sink)
 
@@ -326,12 +328,81 @@ class GraphMutation:
                       basis='Existing three-portrait state-risk formula; unknown responses remain intervals')
         return result
 
+    def _direct_skip_reason(self, spec, parents, local):
+        from ecodata.algorithms.series_fusion import SeriesNonnegative
+        from ecodata.algorithms.daily_reconstruction import DailyRecovery
+        from ecodata.algorithms.plugins import TemporalSemanticPlugin
+        if isinstance(self.registry.get(spec.id),TemporalSemanticPlugin) and len(parents)==1:
+            ds=self.states[parents[0]];frequency=local.parameters.get('target_time_frequency')
+            try:duration=pd.Timedelta(frequency).to_timedelta64() if frequency else None
+            except (ValueError,TypeError):duration=None
+            if ('time_bounds' in ds and duration is not None and self.request.get('target_times') and
+                np.array_equal(ds.time.values,pd.DatetimeIndex(self.request['target_times']).values) and
+                np.all(ds.time_bounds.values[:,1]-ds.time_bounds.values[:,0]==duration) and
+                ds[self.context.variable].attrs.get('temporal_semantics') in {'mean','accumulation'}):
+                return 'TASK_TIME_ALREADY_ALIGNED'
+        if isinstance(self.registry.get(spec.id),DailyRecovery) and np.isfinite(self.states[parents[0]][self.context.variable]).all():
+            return 'ANALYTIC_IDENTITY'
+        from ecodata.algorithms.raster_gap_prediction import DeclaredRangeProjection
+        from ecodata.algorithms.raster_gap_prediction import GridGapRecovery
+        from ecodata.algorithms.raster_temporal import RasterTimeInterpolation
+        if isinstance(self.registry.get(spec.id),GridGapRecovery) and np.isfinite(self.states[parents[0]][self.context.variable]).all():
+            return 'ANALYTIC_IDENTITY'
+        if isinstance(self.registry.get(spec.id),RasterTimeInterpolation):
+            ds=self.states[parents[0]]
+            if np.isfinite(ds[self.context.variable]).all() and np.array_equal(ds.time,pd.DatetimeIndex(local.parameters['raster_target_times']).values):
+                return 'ANALYTIC_IDENTITY'
+        if isinstance(self.registry.get(spec.id),DeclaredRangeProjection):
+            low,high=local.parameters['target_valid_range'];values=self.states[parents[0]][self.context.variable].values
+            if not ((values<low)|(values>high)).any():
+                return 'ANALYTIC_IDENTITY'
+        if isinstance(self.registry.get(spec.id),SeriesNonnegative):
+            values=np.asarray(self.states[parents[0]][self.context.variable])
+            if not (values[np.isfinite(values)]<0).any():
+                return 'ANALYTIC_IDENTITY'
+        return None
+
+    def _planned_bindings(self, spec, parents, parameters, local, rejected, *, registry=None):
+        from .graph_bridges import planned_record_bindings
+        def exact(operation, inputs, params):
+            return self.intern(operation, inputs, params, preserve_parents=True)
+        return planned_record_bindings(registry or self.registry, local, spec.id, parameters, parents, exact, rejected)
+
+    def option_bindings(self, spec, parents):
+        """Propose parameters on real adapted inputs when raw domains are empty."""
+        found = False
+        try:
+            for parameters in self.options(spec, parents):
+                found = True
+                yield parents, parameters
+        except (KeyError, TypeError, ValueError):
+            if found:
+                raise
+        if found or self.exhausted():
+            return
+        local = replace(self.context, sources=tuple(EcoDataBundle(self.states[p]) for p in parents),
+                        validation_reference=None)
+        for adapted, _ in self._planned_bindings(spec, parents, {}, local, []):
+            for parent in adapted:
+                if parent not in self.states and not self.exhausted():
+                    self.execute(parent, 'ape_parameter_binding')
+            if self.exhausted():
+                return
+            if all(p in self.states for p in adapted):
+                self._parameter_sources[spec.id,tuple(adapted)]=tuple(parents)
+                yield from ((adapted, params) for params in self.options(spec, adapted))
+
     def candidate(self, sink, target, spec, parents, parameters, operator):
         if self.exhausted(): return None
         self.attempts+=1
-        cache_key=(sink,target,spec.id,tuple(parents),canonical(parameters))
+        allow_bridge = operator != 'registered_graph_recommendation'
+        cache_key=(sink,target,spec.id,tuple(parents),canonical(parameters),allow_bridge)
         if cache_key in self._candidate_cache:
             self.duplicate_proposals+=1;cached=self._candidate_cache[cache_key]
+            if cached and allow_bridge and self.evaluated.get(cached['child'],{}).get('status')=='EXECUTION_FAILED':
+                retry=self._cached_alternative(cached,operator)
+                self._candidate_cache[cache_key]=retry
+                return retry
             return dict(cached,operator=operator) if cached and cached['child'] not in self.evaluated and cached['child']!=sink else None
         self._candidate_cache[cache_key]=None
         record=dict(parent=sink,target=target,algorithm=spec.id,parents=list(parents),parameters=parameters,operator=operator)
@@ -344,55 +415,44 @@ class GraphMutation:
             from .task_resources import required_resources, resolve_context_resources
             local=resolve_context_resources(local, required_resources(spec))
             check=self.registry.get(spec.id).compatibility(local)
-            if not check.eligible: raise ValueError(str(check.reasons))
-            from ecodata.algorithms.series_fusion import SeriesNonnegative
-            from ecodata.algorithms.daily_reconstruction import DailyRecovery
-            from ecodata.algorithms.plugins import TemporalSemanticPlugin
-            if isinstance(self.registry.get(spec.id),TemporalSemanticPlugin) and len(parents)==1:
-                ds=self.states[parents[0]];frequency=local.parameters.get('target_time_frequency')
-                try:duration=pd.Timedelta(frequency).to_timedelta64() if frequency else None
-                except (ValueError,TypeError):duration=None
-                if ('time_bounds' in ds and duration is not None and self.request.get('target_times') and
-                    np.array_equal(ds.time.values,pd.DatetimeIndex(self.request['target_times']).values) and
-                    np.all(ds.time_bounds.values[:,1]-ds.time_bounds.values[:,0]==duration) and
-                    ds[self.context.variable].attrs.get('temporal_semantics') in {'mean','accumulation'}):
-                    record['status']='TASK_TIME_ALREADY_ALIGNED'
-                    self.screen_log.write(json.dumps(record,default=str)+'\n')
+            if check.eligible:
+                skip = self._direct_skip_reason(spec, parents, local) if allow_bridge else None
+                if skip:
+                    record['status'] = skip
+                    self.screen_log.write(json.dumps(record, default=str)+'\n')
                     return None
-            if isinstance(self.registry.get(spec.id),DailyRecovery) and np.isfinite(self.states[parents[0]][self.context.variable]).all():
-                record['status']='ANALYTIC_IDENTITY'
-                self.screen_log.write(json.dumps(record,default=str)+'\n')
-                return None
-            from ecodata.algorithms.raster_gap_prediction import DeclaredRangeProjection
-            from ecodata.algorithms.raster_gap_prediction import GridGapRecovery
-            from ecodata.algorithms.raster_temporal import RasterTimeInterpolation
-            if isinstance(self.registry.get(spec.id),GridGapRecovery) and np.isfinite(self.states[parents[0]][self.context.variable]).all():
-                record['status']='ANALYTIC_IDENTITY'
-                self.screen_log.write(json.dumps(record,default=str)+'\n')
-                return None
-            if isinstance(self.registry.get(spec.id),RasterTimeInterpolation):
-                ds=self.states[parents[0]]
-                if np.isfinite(ds[self.context.variable]).all() and np.array_equal(ds.time,pd.DatetimeIndex(local.parameters['raster_target_times']).values):
-                    record['status']='ANALYTIC_IDENTITY'
-                    self.screen_log.write(json.dumps(record,default=str)+'\n')
-                    return None
-            if isinstance(self.registry.get(spec.id),DeclaredRangeProjection):
-                low,high=local.parameters['target_valid_range'];values=self.states[parents[0]][self.context.variable].values
-                if not ((values<low)|(values>high)).any():
-                    record['status']='ANALYTIC_IDENTITY'
-                    self.screen_log.write(json.dumps(record,default=str)+'\n')
-                    return None
-            if isinstance(self.registry.get(spec.id),SeriesNonnegative):
-                values=np.asarray(self.states[parents[0]][self.context.variable])
-                if not (values[np.isfinite(values)]<0).any():
-                    record['status']='ANALYTIC_IDENTITY'
-                    self.screen_log.write(json.dumps(record,default=str)+'\n')
-                    return None
-            node=self.intern(spec.id,parents,parameters)
-            child=self.replace_node(sink,target,node) if target else node
+                raw=self._parameter_sources.get((spec.id,tuple(parents))) if allow_bridge else None
+                node=self.intern(spec.id,parents,parameters,preserve_parents=not allow_bridge or raw is not None)
+                if raw is not None:
+                    self._raw_bridge_inputs[node]=raw
+            elif allow_bridge:
+                rejected = []
+                for adapted, steps in self._planned_bindings(spec, parents, parameters, local, rejected):
+                    node = self.intern(spec.id, adapted, parameters, preserve_parents=True)
+                    self._raw_bridge_inputs[node]=tuple(parents)
+                    child=self.replace_node(sink,target,node,preserve_parents=True) if target else node
+                    cached=self.evaluated.get(child,{})
+                    if child==sink or cached.get('status')=='EXECUTION_FAILED':
+                        continue
+                    reason=self.downstream_contract(child)
+                    if reason:
+                        rejected.append({'reason': reason})
+                        continue
+                    record['adaptation'] = dict(planner='APE', steps=steps)
+                    break
+                else:
+                    failures = [item['reason'] for item in rejected]
+                    raise ValueError('; '.join(map(str, [*check.reasons, *failures])))
+            else:
+                raise ValueError(str(check.reasons))
+            child=self.replace_node(sink,target,node,preserve_parents=node in self._raw_bridge_inputs) if target else node
             reason=self.downstream_contract(child)
             if reason:raise ValueError(reason)
             record.update(child=child,status='COMPATIBLE_LOCAL_EDIT')
+            if allow_bridge and self.evaluated.get(child,{}).get('status')=='EXECUTION_FAILED':
+                retry=self._cached_alternative(record,operator)
+                self._candidate_cache[cache_key]=retry
+                return retry
             if child==sink or child in self.evaluated:
                 record['status']='UNCHANGED_OR_CACHED'
             else:
@@ -403,6 +463,21 @@ class GraphMutation:
         self.screen_log.write(json.dumps(record,default=str)+'\n')
         if record['status']=='COMPATIBLE_LOCAL_EDIT':self._candidate_cache[cache_key]=dict(record)
         return record if record['status']=='COMPATIBLE_LOCAL_EDIT' else None
+
+    def _cached_alternative(self, edit, operator):
+        failed=edit['child']
+        try:
+            for child,adaptation in self._repair_routes(failed,self.evaluated[failed],set()):
+                if self.exhausted():break
+                if child in self.evaluated or child==edit['parent'] or self.downstream_contract(child):continue
+                retry=dict(edit,child=child,operator=operator,adaptation=adaptation,matching=self.matching(child))
+                self.edits[child]=retry
+                self.screen_log.write(json.dumps(retry,default=str)+'\n')
+                return retry
+        except (ValueError,KeyError,TypeError) as exc:
+            self.screen_log.write(json.dumps(dict(status='BRIDGE_PLANNING_FAILED',failed_graph=failed,
+                                                  error=str(exc)),default=str)+'\n')
+        return None
 
     def assess_terminal(self,row,output):
         try:
@@ -460,21 +535,24 @@ class GraphMutation:
             return self.account.can_search(nodes*max(1,len(self.folds)),reserve)
         return True
 
-    def execute(self, key, origin, parent=None):
+    def _execute_once(self, key, origin, parent=None):
         if key in self.evaluated: return self.evaluated[key]
         if not self.can_evaluate(key):return None
         if self.account.total_limit is not None and self.request.get('_deployment_reexecution'):
             best=self.best();self.deployment_reserve(max(self.node_count(key),best['algorithm_nodes'] if best else 1))
         if self.execution_exhausted() and not (origin=='simplification' and not self.account.exhausted()): return None
         self.executions+=1; started=perf_counter();before_calls=len(self.account.events);row=dict(key=key,origin=origin,parent=parent)
+        active_fold=0
         try:
             output,trace=self.executor.execute(self.records,key)
             if self.folds:
                 for i,executor in enumerate(self.fold_executors):
+                    active_fold=i
                     for node in self.nodes(key):
                         if (i,node) not in self.fold_outputs:
                             self.fold_outputs[i,node]=executor.execute(self.records,node)[0]
             # Cache executed ancestor states without extra unreported probing.
+            active_fold=0
             for node in self.nodes(key):
                 if node not in self.states:
                     ds,_=self.executor.execute(self.records,node)
@@ -488,7 +566,10 @@ class GraphMutation:
             if self.selection_policy is not None and row['status']=='ELIGIBLE_OUTPUT':
                 self.response.record(row);row['matching']=self.matching(key,output,allow_probe=False)
         except Exception as exc:
-            row.update(status='BUDGET_STOP' if getattr(exc,'details',{}).get('budget_exhausted') else 'EXECUTION_FAILED',error=str(exc),trace=getattr(exc,'trace',[]))
+            details=getattr(exc,'details',{})
+            row.update(status='BUDGET_STOP' if details.get('budget_exhausted') else 'EXECUTION_FAILED',
+                       error=str(exc),trace=getattr(exc,'trace',[]),failed_node=details.get('step'),
+                       failed_fold=active_fold,failure_kind=details.get('kind'))
         row.update(algorithm_nodes=sum(self.records[n]['operation']!='source' for n in self.nodes(key)),
                    execution_seconds=perf_counter()-started,completed_seconds=perf_counter()-self.started,
                    adapter_calls_total=self.numerical_calls(),total_new_calls=len(self.account.events)-before_calls)
@@ -516,6 +597,95 @@ class GraphMutation:
         if self.best() is not None:self.deployment_reserve(self.best()['algorithm_nodes'])
         if self.progress: self.progress(dict(event='mutation_execution',candidate=key,status=row['status']))
         return row
+
+    def _repair_routes(self, key, failed, planned):
+        """Replan the failed consumer on the fold that rejected its actual parents."""
+        target=failed.get('failed_node')
+        if target not in self.records or self.records[target]['operation']=='source':
+            return
+        # When an inserted adapter fails, ask for alternatives to the original
+        # consumer binding. Planning another adapter for the broken adapter alone
+        # would lose paths that replace it altogether.
+        for consumer in self.nodes(key):
+            inputs=self._raw_bridge_inputs.get(consumer)
+            if inputs is None or target not in self.nodes(consumer):
+                continue
+            if not any(target in self.nodes(p) for p in inputs):
+                target=consumer
+                break
+        node=self.records[target]
+        inputs=self._raw_bridge_inputs.get(target,tuple(node['parents']))
+        fold=failed['failed_fold']
+        # Each new failing edge may repair a downstream suffix. The key outside
+        # that edge distinguishes separate chains with the same local inputs.
+        shape={}
+        for part in self.nodes(key):
+            record=self.records[part]
+            shape[part]=('__failed_edge__' if part==target else canonical([record['operation'],
+                         [shape[p] for p in record['parents']],record['parameters']]))
+        query=(shape[key],node['operation'],tuple(inputs),canonical(node['parameters']),fold)
+        if query in planned:
+            return
+        planned.add(query)
+        executor=self.fold_executors[fold]
+        actual=[]
+        for source in inputs:
+            data=self.fold_outputs.get((fold,source)) if self.folds else self.states.get(source)
+            if data is None:
+                data=executor.execute(self.records,source)[0]
+            actual.append(EcoDataBundle(data))
+        local=replace(executor.context,sources=tuple(actual),validation_reference=None,
+                      parameters={**executor.context.parameters,**node['parameters']})
+        spec=executor.registry.get(node['operation']).spec
+        rejected=[]
+        for bound,steps in self._planned_bindings(spec,inputs,node['parameters'],local,rejected,registry=executor.registry):
+            repaired=self.intern(spec.id,bound,node['parameters'],preserve_parents=True)
+            self._raw_bridge_inputs[repaired]=inputs
+            child=self.replace_node(key,target,repaired,preserve_parents=True)
+            yield child,dict(planner='APE',steps=steps,failed_graph=key,failed_node=failed['failed_node'],
+                             consumer=target,failed_fold=fold,reason=failed['error'])
+        if rejected:
+            self.screen_log.write(json.dumps(dict(status='BRIDGE_REJECTED',failed_graph=key,
+                                                  failed_fold=fold,reasons=rejected),default=str)+'\n')
+
+    def execute(self, key, origin, parent=None):
+        row=self._execute_once(key,origin,parent)
+        # Explicit recommendations have their own retry and receipt protocol.
+        # Frozen evaluation, controls and deployment must replay exact records.
+        if not row or row['status']!='EXECUTION_FAILED' or origin not in {'mutation','three_portrait_initialization'}:
+            return row
+        from collections import deque
+        pending=deque([(key,row)])
+        seen={key}
+        planned=set()
+        intermediate=None
+        while pending and not self.exhausted():
+            failed_key,failed=pending.popleft()
+            try:
+                for child,adaptation in self._repair_routes(failed_key,failed,planned):
+                    if self.exhausted():break
+                    if child in seen:continue
+                    seen.add(child)
+                    self.attempts+=1
+                    veto=self.downstream_contract(child)
+                    if veto:
+                        self.screen_log.write(json.dumps(dict(status='INCOMPATIBLE',child=child,error=veto,
+                                                              adaptation=adaptation),default=str)+'\n')
+                        continue
+                    self.edits.setdefault(child,dict(parent=parent,child=child,operator='ape_runtime_repair',
+                                                     adaptation=adaptation,requested_child=key))
+                    self.screen_log.write(json.dumps(self.edits[child],default=str)+'\n')
+                    result=self._execute_once(child,'ape_runtime_repair',parent)
+                    if not result or result['status']=='BUDGET_STOP':continue
+                    if result['status']=='ELIGIBLE_OUTPUT':return result
+                    if result['status']=='INTERMEDIATE_ONLY':
+                        intermediate=intermediate or result
+                        continue
+                    pending.append((child,result))
+            except (ValueError,KeyError,TypeError) as exc:
+                self.screen_log.write(json.dumps(dict(status='BRIDGE_PLANNING_FAILED',failed_graph=failed_key,
+                                                      error=str(exc)),default=str)+'\n')
+        return intermediate or row
 
     def simplify(self):
         if self.selection_policy is None or not self.selection_policy['parsimony_enabled'] or self.best() is None:
@@ -559,26 +729,39 @@ class GraphMutation:
             try:
                 if recipe.get('scope',{}).get('variable')!=self.context.variable:
                     raise ValueError('Recommended recipe variable scope mismatch')
-                for root in self.roots:
-                    current=root
-                    for operation in recipe['steps']:
-                        spec=self.registry.get(operation).spec
-                        if spec.input_contract.get('source_arity')!=1:
-                            raise ValueError('Recommended step requires explicit multi-parent binding')
-                        options=list(self.options(spec,[current]))
-                        if not options:raise ValueError('No applicable recommended parameter binding')
-                        key=self.intern(spec.id,[current],options[0])
-                        cached=self.evaluated.get(key)
-                        if cached and cached['status']=='ELIGIBLE_OUTPUT':
-                            receipt['cache_hits']=receipt.get('cache_hits',0)+1;current=key
-                            continue
-                        trial=self.candidate(None,None,spec,[current],options[0],'verified_recommendation')
-                        if not trial:raise ValueError('Recommended step is incompatible, redundant or unavailable')
-                        current=trial['child'];row=self.execute(current,'confirmed_recommendation')
-                        if not row or row['status']!='ELIGIBLE_OUTPUT':raise ValueError('Recommended numerical execution failed')
-                    receipt['keys'].append(current)
-                    if current not in self.recommended_parents:self.recommended_parents.append(current)
-                receipt['status']='PASS'
+                steps = recipe['steps']
+                from .contracts import accepts_source_count
+                for operation in steps:
+                    if not accepts_source_count(self.registry.get(operation).spec.input_contract, 1):
+                        raise ValueError('Recommended step requires explicit multi-parent binding')
+                receipt['trials'] = []
+                for index, root in enumerate(self.roots):
+                    parent = f'source:{index}'
+                    nodes = []
+                    for position, operation in enumerate(steps):
+                        identifier = f'step_{position}'
+                        nodes.append(dict(id=identifier, algorithm=operation, parents=[parent]))
+                        parent = identifier
+                    trial = dict(root=root, graph=dict(nodes=nodes, output=parent))
+                    receipt['trials'].append(trial)
+                    try:
+                        key = execute_recommendation(self, trial, counters=receipt)
+                    except (ValueError, KeyError, TypeError) as exc:
+                        trial.update(status='REJECTED', error=str(exc))
+                        if self.exhausted():
+                            break
+                        continue
+                    records = {node: self.records[node] for node in self.nodes(key)}
+                    trial.update(status='PASS', executed_graph=dict(output=key, records=records))
+                    receipt['keys'].append(key)
+                    if key not in self.recommended_parents:
+                        self.recommended_parents.append(key)
+                if receipt['keys']:
+                    receipt['status'] = 'PASS'
+                else:
+                    receipt['error'] = '; '.join(t['error'] for t in receipt['trials'] if 'error' in t)
+                    if self.exhausted():
+                        receipt['status'] = 'BUDGET_STOP'
             except (ValueError,KeyError,TypeError) as exc:receipt['error']=str(exc)
             self.recommendation_receipts.append(receipt)
         save(self.folder/'recommendation_validation.json',self.recommendation_receipts)
@@ -588,6 +771,21 @@ class GraphMutation:
         for root in self.roots:
             if not self.exhausted():self.execute(root,'source_baseline')
         self.initialize_recommendations()
+        retained = self.request.get('_resume_candidate_plan', {})
+        if retained:
+            # Staged candidates are executed anew against the fixed development
+            # folds. Previous confirmation scores are never read.
+            for key,row in retained['graphs'].items():
+                if row['operation']=='source' and self.records.get(key)!=row:
+                    raise ValueError('续跑方案的源绑定与实际数据不一致')
+                if key in self.records and self.records[key]!=row:
+                    raise ValueError('续跑方案的图标识与当前图冲突')
+            self.records.update(retained['graphs'])
+            for key in retained['keys']:
+                if self.exhausted():
+                    break
+                if self.can_evaluate(key):
+                    self.execute(key,'continued_development_candidate')
         initial_limit=self.request.get('initial_proposal_limit')
         if initial_limit is not None and (type(initial_limit)!=int or not 1<=initial_limit<self.budget['proposal_limit']):
             raise ValueError('Initial proposal limit must reserve mutation attempts')
@@ -602,8 +800,8 @@ class GraphMutation:
                 if not count or count>len(self.roots): continue
                 for parents in permutations(self.roots,count):
                     try:
-                        for param in self.options(spec,parents):
-                            row=self.candidate(None,None,spec,parents,param,'initial_registry_neighbour')
+                        for bound, param in self.option_bindings(spec,parents):
+                            row=self.candidate(None,None,spec,bound,param,'initial_registry_neighbour')
                             yield row
                             if self.exhausted() or (initial_limit is not None and self.attempts>=initial_limit): break
                     except (ValueError,KeyError,TypeError): pass
@@ -667,8 +865,8 @@ class GraphMutation:
                 if spec.input_contract.get('source_arity',len(groups))!=len(groups):return
                 for parents in combinations():
                     try:
-                        for parameters in self.options(spec,parents):
-                            row=self.candidate(sink,destruction['cut'],spec,parents,parameters,'joint_destroy_repair')
+                        for bound, parameters in self.option_bindings(spec,parents):
+                            row=self.candidate(sink,destruction['cut'],spec,bound,parameters,'joint_destroy_repair')
                             if row:row['destruction']=destruction
                             yield row
                             if self.exhausted():return
@@ -686,8 +884,8 @@ class GraphMutation:
                 for spec in specs:
                     if spec.input_contract.get('source_arity',len(parents))!=len(parents): continue
                     try:
-                        for param in self.options(spec,parents):
-                            yield self.candidate(sink,key,spec,parents,param,'replace_'+family)
+                        for bound, param in self.option_bindings(spec,parents):
+                            yield self.candidate(sink,key,spec,bound,param,'replace_'+family)
                             if self.exhausted(): return
                     except (ValueError,KeyError,TypeError): pass
             if family=='source':
@@ -743,9 +941,9 @@ class GraphMutation:
                         parents=(target,*others)
                         try:
                             proposed=False
-                            for param in self.options(spec,parents):
+                            for bound, param in self.option_bindings(spec,parents):
                                 proposed=True
-                                yield self.candidate(sink,target,spec,parents,param,'insert_node')
+                                yield self.candidate(sink,target,spec,bound,param,'insert_node')
                                 if self.exhausted(): return
                             if not proposed:yield None
                         except (ValueError,KeyError,TypeError):yield None
@@ -759,6 +957,8 @@ class GraphMutation:
         candidates={}
         begin=self.attempts
         allowance=max(1,(self.budget['proposal_limit']-begin)//max(1,self.budget['objective_limit']-(self.executions-self.prefix_evaluations)))
+        if self.request.get('continue_proposal_search'):
+            allowance = max(8, allowance)
         for row in self.neighbourhood(sink,family,destruction):
             if row and row['child']!=sink and row['child'] not in self.evaluated:
                 candidates[row['child']]=row
@@ -773,6 +973,11 @@ class GraphMutation:
             if self.can_evaluate(row['child']):choices.append(row)
             else:self.proposal_budget_blocked=True
         if not choices:return None
+        if self.request.get('continue_proposal_search'):
+            tried = {self.records[key]['operation'] for key in self.evaluated}
+            novel = [row for row in choices if self.records[row['child']]['operation'] not in tried]
+            if novel:
+                choices = novel
         if self.soft_guidance and strategy=='portrait' and self.selection_policy is not None and self.selection_policy['portraits_enabled']:
             ranks=[self.candidate_portraits.order_key(r['child']) for r in choices]
             best_rank=min(ranks);preferred=[r for r,rank in zip(choices,ranks) if rank==best_rank]
@@ -786,6 +991,9 @@ class GraphMutation:
         child=chosen['child']
         result=self.execute(child,'mutation',sink)
         proposed_child=child
+        if result and result['key']!=child:
+            child=result['key']
+            chosen=self.edits.get(child,chosen)
         if result and result.get('promoted_representative'):
             child=result['promoted_representative'];result=self.evaluated[child]
         after=result.get('metrics',{}).get('objective') if result else None
@@ -810,7 +1018,19 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
     from ecodata.algorithms.platform_search import platform_registry
     from ecodata.algorithms.profile_matching import prepare_model_request, portraits
     from ecodata.algorithms.composition_optimizers import search_graph
+    import hashlib
     request=dict(request,soft_guidance=request.get('soft_guidance',False))
+    resume = request.pop('resume_candidate_plan', None)
+    signature = None
+    if request.get('continue_proposal_search'):
+        signature = hashlib.sha256(repr((
+            [(item.role,item.filename,hashlib.sha256(item.content).hexdigest()) for item in inputs],
+            request.get('variable'),request.get('unit'),
+            getattr(validation,'protocol',None))).encode()).hexdigest()
+    if resume is not None:
+        if not signature or resume['support_signature'] != signature:
+            raise ValueError('续跑计划的输入数据或评分契约已变更')
+        request['_resume_candidate_plan'] = resume
     if request.get('review_policy')!='legacy_v1' and graphs is None and budget['proposal_limit']>1:
         source_count = sum(item.role in {'primary', 'background'} for item in inputs)
         initial_target = min(256, max(64, 16 * source_count))
@@ -886,11 +1106,6 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
         self_protocol=dict(self_protocol,selection_policy=selection_policy,history_validation=history_receipt,
             all_required_fold_ids=[f['id'] for f in folds],objective_fold_ids=selection_policy['objective_fold_ids'],
             evidence_scope='Applicable development simulations are primary, local diagnostics separate' if history else self_protocol.get('support_level','Local diagnostic support only'))
-    from ecodata.algorithms.registered_graph import apply_prepared_recommendation
-    request,recommendation_seconds=apply_prepared_recommendation(registry,context,request,folder)
-    account.started+=recommendation_seconds  # Recorded separately from the numerical search allowance.
-    save(folder/'request.json',dict(request=request,inputs=audit,quality=quality,budget=budget,seed=seed,
-         validation=validation.protocol,self_validation=self_protocol,handwritten_pool=False,max_depth=None))
     save(folder/'portraits.json',portraits(context,registry,model))
     save(folder/'catalog.json',[s.as_dict() for s in registry.specs()])
     if self_protocol is not None:
@@ -911,6 +1126,26 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
     search=GraphMutation(context,registry,request,model,validation.reference,folder,budget,seed,progress,account,folds=folds,selection_policy=selection_policy,profile_context=review_profile_context,
         evaluator=validation if isinstance(validation,(BlockedSearchValidation,RasterSearchValidation)) else None)
     try:
+        from ecodata.algorithms.registered_graph import apply_prepared_recommendation, execute_recommendation
+
+        def try_recommendation(proposal):
+            for root in search.roots:
+                if root not in search.evaluated and not search.exhausted():
+                    search.execute(root, 'source_baseline')
+            if search.exhausted():
+                return dict(status="BUDGET_STOP", error="Shared numerical search budget exhausted")
+            key = execute_recommendation(search, proposal)
+            return dict(status="PASS", key=key)
+
+        def exclude_network_wait(seconds):
+            account.started += seconds
+            search.started += seconds
+
+        recommended, _ = apply_prepared_recommendation(registry, context, request, folder,
+                                                       trial=try_recommendation, on_wait=exclude_network_wait)
+        request.update(recommended)
+        save(folder/'request.json',dict(request=request,inputs=audit,quality=quality,budget=budget,seed=seed,
+             validation=validation.protocol,self_validation=self_protocol,handwritten_pool=False,max_depth=None))
         backend=request.get('mutation_control','random')
         if backend not in {'alns','random','none','fixed'}:raise ValueError('Unknown explicit mutation backend; no fallback')
         bank_keys={}
@@ -964,7 +1199,32 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
             if backend=='alns':optimizer=search_graph(search,initial_key,seed=seed)
             elif backend=='random':
                 from ecodata.algorithms.composition_optimizers import random_graph_search
-                optimizer=random_graph_search(search,request,selection_policy or dict(portraits_enabled=search.soft_guidance))
+                settings = selection_policy or dict(portraits_enabled=search.soft_guidance)
+                optimizer=random_graph_search(search,request,settings)
+                if request.get('continue_proposal_search'):
+                    limit = search.budget['proposal_limit']
+                    proposal_stop = max(search.attempts,search.iterations) >= limit
+                    if proposal_stop and not search.execution_exhausted():
+                        # Continue the same development search with an intact cache.
+                        # Time, objective and execution allowances remain binding.
+                        search.budget = dict(search.budget,proposal_limit=2*limit)
+                        optimizer=random_graph_search(search,request,settings)
+                        optimizer['continued_after_proposal_limit'] = True
+        if request.get('continue_proposal_search'):
+            from collections import Counter
+            actual = Counter(search.records[key]['operation'] for key in search.evaluated)
+            pending = [key for key in search.edits if key in search.records and key not in search.evaluated]
+            evaluated_registry = {search.records[node]['operation'] for key in search.evaluated for node in search.nodes(key)}
+            search_coverage = dict(evaluated_by_output_algorithm=dict(actual),
+                compatible_algorithms_without_evaluated_graph=sorted({spec.id for spec in search.available}-evaluated_registry),
+                proposed_not_evaluated=pending, proposal_limit=search.budget['proposal_limit'],
+                continued=bool(optimizer.get('continued_after_proposal_limit')),
+                budget_exhausted=search.exhausted() and search.stopper.reason in (None,'RESOURCE_BUDGET_EXHAUSTED'),
+                global_space_complete=False)
+            save(folder/'search_coverage.json',search_coverage)
+            saved = set().union(*(search.nodes(key) for key in pending))
+            save(folder/'resume_candidates.json',dict(support_signature=signature, keys=pending,
+                graphs={key:search.records[key] for key in sorted(saved)}))
         simplification=search.simplify() if graphs is None and backend not in {'none','fixed'} else dict(enabled=False)
         best=search.best();validation_best=best;product_path=None;deployment=None;confirmation=None
         if best:

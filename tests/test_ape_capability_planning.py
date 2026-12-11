@@ -82,6 +82,32 @@ def test_ape_executes_declared_pressure_interpolation():
     np.testing.assert_allclose(result.temperature, expected)
 
 
+def test_public_router_uses_ape_for_pressure_levels_without_a_legacy_bridge_hint():
+    from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
+    from ecodata.algorithms.registered_graph import discover
+    from ecodata.algorithms.router import AlgorithmSelector
+
+    region = {"lat": [10., 11.], "lon": [20., 21.]}
+    values = np.broadcast_to(np.array([290., 280., 270.])[:, None, None], (3, 2, 2))
+    expected = np.broadcast_to(np.array([285., 275.])[:, None, None], (2, 2, 2))
+    coarse = _field(values, {"level": [1000., 800., 600.], **region}, "coarse", "EPSG:4326")
+    target = _field(expected, {"level": [900., 700.], **region}, "target", "EPSG:4326")
+    for ds in (coarse, target):
+        ds.level.attrs.update(units="hPa", standard_name="air_pressure")
+    ctx = AlgorithmContext(tuple(map(EcoDataBundle, (coarse, target))), "temperature", "continuous",
+                           parameters=dict(target_levels=[900., 700.], primary_index=0, primary_share=.75),
+                           model_constraints={"unit": "K"})
+    registry = platform_registry()
+    row = next(r for r in discover(registry, ctx)["algorithms"] if r["id"] == "fusion.primary_weighted_mean")
+    assert not row.get("suggested_bridges")
+    plan = next(p for p in AlgorithmSelector(registry).recommend(ctx)
+                if p.steps == ("vertical.metpy", "fusion.primary_weighted_mean"))
+    assert plan.graph["nodes"][0]["parents"] == ["source:0"]
+    result = UnifiedAlgorithmPipeline(registry).run(ctx, plan)
+    np.testing.assert_allclose(result.data.dataset.temperature, expected)
+    assert result.report["connection"]["status"] == "QUALITY_ACCEPTED"
+
+
 def test_inventory_covers_runtime_catalogue_and_separates_admission():
     registry = platform_registry()
     items = {row["algorithm"]: row for row in capability_inventory(registry)}

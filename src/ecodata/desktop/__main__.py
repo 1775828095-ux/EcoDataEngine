@@ -505,6 +505,12 @@ class Window(QMainWindow):
         self.purpose.setPlaceholderText("融合时填写用途，仅保存在本机")
         self.config=QLineEdit()
         self.config.setPlaceholderText("原生转换配置：本地 JSON 文件路径")
+        self.config.setToolTip(
+            'CMAQ/CAMx 网格排放配置使用 mode="gridded_emissions"。要授权算法链试跑，请在本地 JSON 中加入 '
+            'field_workflow 对象，设置 model_preprocessing=true、variable（kg 网格总量字段）和 '
+            'operations（如 ["v5.emiproc_spatial"]）。若选 v5.emiproc_temporal，另需 UTC 的 '
+            'daily_total_date、time_basis="UTC" 和 24 个和为 1 的逐小时分配比例 ratios。'
+            '勾选一个 primary，并将目标网格或时间轴文件标为 target，然后深读核验。')
         for label,w in [("处理方式",self.mode),("目标模型",self.model),("输入类别",self.role),("输出格式",self.fmt),
                         ("字段（模型映射后可自动选择）",self.variable),("融合物理单位",self.unit),
                         ("融合时间语义",self.temporal),("融合用途",self.purpose),("工程配置",self.config)]:
@@ -899,6 +905,8 @@ class Window(QMainWindow):
         self.page_label.clear()
 
     def reset_target(self,*_):
+        if self.scan is not None:
+            self.scan.pop("_model_preprocessing_permission", None)
         self.present_issues([])
         self.set_candidate_options(None)
         self.original_recommendation_allowed=False
@@ -1645,6 +1653,11 @@ class Window(QMainWindow):
                 (Path(self.task.name)/'algorithm-recommendation.json').write_text(s.dump(dict(
                     plan=plan, receipt=receipt, final_receipt=final_receipt, rows=rows,
                     numeric_exposure=snapshot(full_scan),
+                    shared_samples={fid:{k:v for k,v in entry.items() if k != 'samples'}
+                                    for fid,entry in full_scan.get('shared_sample_registry',{}).items()},
+                    station_acceptance_plans={f"{cid}:{action}": task["station_acceptance_plans"]
+                                              for (cid, action), task in gated.items()
+                                              if "station_acceptance_plans" in task},
                     holdout_plans={f"{cid}:{action}": task["locked_holdout"] for (cid, action), task in gated.items()
                                    if "locked_holdout" in task})),encoding='utf8')
             return reply,checked,gated,candidates,rows,full_scan
@@ -1928,7 +1941,8 @@ class Window(QMainWindow):
         for row in rows:
             group=(row["task"],row["id"]) if row.get("advisory_only") or recommendations.is_private_fusion_candidate(row) else tuple(row["steps"])
             if row.get("graph") is not None:
-                group=(row["task"],json.dumps([row["graph"],row.get("alignment")],sort_keys=True))
+                group=(row["task"], json.dumps([row["graph"], row.get("alignment"), row.get("scope"),
+                                                row.get("resource_bindings")], sort_keys=True))
             target=groups if allowed(row) and not row.get('advisory_only') else hidden
             target.setdefault(group,[]).append(row)
         self.recommendation_rows=[row for group in [*groups.values(),*hidden.values()] for row in group]
@@ -2495,7 +2509,7 @@ class Window(QMainWindow):
         merged.update({identity(record): record for record in updates})
         scan["document_evidence_checks"] = list(merged.values())
         for recommendation in self.recommendation_rows:
-            if "execution_release" not in recommendation:
+            if "execution_release" not in recommendation or recommendation.get("field_workflow"):
                 continue
             fields = [(index, fid, field) for index, name, fid in
                       task_fields({"fields": recommendation.get("execution_fields", ())})
@@ -2533,7 +2547,10 @@ class Window(QMainWindow):
         from .release_gate import require
         selected=[row for row,check in zip(self.recommendation_rows,self.recommendation_checks)
                   if check is not None and check.isChecked()]
-        if self.wrf_gap_only() and getattr(self,'wrf_starting_options',None) is not None:
+        if (any(row.get("field_workflow") for row in selected) and any(row.get("starting_proposal") for row in selected)):
+            raise ValueError("请分别执行字段算法链和 WRF 搜索起点；后者需要独立的留出评分。")
+        if (self.wrf_gap_only() and getattr(self,'wrf_starting_options',None) is not None
+                and not any(row.get("field_workflow") for row in selected)):
             if not selected:raise ValueError('请选择至少一个已评分的搜索起点')
             require(selected,allow_search=True)
             known={option['id']:option for option in self.wrf_starting_options['options']}
@@ -2665,11 +2682,15 @@ class Window(QMainWindow):
     def make_preview(self,stage):
         self.check_config()
         alignment=[(key,task) for key,task in self.gated.items() if task["action"]!="fusion"]
-        if stage=="plan" and alignment and not (self.prepared and self.prepared.get("decision_candidate")):
+        native_field_plan = (self.prepared and self.prepared.get("mode") == "native"
+                             and self.scan.get("_model_preprocessing_permission") is not None)
+        if stage=="plan" and alignment and not native_field_plan and not (self.prepared and self.prepared.get("decision_candidate")):
             assert_current(self.scan)
-            self.approved=s.preview(dict(stage="algorithm",tasks=[
+            from .manual_workflows import extend_plan
+            brief = dict(stage="algorithm",tasks=[
                 dict(candidate=key[0],operation=key[1],methods=task.get("methods",["spatial.regrid.conservative"]))
-                for key,task in alignment]),Path(self.task.name)/"algorithm.json")
+                for key,task in alignment])
+            self.approved=s.preview(extend_plan(brief, self.scan, checked=alignment), Path(self.task.name)/"algorithm.json")
             self.body.setPlainText(self.approved.body.decode("utf8"))
             self.advice.clear()
             self.tabs.setCurrentWidget(self.review_page)
@@ -2683,6 +2704,8 @@ class Window(QMainWindow):
             brief=s.planning_summary(scan,selected,mode,"NetCDF" if mode=="fusion" else fmt,req)
             if self.prepared and "eligible" in self.prepared:
                 brief["allowed_algorithms"]=[v for v in brief["allowed_algorithms"] if v["id"] in self.prepared["eligible"]]
+            from .manual_workflows import extend_plan
+            brief = extend_plan(brief, scan, selected, variable=self.variable.text().strip())
             self.plan_reply=None
             self.alg.clear()
         else:
@@ -2705,13 +2728,24 @@ class Window(QMainWindow):
         self.approved=None
         mock=self.mock.isChecked()
         def finish(reply):
-            if approved.stage=="plan":
+            if approved.stage in {"plan", "algorithm"}:
                 self.plan_reply=reply
                 self.alg.setPlaceholderText("确认后填写（可留空）：" + "，".join(reply["algorithms"]))
             elif approved.stage=="review": self.review_reply=reply
             self.advice.setPlainText(s.dump(reply))
+            if reply.get("field_workflows"):
+                self.render_recommendations(dict(recommendations=reply["field_workflows"]))
+                self.tabs.setCurrentIndex(1)
         key=self.effective_api_key()
-        self.work(lambda log:s.send(approved,approved.digest,mock,api_key=key,on_progress=log),finish)
+        scan=self.scan
+        def send_and_verify(log):
+            reply=s.send(approved,approved.digest,mock,api_key=key,on_progress=log)
+            if reply.get("field_workflows"):
+                from .field_workflows import verify
+                provider=None if mock else s.prepared_graph_provider(key, log)
+                verify(scan, reply["field_workflows"], provider=provider, progress=log)
+            return reply
+        self.work(send_and_verify,finish)
 
     def execute_now(self):
         if self.wrf_gap_only() and not self.selected_recommendations:
@@ -2720,6 +2754,9 @@ class Window(QMainWindow):
         if not self.selected_recommendations and self.scan and self.scan.get("research_tasks",{}).get(self.decision_model):
             if not self.wrf_gap_only():
                 self.tabs.setCurrentIndex(2)
+            self.execute_selected()
+            return
+        if any(row.get("field_workflow") for row in self.selected_recommendations):
             self.execute_selected()
             return
         if self.engineering_continuation or (not self.selected_recommendations and self.original_background_ready()):
@@ -2732,13 +2769,38 @@ class Window(QMainWindow):
         if not self.prepared: raise ValueError("请先按需深读并完成本地核验")
         assert_current(self.scan)
         raw_alg_text = self.alg.text().strip()
+        if raw_alg_text and self.prepared["mode"] != "fusion":
+            from .manual_workflows import explicit_entry, extend_plan
+            from .field_workflows import verify
+            from .selected_processing import run
+            scan, selected, mode, profile, _, fmt = self.inputs()
+            brief = s.planning_summary(scan, selected, mode, fmt)
+            task = extend_plan(brief, scan, selected, variable=self.variable.text().strip())["field_workflow_tasks"][0]
+            row = explicit_entry(raw_alg_text, task)
+            if self.run_temp is not None:
+                self.run_temp.cleanup()
+            self.run_temp = TemporaryDirectory(dir=self.task.name, prefix="workflow-")
+            folder = Path(self.run_temp.name)
+            model = (profile or {}).get("id")
+            self.result = self.approved = self.review_reply = None
+            self.export_button.setEnabled(False)
+            self.result_cards.reset("正在验证并执行所选算法链…", processing=True)
+            def run_manual(log):
+                verify(scan, [row], progress=log)
+                if not row.get("field_trial_passed"):
+                    raise ValueError(row["description"])
+                bound = dict(route="field_workflow", workflow=row, recipes=[], quantity=row["scope"]["variable"],
+                             target_format=fmt if fmt in s.EXPORTS else None)
+                return run(scan, [(task["id"], bound)], folder, progress=log, model_id=model)
+            self.work(run_manual, lambda value: self.show_result(value, model))
+            return
         if raw_alg_text.startswith("{"):
             import json
             confirmed = [json.loads(raw_alg_text)]
         else:
             confirmed = [x.strip() for x in raw_alg_text.replace("，", ",").split(",") if x.strip()]
         allowed_codes = set((self.plan_reply or {}).get("algorithms", [])) | set(state_algos := ((self.prepared or {}).get("eligible") or []))
-        if not set(confirmed) <= allowed_codes:
+        if any(isinstance(entry, str) and entry not in allowed_codes for entry in confirmed):
             from ecodata.algorithms.platform_search import platform_registry
             from ecodata.algorithms.port_contracts import is_executable_plugin
             reg = platform_registry()
@@ -2817,7 +2879,9 @@ class Window(QMainWindow):
             lambda value:self.show_result(value,self.decision_model))
 
     def execute_selected(self):
-        if self.wrf_gap_only():
+        if any(row.get("model_preprocessing_approval") for row in self.selected_recommendations):
+            self.check_config()
+        if self.wrf_gap_only() and not any(row.get("field_workflow") for row in self.selected_recommendations):
             if getattr(self,'wrf_starting_options',None) is None:
                 self.prepare_wrf_public_search()
             elif self.selected_recommendations:
@@ -2835,7 +2899,16 @@ class Window(QMainWindow):
         self.execute_button.hide()
         recipes={}
         verified_alignments={}
+        selected_workflows = []
         for row in self.selected_recommendations:
+            if row.get("field_workflow"):
+                bound = self.gated.get(tuple(row["task"].split(":", 1)), {})
+                fmt = bound.get("target_format")
+                if row["task"].startswith("manual:") and self.mode.currentData() != "fusion":
+                    fmt = self.fmt.currentText() if self.fmt.currentText() in s.EXPORTS else None
+                selected_workflows.append((row["task"], dict(route="field_workflow", recipes=[], workflow=row,
+                                                              quantity=row["scope"]["variable"], target_format=fmt)))
+                continue
             recipes.setdefault(row["task"],[]).append([] if row.get('graph') is not None else row["steps"])
             for report in row.get("local_holdout_review", ()):
                 if report.get("basis") == "joint_recipe_acceptance_passed" and report.get("alignment"):
@@ -2847,9 +2920,9 @@ class Window(QMainWindow):
                              autonomous_variables=[r.get('scope',{}).get('variable') for r in self.selected_recommendations if r['task']==task_id],
                              station_graph_time_matching=list(dict.fromkeys(r['time_matching'] for r in self.selected_recommendations
                                  if r['task']==task_id and r.get('graph') is not None and r.get('time_matching'))),
-                             recommended_graphs=[dict(id=r['id'],graph=r['graph'],scope=r.get('scope') or {'variable':self.gated[tuple(task_id.split(":",1))]['quantity']},reason=r.get('reason',''),
+                             recommended_graphs=[dict(id=r['id'],graph=r.get('requested_graph', r['graph']),scope=r.get('scope') or {'variable':self.gated[tuple(task_id.split(":",1))]['quantity']},reason=r.get('reason',''),
                                                       **({'alignment':r['alignment']} if r.get('alignment') else {}))
-                                 for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None],
+                                 for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None and not r.get('field_workflow')],
                              recommendation_origin=next((r.get("recommendation_origin","confirmed_registered_recipe") for r in self.selected_recommendations if r["task"]==task_id),"confirmed_registered_recipe"),
                              verified_recipe_alignment=verified_alignments.get(task_id),
                              enable_dynamic_regime=self.dynamic_regime_check.isChecked(),
@@ -2857,6 +2930,7 @@ class Window(QMainWindow):
                                  field for row in self.selected_recommendations if row["task"] == task_id
                                  for field in row.get("execution_fields", ())))))
                for task_id,steps in recipes.items()]
+        tasks.extend(selected_workflows)
         if self.run_temp is not None:
             self.run_temp.cleanup()
         self.run_temp=TemporaryDirectory(dir=self.task.name,prefix="selected-")

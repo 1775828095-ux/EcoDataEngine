@@ -25,7 +25,13 @@ class GalileoFeaturePlugin:
         input_kinds=("aligned_grid",),
         semantic_types=("continuous", "categorical"),
         requires_weights=True,
-        input_contract=dict(min_sources=1,source_roles=["feature_sources"]),
+        input_contract=dict(min_sources=1, source_roles=["feature_sources"], square_patch_parameter="patch_size",
+            channel_groups={"SRTM": ["elevation", "slope"], "ERA5": ["temperature_2m", "total_precipitation_sum"],
+                            "S2_RGB": ["B2", "B3", "B4"]},
+            parameter_domains={"patch_size": {"type": "integer", "minimum": 1, "default": 2},
+                               "input_resolution_m": {"type": "integer", "minimum": 1},
+                               "month": {"type": "integer", "minimum": 0, "maximum": 11},
+                               "reference_group": ["SRTM", "S2_RGB"]}),
         output_contract=dict(kind="embedding",variable="galileo_embedding"),
         compute="medium",
         license="MIT",
@@ -37,11 +43,7 @@ class GalileoFeaturePlugin:
         ),
     )
 
-    _supported_groups = {
-        "SRTM": ("elevation", "slope"),
-        "ERA5": ("temperature_2m", "total_precipitation_sum"),
-        "S2_RGB": ("B2", "B3", "B4"),
-    }
+    _supported_groups = spec.input_contract["channel_groups"]
 
     @staticmethod
     def _default_repo() -> Path:
@@ -54,13 +56,30 @@ class GalileoFeaturePlugin:
     def _datasets(context: AlgorithmContext) -> tuple[xr.Dataset, ...]:
         return tuple(source.dataset for source in context.sources) + tuple(context.auxiliaries)
 
-    def _group_sources(self, context: AlgorithmContext) -> dict[str, xr.Dataset]:
-        result = {}
+    def _group_sources(self, context: AlgorithmContext):
+        result, consumed = {}, set()
+        datasets = self._datasets(context)
         for name, variables in self._supported_groups.items():
-            matches = [dataset for dataset in self._datasets(context) if all(variable in dataset for variable in variables)]
-            if matches:
-                result[name] = matches[0]
-        return result
+            complete = next((ds for ds in datasets if all(v in ds for v in variables)), None)
+            if complete is not None:
+                result[name] = complete
+                consumed.add(id(complete))
+                continue
+            # Field workflows carry separately selected channels, even within
+            # one product. Join only channels of that same scanned member.
+            by_member = {}
+            for dataset in datasets:
+                token = dataset.attrs.get("workflow_member_token")
+                if token and any(v in dataset for v in variables):
+                    by_member.setdefault(token, []).append(dataset)
+            for parts in by_member.values():
+                if not all(sum(v in ds for ds in parts) == 1 for v in variables):
+                    continue
+                groups = [ds[[v for v in variables if v in ds]] for ds in parts]
+                result[name] = xr.merge(groups, join="exact", compat="identical")
+                consumed.update(id(ds) for ds in parts)
+                break
+        return result, consumed
 
     @staticmethod
     def _spatial_dims(dataset: xr.Dataset) -> tuple[str, str] | None:
@@ -78,11 +97,11 @@ class GalileoFeaturePlugin:
             return Compatibility(False, tuple(reasons))
         if context.variable != "galileo_embedding":
             reasons.append("该插件只生成 galileo_embedding 特征，不能冒充目标环境变量预测器")
-        groups = self._group_sources(context)
+        groups, consumed = self._group_sources(context)
         if not groups:
             expected = "；".join(f"{name}={','.join(values)}" for name, values in self._supported_groups.items())
             reasons.append(f"没有完整的 Galileo 官方输入组；当前接入支持 {expected}")
-        elif any(not any(source.dataset is matched for matched in groups.values()) for source in context.sources):
+        elif any(id(source.dataset) not in consumed for source in context.sources):
             reasons.append("Each connected source must supply a selected, complete Galileo channel group")
         spatial_groups = {name: dataset for name, dataset in groups.items() if name in {"SRTM", "S2_RGB"}}
         if not spatial_groups:
@@ -161,7 +180,7 @@ class GalileoFeaturePlugin:
         source = context.sources[0]
         repo = self._repo(context)
         official = self._load_official_module(repo)
-        groups = self._group_sources(context)
+        groups, _ = self._group_sources(context)
         spatial_groups = {name: dataset for name, dataset in groups.items() if name in {"SRTM", "S2_RGB"}}
         requested_reference = context.parameters.get("reference_group")
         if requested_reference:
@@ -178,6 +197,8 @@ class GalileoFeaturePlugin:
         assert dims is not None
         height, width = dataset.sizes[dims[0]], dataset.sizes[dims[1]]
         patch_size = int(context.parameters.get("patch_size", 2))
+        if height != width:
+            raise SchemaError("The official Galileo encoder needs a square spatial window")
         if patch_size < 1 or height % patch_size or width % patch_size:
             raise SchemaError(f"网格 {height}x{width} 必须能被 patch_size={patch_size} 整除")
 
@@ -248,6 +269,10 @@ class GalileoFeaturePlugin:
                 "not_a_resolution_claim": "Feature extraction does not prove improved spatial accuracy.",
             },
         )
+        for dim, feature_dim in zip(dims, ("feature_y", "feature_x")):
+            if dim in dataset.coords and dataset[dim].dims == (dim,):
+                centres = dataset[dim].values.reshape(-1, patch_size).mean(axis=1)
+                output = output.assign_coords({dim: (feature_dim, centres, dict(dataset[dim].attrs))})
         output["galileo_embedding"].attrs.update(units="1", long_name="Galileo pretrained feature embedding")
         elapsed = perf_counter() - started
         record = TransformRecord(

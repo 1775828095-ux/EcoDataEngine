@@ -139,14 +139,21 @@ class NumericalDAGExecutor:
     def run(self, nodes, sink, *, external=None):
         values, trace = {}, []
         active_node = None
+        operation = None
+        phase = "port_binding"
+        actual_inputs, expected_inputs = {}, {}
         try:
             ordered = self.order(nodes, sink)
             for node in ordered:
-                active_node = node.id
+                active_node, operation = node.id, node.operation
+                phase = "input_contract"
                 adapter = self.adapter(node)
+                actual_inputs = {}
+                expected_inputs = {port: contract.kind for port, contract in adapter.inputs.items()}
                 inputs, edges = {}, []
                 for name, (parent, output) in node.inputs.items():
                     artifact = values[parent][output]
+                    actual_inputs[name] = dict(kind=artifact.kind, field_state=artifact.metadata.get("field_state"))
                     adapter.inputs[name].validate(artifact)
                     inputs[name] = artifact
                     edges.append({"from": f"{parent}.{output}", "to": f"{node.id}.{name}",
@@ -156,12 +163,14 @@ class NumericalDAGExecutor:
                 key = sha256(pickle.dumps((self.version, node.operation, adapter.version, node.parameters,
                     sorted((k, a.fingerprint()) for k, a in inputs.items()),
                     source.fingerprint() if source is not None else None), protocol=5)).hexdigest()
+                phase = "execution"
                 started = perf_counter()
                 hit = key in self.cache
                 if hit:
                     outputs = deepcopy(self.cache[key])
                 else:
                     outputs = adapter.execute(deepcopy(inputs), deepcopy(node.parameters), external or {})
+                    phase = "output_contract"
                     if set(outputs) != set(adapter.outputs):
                         raise DAGError(f"{node.id}: incorrect output ports")
                     for name, artifact in outputs.items():
@@ -174,9 +183,12 @@ class NumericalDAGExecutor:
                     "fingerprint": a.fingerprint()} for k, a in outputs.items()}, "status": "PASS"})
             return {"outputs": values[sink], "intermediates": values, "trace": trace}
         except Exception as exc:
-            trace.append({"status": "FAIL", "node": active_node, "failure_type": type(exc).__name__,
-                          "error": f"{type(exc).__name__}: {exc}"})
-            raise DAGError(str(exc), trace, details=getattr(exc, "details", None)) from exc
+            trace.append({"status": "FAIL", "node": active_node, "operation": operation,
+                          "failure_type": type(exc).__name__, "error": f"{type(exc).__name__}: {exc}"})
+            details = dict(kind=phase, step=active_node, algorithm=operation, actual_inputs=actual_inputs,
+                           expected_inputs=expected_inputs)
+            details.update(getattr(exc, "details", None) or {})
+            raise DAGError(str(exc), trace, details=details) from exc
 
     def from_golem(self, graph):
         """Resolve genuine GOLEM parent edges to uniquely typed named ports.
