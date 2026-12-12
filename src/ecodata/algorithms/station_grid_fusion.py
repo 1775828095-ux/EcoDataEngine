@@ -167,7 +167,7 @@ class StationGridFusion:
         self.method=method
         self.spec=AlgorithmSpec('fusion.station_grid_'+method,'Prior grid-to-station '+method+' estimate and missing fallback','1',
             'multi_source_fusion','available',('point_series','gridded_precipitation'),('continuous',),requires_training=True,
-            input_contract=dict(source_arity=2,requires_parameters=['sampling'],parameter_domains={'sampling':['nearest','bilinear','linear','extracted']}),capabilities=('multi_source_fusion','temporal_missing_recovery',
+            input_contract=dict(source_arity=2,parameter_domains={'sampling':['nearest','bilinear','linear','extracted']}),capabilities=('multi_source_fusion','temporal_missing_recovery',
                 'station_grid_support_estimation','retained_observation_protection'),
             output_contract=dict(fixed_unit='mm/day'),
             backend='xarray sampling + existing fit_affine_source/PriorSeriesCalibration + SeriesMissingFallback',

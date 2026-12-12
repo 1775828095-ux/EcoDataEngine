@@ -341,8 +341,8 @@ def _family_parameter_specs(algorithm_id: str, input_contract: dict[str, Any]) -
         }
     if algorithm_id.startswith("fusion.station_grid_"):
         return {
-            "sampling": _param_entry(Literal["nearest", "linear", "extracted"], "nearest",
-                                     ["nearest", "linear", "extracted"],
+            "sampling": _param_entry(Literal["nearest", "bilinear", "linear", "extracted"], "nearest",
+                                     ["nearest", "bilinear", "linear", "extracted"],
                                      "Use nearest/linear on rectilinear grids; extracted on documented sampled cells"),
         }
     existing = dict(input_contract.get("parameter_domains") or {})
