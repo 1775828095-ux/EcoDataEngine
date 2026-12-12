@@ -40,6 +40,47 @@ def _input_quality(context, variable, expected_unit, *, units_only=False):
     )
 
 
+def _declared_graph_output_unit(registry, context, graph, default_unit):
+    """Trace trusted source/typed transform units, never use the actual result as its contract."""
+    from ecodata.engines.units import UnitEngine
+
+    def field_unit(source):
+        field = source.dataset.get(context.variable)
+        if field is None and (source_field := source.dataset.attrs.get("workflow_field_name")):
+            field = source.dataset.get(source_field)
+        return field.attrs.get("units") if field is not None else None
+
+    def same_scale(left, right):
+        if left == right:
+            return True
+        return UnitEngine().equivalent(left, right)
+
+    units = {f"source:{i}": (field_unit(source), False) for i, source in enumerate(context.sources)}
+    for node in graph["nodes"]:
+        spec = registry.get(node["algorithm"]).spec
+        parents = [units[key] for key in node["parents"]]
+        inherited, transformed = parents[0]
+        explicit = spec.output_contract.get("fixed_unit")
+        if node["algorithm"] == "units.harmonize":
+            explicit = (node["parameters"].get("target_unit") or context.parameters.get("target_unit")
+                        or default_unit)
+        if not explicit and spec.category == "multi_source_fusion" and len(parents) > 1 and any(flag for _, flag in parents):
+            # This applies to like-quantity fusion, not geometry-only bridges or
+            # named multi-quantity feature stacks with different physical inputs.
+            declared = sorted({unit for unit, _ in parents if unit})
+            if declared and not all(same_scale(declared[0], unit) for unit in declared[1:]):
+                raise ValidationError(f"融合分支的单位口径不一致：{', '.join(declared)}；请在融合前显式统一单位")
+        if explicit:
+            units[node["id"]] = (explicit, True)
+        elif spec.output_contract.get("variable"):
+            # A named different quantity has no inherited physical unit unless
+            # the plugin declares a fixed output unit.
+            units[node["id"]] = (None, False)
+        else:
+            units[node["id"]] = (inherited, transformed)
+    return units[graph["output"]]
+
+
 class AlgorithmQualityGate:
     def validate(self, context: AlgorithmContext, result: AlgorithmResult) -> dict:
         from ecodata.evaluation.quality_gates import ResultQualityGate
@@ -166,7 +207,8 @@ class UnifiedAlgorithmPipeline:
         return AlgorithmResult(result.data, plan.id, report, result.metrics)
 
     def run_graph(self, context: AlgorithmContext, graph: dict, *, auto_bridge: bool = True,
-                  resource_acquisition: dict | None = None, allow_method_replanning: bool | None = None) -> AlgorithmResult:
+                  resource_acquisition: dict | None = None, allow_method_replanning: bool | None = None,
+                  prebridged: bool = False) -> AlgorithmResult:
         """Execute an arbitrary multi-branch registered_graph DAG with quality gates."""
         from ecodata.algorithms.port_contracts import _units_convertible
         from ecodata.algorithms.registered_graph import execute_field_graph
@@ -207,26 +249,60 @@ class UnifiedAlgorithmPipeline:
             terminal = next((node for node in executed["nodes"] if node["id"] == sink), {})
             terminal_algorithm = terminal.get("algorithm", sink)
             target_unit = active_context.model_constraints.get("output_unit")
-            if target_unit is None and terminal_algorithm == "units.harmonize":
-                target_unit = terminal["parameters"].get("target_unit") or required_unit
-            if target_unit is None and (can_adapt_unit or any(
-                    node["algorithm"] == "units.harmonize" for node in executed["nodes"])):
-                target_unit = required_unit
+            declared_unit, has_declared_change = _declared_graph_output_unit(
+                self.registry, active_context, executed, required_unit)
+            if target_unit is None:
+                target_unit = declared_unit if has_declared_change else required_unit if can_adapt_unit else None
             semantics = {f"source:{i}": active_context.semantic_type for i in range(len(active_context.sources))}
             for node in executed["nodes"]:
                 declared = self.registry.get(node["algorithm"]).spec.output_contract
                 semantics[node["id"]] = declared.get("semantic_type", semantics[node["parents"][0]])
-            gate_context = replace(active_context, semantic_type=semantics[sink], model_constraints=dict(
-                active_context.model_constraints, output_unit=target_unit))
+            constraints=dict(active_context.model_constraints,output_unit=target_unit)
+            feature_physical_guard=None
+            if (terminal_algorithm=="scale.semantic_stack" and active_context.variable=="feature_stack"
+                    and constraints.get("nonnegative") is True):
+                # Registered terminal normalization is dimensionless. The
+                # approved physical sign applies to a named retained channel,
+                # never to a z-score (which can legitimately be negative).
+                field=dataset.get("feature_stack")
+                primary=active_context.sources[0].dataset
+                name=primary.attrs.get("workflow_field_name")
+                raw=dataset.get(name) if isinstance(name,str) else None
+                bound=primary.get(name) if isinstance(name,str) else None
+                if (field is None or field.dims!=("feature","lat","lon") or field.attrs.get("units")!="1"
+                        or dataset.attrs.get("processing_stage")!="semantic_cross_scale_feature_preparation"
+                        or not name or name=="feature_stack" or raw is None or bound is None
+                        or name not in field.feature.values or raw.dims!=("lat","lon")
+                        or not bound.attrs.get("physical_variable")
+                        or raw.attrs.get("physical_variable")!=bound.attrs.get("physical_variable")
+                        or not bound.attrs.get("units") or raw.attrs.get("units")!=bound.attrs["units"]
+                        or not np.isfinite(raw).all()):
+                    raise ValidationError("标准化特征的物理非负约束须绑定一个已核验的原值通道")
+                if bool((raw<0).any()):
+                    raise ValidationError("已绑定的原值通道出现物理上不允许的负值")
+                constraints.pop("nonnegative")
+                feature_physical_guard=dict(variable=name,raw_physical_nonnegative=True,standardized_sign_not_physical=True)
+            terrain_sign_scope = None
+            if terminal_algorithm=="features.galileo_nano" and constraints.get("nonnegative") is True:
+                from .galileo_terrain_projection import quality_scope
+
+                terrain_sign_scope=quality_scope(dataset,executed,terminal,active_context.variable)
+                if terrain_sign_scope is not None:
+                    constraints.pop("nonnegative")
+            gate_context = replace(active_context, semantic_type=semantics[sink], model_constraints=constraints)
             result = AlgorithmResult(EcoDataBundle(dataset), terminal_algorithm, {"graph": executed})
             quality = self.quality.validate(gate_context, result)
+            if feature_physical_guard is not None:
+                quality["feature_stack_raw_physical_sign_check"]=feature_physical_guard
+            if terrain_sign_scope is not None:
+                quality["scoped_terrain_slope_sign_check"]=terrain_sign_scope
             if quality["status"] == "BLOCK":
                 reasons = [check["message"] for check in quality["checks"] if check["status"] == "BLOCK"]
                 raise ValidationError(f"算法结果质量检查阻止交付：{reasons}", report=quality)
             return quality
 
         output_data, trace = execute_field_graph(graph, self.registry, active_context, auto_bridge=auto_bridge,
-            resource_acquisition=configured_acquisition(resource_acquisition) or {}, output_check=validate_product)
+            prebridged=prebridged, resource_acquisition=configured_acquisition(resource_acquisition) or {}, output_check=validate_product)
         resolved = trace[-1].get("resolved_graph", graph)
         output_bundle = EcoDataBundle(output_data)
         sink_id = resolved["output"]

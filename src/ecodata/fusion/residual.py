@@ -43,8 +43,8 @@ class ResidualFieldFusion:
             raise SchemaError("P2 residual fusion accepts one two-dimensional background field")
         if self.config.interpolation not in {"linear", "nearest"}:
             raise SchemaError("Residual interpolation must be linear or nearest")
-        if self.config.outside_hull not in {"nearest", "mask"}:
-            raise SchemaError("Residual outside_hull must be nearest or mask")
+        if self.config.outside_hull not in {"nearest", "mask", "nan"}:
+            raise SchemaError("Residual outside_hull must be nearest or nan (mask)")
 
         frame = dataset_to_frame(observations.dataset)
         names = frame["variable"].unique()
@@ -72,7 +72,7 @@ class ResidualFieldFusion:
         if self.config.interpolation == "linear" and np.isnan(correction).any() and self.config.outside_hull == "nearest":
             nearest = griddata(points, residual, (target_lon, target_lat), method="nearest")
             correction = np.where(np.isnan(correction), nearest, correction)
-        if self.config.outside_hull == "mask":
+        if self.config.outside_hull in {"mask", "nan"}:
             from scipy.spatial import Delaunay
             inside_hull = Delaunay(points).find_simplex(np.column_stack([target_lon.ravel(), target_lat.ravel()])) >= 0
             correction = np.where(inside_hull.reshape(target_lon.shape), correction, np.nan)
@@ -90,6 +90,13 @@ class ResidualFieldFusion:
         )
         output[variable].attrs.update(bg[variable].attrs)
         output["background_value"].attrs.update(bg[variable].attrs)
+        support = bg[variable].attrs.get("spatial_semantics", bg.attrs.get("spatial_semantics"))
+        if support in {"cell_mean", "flux"}:
+            # Corrections are sampled at cell centres, not integrated over
+            # the cells. The adjusted field has no verified areal support.
+            output[variable].attrs["spatial_semantics"] = "grid_estimate"
+            output.attrs["spatial_semantics"] = "grid_estimate"
+            output["background_value"].attrs["spatial_semantics"] = support
         output["residual_correction"].attrs.update(
             {"units": background_unit, "long_name": "interpolated observation minus background residual"}
         )

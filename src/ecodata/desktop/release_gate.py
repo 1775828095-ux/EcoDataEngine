@@ -183,6 +183,10 @@ def blocked_inputs(recommendations, blocks):
 
 
 def explanation(release):
+    if release.get("status") == "no_operation_needed":
+        checks = release.get("checks", ())
+        reason = checks[0].get("skip_reason") or checks[0].get("reason") if checks else None
+        return "无需再跑 · " + (reason or "已验证无需重复处理")
     labels = {
         "no_shared_holdout_days": "两源共同时间范围内可独立回检的 UTC 日为 0，需补充两源重叠的独立时段",
         "no_disjoint_partition": "在两源共同覆盖内没有可独立回检的分组，需补充独立数据",

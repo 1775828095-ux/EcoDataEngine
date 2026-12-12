@@ -79,6 +79,37 @@ def _run_xsdba_isolated(runner: Path, folder: Path) -> None:
                     return
 
 
+def _quantile_after_live_pressure_profile(context, ref, hist, sim, *, method):
+    """Same indexes do not prove equal pressures (e.g. 850 Pa vs 850 hPa)."""
+    bundle=context.sources[0]
+    event=bundle.history[-1] if bundle.history else None
+    from_metpy = event is not None and event.method == "vertical.metpy"
+    axis = (event.parameters.get("vertical_coordinate") if from_metpy
+            else context.parameters.get("_verified_quantile_native_pressure_successor"))
+    if axis not in sim.coords or sim[axis].attrs.get("standard_name")!="air_pressure":
+        return
+    coordinate=sim[axis]
+    actual_unit=coordinate.attrs.get("units")
+    if (axis=="time" or coordinate.dims!=(axis,) or actual_unit not in {"hPa","Pa","mbar"}
+            or not bool(np.isfinite(coordinate).all()) or np.any(coordinate.values<=0)
+            or (from_metpy and (actual_unit!=event.parameters.get("output_unit")
+                or not np.array_equal(coordinate.values,np.asarray(event.parameters.get("target_levels"),dtype=float))))):
+        raise ValueError(f"{method} needs the real resolved air pressure coordinate and scale")
+    for name,a in (("historical model",hist),("measured reference",ref)):
+        if (a.dims!=sim.dims or axis not in a.coords or a[axis].dims!=(axis,)
+                or a[axis].attrs.get("standard_name")!="air_pressure"
+                or a[axis].attrs.get("units")!=actual_unit
+                or not np.array_equal(a[axis].values,coordinate.values)
+                or a[axis].attrs.get("positive")!=coordinate.attrs.get("positive")):
+            raise ValueError(f"{method} {name} must be independently expressed on exactly the same pressure coordinate and unit for actual MetPy")
+        if ("time" not in a.coords or a.time.dtype.kind!="M" or a.time.dims!=("time",)
+                or not a.time.size or sim.time.dtype.kind!="M" or sim.time.dims!=("time",) or not sim.time.size
+                or sim.time.values[0]<=a.time.values[-1]):
+            raise ValueError(f"{method} {name} needs a real dated time axis strictly earlier than the application; pressure is not time")
+        if any(d not in a.coords or not a[d].equals(sim[d]) for d in sim.dims if d!="time"):
+            raise ValueError(f"{method} {name} must match each actual non-temporal coordinate for MetPy")
+
+
 class XsdbaPlugin:
     def __init__(self, method):
         self.method = method
@@ -88,7 +119,9 @@ class XsdbaPlugin:
             ("continuous", "accumulation"), requires_training=True, license="Apache-2.0", backend="xsdba",
             source_url="https://github.com/Ouranosinc/xsdba", capabilities=("extreme_value_correction",) if method == "extreme" else ("bias_correction","mean_bias_correction") if method=='scaling' else ("bias_correction", "distribution_adjustment"),
             preconditions=("training_reference", "historical_simulation", "disjoint_application_times", "explicit_units"),
-            input_contract={"source_arity":1,"semantic_types": ["continuous", "accumulation"], "requires_training_pair": True},
+            input_contract={"source_arity":1,"semantic_types": ["continuous", "accumulation"], "requires_training_pair": True,
+                            **({"parameter_domains": {"replay_training_prefix": [True, False]}} if method in {"scaling","dqm","eqm","qdm","extreme"} else {}),
+                            **({"min_time_samples": 365} if method == "extreme" else {})},
             output_contract={"kind": "bias_corrected_field", "conservation": False},
             verification_evidence=("tests/test_raster_complements.py",) if method=='scaling' else ("tests/test_algorithm_library_v2.py",) if method == "extreme" else ("tests/test_algorithm_library_expansion.py",),
             verification_status="VERIFIED" if method in {'extreme','scaling'} and installed("xsdba") == "0.5.0" else "UNVERIFIED",
@@ -106,11 +139,75 @@ class XsdbaPlugin:
         if not isinstance(ref, xr.DataArray) or not isinstance(hist, xr.DataArray) or not context.sources:
             return Compatibility(False, tuple(reasons + ["INPUT_REQUIREMENT_MISSING: training_reference and historical_simulation"]))
         sim = context.sources[0].dataset[context.variable]
+        if (self.method == "scaling" and "category" in sim.dims
+                and sim.attrs.get("spatial_semantics") in {"category_fraction", "category_fraction_estimate"}):
+            return Compatibility(False, tuple(reasons + [
+                "Univariate Scaling cannot calibrate a closed category composition; individual fractions must stay in [0, 1] and sum to one"]))
+        if any("time" in array.coords and array.time.dims == () for array in (ref, hist, sim)):
+            return Compatibility(False, tuple(reasons + [
+                "xsdba needs a genuine dated time axis; an actual scalar UTC snapshot is not a time series"]))
+        from .s2_actual_optical_quantile import scope as optical_scope
+
+        try:
+            optical_scope(context,ref,hist,sim,self.method)
+        except (ValueError,KeyError,TypeError) as exc:
+            reasons.append(str(exc))
+        if self.method in {"eqm","qdm","scaling","dqm"}:
+            try:
+                _quantile_after_live_pressure_profile(context,ref,hist,sim,method=self.method.upper())
+            except (ValueError,KeyError,TypeError) as exc:
+                reasons.append(str(exc))
+        from .prior_graph_replay import DAILY_QUANTILE_RECEIPTS_BY_PREFIX
+
+        for prefix, methods in DAILY_QUANTILE_RECEIPTS_BY_PREFIX.items():
+            binding = methods.get(self.spec.id)
+            if binding is not None:
+                key, token, _ = binding
+                if (any(event.method == prefix for event in context.sources[0].history)
+                        and context.parameters.get(key) is not token):
+                    reasons.append('Quantile correction after daily recovery requires actual same-prefix earlier replay; no pre-bound pair or stale state')
+        if self.method in {"dqm","scaling"}:
+            from .monthly_extreme_prior import A as MONTHLY, TOKEN, TOKEN_KEY
+
+            if (any(event.method==MONTHLY and event.parameters.get("filled",0)
+                    for event in context.sources[0].history)
+                    and context.parameters.get(TOKEN_KEY) is not TOKEN):
+                reasons.append(f"{self.method.upper()} after actual monthly climatology needs verified native earlier same-operator replay; processed arrays cannot bypass it")
+        if self.method == 'dqm' and sim.attrs.get('series_nonnegative_projected'):
+            from .prior_graph_replay import _VERIFIED_PROJECTED_DQM_KEY, _VERIFIED_PROJECTED_DQM_REPLAY
+
+            if context.parameters.get(_VERIFIED_PROJECTED_DQM_KEY) is not _VERIFIED_PROJECTED_DQM_REPLAY:
+                reasons.append('Nonnegative projected DQM needs approved same-upstream replay rather than a pre-bound or stale pair')
+        from .semantic_quantile_prior import VERIFIED, VERIFIED_KEY, require_aggregate_replay
+
+        try:
+            require_aggregate_replay(context, self.spec.id)
+        except ValueError as exc:
+            reasons.append(str(exc))
+        from .grid_gap_quantile_prior import require_replay as require_grid_gap_replay
+
+        try:
+            require_grid_gap_replay(context, self.spec.id)
+        except ValueError as exc:
+            reasons.append(str(exc))
+        from .timed_points_grid_prior import KEY as GRID_KEY, RECEIPT as GRID_RECEIPT, guard as guard_point_grid
+
+        try:
+            guard_point_grid(context,self.spec.id)
+        except ValueError as exc:
+            reasons.append(str(exc))
         supports={a.attrs.get('spatial_semantics') for a in (ref,hist,sim)}-{None,'UNKNOWN'}
-        if len(supports)>1:
+        verified_centres = ((context.parameters.get(VERIFIED_KEY) is VERIFIED or context.parameters.get(GRID_KEY) is GRID_RECEIPT)
+                            and supports == {'point','grid_estimate'})
+        if len(supports)>1 and not verified_centres:
             reasons.append('Different point/cell supports require an explicit support-estimation adapter, not same-support distribution adjustment')
         if (hist.attrs.get('distribution_transform') or sim.attrs.get('distribution_transform')) and hist.attrs.get('distribution_transform')!=sim.attrs.get('distribution_transform'):
             reasons.append('Training/application preprocessing transforms differ; refit on the same transformed source')
+        source = context.sources[0].dataset
+        if source.attrs.get('calibration_signature') or source.attrs.get('bias_adjustment_applied'):
+            from .prior_graph_replay import DOUBLE_CORRECTION
+
+            reasons.append(DOUBLE_CORRECTION)
         bound=context.parameters.get('calibration_source_id')
         if self.method=='scaling' and not bound:reasons.append('Explicit calibration_source_id required for prior mean adjustment')
         if bound is not None:
@@ -131,6 +228,13 @@ class XsdbaPlugin:
                 reasons.append("Training/application time overlap is forbidden")
             if ref.time.size < (2 if self.method=='scaling' else max(20, int(context.parameters.get("nquantiles", 20)) * 2)):
                 reasons.append("Insufficient samples for requested quantiles")
+        if self.method in {'scaling', 'qdm', 'dqm', 'eqm'} and all('time' in a.coords for a in (ref,hist,sim)):
+            from .xclim_monthly_support import require_matching_monthly_support
+
+            try:
+                require_matching_monthly_support(source, sim, hist, ref)
+            except (ValueError, KeyError) as exc:
+                reasons.append(str(exc))
         if self.method=='scaling' and all('time' in a.coords for a in (ref,hist,sim)):
             try:
                 kind=context.parameters.get('adjustment_kind','+')
@@ -161,6 +265,22 @@ class XsdbaPlugin:
             except Exception:
                 reasons.append("Units differ; standardize with UnitEngine before fitting")
         if self.method == "extreme" and all("time" in a.coords for a in (ref, hist, sim)):
+            from .monthly_extreme_prior import A as MONTHLY, TOKEN, TOKEN_KEY
+
+            if (any(event.method==MONTHLY and event.parameters.get("filled",0)
+                    for event in context.sources[0].history)
+                    and context.parameters.get(TOKEN_KEY) is not TOKEN):
+                reasons.append("ExtremeValues after actual monthly climatology needs the verified native earlier same-operator replay; processed arrays cannot bypass it")
+            if any(
+                event.method == "fusion.series_missing_fallback" and event.parameters.get("filled", 0)
+                for event in context.sources[0].history
+            ):
+                # A fallback with actual substitutions has two numerical
+                # contributors even when its Dataset still carries the primary
+                # source_id. A pre-bound one-source pair cannot validate it.
+                reasons.append("ExtremeValues needs verified earlier replay of both contributing fallback sources")
+            if source.attrs.get("fusion_method") in {"declared_primary_weighted_mean", "inverse_variance"}:
+                reasons.append("ExtremeValues requires verified earlier replay of the actual weighted source contributors")
             if not context.parameters.get("cluster_thresh"):
                 reasons.append("INPUT_REQUIREMENT_MISSING: cluster_thresh with explicit units")
             q = context.parameters.get("q_thresh", 0.95)
@@ -172,11 +292,18 @@ class XsdbaPlugin:
                 reasons.append("This adapter verifies only one-dimensional time series")
             if any(a.time.size < 365 for a in (ref, hist, sim)):
                 reasons.append("Extreme fitting requires at least 365 samples per period; tail adequacy still needs review")
+            if all(a.time.size for a in (ref, hist, sim)):
+                if max(ref.time.values[-1], hist.time.values[-1]) >= sim.time.values[0]:
+                    reasons.append("ExtremeValues training must end strictly before the application period")
+            cadences = []
             for array in (ref, hist, sim):
                 if "time" in array.coords and array.time.size > 1:
                     gaps = np.diff(array.time.values)
                     if not np.all(gaps == gaps[0]):
                         reasons.append("Cluster extremes require regular sampling; do not bridge missing time gaps")
+                    cadences.append(gaps[0])
+            if cadences and any(step != cadences[0] for step in cadences[1:]):
+                reasons.append("ExtremeValues requires the same sampling cadence in training and application")
             if not 0 < context.parameters.get("frac", 0.25) <= 1 or context.parameters.get("power", 1) <= 0:
                 reasons.append("Extreme transition requires 0 < frac <= 1 and power > 0")
         return Compatibility(not reasons, tuple(reasons), ("Distribution correction does not establish spatial accuracy or preserve all extremes",))
@@ -189,6 +316,9 @@ class XsdbaPlugin:
         ref = context.parameters["training_reference"]
         hist = context.parameters["historical_simulation"]
         sim = context.sources[0].dataset[context.variable]
+        from .s2_actual_optical_quantile import TOA_PROFILE, scope as optical_scope, checked_output as checked_optical
+
+        actual_optical=optical_scope(context,ref,hist,sim,self.method)
         sim_u = str(sim.attrs.get("units"))
         if str(ref.attrs.get("units")) != sim_u or str(hist.attrs.get("units")) != sim_u:
             from ecodata.engines.units import UnitEngine
@@ -218,22 +348,103 @@ class XsdbaPlugin:
             xr.align(sim,corrected,join='exact')
             corrected=corrected.transpose(*sim.dims)
             fitted_variables = json.loads((folder / "parameters.json").read_text(encoding="utf-8"))
+        from .prior_graph_replay import DAILY_QUANTILE_RECEIPTS_BY_PREFIX
+
+        verified_daily = False
+        for methods in DAILY_QUANTILE_RECEIPTS_BY_PREFIX.values():
+            binding = methods.get(self.spec.id)
+            if binding is not None:
+                key, token, _ = binding
+                verified_daily |= context.parameters.get(key) is token
+        from .grid_gap_quantile_prior import CUBIC_CONSUMERS
+
+        cubic = CUBIC_CONSUMERS.get(self.spec.id)
+        verified_cubic_amount = cubic is not None and context.parameters.get(cubic[0]) is cubic[1]
+        if (verified_daily or verified_cubic_amount or (self.method == "dqm" and sim.attrs.get("series_nonnegative_projected"))) and (
+                not np.isfinite(corrected.values).all() or (corrected.values < 0).any()):
+            raise SchemaError(f"{self.method.upper()} would invalidate the verified nonnegative precipitation output; no silent re-projection")
+        if self.method == "dqm":
+            from .timed_points_grid_prior import KEY as POINT_GRID_KEY, RECEIPT as POINT_GRID_RECEIPT
+
+            if (context.parameters.get(POINT_GRID_KEY) is POINT_GRID_RECEIPT
+                    and (not np.isfinite(corrected.values).all() or np.any(corrected.values <= 0.0))):
+                raise SchemaError("Point-grid temperature DQM would invalidate finite positive kelvin output")
+        if self.method == "qdm":
+            from .point_scaling_replay import _VERIFIED_SURVEY_QDM, _VERIFIED_SURVEY_QDM_KEY
+
+            if (context.parameters.get(_VERIFIED_SURVEY_QDM_KEY) is _VERIFIED_SURVEY_QDM
+                    and (not np.isfinite(corrected.values).all() or np.any(corrected.values <= 0.0))):
+                raise SchemaError("Surveyed temperature QDM would invalidate finite positive kelvin output")
+        from .monthly_extreme_prior import TOKEN as MONTHLY_TOKEN, TOKEN_KEY as MONTHLY_KEY
+
+        verified_monthly_prior=self.method in {"dqm","scaling"} and context.parameters.get(MONTHLY_KEY) is MONTHLY_TOKEN
+        if verified_monthly_prior:
+            if not np.isfinite(corrected.values).all() or float(corrected.min())<0.:
+                raise SchemaError(f"{self.method.upper()} would invalidate the original nonnegative daily precipitation; no clipping")
+            corrected.attrs={**sim.attrs,**{k:corrected.attrs[k] for k in ("bias_adjustment","history")
+                                           if k in corrected.attrs}}
         if self.method == "extreme" and not np.isfinite(corrected.values).all():
             raise SchemaError("ExtremeValues produced nonfinite output: insufficient tail support or degenerate fit")
         if self.method == "extreme" and "nonnegative" in context.model_constraints and context.model_constraints["nonnegative"] and (corrected < 0).any():
             raise SchemaError("ExtremeValues violated the requested nonnegative constraint")
+        if self.method == "extreme":
+            # The upstream fit may attach reference gauge attrs (including
+            # source_id/split) or the training threshold's description to scen.
+            # Numbers remain estimates on the application support, not training
+            # observations or threshold fields.
+            corrected.attrs = {**sim.attrs, **{key: corrected.attrs[key]
+                for key in ("bias_adjustment", "history") if key in corrected.attrs}}
+        if actual_optical:
+            checked_optical(corrected)
+            corrected.attrs = {**sim.attrs, **{key: corrected.attrs[key]
+                for key in ("bias_adjustment", "history") if key in corrected.attrs},
+                "source_role":"model_estimate", "ecodata_resource_provenance":"model_estimate"}
         output = context.sources[0].dataset.copy()
         output[context.variable] = corrected
-        if context.parameters.get('calibration_source_id') is not None:output.attrs['bias_adjustment_applied']=self.spec.id
+        if actual_optical:
+            output.attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+        output.attrs['bias_adjustment_applied'] = self.spec.id
+        # A fitted transform does not propagate sensor error or fitting
+        # uncertainty. A native sigma of the unadjusted field is not a valid
+        # sigma of the corrected field, even when labels/units did not change.
+        names = set()
+        for name in {"uncertainty", context.parameters.get("uncertainty_variable", "uncertainty")}:
+            if (name and name != context.variable and name in output
+                    and output[name].attrs.get("uncertainty_for_variable", context.variable) == context.variable):
+                names.add(name)
+        if names:
+            output = output.drop_vars(sorted(names))
         report = {"backend": "xsdba", "version": self.spec.version, "method": METHODS[self.method],
                   "training_start": str(ref.time.values[0]), "training_end": str(ref.time.values[-1]),
                   "application_start": str(sim.time.values[0]), "application_end": str(sim.time.values[-1]),
                   "training_samples": ref.time.size, "application_samples": sim.time.size,
                   "training_application_overlap": 0, "test_used_for_fitting": False,
                   "adjustment_kind": context.parameters.get("adjustment_kind", "+"),
+                  "removed_unadjusted_uncertainty": sorted(names),
+                  "output_uncertainty_computed": False,
                   "fitted_parameter_variables": fitted_variables,
                   "profile_scope": "Prior per-cell mean adjustment; not quantile mapping or guaranteed accuracy gain" if self.method=='scaling' else 'distribution adjustment',
                   "execution_isolation": "subprocess; preserves main Pint application registry"}
+        if actual_optical:
+            report.update(verified_same_band_optical_prior_only=True, optical_output_is_modeled_reflectance=True)
+            if actual_optical==TOA_PROFILE:
+                report["verified_harmonized_l1c_toa_prior_only"]=True
+        from .rf_prior_native_snapshot import KEY as NATIVE_RF_PRIOR, RECEIPT as RF_RECEIPT
+        if context.parameters.get(NATIVE_RF_PRIOR) is True:
+            report[RF_RECEIPT]=True
+        if verified_monthly_prior:
+            report["verified_monthly_daily_prior_and_application"]=True
+        if self.method == "eqm":
+            # IDs are taken from the two actual fit inputs, not estimates'
+            # copied attributes or a caller-declared Boolean.
+            model_id, measured_id = hist.attrs.get("source_id"), ref.attrs.get("source_id")
+            original_id = context.sources[0].dataset.attrs.get("source_id")
+            if (isinstance(original_id,str) and original_id.strip() and model_id == original_id
+                    and isinstance(measured_id,str) and measured_id.strip()
+                    and measured_id.strip().casefold() != original_id.strip().casefold()
+                    and hist.attrs.get("source_role") in {"model","model_estimate","forecast","simulation","historical_simulation"}
+                    and ref.attrs.get("source_role") in {"measured","observations","observation","station_observations"}):
+                report.update(verified_eqm_historical_model_source=model_id,verified_eqm_training_measurement_source=measured_id)
         return finish(context, self.spec, output, report, started)
 
 

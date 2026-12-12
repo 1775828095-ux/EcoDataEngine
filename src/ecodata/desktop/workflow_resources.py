@@ -17,7 +17,9 @@ _TERRAIN_PORTS = {
     "target_air_temperature": ("air_temperature", "K", "temperature"),
 }
 WORKFLOW_RESOURCE_ROLES = ("target_grid", "target_time", "sample_points", "observations", "auxiliary", "coarse_reference",
-                           "training_reference", "historical_simulation", "fitted_state", *_TERRAIN_PORTS)
+                           "training_reference", "historical_simulation", "fitted_state",
+                           "output_uncertainty", "station_series_target", "calibration_observations", "gp_independent_station_observations",
+                           "edk_independent_station_observations", "rf_background_independent_station_observations", *_TERRAIN_PORTS)
 _PROTECTED = {"test", "final_test", "holdout", "heldout", "formal", "validation", "independent_validation"}
 _PRIOR = {"training_reference", "historical_simulation", "fitted_state"}
 _MEASURED = {"measured", "observation", "observations", "station_observations"}
@@ -164,8 +166,16 @@ def needed_resources(graph, registry):
             wanted.add("coarse_reference")
         if spec.input_contract.get("training_resource_profile") == "prior_labeled_grid_cells":
             wanted.add("training_reference")
-        elif required & {"fitted_state", "entity_history"} or spec.requires_training and not spec.requires_observations:
-            wanted.update(_PRIOR)
+        if required & {"fitted_state", "entity_history"} or spec.requires_training and not spec.requires_observations:
+            from ecodata.algorithms.prior_graph_replay import BIAS_ALGORITHMS, OPT_IN
+
+            from ecodata.algorithms.spike_ratio_replay import public_prefix as native_spike_ratio_prefix
+
+            if ((node["algorithm"] in BIAS_ALGORITHMS and node.get("parameters", {}).get(OPT_IN) is True)
+                    or native_spike_ratio_prefix(graph,node)):
+                wanted.update({"training_reference", "historical_simulation"})
+            else:
+                wanted.update(_PRIOR)
     return wanted
 
 
@@ -230,7 +240,16 @@ def _observations(ds, source, variable, *, single_epoch):
         crs = table.crs.iloc[0]
     if {"latitude", "longitude"} <= set(table) and not crs:
         raise ValueError("Observation coordinates require a declared CRS")
-    return table_dataset(table, crs=crs or "")
+    result = table_dataset(table, crs=crs or "")
+    for key in ("time_basis", "timezone", "temporal_semantics", "source_role", "ecodata_resource_provenance",
+                "vertical_unit", "vertical_datum"):
+        candidates = {str(attrs[key]) for attrs in (ds.attrs, ds["time"].attrs if "time" in ds else {})
+                      if attrs.get(key)}
+        if len(candidates) == 1:
+            result.attrs[key] = candidates.pop()
+    if "z" in ds and "z" in result:
+        result.z.attrs.update({key: ds.z.attrs[key] for key in ("units", "vertical_datum") if key in ds.z.attrs})
+    return result
 
 
 def _check_prior(role, ds, primary, variable, cutoff):
@@ -371,9 +390,162 @@ def supplement_grid_training(primary, variable, histories, auxiliary, cutoff, fe
                         history_files=receipts, excluded_history=excluded)
 
 
-def attach_resources(context, declared, scan, graph, registry, primary_row, stack, *, full,
-                     uploaded_grid_history=None):
+
+def _is_direct_daily_ratio_reconstruction(graph):
+    """Only the reviewed direct station ratio -> linear gap recovery workflow."""
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    last = nodes.get(graph.get("output"), {})
+    parents = last.get("parents", ())
+    if len(nodes) != 2 or last.get("algorithm") != "reconstruction.daily_linear" or len(parents) != 1:
+        return False
+    first = nodes.get(parents[0], {})
+    return first.get("algorithm") == "bias.prior_series_ratio" and first.get("parents") == ["source:0"]
+
+
+def _direct_hourly_ratio_method(graph):
+    """Exact reviewed station combinations; never infer from file name."""
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    last = nodes.get(graph.get("output"), {})
+    parents = last.get("parents", ())
+    if len(parents) != 1:
+        return None
+    first = nodes.get(parents[0], {})
+    if len(nodes) == 3 and last.get("algorithm") == "baseline.temporal_calendar_knn":
+        # The trial can insert this exact verified station view; accept its
+        # frozen shape too rather than discarding the same earlier ratio.
+        bridge_parents = first.get("parents", ())
+        if (first.get("algorithm") != "bridge.station_series"
+                or first.get("parameters") != {"series_kind": "hourly"}
+                or len(bridge_parents) != 1):
+            return None
+        first = nodes.get(bridge_parents[0], {})
+        if first.get("algorithm") != "bias.prior_series_ratio":
+            return None
+    elif len(nodes) != 2:
+        return None
+    if first.get("parents") != ["source:0"]:
+        return None
+    algorithm = first.get("algorithm")
+    downstream = last.get("algorithm")
+    if algorithm == "bias.prior_series_ratio" and downstream in {
+            "baseline.temporal_nearest", "baseline.temporal_linear", "baseline.temporal_ffill",
+            "baseline.temporal_calendar_knn"}:
+        return "ratio"
+    if algorithm == "bias.prior_series_monthly_ratio" and downstream == "baseline.temporal_nearest":
+        return "monthly_ratio"
+    return None
+
+
+def _fit_direct_daily_ratio(primary, history, reference, variable, cutoff):
+    """Fit one untransformed ratio from independent earlier real station days."""
+    return _fit_direct_station_ratio(primary, history, reference, variable, cutoff)
+
+
+def _fit_direct_station_ratio(primary, history, reference, variable, cutoff, *, hourly_method=None):
+    """Check raw same-cadence station support, then fit only the requested prior."""
+    from ecodata.algorithms.prior_graph_replay import _same_support, validate_replay_binding
+    from ecodata.algorithms.station_series import _intervals, _regular_times, _same_station, _station_location
+    from ecodata.core.exceptions import SchemaError
+
+    hourly = hourly_method is not None
+    cadence = "hourly" if hourly else "daily"
+    width = np.timedelta64(1, "h" if hourly else "D")
+    unit = "mm" if hourly else "mm/day"
+    try:
+        validate_replay_binding("historical_simulation", history, primary, variable, cutoff)
+        validate_replay_binding("training_reference", reference, primary, variable, cutoff)
+        _same_support(history, reference, variable)
+        actual_station = _station_location(primary, variable)
+        _same_station(_station_location(history, variable), actual_station)
+        _same_station(_station_location(reference, variable, measured=True), actual_station)
+        modeled = {"model_estimate", "forecast", "simulation"}
+        for ds in (primary, history):
+            roles = {str(attrs[key]).strip().casefold() for attrs in (ds.attrs, ds[variable].attrs)
+                     for key in ("source_role", "ecodata_resource_provenance") if attrs.get(key)}
+            if "source_role" in ds.variables:
+                roles.update(str(role).strip().casefold() for role in np.unique(ds.source_role.values))
+            if not roles or not roles <= modeled:
+                raise ValueError(f"Raw {cadence} ratio needs a model and its earlier simulation, not gauge inputs")
+        if any(primary.attrs.get(key) for key in ("calibration_signature", "bias_adjustment_applied", "fusion_method")):
+            raise ValueError(f"Raw {cadence} ratio cannot refit an already calibrated application")
+        fields = [ds[variable] for ds in (primary, history, reference)]
+        labels, bounds = [], []
+        for ds, field in zip((primary, history, reference), fields):
+            dims_ok = (field.dims == ("time",) if hourly else
+                       field.dims == ("time", "lat", "lon") and field.shape[1:] == (1, 1))
+            if (not dims_ok or any(field.attrs.get(key) != value for key, value in {
+                        "units": unit, "physical_variable": "precipitation_amount",
+                        "temporal_semantics": "accumulation", "spatial_semantics": "point",
+                    }.items())):
+                raise ValueError(f"Raw {cadence} ratio requires named point precipitation totals in {unit}")
+            times = _regular_times(ds, field, width)
+            _, interval, position = _intervals(ds, times, width, required=True)
+            if position != 0 or not np.array_equal(times, times.astype("datetime64[h]" if hourly else "datetime64[D]")):
+                if hourly:
+                    raise ValueError("Raw hourly ratio needs exact UTC hour starts for real one-hour intervals")
+                raise ValueError("Raw daily ratio needs UTC midnight labels for complete start-labeled days")
+            labels.append(times)
+            bounds.append(interval.values)
+        if not np.array_equal(labels[1], labels[2]) or not np.array_equal(bounds[1], bounds[2]):
+            raise ValueError(f"Raw {cadence} ratio needs exactly paired earlier station dates and bounds")
+        if bounds[1][-1, 1] > bounds[0][0, 0]:
+            raise ValueError(f"Raw {cadence} ratio fitting must end before the application intervals")
+        mask = fields[2].attrs.get("recovery_mask")
+        if mask and mask not in reference:
+            raise ValueError(f"Raw {cadence} ratio measurement recovery provenance is missing")
+        x, y = (field.values.ravel() for field in fields[1:])
+        if not all(np.isfinite(v).all() and not np.any(v < 0) for v in (x, y)):
+            raise ValueError(f"Raw {cadence} ratio needs complete, finite, nonnegative earlier pairs")
+        if hourly:
+            active = fields[0].values
+            if len(x) < 24 or np.isinf(active).any() or np.any(active[np.isfinite(active)] < 0):
+                raise ValueError("Raw hourly ratio needs at least 24 earlier pairs and nonnegative finite visible modeled rain")
+            for ds, field in ((primary, fields[0]), (history, fields[1])):
+                markers = {field.attrs.get("recovery_mask"), variable + "__recovered"} - {None, ""}
+                if (field.attrs.get("recovery_mask") not in (None, "") and field.attrs["recovery_mask"] not in ds
+                        or any(name in ds and bool(ds[name].any()) for name in markers)):
+                    raise ValueError("Raw hourly ratio cannot derive coefficients from filled model inputs")
+        totals = np.asarray([y.sum(), x.sum()])
+        if not np.isfinite(totals).all() or (totals <= 0).any():
+            raise ValueError(f"Raw {cadence} ratio needs positive earlier measured and simulated rainfall sums")
+        ratio = float(totals[0] / totals[1])
+        if not np.isfinite(ratio) or ratio <= 0:
+            raise ValueError(f"Raw {cadence} ratio coefficient is not positive and finite")
+        coefficient = ratio
+        coefficient_name = "mean_ratio"
+        output = xr.DataArray(ratio)
+        if hourly_method == "monthly_ratio":
+            monthly = []
+            months = pd.DatetimeIndex(labels[1]).month
+            for month in range(1, 13):
+                ix = months == month
+                amount = np.asarray([y[ix].sum(), x[ix].sum()])
+                if ix.sum() < 24 or not np.isfinite(amount).all() or np.any(amount <= 0):
+                    raise ValueError("Hourly monthly ratio needs at least 24 earlier matched hours and positive measured/model amounts in each UTC month")
+                monthly.append(float(amount[0] / amount[1]))
+            if not np.isfinite(monthly).all() or min(monthly) <= 0:
+                raise ValueError("All 12 independently fitted hourly monthly ratios must be positive and finite")
+            output = xr.DataArray(monthly, dims="month", coords={"month": np.arange(1, 13)})
+            coefficient_name, coefficient = "monthly_ratio", monthly
+    except SchemaError as exc:
+        raise ValueError(str(exc)) from exc
+    state = xr.Dataset({coefficient_name: output}, attrs=dict(
+        calibration_source_id=primary.attrs["source_id"], unit=unit, split="train",
+        retained_entity_id=actual_station["entity_id"], retained_latitude=actual_station["lat"],
+        retained_longitude=actual_station["lon"], training_end=str(pd.Timestamp(labels[1][-1])),
+        training_count=len(x),
+    ))
+    receipt = dict(status="DERIVED", method=f"independent earlier UTC {cadence} station ratio",
+        records=len(x), fields=[coefficient_name], source_id=reference.attrs["source_id"], coefficient=coefficient,
+        training_start=str(pd.Timestamp(labels[1][0])), training_end=state.attrs["training_end"],
+        used_application_values_for_fitting=False)
+    return state, receipt
+
+
+def attach_resources(context, declared, scan, graph, registry, primary_row, stack, *,
+                     full, sample_window=None, sample_phase=None, use_catalogue=True, uploaded_grid_history=None):
     from ecodata.algorithms.platform_search import make_context
+    from ecodata.algorithms.prior_graph_replay import enabled_graph, validate_replay_binding
 
     variable = context.variable
     matching = [bundle.dataset for bundle in context.sources if variable in bundle.dataset]
@@ -381,6 +553,8 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
         raise ValueError("Requested resource target variable is not present")
     primary = matching[0]
     wanted = needed_resources(graph, registry)
+    if context.parameters.get("_daily_fixed_ratio_only") is True:
+        wanted -= {"training_reference", "historical_simulation"}
     settings = {key: scan[key] for key in _CATALOGUE_KEYS if scan.get(key)}
     missing = wanted - declared.keys()
     if wanted & _TERRAIN_PORTS.keys() and not (declared.keys() & _TERRAIN_PORTS.keys()):
@@ -392,8 +566,14 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
     grid_history = [] if grid_nodes else None
     if grid_nodes:
         missing.add("training_reference")
-    found = _catalogue(scan, primary, variable, missing, stack, grid_history=grid_history)
+    found = (_catalogue(scan, primary, variable, missing, stack, grid_history=grid_history)
+             if use_catalogue else {})
     found.update(declared)
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    idw_affine = any(node["algorithm"] == "bias.station_affine" and len(node["parents"]) == 1
+                     and nodes.get(node["parents"][0], {}).get("algorithm") == "fusion.idw"
+                     for node in nodes.values())
+    idw_measured_source = None
     terrain = {role: found.pop(role) for role in tuple(found) if role in _TERRAIN_PORTS}
     has_grid_history = bool(grid_history) or uploaded_grid_history is not None
     if not found and not has_grid_history:
@@ -402,6 +582,51 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
     # assignment is required when separate application identities share a graph.
     if len(matching) > 1 and (has_grid_history or any(role in _PRIOR for role in found)):
         raise ValueError("Prior resources require an unambiguous application source")
+    replay = enabled_graph(graph)
+    from ecodata.algorithms.station_series import (
+        DAILY_RECOVERY, HOURLY_BASELINES, select_daily_eqm_trial_support, station_target_from_dataset,
+        validate_daily_eqm_binding, validate_station_history_binding,
+    )
+
+    operations = {node["algorithm"] for node in graph["nodes"]}
+    hourly_needed = bool(operations & HOURLY_BASELINES)
+    hourly_station = context.parameters.get("verified_station_target") if hourly_needed else None
+    if hourly_needed and not hourly_station and "training_reference" in found:
+        history = found["training_reference"][0]
+        # A unique authoritative history explicitly tied to this input can
+        # supply the station location too, without a second hand-bound file.
+        if (primary.attrs.get("source_id") and history.attrs.get("ecodata_resource_for") == primary.attrs["source_id"]
+                and history.attrs.get("ecodata_resource_variable") == variable):
+            hourly_station = station_target_from_dataset(history, variable)
+    daily_eqm = bool(operations & DAILY_RECOVERY and "bias.xsdba_eqm" in operations
+                     and set(primary[variable].dims) == {"time", "lat", "lon"}
+                     and primary.sizes["lat"] > 1 and primary.sizes["lon"] > 1)
+    if daily_eqm and (not {"training_reference", "historical_simulation"} <= set(found) or "fitted_state" in found):
+        raise ValueError("Daily grid EQM requires matched earlier simulation and independent training grid")
+    original_eqm_grid = None
+    if daily_eqm and not full and primary_row.get("format") in {"NetCDF", "HDF5-NetCDF", "HDF5"}:
+        from .scan import local_member
+
+        original_eqm_grid = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(primary_row)), cache=False))
+    if replay and (not {"training_reference", "historical_simulation"} <= set(found) or "fitted_state" in found):
+        raise ValueError("Historical replay needs separate earlier simulation and independent training observations, not a fitted state")
+    from ecodata.algorithms.prior_graph_replay import OPT_IN, STATION_SERIES_BRIDGE, station_series_grid_replay_steps
+
+    nodes = {node["id"]:node for node in graph["nodes"]}
+    station_replay_target = None
+    for node in nodes.values():
+        parent = nodes.get(node["parents"][0], {}) if len(node["parents"]) == 1 else {}
+        upstream_refs = parent.get("parents", ())
+        upstream = nodes.get(upstream_refs[0], {}) if len(upstream_refs) == 1 else {}
+        if (node.get("parameters", {}).get(OPT_IN) is True
+                and parent.get("algorithm") == STATION_SERIES_BRIDGE
+                and upstream.get("algorithm") in station_series_grid_replay_steps(node["algorithm"])):
+            history = found["training_reference"][0]
+            if (history.attrs.get("ecodata_resource_for") != primary.attrs.get("source_id")
+                    or history.attrs.get("ecodata_resource_variable") != variable):
+                raise ValueError("Station replay gauge requires an explicit matching raw source and variable binding")
+            station_replay_target = (context.parameters.get("verified_station_target")
+                                     or station_target_from_dataset(history, variable))
     cutoff = None
     if has_grid_history or set(found) & _PRIOR:
         extent = primary_row.get("time_coverage")
@@ -409,6 +634,12 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
             cutoff = pd.Timestamp(extent[0], unit="s")
         elif full and "time" in primary[variable].dims:
             cutoff = _clock(primary[variable])[0]
+    raw_fixed_daily = (not replay and _is_direct_daily_ratio_reconstruction(graph)
+                       and {"training_reference", "historical_simulation"} <= set(found)
+                       and "fitted_state" not in found and context.parameters.get("fitted_state") is None)
+    hourly_ratio = (_direct_hourly_ratio_method(graph) if not replay
+                    and {"training_reference", "historical_simulation"} <= set(found)
+                    and "fitted_state" not in found and context.parameters.get("fitted_state") is None else None)
     parsed = [("primary", primary)]
     receipts = {}
     if grid_nodes and (has_grid_history or "training_reference" in found):
@@ -438,8 +669,23 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
             found["auxiliary"] = (assembled, auxiliary_receipt)
             receipts["training_reference"] = dict(evidence["history_files"][0], files=evidence["history_files"])
             receipts["grid_training_pairs"] = evidence
+    deferred_coarse = None
+    projection_on_upstream = any(node["algorithm"] == "raster_task.coarse_consistency" for node in graph["nodes"])
     for role, (ds, receipt) in found.items():
         reject_protected(ds)
+        if (sample_window is not None and role not in _PRIOR
+                and not (role == "auxiliary" and "grid_training_pairs" in receipts)):
+            if sample_phase == "acceptance" and (role in {"observations", "coarse_reference"}):
+                raise ValueError("验证窗口不能作为观测拟合资源；请绑定独立的历史训练资源")
+            if "time" in ds.coords:
+                if ds.time.dtype.kind != "M" or ds.time.ndim != 1:
+                    raise ValueError(f"{role} requires a verifiable calendar in a frozen workflow")
+                dimension, = ds.time.dims
+                ds = ds.isel({dimension: sample_window.indices(ds.time.values)})
+                if not ds.sizes[dimension]:
+                    raise ValueError(f"{role} lacks data inside the selected partition")
+            elif role == "auxiliary" and any(dim.casefold() in {"time", "date", "datetime"} for dim in ds.dims):
+                raise ValueError("Cannot prove auxiliary time partition")
         # A trial must never materialize an unbounded catalogue input.
         if not full and sum(field.size for field in ds.data_vars.values()) > 2_000_000:
             raise ValueError(f"{role} exceeds the bounded trial window; provide a scoped resource")
@@ -454,7 +700,17 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
             origin = ds.attrs.get("ecodata_resource_provenance") or ds.attrs.get("source_role")
             if str(origin).casefold() not in _MEASURED:
                 raise ValueError(f"{role} requires measured provenance")
-        if role in _PRIOR:
+        if replay and role in {"training_reference", "historical_simulation"}:
+            validate_replay_binding(role, ds, primary, variable, cutoff)
+        elif daily_eqm and role in {"training_reference", "historical_simulation"}:
+            if original_eqm_grid is not None:
+                ds = select_daily_eqm_trial_support(ds, primary, original_eqm_grid, variable)
+            validate_daily_eqm_binding(role, ds, primary, variable, cutoff=cutoff)
+            ds = ds.copy(deep=False)
+            ds[variable].attrs = dict(ds[variable].attrs, split="train")
+        elif role == "training_reference" and hourly_station:
+            validate_station_history_binding(ds, primary, variable, hourly_station, cutoff=cutoff)
+        elif role in _PRIOR and not (raw_fixed_daily and role in {"training_reference", "historical_simulation"}):
             _check_prior(role, ds, primary, variable, cutoff)
         if role in {"training_reference", "coarse_reference"}:
             from ecodata.algorithms.platform_search import _observation_dataset
@@ -463,20 +719,60 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
             single_epoch = registry is not None and any(
                 registry.get(node["algorithm"]).spec.input_contract.get("source_roles") == ["target_geometry"]
                 for node in graph["nodes"])
+            # The generic normalized table deliberately does not copy file attrs.
+            # This live scoped route needs the real original measured-file identity.
+            if idw_affine:
+                idw_measured_source = ds.attrs.get("source_id")
+                if not isinstance(idw_measured_source, str) or not idw_measured_source.strip():
+                    raise ValueError("IDW affine requires identified original interpolation measurements")
             ds = _observations(ds, primary, variable, single_epoch=single_epoch)
-        parsed.append((canonical, ds))
-        receipts[role] = receipt
-    spatial = "coarse_reference" in found
+        if role == "coarse_reference" and projection_on_upstream:
+            deferred_coarse = ds
+            receipts[role] = dict(receipt, geometry_check="at_actual_projection_input")
+        else:
+            parsed.append((canonical, ds))
+            receipts[role] = receipt
+    spatial = "coarse_reference" in found and deferred_coarse is None
     request = dict(task="spatial" if spatial else "temporal", variable=variable,
                    unit=primary[variable].attrs.get("units"), semantic_type=context.semantic_type,
                    target_lat=context.target_lat, target_lon=context.target_lon,
-                   allow_training=bool(set(found) & _PRIOR or "observations" in found
-                                       or "grid_training_pairs" in receipts),
+                   allow_training=not (replay or raw_fixed_daily or hourly_ratio) and bool(set(found) & _PRIOR or "observations" in found
+                                         or "grid_training_pairs" in receipts),
+                   parameters=({"target_grid":context.parameters["target_grid"]}
+                               if "target_grid" in context.parameters else {}),
                    requirements={"require_coarse_consistency": spatial}, **settings)
     prepared, _, _ = make_context(parsed, request)
+    if idw_measured_source and prepared.observations is not None:
+        prepared.observations.attrs["source_id"] = idw_measured_source
     prepared_receipts = dict(prepared.parameters.get("resource_preparation", {}))
     for role, evidence in receipts.items():
         prepared_receipts[role] = {**evidence, **prepared_receipts.get(role, {})}
     params = {**context.parameters, **prepared.parameters, "resource_preparation": prepared_receipts}
+    if raw_fixed_daily:
+        state, evidence = _fit_direct_daily_ratio(primary, found["historical_simulation"][0],
+            found["training_reference"][0], variable, cutoff)
+        params["fitted_state"] = state
+        prepared_receipts["fitted_state"] = evidence
+    if hourly_ratio:
+        state, evidence = _fit_direct_station_ratio(primary, found["historical_simulation"][0],
+            found["training_reference"][0], variable, cutoff, hourly_method=hourly_ratio)
+        params["fitted_state"] = state
+        # Calendar KNN may now fit measured strictly earlier hours. The eager
+        # generic fitter above never sees or replaces the verified ratio.
+        params["allow_training"] = True
+        prepared_receipts["fitted_state"] = evidence
+    if deferred_coarse is not None:
+        params["coarse_reference"] = deferred_coarse
+    if station_replay_target is not None:
+        params["verified_station_target"] = station_replay_target
+    if hourly_station and cutoff is not None:
+        params.update(verified_station_target=hourly_station, station_history_application_start=str(cutoff))
+    if replay:
+        # The historical and reference numerical arrays are not usable until
+        # B's actual resolved application prefix is known. Never keep an eager fit.
+        for name in ("training_reference", "historical_simulation", "fitted_state", "entity_history", "calibration_source_id"):
+            params.pop(name, None)
+            prepared_receipts.pop(name, None)
+        params["prior_replay_application_start"] = str(cutoff)
     context = replace(context, parameters=params, auxiliaries=prepared.auxiliaries, observations=prepared.observations)
     return _attach_terrain(context, terrain, graph, registry, full=full)

@@ -193,20 +193,31 @@ def reproject_fields(source, target, variables, method):
         raise SchemaError("投影转换支持最近邻和双线性")
     crs = CRS.from_user_input(source.attrs["crs"])
     target_crs = CRS.from_user_input(target.attrs["crs"])
-    if crs == target_crs and np.array_equal(source.lat,target.lat) and np.array_equal(source.lon,target.lon):
+    source_x, source_y = spatial_axes(source)
+    target_x, target_y = spatial_axes(target)
+    source_spatial = (source_y, source_x)
+    spatial = (target_y, target_x)
+    if (crs == target_crs and source_spatial == spatial
+            and all(np.array_equal(source[axis], target[axis]) for axis in spatial)):
         return source, None
-    from ecodata.spatial.regridding import TOTAL_REPROJECTION_REASON, requires_total_conservation
+    from ecodata.spatial.regridding import (TOTAL_REPROJECTION_REASON, mark_nonconservative_warp_support,
+                                          requires_total_conservation)
     if any(requires_total_conservation(source, name) for name in variables):
         raise SchemaError(TOTAL_REPROJECTION_REASON)
     variable = variables[0]
-    spatial = ("lat", "lon")
     template = target[[variable]].isel({dim: 0 for dim in target[variable].dims if dim not in spatial}, drop=True)
     _, target_transform, _ = raster_plane(template, variable)
     target_shape = tuple(target.sizes[axis] for axis in spatial)
     fields = {}
     coords = {axis: target[axis] for axis in spatial}
     for name in variables:
-        leading = tuple(dim for dim in source[name].dims if dim not in spatial)
+        # Projected easting/northing are the real raster plane, not slices
+        # along time or elevation. Keep those names until the actual warp.
+        if not set(source_spatial) <= set(source[name].dims):
+            raise SchemaError("要转换的栅格变量没有其声明的空间坐标轴")
+        leading = tuple(dim for dim in source[name].dims if dim not in source_spatial)
+        if set(leading) & set(spatial):
+            raise SchemaError("空间转换后的坐标轴名称与其他保留维度冲突")
         shape = tuple(source.sizes[dim] for dim in leading)
         warped = np.full((*shape, *target_shape), np.nan)
         for slot in np.ndindex(shape):
@@ -216,13 +227,18 @@ def reproject_fields(source, target, variables, method):
             reproject(plane, output, src_transform=transform, src_crs=crs,
                       dst_transform=target_transform, dst_crs=target_crs, src_nodata=np.nan,
                       dst_nodata=np.nan, resampling=getattr(Resampling, method))
-            warped[slot] = output[::-1]
+            row_order = slice(None, None, -1) if target[target_y][1] > target[target_y][0] else slice(None)
+            column_order = slice(None, None, -1) if target[target_x][1] < target[target_x][0] else slice(None)
+            warped[slot] = output[row_order, column_order]
         fields[name] = ((*leading, *spatial), warped, dict(source[name].attrs))
         coords.update({key: value for key, value in source[name].coords.items()
                        if set(value.dims) <= set(leading) and key not in coords})
     for name in ("time_bounds", "time_qc"):
         if name in source and "time" in coords:
             fields[name] = source[name]
-    aligned = xr.Dataset(fields,coords=coords,attrs=dict(source.attrs,crs=target.attrs["crs"],spatial_x="lon",spatial_y="lat"))
-    return aligned,dict(operation="CRS/网格/范围对齐", source_crs=crs.to_string(),
-                         target_crs=target_crs.to_string(),method=method)
+    aligned = xr.Dataset(fields,coords=coords,attrs=dict(source.attrs,crs=target.attrs["crs"],spatial_x=target_x,spatial_y=target_y))
+    report = dict(operation="CRS/网格/范围对齐", source_crs=crs.to_string(),
+                  target_crs=target_crs.to_string(), method=method)
+    if mark_nonconservative_warp_support(source, aligned, variables, method):
+        report["destination_area_statistic_verified"] = False
+    return aligned, report

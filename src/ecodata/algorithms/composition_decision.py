@@ -44,6 +44,158 @@ class PrimaryWeightedMean:
         except ValueError:return []
         return [dict(primary_index=i,primary_share=float(rng.uniform(.5,1))) for i in range(len(context.sources))]
 
+    @staticmethod
+    def _verified_kriging_peers(context):
+        from ecodata.algorithms.station_level_plane import selected_kriging_plane
+
+        selected=[]
+        for bundle in context.sources:
+            _,height=selected_kriging_plane(replace(context,sources=(bundle,)))
+            if height is not None:
+                selected.append(height)
+        if not selected:
+            return None
+        chosen=selected[0]
+        ids=set()
+        times=[]
+        for bundle in context.sources:
+            ds=bundle.dataset
+            field=ds[context.variable]
+            z=field.coords.get("z")
+            if (z is None or z.size != 1 or z.dims not in ((),("z",)) or z.dtype.kind not in "iuf"
+                    or not np.isfinite(z).all() or float(np.asarray(z).ravel()[0]) != chosen
+                    or z.attrs.get("units") != "m" or z.attrs.get("standard_name") == "air_pressure"
+                    or z.attrs.get("bounds") or z.encoding.get("bounds")):
+                raise SemanticError("Selected-height fusion peers need the same explicit metre height without pressure or layer pooling")
+            stamp=field.coords.get("time")
+            if stamp is None or stamp.dims != () or stamp.dtype.kind != "M" or np.isnat(stamp.values):
+                raise SemanticError("Selected-height fusion peers need the same actual scalar time with explicit UTC")
+            clocks={str(v).strip().casefold() for group in (ds.attrs,field.attrs,stamp.attrs)
+                    for key in ("time_basis","timezone") if (v:=group.get(key)) is not None and str(v).strip()}
+            if not clocks or not clocks <= {"utc","etc/utc","z","+00:00"}:
+                raise SemanticError("Selected-height fusion peers need the same actual scalar time with explicit UTC")
+            times.append(stamp.values)
+            identity=ds.attrs.get("source_id")
+            if not isinstance(identity,str) or not identity.strip() or identity.strip() in ids:
+                raise SemanticError("Selected-height fusion requires distinct source identities")
+            ids.add(identity.strip())
+        if any(t != times[0] for t in times):
+            raise SemanticError("Selected-height fusion peers need the same actual scalar time with explicit UTC")
+        return chosen
+
+    @staticmethod
+    def _verified_extreme_station_peers(context):
+        """A calibrated point series needs actual scalar geometry and distinct peers."""
+        bundles = context.sources
+        v = context.variable
+        if not any(bundle.history and bundle.history[-1].method == "bias.xsdba_extreme"
+                   and v in bundle.dataset
+                   and bundle.dataset[v].attrs.get("physical_variable") == "precipitation_amount"
+                   and bundle.dataset[v].attrs.get("spatial_semantics") in {"point", "point_estimate"}
+                   for bundle in bundles):
+            return False
+        from ecodata.algorithms.station_series import _intervals, _regular_times, _same_station, _station_location
+
+        day = np.timedelta64(1, "D")
+        common_station = None
+        common_bounds = None
+        identities = set()
+        for bundle in bundles:
+            ds = bundle.dataset
+            if v not in ds or ds[v].dims != ("time",):
+                raise SchemaError("Extreme station blending needs an actual series on one surveyed site")
+            field = ds[v]
+            actual = _station_location(ds, v)
+            identity = actual["source_id"].strip()
+            if not identity or identity in identities:
+                raise SchemaError("Extreme station blending needs distinct model source identities")
+            identities.add(identity)
+            roles = {str(a.get("source_role")).strip().casefold() for a in (ds.attrs, field.attrs)
+                     if a.get("source_role")}
+            if not roles or not roles <= {"model", "simulation", "model_estimate", "forecast"}:
+                raise SchemaError("Extreme station blending needs independently identified model estimates")
+            if (field.attrs.get("physical_variable") != "precipitation_amount"
+                    or field.attrs.get("temporal_semantics") not in {"interval_total", "accumulation", "total"}
+                    or field.attrs.get("spatial_semantics") not in {"point", "point_estimate"}):
+                raise SchemaError("Extreme station blending needs the same actual daily precipitation total")
+            times = _regular_times(ds, field, day)
+            _, actual_bounds, _ = _intervals(ds, times, day, required=True)
+            if common_station is None:
+                common_station, common_bounds = actual, actual_bounds
+            else:
+                _same_station(actual, common_station)
+                if not np.array_equal(actual_bounds.values, common_bounds.values):
+                    raise SchemaError("Extreme station blending needs matching verified UTC day intervals")
+        return True
+
+    @staticmethod
+    def _verified_calendar_peers(context):
+        """Track actual earlier-calendar estimates, never pool different sites or scored days."""
+        from .calendar_site_fallback import CALENDAR, verified_calendar_fallback
+
+        selected = [i for i, source in enumerate(context.sources)
+                    if source.history and source.history[-1].method == CALENDAR]
+        if not selected:
+            return None
+        if len(context.sources) != 2 or len(selected) != 1:
+            raise SchemaError("Calendar weighting requires one verified live calendar result and one independent original modeled peer")
+        donor, = selected
+        peer = context.sources[1-donor]
+        v = context.variable
+        field = peer.dataset.get(v)
+        time = peer.dataset.coords.get("time")
+        if (peer.history or field is None or time is None or field.attrs.get("recovery_mask")
+                or field.attrs.get("spatial_semantics") != "point" or not np.isfinite(field).all()):
+            raise SchemaError("Calendar weighting needs a complete independent original modeled station peer, not another filled product")
+        if any(str(a[key]).strip().casefold() not in {"utc", "etc/utc", "z", "+00:00"}
+               for a in (peer.dataset.attrs, field.attrs, time.attrs)
+               for key in ("timezone", "time_basis") if a.get(key)):
+            raise SchemaError("Calendar weighting needs the same explicit UTC clock on both original daily sources")
+        # This common guard checks true same-site IDs/position, paired daily
+        # edges, independent source identities and the earlier measured fit.
+        scope = verified_calendar_fallback(context, 1-donor)
+        return donor, scope
+
+    @staticmethod
+    def _verified_live_rf_model_peer(context):
+        """A declared RF+peer mix uses independent unscored original roles."""
+        from .native_nearest_edk import _identity, _protected, _ROLE_LABELS
+        from .station_rf_native_roles import A, BACKGROUND, CLOCK, INPUT_IDS, _is_surface
+
+        if len(context.sources)!=2:
+            return None
+        live=[(i,bundle.history[-1]) for i,bundle in enumerate(context.sources)
+              if bundle.history and bundle.history[-1].method in {A,BACKGROUND}]
+        if len(live)!=1:
+            return None
+        i,event=live[0]
+        rf=context.sources[i].dataset
+        raw=context.sources[1-i]
+        peer=raw.dataset
+        rf_field,pf=rf.get(context.variable),peer.get(context.variable)
+        ids=event.parameters.get(INPUT_IDS)
+        if (rf_field is None or not _is_surface(rf,rf_field)
+                or event.parameters.get(CLOCK)!=str(rf_field.time.values)
+                or event.parameters.get("verified_distinct_same_utc_model_covariates") is not True
+                or event.parameters.get("estimated_at_grid_centres_not_measured") is not True
+                or rf_field.attrs.get("source_role")!="model_estimate"
+                or rf_field.attrs.get("spatial_semantics")!="grid_estimate"
+                or not isinstance(ids,(list,tuple)) or len(ids)!=3 or len(set(ids))!=3
+                or not all(ids) or ids[0]!=_identity(rf) or _protected(rf.attrs,rf_field.attrs)):
+            raise SemanticError("Verified RF weighting needs the live same-UTC fitted prediction and its independent original inputs")
+        if (raw.history or pf is None or not _identity(peer) or _identity(peer) in ids
+                or peer.attrs.get("source_role") not in {"simulation","forecast","model_estimate"}
+                or pf.attrs.get("source_role",peer.attrs["source_role"]) not in {"simulation","forecast","model_estimate"}
+                or _protected(peer.attrs,pf.attrs) or any(label in peer.data_vars for label in _ROLE_LABELS)):
+            raise SemanticError("Verified RF weighting needs a distinct unscored original model peer, not a reused fit input or held data")
+        if (not _is_surface(peer,pf) or pf.time.values!=rf_field.time.values
+                or not pf.attrs.get("units") or not pf.attrs.get("physical_variable")
+                or pf.attrs.get("spatial_semantics")!="grid_estimate"
+                or not np.isfinite(pf.values).all()):
+            raise SemanticError("Verified RF weighting needs a complete original peer of the same actual UTC and compatible grid support")
+        return dict(verified_independent_RF_model_peer=True, verified_RF_peer_utc=str(rf_field.time.values),
+                    verified_RF_original_roles_distinct_from_peer=True)
+
     def compatibility(self, context):
         from ecodata.fusion.weighted import aligned_fields
 
@@ -54,8 +206,20 @@ class PrimaryWeightedMean:
             reasons.append("At least two sources and an explicit primary index required")
         if not isinstance(share,(int,float)) or not .5<share<1:
             reasons.append("A dominant primary share in (.5,1) required")
+        station_grid_products = {"station_grid_prior_" + method for method in ("ratio", "monthly_ratio", "affine")}
+        if any(str(source.dataset.attrs.get(key, "")) in station_grid_products
+                for source in context.sources for key in ("fusion_method", "calibration_signature")):
+            # This product intentionally retains real gauge observations beside
+            # estimates. Averaging the entire field would change those records
+            # and can erase their recovery mask. A separate estimate channel
+            # needs its own physical contract; do not just drop that provenance.
+            reasons.append("Station-grid products protect retained observations; a separate modeled estimate field is required for averaging")
         if not reasons:
             try:
+                self._verified_kriging_peers(context)
+                self._verified_extreme_station_peers(context)
+                self._verified_calendar_peers(context)
+                self._verified_live_rf_model_peer(context)
                 fields = aligned_fields(context.sources, context.variable)
                 for attribute in ("spatial_semantics", "temporal_semantics"):
                     if len({field.attrs.get(attribute) for field in fields}) != 1:
@@ -65,7 +229,7 @@ class PrimaryWeightedMean:
         return Compatibility(not reasons,tuple(reasons))
 
     def run(self, context):
-        from ecodata.fusion.weighted import UncertaintyWeightedFusion, WeightedFusionConfig
+        from ecodata.fusion.weighted import UncertaintyWeightedFusion, WeightedFusionConfig, support_names
         check = self.compatibility(context)
         if not check.eligible:raise ValueError(str(check.reasons))
         n=len(context.sources);index=context.parameters["primary_index"];share=context.parameters["primary_share"]
@@ -75,7 +239,9 @@ class PrimaryWeightedMean:
             if len({s.dataset[context.variable].attrs.get(attr) for s in context.sources})!=1:
                 raise ValueError("Incompatible source semantics: "+attr)
         for source,weight in zip(context.sources,weights):
-            ds=source.dataset[[context.variable]].copy()
+            original = source.dataset
+            supports = sorted(name for name in support_names(original[context.variable]) if name in original)
+            ds=original[[context.variable, *supports]].copy()
             ds["_mix_scale"]=xr.full_like(ds[context.variable],1/np.sqrt(weight))
             ds["_mix_scale"].attrs["units"]="declared coefficient scale; not observational uncertainty"
             sources.append(EcoDataBundle(ds))
@@ -86,7 +252,41 @@ class PrimaryWeightedMean:
                 raise ValueError("Source interval supports differ")
             ds["time_bounds"]=context.sources[0].dataset.time_bounds
         ds.attrs.update(fusion_method="declared_primary_weighted_mean",uncertainty_estimated=False)
-        return AlgorithmResult(EcoDataBundle(ds,result.history),self.spec.id,dict(primary_index=index,weights=weights,uncertainty_estimated=False))
+        detail=dict(primary_index=index,weights=weights,uncertainty_estimated=False)
+        if rf_peer := self._verified_live_rf_model_peer(context):
+            detail.update(rf_peer)
+        if (calendar := self._verified_calendar_peers(context)) is not None:
+            donor, scope = calendar
+            origin = context.sources[donor].dataset
+            old_name = origin[context.variable].attrs["recovery_mask"]
+            name = context.variable + "__calendar_estimated_contributor"
+            ds[name] = origin[old_name].assign_attrs(
+                provenance="independent earlier calendar site-day estimate contributes to weighted model; not a new observation or output repair mask")
+            attrs = dict(ds[context.variable].attrs)
+            attrs.pop("recovery_mask", None)
+            attrs.update(source_role="model_estimate", ecodata_resource_provenance="model_estimate",
+                         modeled_calendar_contributor_mask=name)
+            ds[context.variable].attrs = attrs
+            ds.attrs.update(source_role="model_estimate", ecodata_resource_provenance="model_estimate")
+            ds.attrs.pop("uncertainty_covariance_assumption", None)
+            detail.update(calendar_station_pair=scope, calendar_donor_weight=weights[donor],
+                          earlier_calendar_contributor_mask=name)
+        height=self._verified_kriging_peers(context)
+        if self._verified_extreme_station_peers(context):
+            detail.update(daily_station_support_verified=True, distinct_sources_verified=True)
+        if height is not None:
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
+            detail.update(selected_height_m=height,distinct_sources_verified=True)
+        from .quality_declared_primary import RECEIPT, native_primary_model_ids
+
+        history = result.history
+        if identities := native_primary_model_ids(context):
+            # The inverse-variance implementation is only reused as a
+            # linear-combination kernel; its record is not this estimator.
+            detail[RECEIPT] = identities
+            ds.attrs.pop("uncertainty_covariance_assumption", None)
+            history = (replace(history[-1], method=self.spec.id, parameters={**detail}),)
+        return AlgorithmResult(EcoDataBundle(ds,history),self.spec.id,detail)
 
 
 def chains(stages, registry):

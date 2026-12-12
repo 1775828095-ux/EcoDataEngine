@@ -279,6 +279,38 @@ def plan_connection(registry, context, algorithm, parameters, *, rejected, resou
 
     steps = parent_bridge_steps(registry, context, algorithm, parameters,
                                 rejected=rejected, deferred_resources=True)
+    if algorithm == "spatial.xarray_cubic" and len(context.sources) == 1 \
+            and parameters.get("cubic_gap_policy") == "linear_interior":
+        from .raster_gap_prediction import isolated_interior_grid_gaps
+
+        if (_runnable(registry, "reconstruction.grid_gap_linear") is not None
+                and isolated_interior_grid_gaps(context.sources[0].dataset, context.variable)):
+            steps.setdefault(0, []).append({
+                "algorithm": "reconstruction.grid_gap_linear",
+                "parameters": {"grid_gap_recovery": True, "grid_gap_interior_only": True},
+                "effect": "authorized_interior_grid_gap_recovery",
+            })
+    daily = {"reconstruction.daily_linear", "reconstruction.daily_nearest", "reconstruction.daily_ffill"}
+    from .station_series import (HOURLY_BASELINES, SAMPLED_HOURLY_BASELINES,
+                                 verified_hourly_station_grid_edge)
+
+    recent = context.sources[0].history if len(context.sources) == 1 else ()
+    sampled_hourly = (algorithm in SAMPLED_HOURLY_BASELINES and recent
+                      and recent[-1].method == "bridge.grid_to_points")
+    verified_hourly_grid = recent and verified_hourly_station_grid_edge(context, algorithm)
+    if ((algorithm in daily | HOURLY_BASELINES or sampled_hourly or verified_hourly_grid) and len(context.sources) == 1
+            and context.parameters.get("verified_station_target") is not None):
+        candidate = _runnable(registry, "bridge.station_series")
+        hint = {"series_kind": "daily_precipitation" if algorithm in daily else "hourly"}
+        if candidate is not None:
+            local = replace(context, parameters={**context.parameters, **hint})
+            compatible = candidate.compatibility(local)
+            if compatible.eligible:
+                steps.setdefault(0, []).append({"algorithm": "bridge.station_series", "parameters": hint,
+                                               "effect": "verified_one_station_series"})
+            else:
+                rejected.append({"parent":"source:0", "bridge":"bridge.station_series",
+                                 "reason":"; ".join(compatible.reasons)})
     if needs_aligned_parents(algorithm):
         local = replace(context, parameters={**context.parameters, **parameters})
         from .port_contracts import PortState

@@ -204,7 +204,7 @@ class Executor:
         self.context_resources={}
         if context.observations is not None:self.context_resources['observations']=context.observations
         if context.auxiliaries:self.context_resources['auxiliaries']=context.auxiliaries
-        for name in ('training_reference','historical_simulation','prior_resources','degradation_operator','coarse_reference','target_grid','entity_history','reconstruction'):
+        for name in ('training_reference','historical_simulation','prior_resources','degradation_operator','coarse_reference','target_grid','cubic_target_grid','raster_cubic_target_grid','station_interpolation_target_grid','gp_pressure_observations','gp_universal_observations','gp_independent_station_observations','edk_independent_station_observations','qa_independent_station_observations','rf_background_independent_station_observations','rf_joint_independent_station_observations','rf_joint_independent_weather','entity_history','reconstruction'):
             if name in context.parameters:self.context_resources[name]=context.parameters[name]
         self.adapters['resource.context','run']=NodeAdapter({}, {'resource':Port('task_resource',('role',))},
             lambda inputs,params,external:{'resource':external['resource:'+params['resource']]})
@@ -236,7 +236,7 @@ class Executor:
             {'state':Port('fitted_state',('source_id','training_end'))},update)
         self.engine=NumericalDAGExecutor(self.adapters,version=CONTRACT)
 
-    def execute(self,records,sink, *, measure_variable=None):
+    def execute(self,records,sink, *, measure_variable=None, keep_bundle=False):
         # Search records contain sibling proposals, including failed branches.
         # Only the requested subgraph may supply adapters and named channels.
         reachable=set()
@@ -258,7 +258,12 @@ class Executor:
             plugin = self.registry.get(identifier)
             contract=plugin.spec.input_contract
             resource_names=[name for name in self.context_resources
-                            if name not in {'entity_history','reconstruction'} or name in contract.get('requires_resources',())]
+                            if (name not in {'entity_history','reconstruction'} or name in contract.get('requires_resources',()))
+                            and (name != 'cubic_target_grid' or identifier in
+                                 {'spatial.xarray_cubic','raster_task.spatial.xarray_cubic'})
+                            and (name != 'raster_cubic_target_grid' or identifier == 'raster_task.spatial.xarray_cubic')
+                            and (name not in {'station_interpolation_target_grid','gp_pressure_observations','gp_universal_observations','gp_independent_station_observations','edk_independent_station_observations','qa_independent_station_observations','rf_background_independent_station_observations','rf_joint_independent_station_observations','rf_joint_independent_weather'}
+                                 or name in contract.get('optional_resources', ()))]
             needs_state=(isinstance(plugin,PriorSeriesCalibration)
                 or bool(contract.get('requires_fitted_state') and 'entity_history' not in contract.get('requires_resources',())))
             state_required=needs_state and self.context.parameters.get('fitted_state') is not None
@@ -271,12 +276,139 @@ class Executor:
                     semantic_type=inputs['p0'].metadata.get('output_semantic_type', self.context.semantic_type),
                     observations=resources.get('observations'),auxiliaries=resources.get('auxiliaries',()),
                     parameters=dict(scientific,**{k:v for k,v in parameters.items()
-                                                   if k not in {"mode", "_ape_resources"}}),
+                                                   if k not in {"mode", "_ape_resources", "_training_replay_prefix", "_station_grid_prefix"}}),
                     validation_reference=None)
                 if state_required:
                     context=replace(context,parameters=dict(context.parameters,fitted_state=inputs['state'].value,
                         _observation_state_bound=inputs['state'].metadata.get('producer')=='resource.observation_state_update'))
+                if identifier == "raster_task.coarse_consistency":
+                    from .qp_affine_coarse_anchor import ANCHOR, INDEX, OPTION
+
+                    scoped = dict(context.parameters)
+                    scoped.pop(ANCHOR, None)
+                    if parameters.get(OPTION) is True and isinstance(parameters.get(INDEX), int):
+                        scoped[ANCHOR] = self.context.sources[parameters[INDEX]].dataset
+                    context = replace(context, parameters=scoped)
                 plugin=self.registry.get(identifier)
+                from .monthly_extreme_prior import KEY as MONTHLY_EXTREME, CONSUMERS as MONTHLY_PRIORS, bind as bind_monthly_extreme
+
+                if identifier in MONTHLY_PRIORS or identifier=="reconstruction.daily_month_mean":
+                    from .dag import DAGError
+                    from ecodata.core.exceptions import SchemaError
+
+                    if scope := parameters.get(MONTHLY_EXTREME):
+                        try:
+                            context=bind_monthly_extreme(context,self.context,scope,
+                                     self.registry.get("reconstruction.daily_month_mean"))
+                        except (ValueError,TypeError,IndexError,KeyError,SchemaError) as exc:
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                if identifier in {"fusion.spatiotemporal_detail","fusion.station_grid_ratio"}:
+                    from .detail_station_ratio_replay import KEY as DETAIL_GAUGE, native_target, bind as bind_detail_gauge
+
+                    from .dag import DAGError
+                    from ecodata.core.exceptions import SchemaError
+
+                    scope=parameters.get(DETAIL_GAUGE)
+                    try:
+                        if scope is True and identifier=="fusion.spatiotemporal_detail":
+                            context=native_target(context)
+                        elif isinstance(scope,dict) and identifier=="fusion.station_grid_ratio":
+                            context=bind_detail_gauge(context,self.context,scope,self.registry.get("fusion.spatiotemporal_detail"))
+                    except (ValueError,TypeError,IndexError,KeyError,SchemaError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                if identifier=="downscale.qp":
+                    from .qp_forest_prior import KEY as QP_FOREST_PRIOR, PARENTS as QP_FORESTS
+
+                    parent=inputs["p0"].metadata.get("algorithm") if arity==1 else None
+                    context=replace(context,parameters={**context.parameters,
+                                    QP_FOREST_PRIOR:parent if parent in QP_FORESTS else None})
+                if identifier in {"fusion.spatiotemporal_detail", "downscale.qp"}:
+                    from .detail_qp_area import KEY as DETAIL_QP, RAW as RAW_QP, native_detail_context, verified_area
+                    from .native_nearest_edk import _identity
+
+                    spec=parameters.get(DETAIL_QP)
+                    raw=parameters.get(RAW_QP)
+                    forwarded={k:v for k,v in context.parameters.items() if k not in (DETAIL_QP,RAW_QP)}
+                    context=replace(context, parameters=forwarded)
+                    if spec is True and identifier=="fusion.spatiotemporal_detail":
+                        context=native_detail_context(context)
+                    elif identifier=="downscale.qp" and (isinstance(spec,tuple) or isinstance(raw,tuple)):
+                        try:
+                            originals=[self.context.sources[i].dataset for i in raw if isinstance(i,int)] if raw is not None else [
+                                self.context.sources[i].dataset for i in spec]
+                            if raw is not None:
+                                from .spatiotemporal_detail import Reconstruction
+                                r=self.context.parameters.get("reconstruction")
+                                if not isinstance(r,Reconstruction):
+                                    raise ValueError("QP followed by Detail needs independently approved native area sources")
+                                originals.extend((r.fine,r.coarse))
+                            origins={_identity(d) for d in originals}
+                            if not all(origins) or len(origins)!=(4 if raw is not None else 2):
+                                raise ValueError("QP requires distinct original refinement and Detail inputs")
+                            proof=verified_area(context,origins,raw=raw is not None)
+                            context=replace(context,parameters={**context.parameters,DETAIL_QP:proof,
+                                                                RAW_QP:tuple(sorted(origins)) if raw is not None else None})
+                        except (ValueError, KeyError, TypeError, IndexError) as exc:
+                            from .dag import DAGError
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                visible_metpy_scope = None
+                if identifier == "fusion.visible_anchor_residual":
+                    from .visible_metpy_native_scope import native_visible_context
+                    from .visible_native_hourly_scope import DETAIL_KEY
+
+                    proof=None
+                    index=context.parameters.get("fine_index")
+                    if arity==2 and type(index) is int and index in (0,1):
+                        named=inputs["p"+str(index)].metadata
+                        if named.get("algorithm")=="fusion.spatiotemporal_detail":
+                            recipe=self.context.parameters.get("reconstruction")
+                            proof=dict(receipt=named.get("report") or {},
+                                       original_recipe=recipe)
+                    context=replace(context,parameters={**context.parameters,DETAIL_KEY:proof})
+                    try:
+                        context, visible_metpy_scope = native_visible_context(context)
+                    except (ValueError, TypeError, KeyError, IndexError) as exc:
+                        from .dag import DAGError
+
+                        raise DAGError(str(exc), details={"kind":"input_contract"}) from exc
+                gp_ordinary_scope = None
+                if identifier == "fusion.gp_residual":
+                    from .gp_native_ordinary_scope import scope as native_gp_before_ordinary
+
+                    try:
+                        context, gp_ordinary_scope = native_gp_before_ordinary(context)
+                    except (ValueError, TypeError, KeyError, IndexError) as exc:
+                        from .dag import DAGError
+
+                        raise DAGError(str(exc), details={"kind":"input_contract"}) from exc
+                if identifier=="fusion.station_rf_background":
+                    from .station_rf_pchip_background import bind as bind_live_pchip_background
+                    from .rf_original_nearest import LINEAR as LINEAR_BG_INPUT, ROOT as SCOPED_LINEAR_BG_ROOT
+
+                    actual=inputs["p0"].metadata if arity==1 else {}
+                    opts={**context.parameters,SCOPED_LINEAR_BG_ROOT:None}
+                    if actual.get("algorithm")==LINEAR_BG_INPUT and type(index:=parameters.get(SCOPED_LINEAR_BG_ROOT)) is int:
+                        opts[SCOPED_LINEAR_BG_ROOT]=self.context.sources[index].dataset
+                    context=bind_live_pchip_background(replace(context,parameters=opts),actual)
+                if identifier=="scale.semantic_stack":
+                    from .detail_stack_actual_epoch import KEY as DETAIL_STACK, actual_snapshot_pair
+
+                    if parameters.get(DETAIL_STACK) is True:
+                        try:
+                            context=actual_snapshot_pair(context,[inputs["p"+str(i)].metadata for i in range(arity)])
+                        except (ValueError,TypeError,KeyError) as exc:
+                            from .dag import DAGError
+
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                if identifier=="scale.semantic_stack" and arity==2:
+                    from .residual_stack_surface import bind as bind_live_residual_feature
+
+                    actual=[inputs["p"+str(i)].metadata for i in range(arity)]
+                    context=bind_live_residual_feature(context,actual)
+                if identifier == "scale.semantic_stack" and parameters.get("_scoped_stack_raw_unit_successor") is True:
+                    from .stack_physical_unit import checked_stack_source_context
+
+                    context = checked_stack_source_context(context)
                 named_output = plugin.spec.output_contract.get("variable")
                 if named_output and self.context.variable in self.named_targets:
                     context = replace(context, variable=named_output)
@@ -290,6 +422,19 @@ class Executor:
                             context = replace(context, variable=channel)
                 from .dag import DAGError
                 from ecodata.algorithms.task_resources import missing_resource_reasons, required_resources, resolve_context_resources
+                if identifier=="bias.xsdba_scaling" and arity==1:
+                    from .detail_balanced_prior import KEY as DETAIL_BALANCE, bind as bind_detail_replay
+                    from ecodata.core.exceptions import SchemaError
+
+                    spec=parameters.get(DETAIL_BALANCE)
+                    if inputs["p0"].metadata.get("algorithm")=="fusion.spatiotemporal_detail":
+                        if not isinstance(spec,dict):
+                            raise DAGError("Balanced Detail Scaling needs two actual original live source parents",
+                                           details={"kind":"input_contract"})
+                        try:
+                            context=bind_detail_replay(context,self.context,spec)
+                        except (ValueError,TypeError,KeyError,IndexError,SchemaError) as exc:
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
                 roles = required_resources(plugin.spec)
                 prepare_edge = not self.defer_resource_preparation or parameters.get("_ape_resources") is True
                 if (identifier == "bridge.points_to_grid"
@@ -299,7 +444,20 @@ class Executor:
 
                     context = bind_edge_target(context, self.resource_acquisition if prepare_edge else None)
                 if prepare_edge:
-                    context = resolve_context_resources(context, roles)
+                    from .station_series import HOURLY_BASELINES, prepare_station_history
+
+                    if identifier in HOURLY_BASELINES:
+                        context = prepare_station_history(context)
+                    else:
+                        context = resolve_context_resources(context, roles)
+                if identifier=="reconstruction.daily_month_mean" and arity==1:
+                    from .calendar_modeled_points import bind as bind_modeled_site_calendar
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        context=bind_modeled_site_calendar(context,phase=self.phase)
+                    except (ValueError,KeyError,TypeError,SchemaError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
                 if (prepare_edge and self.resource_acquisition is not None and "fitted_state" in roles
                         and context.parameters.get("fitted_state") is None):
                     from .task_resources import acquire_edge_training
@@ -310,13 +468,69 @@ class Executor:
                     raise DAGError('Missing required resource edges: ' + '; '.join(missing),
                                    details={"kind": "missing_resource", "requirements": missing,
                                             "resource_preparation": context.parameters.get("resource_preparation", {})})
+                if (prior_prefix := parameters.get("_training_replay_prefix")) is not None:
+                    from .prior_graph_replay import bind_replayed_prior
+
+                    try:
+                        context = bind_replayed_prior(context, self, prior_prefix)
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise DAGError(f"Prior history replay blocked: {exc}",
+                                       details={"kind": "input_contract"}) from exc
+                if (station_grid_prefix := parameters.get("_station_grid_prefix")) is not None:
+                    from .station_grid_workflow import bind_station_grid_parent
+
+                    try:
+                        context = bind_station_grid_parent(context, self, station_grid_prefix)
+                    except (ValueError, TypeError, KeyError, IndexError) as exc:
+                        raise DAGError(f"Daily station-grid history/pair binding blocked: {exc}",
+                                       details={"kind": "input_contract"}) from exc
+                from .rf_ordinary_model_parent import KEY as ORDINARY_RF_KEY, A as ORDINARY_RF_A, raw_scope as verify_native_ordinary
+                if identifier==ORDINARY_RF_A and parameters.get(ORDINARY_RF_KEY) is True:
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        epoch=verify_native_ordinary(context)
+                        context=replace(context,parameters={**context.parameters,ORDINARY_RF_KEY:epoch})
+                    except (SchemaError,ValueError,TypeError,KeyError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                from .rf_original_nearest import PRODUCERS as NEAR_RF_PRODUCERS, LINEAR as LINEAR_RF_A, KEY as NEAR_RF_KEY, recipe as check_rf_nearest
+                if identifier in NEAR_RF_PRODUCERS and parameters.get(NEAR_RF_KEY) is True:
+                    from ecodata.core.exceptions import SchemaError
+
+                    native=context.sources[0].dataset
+                    try:
+                        check_rf_nearest(native,native[context.variable],context.parameters.get("raster_target_times"),linear=identifier==LINEAR_RF_A)
+                    except (SchemaError,ValueError,TypeError,KeyError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                from .rf_prior_native_snapshot import KEY as NATIVE_RF_PRIOR, before_fit as verify_native_rf_prior
+                if parameters.get(NATIVE_RF_PRIOR) is True:
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        verify_native_rf_prior(context,identifier)
+                    except (SchemaError,ValueError,TypeError,KeyError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
                 declared = plugin.spec.input_contract.get('ports')
+                if (identifier=="spatial.median_filter" and arity==1
+                        and inputs["p0"].metadata.get("algorithm")=="features.galileo_nano"):
+                    from .galileo_projected_feature_lattice import smooth_scope
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        scoped_feature_parent=smooth_scope(context)
+                    except (SchemaError,ValueError,TypeError) as error:
+                        raise DAGError(str(error),details={"kind":"input_contract"}) from error
+                    if scoped_feature_parent is not None:
+                        declared={"learned_feature_lattice":dict(accepted_kinds=("grid",),
+                            required_dims=("feature_y","feature_x","embedding"),semantic_types=("continuous",),
+                            requires_crs=True,requires_unit=True)}
                 rebound = None
                 roles_declared = plugin.spec.input_contract.get("source_roles", ())
                 if declared or (arity == 2 and len(roles_declared) == 2):
                     from .port_contracts import contract_for_spec
 
-                    ports = list(contract_for_spec(plugin.spec, plugin).input_ports.values())
+                    ports = ([PortSpec(name=name, **definition) for name, definition in declared.items()]
+                             if declared else list(contract_for_spec(plugin.spec, plugin).input_ports.values()))
                     states = PortState.from_context(context)
                     # Use only already authorized parents with distinct declared roles.
                     # A positional parameter would make automatic reordering ambiguous.
@@ -337,6 +551,9 @@ class Executor:
                                            details=dict(kind="input_contract", actual_inputs={expected.name: state.model_dump()},
                                                         expected_inputs={expected.name: expected.model_dump()}))
                 if identifier == "temporal.xclim_statistics" and "ape_daily_window" in context.parameters:
+                    if arity == 1 and inputs["p0"].metadata.get("algorithm") == "temporal.raster_linear":
+                        raise DAGError("A verified raster-linear state sample axis cannot be replaced with archived daily values",
+                                       details={"kind":"input_contract"})
                     from ecodata.core.exceptions import SchemaError
 
                     policy = self.resource_acquisition or {}
@@ -350,6 +567,512 @@ class Executor:
                         raise DAGError(str(exc), details={"kind": "missing_resource", "requirements": [str(exc)]}) from exc
                     context = replace(context, parameters={key: value for key, value in context.parameters.items()
                                                            if key != "ape_daily_window"})
+                strict_uncertainty_sources = {"reconstruction.daily_linear", "raster_task.spatial.xarray_cubic",
+                                              "bias.prior_series_ratio", "bias.xsdba_scaling", "bias.xsdba_dqm",
+                                              "bias.xsdba_eqm", "bias.xsdba_qdm", "bias.xsdba_extreme"}
+                parent_metadata = [inputs["p"+str(i)].metadata for i in range(arity)]
+                if identifier=="fusion.gp_residual":
+                    from .gp_observation_interpolation_parent import (BACKGROUND_RF, DIRECT_BACKGROUND,
+                                                                      DIRECT_BACKGROUND_KEY)
+
+                    actual=arity==1 and parent_metadata[0].get("algorithm")==BACKGROUND_RF
+                    context=replace(context,parameters={**context.parameters,
+                                    DIRECT_BACKGROUND_KEY:DIRECT_BACKGROUND if actual else None})
+                from .detail_point_calibration import (CALIBRATORS as DETAIL_POINT_CONSUMERS, DETAIL as DETAIL_MODEL,
+                                                       bind as bind_detail_points, output as detail_point_output)
+
+                detail_point_scope=None
+                if identifier in DETAIL_POINT_CONSUMERS and arity==1:
+                    actual=parent_metadata[0]
+                    live=(actual.get("algorithm")=="bridge.select_time"
+                        and actual.get("uncertainty_value_producer")==DETAIL_MODEL)
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        context,detail_point_scope=bind_detail_points(context,identifier,is_live=live)
+                    except (ValueError,TypeError,KeyError,SchemaError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                weather_fitter_receipt=None
+                if identifier in {"downscale.qp","bias.dynamic_regime"}:
+                    from .station_rf_scoped_weather_upstream import COMPILE,prepare_fitter
+                    from ecodata.core.exceptions import SchemaError
+
+                    if parameters.get(COMPILE) is True:
+                        try:
+                            context,weather_fitter_receipt=prepare_fitter(context,identifier)
+                        except (ValueError,TypeError,KeyError,SchemaError) as exc:
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                live_modeled_weather=None
+                if identifier=="fusion.station_rf_weather" and arity==1:
+                    from .station_rf_weather_model_feature import bind as bind_modeled_weather
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        actual_parent=parent_metadata[0]
+                        context,live_modeled_weather=bind_modeled_weather(context,actual_parent.get("algorithm"),actual_parent.get("report") or {},self.context.sources)
+                    except (ValueError,TypeError,KeyError,SchemaError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                live_detail_weather=False
+                if (identifier=="fusion.station_rf_weather" and arity==1
+                        and parent_metadata[0].get("algorithm")=="bridge.select_time"):
+                    from .detail_weather_forest import bind as bind_detail_weather
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        context,live_detail_weather=bind_detail_weather(context)
+                    except (ValueError,TypeError,KeyError,SchemaError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                live_native_weather=None
+                if (identifier=="fusion.station_rf_weather" and arity==1 and not live_detail_weather
+                        and live_modeled_weather is None):
+                    from .native_weather_feature import bind as bind_native_weather
+
+                    context,live_native_weather=bind_native_weather(context,parent_metadata[0])
+                if identifier=="fusion.idw":
+                    from .plugins import LIVE_DETAIL_IDW_GEOMETRY
+
+                    opts={k:v for k,v in context.parameters.items() if k!="_live_detail_measured_idw_target"}
+                    if arity==1 and parent_metadata[0].get("algorithm")=="bridge.select_time":
+                        history=context.sources[0].history
+                        if len(history)>=2 and history[-2].method=="fusion.spatiotemporal_detail":
+                            opts["_live_detail_measured_idw_target"]=LIVE_DETAIL_IDW_GEOMETRY
+                    context=replace(context,parameters=opts)
+                if (identifier == "bias.dynamic_regime" and arity == 1
+                        and parent_metadata[0].get("algorithm") in {"fusion.station_rf_background","fusion.station_rf_joint","fusion.station_rf_weather"}):
+                    from .station_rf_edk_epoch import DIRECT, RESOURCE, scope as verified_forest_cohorts
+                    from ecodata.core.exceptions import SchemaError
+
+                    # The separate calibration resource is not the measured
+                    # cohort that already fitted A. Bind it only after the same
+                    # verified native-UTC two-cohort check used for live RF.
+                    scoped = dict(context.parameters, **{
+                        DIRECT: True, RESOURCE: context.parameters.get("calibration_observations")})
+                    try:
+                        checked, _ = verified_forest_cohorts(replace(context, parameters=scoped),
+                                                             label="Live station RF→dynamic calibration",
+                                                             producer=parent_metadata[0]["algorithm"])
+                        context = replace(checked, parameters=context.parameters)
+                    except (ValueError, TypeError, KeyError, SchemaError) as exc:
+                        raise DAGError(str(exc), details={"kind": "input_contract"}) from exc
+                if identifier == "bias.station_affine" and arity==1:
+                    from .station_calibration import RF_AFFINE_KEY, RF_AFFINE_TOKEN, RF_AFFINE_PARENTS
+                    from .station_rf_edk_epoch import DIRECT, RESOURCE, scope as verified_forest_cohorts
+                    from ecodata.core.exceptions import SchemaError
+
+                    opts={k:v for k,v in context.parameters.items() if k!=RF_AFFINE_KEY}
+                    if parent_metadata[0].get("algorithm") in RF_AFFINE_PARENTS:
+                        # Check the live A fitter cohort/covariate identities before
+                        # passing only the distinct same-UTC B stations to affine.
+                        try:
+                            checked,_=verified_forest_cohorts(
+                                replace(context,parameters={**opts,DIRECT:True,RESOURCE:opts.get("calibration_observations")}),
+                                label="Live RF→station affine",producer=parent_metadata[0]["algorithm"])
+                            context=replace(checked,parameters={**opts,RF_AFFINE_KEY:RF_AFFINE_TOKEN})
+                        except (ValueError,TypeError,KeyError,SchemaError) as exc:
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                    else:
+                        context=replace(context,parameters=opts)
+                if identifier == "temporal.raster_nearest" and parameters.get("_detail_nearest_edk_original_axes"):
+                    from .native_nearest_edk import _grid, _identity, _protected
+                    from ecodata.core.exceptions import SchemaError
+
+                    try:
+                        labels=parent_metadata[0]
+                        if (labels.get("algorithm")!="fusion.spatiotemporal_detail"
+                                or labels.get("report",{}).get("reference_used") is not False):
+                            raise SchemaError("Detail→nearest→EDK requires actual independent live detail output")
+                        with_role=self.context.parameters.get("reconstruction")
+                        model,other=(self.context.sources[i].dataset for i in parameters["_detail_nearest_edk_original_axes"])
+                        sources=(model,other)
+                        actual=_grid(context.sources[0].dataset,context.variable,label="Actual Detail drift")
+                        if (not all(_identity(d) for d in sources) or _identity(model)==_identity(other)
+                                or with_role is None or _protected(with_role.coarse.attrs,with_role.coarse[context.variable].attrs)):
+                            raise SchemaError("Detail→nearest→EDK needs independently identified original native inputs, not scoring")
+                        observations=self.context.observations
+                        if (observations is not None and hasattr(observations,"attrs")
+                                and _identity(observations) in {_identity(model),_identity(other),_identity(with_role.coarse)}):
+                            raise SchemaError("Detail→nearest→EDK needs a distinct measured source not reused as the Detail area anchor")
+                        for source in sources:
+                            f=_grid(source,context.variable,label="Original Detail drift input")
+                            if (f.attrs.get("spatial_semantics")!="cell_mean"
+                                    or any(f.attrs.get(k)!=actual.attrs.get(k) for k in ("physical_variable","units"))
+                                    or any(not np.array_equal(f[k],actual[k]) for k in ("time","lat","lon"))):
+                                raise SchemaError("Detail→nearest→EDK requires unchanged native UTC original labels and matched actual area input")
+                    except (ValueError,TypeError,KeyError,AttributeError,SchemaError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                if identifier=="temporal.xclim_statistics" and arity==1:
+                    from .raster_daily_state_xclim import EDGE, CLOCK, native_gp_receipt
+
+                    verified_parameters=dict(context.parameters)
+                    verified_parameters.pop(EDGE,None)
+                    if parent_metadata[0].get("algorithm")=="temporal.raster_linear":
+                        verified_parameters[EDGE]=(parent_metadata[0].get("report") or {}).get(CLOCK)
+                    if parent_metadata[0].get("algorithm")=="fusion.gp_residual":
+                        try:
+                            receipt = native_gp_receipt(context)
+                        except (ValueError,TypeError,KeyError,SchemaError) as exc:
+                            raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+                        if receipt is not None:
+                            verified_parameters[EDGE]=receipt
+                    context=replace(context,parameters=verified_parameters)
+                raster_bias_producer = parent_metadata[0].get("algorithm") if arity == 1 else None
+                raster_bias_report = (parent_metadata[0].get("report") or {}) if raster_bias_producer else {}
+                if ((raster_bias_producer == "temporal.raster_linear" and identifier in
+                     {"bias.xsdba_qdm","bias.xsdba_scaling","bias.xsdba_eqm","bias.xsdba_dqm"})
+                    or (raster_bias_producer == "temporal.raster_nearest" and identifier == "bias.xsdba_dqm"
+                        and not (raster_bias_report.get("preserved_original_intervals") is True
+                                 and raster_bias_report.get("temporal_interpolation_executed") is False))):
+                    from .raster_linear_instant_scope import check_quantile_fit_clock
+
+                    try:
+                        check_quantile_fit_clock(context,raster_bias_report,method=identifier.rsplit("_",1)[-1].upper(),
+                                                 nearest=raster_bias_producer == "temporal.raster_nearest")
+                    except (ValueError,KeyError,TypeError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
+
+                if (identifier == "units.harmonize" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "scale.semantic_stack"):
+                    from .stack_physical_unit import selected_physical_channel
+
+                    context = selected_physical_channel(context, parent_metadata[0].get("report", {}))
+                    from .stack_named_pm_station import preserve as preserve_stack_pm
+
+                    context=preserve_stack_pm(context,parent_metadata[0].get("report",{}))
+                if (identifier == "temporal.raster_linear" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "temporal.xclim_statistics"):
+                    subset = context.sources[0].dataset
+                    field = subset.get(context.variable)
+                    semantics = field.attrs.get("temporal_semantics", subset.attrs.get("temporal_semantics")) if field is not None else None
+                    if semantics in {"mean", "interval_mean", "accumulation", "interval_total", "total"}:
+                        raise DAGError("Raster linear cannot move actual Xclim period statistics to a new instant; select exact existing periods with their UTC bounds",
+                                       details={"kind": "input_contract"})
+                if (identifier == "temporal.raster_linear" and arity == 1
+                        and parent_metadata[0].get("algorithm") in {"temporal.semantic", "temporal.semantic_resample"}):
+                    dataset = context.sources[0].dataset
+                    variable = dataset.get(context.variable)
+                    semantic = variable.attrs.get("temporal_semantics", dataset.attrs.get("temporal_semantics")) if variable is not None else None
+                    if semantic in {"mean", "interval_mean", "accumulation", "interval_total", "total", "total_accumulated"}:
+                        raise DAGError("Raster linear cannot interpolate an actual UTC mean or total as a point-in-time sample; select exact labels or use interval-aware resampling",
+                                       details={"kind": "input_contract"})
+                    if semantic=="instantaneous":
+                        from .raster_linear_instant_scope import KEY
+
+                        # Runtime-proven actual semantic parent, not file attrs:
+                        # B must be bracketed by A's native UTC result dates.
+                        context=replace(context,parameters={**context.parameters,KEY:True})
+                # Only these single-field, unit-preserving raster operators
+                # use the actual immediate conversion's verified edge unit.
+                # The file's own attributes cannot supply this evidence and
+                # the overall graph's original-input unit stays unchanged.
+                if arity == 1 and identifier in {"raster_task.spatial.nearest",
+                        "raster_task.spatial.xarray_cubic", "raster_task.nonnegative",
+                        "raster_task.coarse_consistency"}:
+                    converted = parent_metadata[0].get("verified_unit_conversion")
+                    if parent_metadata[0].get("algorithm") == "units.harmonize" and converted:
+                        context = replace(context, model_constraints=dict(context.model_constraints, unit=converted))
+                if (identifier=="temporal.raster_linear" and arity==1
+                        and parent_metadata[0].get("algorithm")=="spatial.median_filter"
+                        and (parent_metadata[0].get("report") or {}).get("original_verified_native_utc_instants") is True):
+                    from .raster_linear_instant_scope import KEY
+
+                    context=replace(context,parameters={**context.parameters,KEY:True})
+                from .station_rf_separate_model_fit import FOREST_FIT_SCOPE, surface_fit_inputs
+
+                if context.parameters.get(FOREST_FIT_SCOPE) is True:
+                    surface_fit_inputs(context)
+                if identifier=="fusion.station_rf_joint":
+                    from .station_rf_model_feature import (PARENTS as JOINT_MODEL_PARENTS, PRODUCER as JOINT_MODEL_PARENT,
+                                                           AREA_INDEX, AREA_ROOT, QDM as JOINT_MODEL_QDM)
+
+                    actual = parent_metadata[0] if arity==1 else {}
+                    producer = actual.get("algorithm")
+                    proof = actual.get("report") or {}
+                    if producer=="bridge.select_time":
+                        history=context.sources[0].history
+                        if (len(history)>=2 and history[-1].method=="bridge.select_time"
+                                and history[-1].parameters.get("selected_steps")==1
+                                and history[-2].method==JOINT_MODEL_QDM):
+                            producer=JOINT_MODEL_QDM
+                    if producer=="spatial.median_filter" and not (proof.get("size")==3
+                            and proof.get("boundary")=="reflect" and proof.get("training") is False):
+                        producer=None
+                    if producer in {"raster_task.station.pykrige_ordinary","raster_task.fusion.idw","raster_task.station.metpy_linear"} and not (
+                            proof.get("upstream")==producer.removeprefix("raster_task.")
+                            and proof.get("selected_pressure") is None and proof.get("selected_height_m") is None
+                            and proof.get("boundary_extended_pixels")==0
+                            and "not true point observations" in proof.get("support_approximation","")):
+                        producer=None
+                    if detail_point_scope is not None:
+                        producer=DETAIL_MODEL
+                    if producer not in JOINT_MODEL_PARENTS:
+                        producer=None
+                    from .rf_original_nearest import ROOT as NEAR_RF_ROOT
+                    current={**context.parameters,JOINT_MODEL_PARENT:producer,AREA_ROOT:None,NEAR_RF_ROOT:None}
+                    if producer in NEAR_RF_PRODUCERS and type(k:=parameters.get(NEAR_RF_ROOT)) is int:
+                        current[NEAR_RF_ROOT]=self.context.sources[k].dataset
+                    from .station_rf_model_feature import (AREA_OPERATIONS, COARSE_PROJECTION, COARSE_REPORT,
+                                                           VERIFIED_RUNTIME_REPORT, QA as JOINT_QA, CLIP as JOINT_CLIP,
+                                                           PCHIP as JOINT_PCHIP)
+                    current[VERIFIED_RUNTIME_REPORT] = proof if producer in {JOINT_QA,JOINT_CLIP,JOINT_PCHIP} else None
+                    from .rf_native_spatial_predictors import JOINT as NATIVE_JOINT, BOUND as SCOPED_NATIVE_JOINT
+                    current[SCOPED_NATIVE_JOINT]=proof if producer in NATIVE_JOINT else None
+                    current[COARSE_REPORT]=proof if producer==COARSE_PROJECTION else None
+                    from .station_rf_model_feature import CENTRES_REPORT, RESAMPLED_JOINT
+                    from .station_rf_pchip_background import SPATIAL_PREDICTOR
+
+                    current[CENTRES_REPORT]=(producer in RESAMPLED_JOINT and proof.get(SPATIAL_PREDICTOR)=="grid_estimate")
+                    if producer in AREA_OPERATIONS and type(index:=parameters.get(AREA_INDEX)) is int:
+                        current[AREA_ROOT]=self.context.sources[index].dataset
+                    from .station_rf_scoped_weather_upstream import SPIKE,SPIKE_ORIGINALS
+                    current[SPIKE_ORIGINALS]=self.context.sources if producer==SPIKE else None
+                    context=replace(context,parameters=current)
+                inherits_uncertainty_guard = any(item.get("requires_exact_output_uncertainty")
+                                                  or item.get("algorithm") in strict_uncertainty_sources
+                                                  for item in parent_metadata)
+                if identifier == "fusion.uncertainty_weighted" and (
+                        context.parameters.get("workflow_uncertainty_candidates") or inherits_uncertainty_guard):
+                    producers = tuple(item.get("uncertainty_value_producer") or item.get("algorithm") or "raw"
+                                      for item in parent_metadata)
+                    context = replace(context, parameters=dict(context.parameters,
+                        _workflow_weighted_parent_algorithms=producers))
+                if identifier == "fusion.series_missing_fallback" and "_station_grid_workflow" in self.context.parameters:
+                    from .station_fallback import SCOPE
+                    from .station_grid_fusion import STATION_GRID_ALGORITHMS
+
+                    upstreams = [i for i, item in enumerate(parent_metadata)
+                                 if item.get("algorithm") in STATION_GRID_ALGORITHMS
+                                 and item.get("report", {}).get("historical_replay")]
+                    if len(upstreams) == 1 and arity == 2:
+                        primary, = upstreams
+                        support = parent_metadata[1-primary]
+                        context = replace(context, parameters=dict(context.parameters, **{SCOPE: dict(
+                            primary_index=primary, support_is_raw=not support.get("algorithm"))}))
+                if (identifier in {"temporal.semantic", "temporal.semantic_resample"} and arity == 1
+                        and parent_metadata[0].get("algorithm") in {
+                            "fusion.station_grid_monthly_ratio", "fusion.station_grid_affine", "fusion.station_grid_ratio"}):
+                    from .plugins import _VERIFIED_STATION_MONTHLY_RATIO_RESAMPLE
+
+                    context = replace(context, parameters=dict(context.parameters,
+                        _station_monthly_ratio_resample=_VERIFIED_STATION_MONTHLY_RATIO_RESAMPLE,
+                        _station_monthly_resample_parent_algorithm=parent_metadata[0]["algorithm"],
+                        _station_monthly_resample_parent_report=parent_metadata[0].get("report") or {}))
+                if identifier == "temporal.raster_nearest" and arity == 1:
+                    from .semantic_raster_footprint import KEY as FOOTPRINT, TOKEN as VERIFIED_FOOTPRINT
+
+                    preceding = parent_metadata[0]
+                    retain = preceding.get("algorithm") in {"temporal.semantic", "temporal.semantic_resample"} and (
+                        preceding.get("report") or {}).get("unchanged_verified_native_cell_bounds") is True
+                    context = replace(context, parameters=dict(context.parameters,
+                        **{FOOTPRINT: VERIFIED_FOOTPRINT if retain else None}))
+                if (identifier == "temporal.raster_nearest" and arity == 1
+                        and "_station_grid_workflow" in self.context.parameters
+                        and parent_metadata[0].get("algorithm") in {"fusion.station_grid_ratio", "fusion.station_grid_affine",
+                                                                  "fusion.station_grid_monthly_ratio"}):
+                    from .raster_temporal import _VERIFIED_STATION_RASTER_NEAREST, _VERIFIED_MONTHLY_STATION_RASTER_NEAREST
+
+                    parent=parent_metadata[0]
+                    preceding = parent.get("report", {})
+                    token=(_VERIFIED_MONTHLY_STATION_RASTER_NEAREST if parent["algorithm"]=="fusion.station_grid_monthly_ratio"
+                           else _VERIFIED_STATION_RASTER_NEAREST)
+                    if preceding.get("historical_replay") and preceding.get("filled", 0) > 0:
+                        context = replace(context, parameters=dict(context.parameters,
+                            _verified_station_raster_nearest=token))
+                if (identifier == "temporal.xclim_statistics" and arity == 1
+                        and "_station_grid_workflow" in self.context.parameters
+                        and parent_metadata[0].get("algorithm") == "fusion.station_grid_ratio"
+                        and parent_metadata[0].get("report", {}).get("historical_replay")):
+                    from .open_source_time import _VERIFIED_DAILY_STATION_RATIO_RATE
+
+                    context = replace(context, parameters=dict(context.parameters,
+                        _verified_daily_station_ratio_rate=_VERIFIED_DAILY_STATION_RATIO_RATE,
+                        _station_ratio_executed_fill_count=parent_metadata[0]["report"].get("filled")))
+                if (identifier == "raster_task.pchip" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "bias.prior_series_monthly_ratio"):
+                    field = context.sources[0].dataset.get(context.variable)
+                    if (field is not None and field.attrs.get("physical_variable") == "precipitation_amount"
+                            and field.attrs.get("temporal_semantics") == "accumulation"
+                            and field.attrs.get("units") == "mm/day"):
+                        from .monthly_prior_cubic_gap import checked_monthly_bias
+
+                        checked_monthly_bias(context, context.sources[0].dataset)
+                if (identifier == "constraint.series_nonnegative" and arity == 1
+                        and parent_metadata[0].get("algorithm") in {
+                            "raster_task.spatial.xarray_cubic", "raster_task.pchip"}):
+                    from .series_fusion import singleton_raster_projection
+
+                    context = singleton_raster_projection(context)
+                if identifier == "reconstruction.grid_gap_cubic" and arity == 1:
+                    from .semantic_native_spatial_gap import KEY as SEMANTIC_GAP
+
+                    preceding=parent_metadata[0]
+                    windows=None
+                    if preceding.get("algorithm") in {"temporal.semantic","temporal.semantic_resample"}:
+                        windows=(preceding.get("report") or {}).get("verified_original_native_hourly_aggregate_gaps")
+                    from .hourly_nearest_spatial_cubic_scope import KEY as NEAREST_GAP
+
+                    timed_parent=preceding.get("algorithm")
+                    hourly=({**(preceding.get("report") or {}), "executed_hourly_parent":timed_parent}
+                            if timed_parent in {"baseline.temporal_nearest","baseline.temporal_linear"} else None)
+                    scope={SEMANTIC_GAP:windows,NEAREST_GAP:hourly}
+                    if (timed_parent=="baseline.temporal_linear" and hourly
+                            and hourly.get("native_hourly_grid") is True
+                            and type(hourly.get("remaining_missing")) is int and hourly["remaining_missing"]>0
+                            and context.parameters.get("grid_gap_recovery") is True):
+                        # This live parent can only donate to a bounded original
+                        # spatial gap. Never fall back to boundary nearest.
+                        scope["grid_gap_interior_only"]=True
+                    context=replace(context,parameters=dict(context.parameters,**scope))
+                no_operation = getattr(plugin, "no_operation", None)
+                if identifier in {"temporal.raster_nearest","temporal.raster_linear"} and arity == 1:
+                    from .detail_utc_nearest import DETAIL, KEY as DETAIL_NEAREST, LINEAR_KEY
+                    detail_parent=parent_metadata[0]
+                    detail_receipt=(detail_parent.get("report") or {}) if detail_parent.get("algorithm")==DETAIL else None
+                    slot=DETAIL_NEAREST if identifier=="temporal.raster_nearest" else LINEAR_KEY
+                    context=replace(context,parameters=dict(context.parameters,**{slot:detail_receipt}))
+                if identifier == "temporal.raster_nearest" and arity == 1 and parent_metadata[0].get("algorithm") in {
+                        "raster_task.spatial.nearest", "fusion.gp_residual", "station.pykrige_ordinary",
+                        "fusion.idw", "raster_task.nonnegative", "station.pykrige_universal", "raster_task.spatial.bilinear",
+                        "station.metpy_natural_neighbor", "raster_task.coarse_consistency", "raster_task.station.pykrige_ordinary",
+                        "raster_task.station.metpy_linear", "station.pykrige_ordinary3d", "station.metpy_barnes", "station.metpy_cressman", "fusion.quality_aware",
+                        "station.pykrige_regression", "fusion.kriging_edk", "fusion.station_rf_background", "fusion.station_rf_weather", "fusion.station_rf_joint"}:
+                    from .raster_nearest_snapshot import already_exact
+
+                    no_operation = lambda ctx: already_exact(ctx, parent_metadata[0]["algorithm"],
+                                                              parent_metadata[0].get("report") or {})
+                if identifier == "temporal.raster_linear" and arity == 1 and parent_metadata[0].get("algorithm") in {
+                        "raster_task.spatial.nearest", "station.pykrige_regression", "raster_task.spatial.xarray_cubic",
+                        "raster_task.coarse_consistency", "bias.station_affine", "station.pykrige_ordinary", "raster_task.fusion.idw",
+                        "raster_task.station.metpy_linear", "station.metpy_barnes", "fusion.quality_aware",
+                        "station.pykrige_ordinary3d", "station.pykrige_universal", "fusion.station_rf_weather", "fusion.station_rf_joint","fusion.station_rf_background"}:
+                    from .raster_nearest_snapshot import already_exact
+
+                    no_operation = lambda ctx: already_exact(ctx, parent_metadata[0]["algorithm"],
+                        parent_metadata[0].get("report") or {}, method="linear") or plugin.no_operation(ctx)
+                if (identifier == "baseline.temporal_linear" and arity==1
+                        and parent_metadata[0].get("algorithm")=="fusion.station_rf_joint"):
+                    from .station_rf_visible_epochs import complete_native_baseline
+
+                    no_operation = lambda ctx: complete_native_baseline(ctx,parent_metadata[0].get("report") or {})
+                if (identifier=="raster_task.nonnegative" and arity==1
+                        and parent_metadata[0].get("algorithm")=="fusion.station_rf_background"):
+                    from .station_rf_native_roles import already_nonnegative
+                    from .raster_nearest_snapshot import same_rf_snapshot_geometry
+
+                    def scoped_background_sign(ctx):
+                        ds=ctx.sources[0].dataset
+                        field=ds.get(ctx.variable)
+                        if field is None or "time" not in field.coords or field.time.ndim:
+                            return None
+                        if not same_rf_snapshot_geometry(ctx,ds,field.time):
+                            raise DAGError("Background RF clipping cannot replace the requested output geometry",
+                                           details={"kind":"input_contract"})
+                        if (times:=ctx.parameters.get("raster_target_times")) is not None:
+                            try:
+                                dates=pd.DatetimeIndex(times)
+                                same=(len(dates)==1 and not dates.hasnans and dates.tz is None
+                                      and dates.values[0]==field.time.values)
+                            except (TypeError,ValueError,OverflowError):
+                                same=False
+                            if not same:
+                                raise DAGError("Background RF clipping cannot replace a distinct requested UTC time",
+                                               details={"kind":"input_contract"})
+                        return already_nonnegative(ctx,background_series=True)
+
+                    no_operation=scoped_background_sign
+                if identifier == "bridge.select_time" and arity == 1:
+                    # Read only executor-proven direct parent identity. File labels
+                    # and graph parameters cannot opt into an unchanged-time skip.
+                    parent_algorithm = parent_metadata[0].get("algorithm")
+                    no_operation = lambda ctx: plugin.already_selected_snapshot(ctx, parent=parent_algorithm)
+                if (identifier in {"reconstruction.grid_gap_nearest","reconstruction.grid_gap_linear"} and arity == 1
+                        and parent_metadata[0].get("algorithm") == "raster_task.pchip"):
+                    no_operation = plugin.already_complete_pchip
+                if arity == 1 and identifier in {"reconstruction.grid_gap_cubic", "reconstruction.grid_gap_linear", "reconstruction.prior_grid_forest", "reconstruction.grid_gap_nearest"}:
+                    from .exact_gap_snapshot import SCOPES, complete_gap_snapshot_noop
+
+                    parent_algorithm = parent_metadata[0].get("algorithm")
+                    if (parent_algorithm, identifier) in SCOPES:
+                        no_operation = lambda ctx: complete_gap_snapshot_noop(
+                            ctx, parent_algorithm, parent_metadata[0].get("report"), identifier)
+                if (identifier == "constraint.series_nonnegative" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "downscale.qp"):
+                    no_operation = plugin.already_nonnegative_qp
+                if (identifier == "constraint.series_nonnegative" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "fusion.station_rf_background"):
+                    from .station_rf_native_roles import already_nonnegative as station_rf_nonnegative
+
+                    no_operation = lambda ctx: station_rf_nonnegative(ctx,background_series=True)
+                if (identifier == "constraint.series_nonnegative" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "fusion.station_rf_weather"):
+                    from .station_rf_native_roles import already_nonnegative as station_rf_nonnegative
+
+                    no_operation = lambda ctx: station_rf_nonnegative(ctx,weather_series=True)
+                if (identifier in {"constraint.series_nonnegative","raster_task.nonnegative"} and arity == 1
+                        and parent_metadata[0].get("algorithm") == "fusion.station_rf_joint"):
+                    from .station_rf_native_roles import already_nonnegative as station_rf_nonnegative
+
+                    no_operation = lambda ctx: station_rf_nonnegative(ctx,joint_series=True)
+                if (identifier in {"baseline.temporal_ffill","baseline.temporal_nearest"} and arity == 1
+                        and parent_metadata[0].get("algorithm") == "reconstruction.daily_month_mean"):
+                    from .verified_daily_recovery_output import already_complete_calendar_baseline
+
+                    no_operation = lambda ctx: already_complete_calendar_baseline(
+                        ctx,method=identifier.removeprefix("baseline.temporal_"))
+                if (identifier == "raster_task.nonnegative" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "reconstruction.daily_month_mean"):
+                    from .verified_daily_recovery_output import already_complete_calendar_baseline
+
+                    no_operation = lambda ctx: already_complete_calendar_baseline(ctx, method="nonnegative")
+                if (identifier == "raster_task.nonnegative" and arity == 1
+                        and parent_metadata[0].get("algorithm") == "spatial.xarray_fractions"):
+                    no_operation = lambda ctx: plugin.already_nonnegative_fractions(ctx, parent_metadata[0].get("report"))
+                if callable(no_operation) and (receipt := no_operation(context)):
+                    explanation = receipt.get("reason") or "输入已经完整；此步骤不会提供新信息"
+                    raise DAGError(explanation, details={"kind": "no_new_information", "skip_reason": explanation,
+                                    "retained_input": receipt.get("preserved_source_index", 0),
+                                    "no_operation": receipt})
+                scoped_ordinary=None
+                from .raster_ordinary_live_centres import (before, after, DETAIL_SOURCE as DETAIL_ORDINARY,
+                    JOINT_AFFINE_SOURCE, original_detail, original_joint_before_affine)
+
+                if identifier=="fusion.spatiotemporal_detail" and parameters.get(DETAIL_ORDINARY) is True:
+                    original_detail(context)
+                if identifier=="fusion.station_rf_joint" and parameters.get(JOINT_AFFINE_SOURCE) is True:
+                    original_joint_before_affine(context)
+                if identifier=="raster_task.station.pykrige_ordinary" and arity==1:
+                    scoped_ordinary=before(context,parent_metadata[0],
+                        selected_detail=parameters.get("_verified_detail_distinct_centre_successor") is True)
+                if (identifier=="raster_task.fusion.idw"
+                        and parameters.get("_verified_detail_distinct_centre_successor") is True):
+                    # The installed SciPy IDW kernel builds dense distances and
+                    # weights. Fail before that allocation on an oversized tile.
+                    field=context.sources[0].dataset.get(context.variable)
+                    power=context.parameters.get("power",2.)
+                    targets=len(context.target_lat)*len(context.target_lon)
+                    if (field is None or field.size*targets>2_000_000
+                            or type(power) not in (int,float) or not np.isfinite(power) or power<=0):
+                        raise DAGError("Scoped Detail-to-IDW needs positive distance power and a bounded work tile",
+                                       details={"kind":"input_contract"})
+                if (identifier in {"raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.xarray_cubic"} and
+                        parameters.get("_verified_detail_distinct_centre_successor") is True):
+                    from .raster_reconstruction_task import _utc_declared
+
+                    native=context.sources[0].dataset
+                    field=native.get(context.variable)
+                    if (field is None or field.dims!=("time","lat","lon")
+                            or (identifier!="spatial.xarray_cubic" and field.sizes["time"]!=1)
+                            or not field.sizes["time"] or field.time.dtype.kind!="M" or np.isnat(field.time.values).any()
+                            or not _utc_declared(native,field) or field.size>131072
+                            or field.sizes["time"]*len(context.target_lat)*len(context.target_lon)>131072):
+                        raise DAGError("Scoped Detail centre resampling needs actual UTC epochs and a bounded work tile",
+                                       details={"kind":"input_contract"})
+                if identifier=="features.galileo_nano":
+                    from .galileo_terrain_native_time import verify_encoder_time
+
+                    try:
+                        verify_encoder_time(context,parent_metadata,self.context.sources)
+                    except (ValueError,KeyError,TypeError) as exc:
+                        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
                 check=plugin.compatibility(context)
                 if not check.eligible:
                     raise DAGError('Actual parent contract: '+str(check.reasons),
@@ -362,6 +1085,112 @@ class Executor:
                 self.calls+=1
                 try:
                     result=plugin.run(context)
+                    if identifier=="scale.semantic_stack":
+                        from .stack_named_pm_station import KEY as STACK_PM_SOURCE, attest as attest_stack_pm
+
+                        if parameters.get(STACK_PM_SOURCE) is True:
+                            proof=attest_stack_pm(context,result.data.dataset,self.context.variable,result.report)
+                            result=replace(result,report={**result.report,**proof})
+                    if scoped_ordinary is not None:
+                        result=after(context,result,scoped_ordinary)
+                    if identifier=="bridge.points_to_grid" and arity==1:
+                        from .native_weather_feature import attest_points
+                        from ecodata.core.exceptions import SchemaError as WeatherPointError
+
+                        try:
+                            proved=attest_points(context,result.data.dataset,result.report)
+                        except (WeatherPointError,ValueError,TypeError,KeyError):
+                            proved={}
+                        if proved:
+                            result=replace(result,report={**result.report,**proved})
+                    if live_native_weather is not None:
+                        from .native_weather_feature import ACTUAL as ACTUAL_NATIVE
+
+                        result.report[ACTUAL_NATIVE]=live_native_weather
+                    if weather_fitter_receipt is not None:
+                        from .station_rf_scoped_weather_upstream import finish_fitter
+
+                        finish_fitter(result,identifier,weather_fitter_receipt)
+                    if live_modeled_weather:
+                        from .station_rf_weather_model_feature import ACTUAL
+
+                        result.report.update({ACTUAL:live_modeled_weather, "parent_numeric_values_used":True})
+                    if live_detail_weather:
+                        from .detail_weather_forest import ACTUAL
+
+                        result.report[ACTUAL]=True
+                    if arity == 1 and identifier=="raster_task.pchip":
+                        from .station_rf_pchip_background import attest_nearest_grid
+
+                        proof=attest_nearest_grid(context,result.data.dataset)
+                        if proof:
+                            result.report["bounded_actual_same_utc_pchip_centres"]=True
+                    if arity == 1 and identifier in {"raster_task.spatial.xarray_cubic","spatial.regrid.bilinear",
+                            "raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.regrid.conservative",
+                            "spatial.bilinear","spatial.xarray_cubic","spatial.nearest"}:
+                        from .station_rf_pchip_background import attest_spatial_model
+                        from ecodata.core.exceptions import SchemaError as RFSpatialError
+
+                        try:
+                            proved=attest_spatial_model(context,result.data.dataset,identifier,result.report)
+                        except (RFSpatialError,ValueError,TypeError,KeyError,IndexError):
+                            proved={}
+                        if proved:
+                            result=replace(result,report={**result.report,**proved})
+                    if arity==1:
+                        from .rf_native_spatial_predictors import METHODS as NATIVE_RF, attest_native
+                        from ecodata.core.exceptions import SchemaError as NativeRFSchema
+
+                        if identifier in NATIVE_RF:
+                            try:
+                                review=attest_native(context,result.data.dataset,identifier,result.report)
+                            except (NativeRFSchema,ValueError,TypeError,KeyError,IndexError):
+                                review={}
+                            if review:
+                                result=replace(result,report={**result.report,**review})
+                    if identifier=="features.galileo_nano" and context.model_constraints.get("nonnegative") is True:
+                        from .galileo_terrain_projection import scoped_result
+
+                        result=scoped_result(context,parent_metadata,self.context.sources,result)
+                    if (identifier in {"spatial.nearest","spatial.bilinear","spatial.regrid.nearest","spatial.regrid.bilinear","raster_task.fusion.idw",
+                            "raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.xarray_cubic"} and
+                            parameters.get("_verified_detail_distinct_centre_successor") is True):
+                        actual=result.data.dataset
+                        field=actual.get(context.variable)
+                        if (identifier=="raster_task.fusion.idw" and result.report.get("boundary_extended_pixels")!=0
+                                or identifier in {"raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest"} and (
+                                    identifier=="raster_task.pchip" and result.report.get("exact_singleton_snapshot") is not True
+                                    or identifier!="raster_task.pchip" and result.report.get("boundary_extended_pixels")!=0
+                                    or "time" not in actual.coords or actual.time.ndim
+                                    or actual.time.values!=context.sources[0].dataset.time.values[0])
+                                or identifier=="spatial.xarray_cubic" and ("time" not in actual.coords
+                                    or not np.array_equal(actual.time,context.sources[0].dataset.time))
+                                or field is None or not np.isfinite(field.values).all()
+                                or field.attrs.get("spatial_semantics")!="grid_estimate"
+                                or not all(np.array_equal(actual[k],expected) for k,expected in
+                                           (("lat",context.target_lat),("lon",context.target_lon)))):
+                            raise DAGError("Scoped Detail centre resampling requires complete actual target estimates, without boundary extension",
+                                           details={"kind":"output_contract"})
+                        from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+                        attrs=dict(areal_support_status=UNVERIFIED_CENTRE_SUPPORT, source_role="model_estimate",
+                                   ecodata_resource_provenance="model_estimate")
+                        actual.attrs.update(attrs)
+                        field.attrs.update(attrs)
+                        result=replace(result,report={**result.report,"verified_detail_native_centres_used":True})
+                    result=detail_point_output(result,context,detail_point_scope)
+                    if gp_ordinary_scope is not None:
+                        result = replace(result, report={**result.report, **gp_ordinary_scope})
+                    if visible_metpy_scope is not None:
+                        result = replace(result, report={**result.report, **visible_metpy_scope})
+                    if (identifier == "raster_task.station.metpy_linear" and arity == 1
+                            and parent_metadata[0].get("algorithm") == "fusion.visible_anchor_residual"
+                            and parent_metadata[0].get("report", {}).get("A_kept_original_fine_centres") is True):
+                        if result.report.get("boundary_extended_pixels") != 0:
+                            raise DAGError("Scoped visible-to-MetPy requires numerical centre support without boundary extension",
+                                           details={"kind":"output_contract"})
+                        result = replace(result, report={**result.report,
+                            "distinct_actual_visible_native_grid_used":True})
+
                 except Exception as exc:
                     if self.account is not None:self.account.after(token,error=exc)
                     if isinstance(exc, AttributeError) and getattr(exc, "name", None) == "time":
@@ -388,13 +1217,19 @@ class Executor:
                         history = list(result.report.get("metadata_recovery", ()))
                         result = replace(result, data=EcoDataBundle(dataset, result.data.history),
                                          report=dict(result.report, metadata_recovery=[*history, recovery]))
-                if ('time_bounds' in root and 'time' in root.coords and 'time_bounds' in dataset and
-                        'time' in dataset.coords and dataset.time_bounds.shape==(dataset.sizes['time'],2)):
+                if ('time_bounds' in root and 'time_bounds' in dataset and
+                        'time' in root.sizes and 'time' in dataset.sizes and 'time' in dataset.coords and dataset.time_bounds.shape==(dataset.sizes['time'],2)):
                     for anchor in (0,1):
                         if np.array_equal(root.time.values,root.time_bounds.values[:,anchor]):
                             labels=dataset.time_bounds.values[:,anchor]
                             if not np.array_equal(dataset.time.values,labels):
-                                dataset=dataset.assign_coords(time=labels)
+                                # Re-anchor the produced intervals without erasing
+                                # their own clock and CF bounds metadata.
+                                produced_time = dataset.time
+                                anchored = xr.DataArray(labels, dims=produced_time.dims,
+                                                        attrs=dict(produced_time.attrs))
+                                anchored.encoding = dict(produced_time.encoding)
+                                dataset=dataset.assign_coords(time=anchored)
                                 result=replace(result,data=EcoDataBundle(dataset,result.data.history),
                                     report=dict(result.report,interval_label_anchor=anchor))
                             break
@@ -413,8 +1248,34 @@ class Executor:
                         raise DAGError('Actual output contract: ' + ', '.join(failures),
                                        details=dict(kind="output_contract", actual_inputs={"output": state.model_dump()},
                                                     expected_inputs={"output": declaration}))
+                producer = identifier
+                qc_replaced = (identifier == "quality.robust_spike_mask"
+                               and result.report.get("clip_mode") == "median"
+                               and result.report.get("quarantined", 0) > 0)
+                value_clipped = (identifier == "constraint.series_nonnegative"
+                                 and result.report.get("clipped_values", 0) > 0)
+                fallback = identifier == "fusion.series_missing_fallback"
+                fallback_filled = fallback and result.report.get("filled", 0) > 0
+                if identifier in {"bridge.select_time", "units.harmonize"} or (fallback and not fallback_filled):
+                    primary = parent_metadata[result.report["primary_index"] if fallback else 0]
+                    producer = primary.get("uncertainty_value_producer") or primary.get("algorithm") or "raw"
+                unit_evidence = None
+                if identifier == "units.harmonize":
+                    from .bridges import _resolve_target_unit
+                    from ecodata.engines.units import UnitEngine
+
+                    approved = _resolve_target_unit(context)
+                    actual = dataset[context.variable].attrs.get("units")
+                    if not approved or not actual or not UnitEngine().equivalent(approved, actual):
+                        raise DAGError("Actual unit conversion did not obtain the declared target unit",
+                                       details={"kind": "output_contract"})
+                    unit_evidence = actual
                 return {'field':Artifact('working_field',result.data,dict(contract=CONTRACT,algorithm=identifier,
                     report=result.report, field_state=state.model_dump(), output_semantic_type=output_semantic,
+                    verified_unit_conversion=unit_evidence,
+                    uncertainty_value_producer=producer,
+                    requires_exact_output_uncertainty=(inherits_uncertainty_guard or qc_replaced or value_clipped or fallback_filled
+                                                       or identifier in strict_uncertainty_sources),
                     task_resources=context.parameters.get('resource_preparation',{})))}
             self.adapters[identifier,mode]=NodeAdapter(
                 dict({'p'+str(i):Port('working_field',('contract',)) for i in range(arity)},
@@ -423,12 +1284,497 @@ class Executor:
                 {'field':Port('working_field',('contract',))},compute)
             self.engine.adapters[identifier,mode]=self.adapters[identifier,mode]
         nodes=[];visited=set()
+        from .raster_linear_instant_scope import CONSUMERS, KEY
+        from .raster_linear_to_coarse import KEY as COARSE_LINEAR, DETAIL_KEY as DETAIL_LINEAR
+        detail_native_linears=set()
+        for parent in records.values():
+            if parent["operation"]=="fusion.spatiotemporal_detail" and len(parent["parents"])==2:
+                j=parent["parameters"].get("fine_index")
+                if type(j) is not int or j not in (0,1):
+                    continue
+                i=parent["parents"][j]; raw=records[i]
+                if (raw["operation"]=="temporal.raster_linear" and len(raw["parents"])==1
+                        and records[raw["parents"][0]]["operation"]=="source"
+                        and sum(i in row["parents"] for row in records.values())==1):
+                    detail_native_linears.add(i)
+        raster_linear_coarse = {row["parents"][0] for row in records.values()
+                                if row["operation"] == "raster_task.coarse_consistency" and len(row["parents"]) == 1}
+        from .raster_daily_state_xclim import PRODUCER as DAILY_STATE_SUCCESSOR
+        daily_state_producers={row["parents"][0] for row in records.values()
+                              if row["operation"]=="temporal.xclim_statistics" and len(row["parents"])==1}
+        from .raster_linear_baseline_successor import BASELINES, KEY as BASELINE_KEY, TARGETS as SUCCESSOR_TARGETS
+        from .raster_new_clock_scopes import NEAREST_SWITCH, DQM_NEAREST_SWITCH
+        nearest_clock_producers={row["parents"][0] for row in records.values()
+                                 if row["operation"] in {"baseline.temporal_nearest","baseline.temporal_ffill"} and len(row["parents"])==1
+                                 and row["parameters"].get(SUCCESSOR_TARGETS)}
+        nearest_dqm_producers = {row["parents"][0] for row in records.values()
+                                 if row["operation"] == "bias.xsdba_dqm" and len(row["parents"]) == 1}
+        quantile_native_pressure = {}
+        for row in records.values():
+            if row["operation"] == "vertical.metpy" and len(row["parents"]) == 1:
+                axis = row["parameters"].get("vertical_coordinate")
+                if isinstance(axis, str) and axis:
+                    quantile_native_pressure.setdefault(row["parents"][0], set()).add(axis)
+        from .visible_native_hourly_scope import KEY as VISIBLE_SUCCESSOR, UNIT_KEY as VISIBLE_UNIT_SUCCESSOR
+        visible_native_producers = {
+            row["parents"][0] for row in records.values()
+            if row["operation"] == "baseline.temporal_linear" and len(row["parents"]) == 1
+            and row["parameters"].get(SUCCESSOR_TARGETS)}
+        from .nonnegative_native_gap import KEY as NATIVE_PARTICULATE_PROJECTION
+        native_gap_projectors = {
+            row["parents"][0] for row in records.values()
+            if row["operation"] in {"reconstruction.grid_gap_linear","reconstruction.grid_gap_nearest","reconstruction.grid_gap_cubic"}
+            and len(row["parents"]) == 1 and row["parameters"].get("grid_gap_recovery") is True
+            and (row["operation"]=="reconstruction.grid_gap_nearest" or row["parameters"].get("grid_gap_interior_only") is True)}
+        from .visible_metpy_native_scope import (A as VISIBLE_METPY_A, B as VISIBLE_METPY_B, KEY as VISIBLE_METPY_KEY,
+                                                BILINEAR as VISIBLE_BILINEAR, BILINEAR_KEY as VISIBLE_BILINEAR_KEY)
+
+        def native_visible_producers_for(consumer):
+            return {row["parents"][0] for row in records.values()
+                    if row["operation"] == consumer and len(row["parents"]) == 1
+                    and records[row["parents"][0]]["operation"] == VISIBLE_METPY_A
+                    and sum(row["parents"][0] in item["parents"] for item in records.values()) == 1
+                    and isinstance(self.context.parameters.get("target_grid"), xr.Dataset)}
+
+        native_visible_metpy_producers = native_visible_producers_for(VISIBLE_METPY_B)
+        native_visible_bilinear_producers = native_visible_producers_for(VISIBLE_BILINEAR)
+        from .native_nearest_edk import A as NATIVE_NEAREST_A, B as NATIVE_NEAREST_B, KEY as NATIVE_NEAREST_EDK
+        native_nearest_edk=set()
+        detail_nearest_edk_inputs={}
+        for row in records.values():
+            if row["operation"]!=NATIVE_NEAREST_B or len(row["parents"])!=1:
+                continue
+            nearest,=row["parents"]
+            operator=records[nearest]
+            if operator["operation"]!=NATIVE_NEAREST_A or len(operator["parents"])!=1:
+                continue
+            parent,=operator["parents"]
+            origin=records[parent]
+            if origin["operation"]=="source":
+                native_nearest_edk.add(nearest)
+            elif (origin["operation"]=="fusion.spatiotemporal_detail"
+                    and len(origin["parents"])==2 and sum(parent in row["parents"] for row in records.values())==1
+                    and sum(nearest in row["parents"] for row in records.values())==1
+                    and all(records[key]["operation"]=="source" for key in origin["parents"])):
+                detail_nearest_edk_inputs[nearest]=tuple(
+                    int(records[key]["parameters"]["source"][6:]) for key in origin["parents"])
+                native_nearest_edk.add(nearest)
+        from .gp_native_ordinary_scope import A as NATIVE_GP, B as RASTER_ORDINARY, KEY as GP_ORDINARY
+        native_gp_ordinary_producers = {
+            row["parents"][0] for row in records.values()
+            if row["operation"] == RASTER_ORDINARY and len(row["parents"]) == 1
+            and records[row["parents"][0]]["operation"] == NATIVE_GP
+            and len(records[row["parents"][0]]["parents"]) == 1
+            and records[records[row["parents"][0]]["parents"][0]]["operation"] == "source"
+            and sum(row["parents"][0] in item["parents"] for item in records.values()) == 1
+            and isinstance(self.context.parameters.get("target_grid"), xr.Dataset)
+        }
+        from .native_recovered_edk import METHODS as EDK_SURFACE_REPAIR, KEY as EDK_NATIVE_INTERIOR
+        edk_live_raw_repair_nodes = {
+            name for name,row in records.items()
+            if row["operation"]==NATIVE_NEAREST_B and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"] in EDK_SURFACE_REPAIR
+            and len(records[row["parents"][0]]["parents"])==1
+            and records[records[row["parents"][0]]["parents"][0]]["operation"]=="source"
+        }
+        from .station_rf_native_roles import (A as WEATHER_RF, B as RF_RESAMPLE, NEAREST as RF_NEAREST,
+            JOINT_BILINEAR as RF_MODERN_BILINEAR, KEY as WEATHER_RF_NATIVE, MODE as WEATHER_RF_CONSUMER,
+            ORDINARY as RF_ORDINARY, ORDINARY_KEY as WEATHER_RF_ORDINARY)
+        from .station_rf_visible_epochs import A as JOINT_RF, B as JOINT_RF_VISIBLE, KEY as JOINT_RF_CLOCK, WEATHER, SEMANTIC
+        from .station_rf_native_roles import BACKGROUND as BACKGROUND_RF, DISTINCT_JOINT_PREDICT_GRID, WEATHER_MODERN_NEAREST, DISTINCT_WEATHER_RASTER_CENTRES, DISTINCT_BACKGROUND_RASTER_CENTRES
+        multi_utc_rf_producers = set()
+        for consumer in records.values():
+            parents=consumer["parents"]
+            if consumer["operation"]==JOINT_RF_VISIBLE and len(parents)==2:
+                index=consumer["parameters"].get("fine_index")
+                if type(index) is not int or index not in (0,1) or records[parents[index]]["operation"] not in {JOINT_RF,WEATHER}:
+                    continue
+            elif (consumer["operation"] in {*SEMANTIC,"baseline.temporal_linear"} and len(parents)==1
+                    and records[parents[0]]["operation"]==JOINT_RF):
+                index=0
+            elif (consumer["operation"] in {*SEMANTIC,"temporal.raster_linear"} and len(parents)==1
+                    and records[parents[0]]["operation"] in {JOINT_RF,BACKGROUND_RF}
+                    and len(records[parents[0]]["parents"])==1
+                    and records[records[parents[0]]["parents"][0]]["operation"]=="source"):
+                index=0
+            else:
+                continue
+            parent=parents[index]
+            if sum(parent in item["parents"] for item in records.values())==1:
+                multi_utc_rf_producers.add(parent)
+        from .station_rf_selected_model import SEMANTIC_KEY as RF_SEMANTIC_CLOCK
+
+        from .station_rf_prior_affine import A as RF_PRIOR_AFFINE, KEY as RF_PRIOR_KEY
+        from .station_rf_separate_model_fit import AFFINE as LIVE_STATION_AFF, AFFINE_INPUT_KEY as DISTINCT_RF_STATION_AFFINE
+
+        exact_rf_station_affine={
+            row["parents"][0] for row in records.values()
+            if row["operation"] in {JOINT_RF,BACKGROUND_RF} and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"]==LIVE_STATION_AFF}
+
+        exact_bg_prior_affine={
+            row["parents"][0] for row in records.values()
+            if row["operation"]==BACKGROUND_RF and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"]==RF_PRIOR_AFFINE
+            and len(records[row["parents"][0]]["parents"])==1
+            and records[records[row["parents"][0]]["parents"][0]]["operation"]=="source"}
+        exact_rf_prior_affine={
+            row["parents"][0] for row in records.values()
+            if row["operation"]==JOINT_RF and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"]==RF_PRIOR_AFFINE} | exact_bg_prior_affine
+        exact_semantic_rf = set()
+        for consumer in records.values():
+            if consumer["operation"] not in {BACKGROUND_RF,JOINT_RF,WEATHER_RF} or len(consumer["parents"])!=1:
+                continue
+            selected=records[consumer["parents"][0]]
+            timestamps=selected.get("parameters",{}).get("timestamps")
+            if (selected["operation"]=="bridge.select_time" and len(selected["parents"])==1
+                    and isinstance(timestamps,(tuple,list)) and len(timestamps)==1
+                    and records[selected["parents"][0]]["operation"] in SEMANTIC):
+                exact_semantic_rf.add(selected["parents"][0])
+        rf_distinct_targets = {
+            row["parents"][0]:row["operation"] for row in records.values()
+            if len(row["parents"])==1 and (records[row["parents"][0]]["operation"],row["operation"]) in {
+                (WEATHER_RF,RF_RESAMPLE),(WEATHER_RF,RF_NEAREST),(WEATHER_RF,RF_ORDINARY),
+                (BACKGROUND_RF,RF_RESAMPLE),(BACKGROUND_RF,"raster_task.spatial.nearest"),(JOINT_RF,RF_MODERN_BILINEAR),(WEATHER_RF,WEATHER_MODERN_NEAREST),
+                (BACKGROUND_RF,RF_MODERN_BILINEAR),(WEATHER_RF,RF_MODERN_BILINEAR),(BACKGROUND_RF,WEATHER_MODERN_NEAREST),
+                *((JOINT_RF, operation) for operation in DISTINCT_JOINT_PREDICT_GRID),
+                *((WEATHER_RF, operation) for operation in DISTINCT_WEATHER_RASTER_CENTRES),
+                *((BACKGROUND_RF, operation) for operation in DISTINCT_BACKGROUND_RASTER_CENTRES)}
+            and len(records[row["parents"][0]]["parents"])==1
+            and records[records[row["parents"][0]]["parents"][0]]["operation"]=="source"
+            and sum(row["parents"][0] in item["parents"] for item in records.values())==1
+            and isinstance(self.context.parameters.get("target_grid"), xr.Dataset)
+        }
+        from .spatiotemporal_detail import NATIVE_DETAIL_TARGET, NATIVE_CENTRE_TARGET
+        detail_local_grid_nodes=set()
+        detail_centre_producers=set()
+        detail_centre_successors=set()
+        detail_area_successors=set()
+        detail_ordinary_producers=set()
+        if isinstance(self.context.parameters.get("target_grid"),xr.Dataset):
+            for current_key,current in records.items():
+                if len(current["parents"])!=1 or current["operation"] not in {
+                        "spatial.conservative","spatial.regrid.conservative","spatial.nearest","spatial.bilinear","spatial.regrid.nearest","spatial.regrid.bilinear","raster_task.station.metpy_linear",
+                        "raster_task.fusion.idw","raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.xarray_cubic",
+                        "raster_task.station.pykrige_ordinary"}:
+                    continue
+                previous=current["parents"][0]
+                if sum(previous in item["parents"] for item in records.values())!=1:
+                    continue
+                if current["operation"] in {"raster_task.station.metpy_linear","raster_task.fusion.idw","raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest",
+                                            "raster_task.station.pykrige_ordinary"}:
+                    selector=records[previous]
+                    labels=selector["parameters"].get("timestamps")
+                    if (selector["operation"]!="bridge.select_time" or len(selector["parents"])!=1
+                            or not isinstance(labels,(list,tuple)) or len(labels)!=1):
+                        continue
+                    previous=selector["parents"][0]
+                if (records[previous]["operation"]=="fusion.spatiotemporal_detail"
+                        and sum(previous in item["parents"] for item in records.values())==1):
+                    detail_local_grid_nodes.add(previous)
+                    if current["operation"]=="spatial.regrid.conservative":
+                        detail_area_successors.add(current_key)
+                    if current["operation"]=="raster_task.station.pykrige_ordinary":
+                        detail_ordinary_producers.add(previous)
+                    if current["operation"] in {"spatial.nearest","spatial.bilinear","spatial.regrid.nearest","spatial.regrid.bilinear","raster_task.fusion.idw",
+                            "raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.xarray_cubic",
+                            "raster_task.station.pykrige_ordinary"}:
+                        detail_centre_producers.add(previous)
+                        detail_centre_successors.add(current_key)
+        from .station_rf_scoped_weather_upstream import COMPILE as WEATHER_FITTER,compiled as compile_weather_fitters
+        weather_fitters=compile_weather_fitters(records)
+        from .detail_qp_area import KEY as DETAIL_QP, RAW as RAW_QP
+        from .detail_nonnegative_native_snapshot import KEY as DETAIL_PROJECT
+        owned_pm_projections=set()
+        for row in records.values():
+            i=row["parameters"].get("fine_index")
+            if row["operation"]=="fusion.spatiotemporal_detail" and len(row["parents"])==2 and type(i) is int and i in (0,1):
+                p=row["parents"][i]
+                previous=records[p]
+                if (previous["operation"]=="raster_task.nonnegative" and len(previous["parents"])==1
+                        and records[previous["parents"][0]]["operation"]=="source"
+                        and sum(p in item["parents"] for item in records.values())==1):
+                    owned_pm_projections.add(p)
+        qp_sources={}
+        qp_parents=set()
+        raw_qp={}
+        if isinstance(self.context.parameters.get("target_grid"),xr.Dataset):
+            for consumer in records.values():
+                i=consumer["parameters"].get("fine_index")
+                if consumer["operation"]!="fusion.spatiotemporal_detail" or len(consumer["parents"])!=2 or type(i) is not int or i not in (0,1):
+                    continue
+                p=consumer["parents"][i]; o=consumer["parents"][1-i]; candidate=records[p]
+                if (candidate["operation"]=="downscale.qp" and len(candidate["parents"])==1
+                        and all(records[k]["operation"]=="source" for k in (candidate["parents"][0],o))
+                        and sum(p in x["parents"] for x in records.values())==1):
+                    raw_qp[p]=tuple(int(records[k]["parameters"]["source"][6:]) for k in (candidate["parents"][0],o))
+            for key,row in records.items():
+                if row["operation"]!="downscale.qp" or len(row["parents"])!=1:
+                    continue
+                parent=row["parents"][0]
+                previous=records[parent]
+                if (previous["operation"]=="fusion.spatiotemporal_detail" and len(previous["parents"])==2
+                        and all(records[k]["operation"]=="source" for k in previous["parents"])
+                        and sum(parent in item["parents"] for item in records.values())==1):
+                    qp_sources[key]=tuple(int(records[k]["parameters"]["source"][6:]) for k in previous["parents"])
+                    qp_parents.add(parent)
+        from .qp_original_for_selected_joint import KEY as QP_JOINT_OWNER
+        qp_for_selected_joint={
+            source["parents"][0] for pick,source in records.items()
+            if source["operation"]=="bridge.select_time" and len(source["parents"])==1
+            and (producer:=records[source["parents"][0]])["operation"]=="downscale.qp" and len(producer["parents"])==1
+            and records[producer["parents"][0]]["operation"]=="source"
+            and sum(source["parents"][0] in c["parents"] for c in records.values())==1
+            and any(c["operation"]=="fusion.station_rf_joint" and c["parents"]==[pick] for c in records.values())
+        }
+
+        from .detail_stack_actual_epoch import KEY as DETAIL_STACK, compiler_nodes as compile_detail_stack
+
+        detail_stacks=compile_detail_stack(records)
+        from .detail_station_ratio_replay import KEY as DETAIL_GAUGE, compilation as detail_gauge_roles
+
+        detail_gauge=detail_gauge_roles(records,self.context)
+        stack_unit_producers = {
+            row["parents"][0] for row in records.values()
+            if row["operation"] == "units.harmonize" and len(row["parents"]) == 1
+        }
+        temporal_linear_producers = {row["parents"][0] for row in records.values()
+                                     if row["operation"] in CONSUMERS and len(row["parents"]) == 1}
+        from .raster_linear_instant_scope import STACK_KEY as LINEAR_STACK,raw_linear_stack_parents
+        linear_stacks=raw_linear_stack_parents(records)
+        native_baseline_producers = {row["parents"][0] for row in records.values()
+                                     if row["operation"] in BASELINES and len(row["parents"]) == 1}
+        from .monthly_extreme_prior import KEY as MONTHLY_EXTREME, compilation as monthly_extreme_roles
+
+        monthly_extreme=monthly_extreme_roles(records,self.context)
+        from .rf_prior_native_snapshot import KEY as NATIVE_RF_PRIOR, PAIRS as NATIVE_RF_PAIRS, SELECTED_PRIOR
+
+        native_rf_prior_nodes={
+            node["parents"][0] for node in records.values()
+            if len(node["parents"])==1
+            and (records[node["parents"][0]]["operation"],node["operation"]) in NATIVE_RF_PAIRS
+            and len(records[node["parents"][0]]["parents"])==1
+            and records[records[node["parents"][0]]["parents"][0]]["operation"]=="source"
+        }
+        for row in records.values():
+            if row["operation"]!="fusion.station_rf_background" or len(row["parents"])!=1:
+                continue
+            selected=records[row["parents"][0]]
+            if selected["operation"]!="bridge.select_time" or len(selected["parents"])!=1:
+                continue
+            fitted=records[selected["parents"][0]]
+            if (fitted["operation"] in SELECTED_PRIOR and len(fitted["parents"])==1
+                    and records[fitted["parents"][0]]["operation"]=="source"):
+                native_rf_prior_nodes.add(selected["parents"][0])
+        from .rf_original_nearest import (PRODUCERS as NEAR_RF_PRODUCERS, B as NEAR_RF_B, BACK as LINEAR_RF_BG,
+                                          LINEAR as LINEAR_RF_SOURCE, KEY as NEAR_RF_KEY, ROOT as NEAR_RF_ROOT)
+
+        native_rf_temporal_producers=set()
+        native_rf_original_roots={}
+        for key,row in records.items():
+            if row["operation"] not in {NEAR_RF_B, LINEAR_RF_BG} or len(row["parents"])!=1:
+                continue
+            a,=row["parents"]
+            prior=records[a]
+            allowed=(NEAR_RF_PRODUCERS if row["operation"]==NEAR_RF_B else {LINEAR_RF_SOURCE})
+            if prior["operation"] in allowed and len(prior["parents"])==1:
+                raw=records[prior["parents"][0]]
+                if raw["operation"]=="source":
+                    native_rf_temporal_producers.add(a)
+                    native_rf_original_roots[key]=int(raw["parameters"]["source"][6:])
+        from .rf_ordinary_model_parent import KEY as ORDINARY_RF_KEY, A as ORDINARY_RF_A, B as ORDINARY_RF_B
+        exact_ordinary_rf={
+            row["parents"][0] for row in records.values()
+            if row["operation"]==ORDINARY_RF_B and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"]==ORDINARY_RF_A
+            and len(records[row["parents"][0]]["parents"])==1
+            and records[records[row["parents"][0]]["parents"][0]]["operation"]=="source"
+        }
+        from .station_rf_prior_monthly import A as RF_MONTHLY_A, B as RF_MONTHLY_B, KEY as RF_MONTHLY_KEY
+        exact_monthly_rf={
+            row["parents"][0] for row in records.values()
+            if row["operation"]==RF_MONTHLY_B and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"]==RF_MONTHLY_A
+            and len(records[row["parents"][0]]["parents"])==1
+            and records[records[row["parents"][0]]["parents"][0]]["operation"]=="source"
+        }
         def visit(key):
             if key in visited:return
             row=records[key]
             for parent in row['parents']:visit(parent)
             params=dict(row['parameters'])
             if row['operation']!='source':params['mode']='arity_'+str(len(row['parents']))
+            if key in detail_gauge:
+                params[DETAIL_GAUGE]=detail_gauge[key]
+            if row["operation"]==RF_MONTHLY_A:
+                params[RF_MONTHLY_KEY]=key in exact_monthly_rf
+            if row["operation"]==ORDINARY_RF_A:
+                params[ORDINARY_RF_KEY]=key in exact_ordinary_rf
+            if row["operation"] in NEAR_RF_PRODUCERS:
+                params[NEAR_RF_KEY]=key in native_rf_temporal_producers
+            if row["operation"] in {NEAR_RF_B, LINEAR_RF_BG}:
+                params[NEAR_RF_ROOT]=native_rf_original_roots.get(key)
+            if row["operation"] in {method for method,_ in NATIVE_RF_PAIRS}:
+                params[NATIVE_RF_PRIOR]=key in native_rf_prior_nodes
+            if key in monthly_extreme:
+                params[MONTHLY_EXTREME]=monthly_extreme[key]
+            if row["operation"] in {"reconstruction.grid_gap_cubic","raster_task.spatial.bilinear"}:
+                from .native_daily_spatial_xclim import KEY as NATIVE_DAILY_SPATIAL
+
+                params[NATIVE_DAILY_SPATIAL] = key in daily_state_producers
+            if row["operation"] in {WEATHER_RF,BACKGROUND_RF,JOINT_RF}:
+                consumer=rf_distinct_targets.get(key)
+                params[WEATHER_RF_NATIVE]=consumer in {RF_RESAMPLE,RF_NEAREST,RF_MODERN_BILINEAR,WEATHER_MODERN_NEAREST,*DISTINCT_JOINT_PREDICT_GRID,*DISTINCT_WEATHER_RASTER_CENTRES,*DISTINCT_BACKGROUND_RASTER_CENTRES}
+                params[WEATHER_RF_ORDINARY]=consumer==RF_ORDINARY and row["operation"] in {WEATHER_RF,JOINT_RF}
+                params[WEATHER_RF_CONSUMER]=consumer
+            if row["operation"] in {JOINT_RF,WEATHER,BACKGROUND_RF}:
+                params[JOINT_RF_CLOCK]=key in multi_utc_rf_producers
+            if row["operation"] == NATIVE_GP:
+                params[GP_ORDINARY] = key in native_gp_ordinary_producers
+            if row["operation"] == "fusion.visible_anchor_residual":
+                params[VISIBLE_METPY_KEY] = key in native_visible_metpy_producers
+                params[VISIBLE_BILINEAR_KEY] = key in native_visible_bilinear_producers
+                params[VISIBLE_SUCCESSOR] = key in visible_native_producers
+                params[VISIBLE_UNIT_SUCCESSOR] = key in stack_unit_producers
+                from .station_rf_visible_selected import KEY as VISIBLE_JOINT_RF
+
+                params[VISIBLE_JOINT_RF] = len(row["parents"])==2 and all(
+                    records[j]["operation"]=="source" for j in row["parents"]) and any(
+                    selection["operation"]=="bridge.select_time" and selection["parents"]==[key]
+                    and any(consumer["operation"]=="fusion.station_rf_joint" and consumer["parents"]==[pick]
+                            for consumer in records.values())
+                    for pick,selection in records.items())
+            if row["operation"] == "raster_task.nonnegative":
+                params[NATIVE_PARTICULATE_PROJECTION] = key in native_gap_projectors
+            if row["operation"] == "raster_task.coarse_consistency":
+                from .qp_affine_coarse_anchor import INDEX, OPTION, guard_inputs_before_fit, original_index
+
+                if params.get(OPTION) is True:
+                    params[INDEX] = original_index(records, row["parents"][0])
+                    guard_inputs_before_fit(self.context, params[INDEX])
+            if row["operation"] in SEMANTIC:
+                params[RF_SEMANTIC_CLOCK]=key in exact_semantic_rf
+            if row["operation"]==RF_PRIOR_AFFINE:
+                params[RF_PRIOR_KEY]=key in exact_rf_prior_affine
+                params["_background_affine_prior_scope"]=key in exact_bg_prior_affine
+            if row["operation"]=="fusion.kriging_edk":
+                from .station_rf_surface_edk import KEY as JOINT_RF_EDK_SCOPE
+
+                params[JOINT_RF_EDK_SCOPE]=(len(row["parents"])==1 and records[row["parents"][0]]["operation"]=="source"
+                    and any(other["operation"]=="fusion.station_rf_joint" and other["parents"]==[key]
+                            for other in records.values()))
+            if row["operation"]==LIVE_STATION_AFF:
+                params[DISTINCT_RF_STATION_AFFINE]=key in exact_rf_station_affine
+            from .gp_observation_interpolation_parent import FOREST_SURFACE
+            from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
+
+            from .station_rf_points_lineage import KEY as FOREST_POINT_GRID, POINTS as FOREST_POINTS
+
+            if row["operation"] in {*FOREST_SURFACE, FOREST_POINTS}:
+                flag=FOREST_POINT_GRID if row["operation"]==FOREST_POINTS else FOREST_FIT_SCOPE
+                params[flag]=any(
+                    other["operation"] in {"fusion.station_rf_joint", "fusion.station_rf_background"}
+                    and other["parents"] == [key] for other in records.values())
+            if row["operation"]=="fusion.station_rf_joint":
+                from .station_rf_model_feature import AREA_INDEX, AREA_OPERATIONS
+
+                area=records[row["parents"][0]] if len(row["parents"])==1 else {}
+                orig=records[area["parents"][0]] if area.get("operation") in AREA_OPERATIONS and len(area["parents"])==1 else {}
+                params[AREA_INDEX]=(int(orig["parameters"]["source"][6:]) if orig.get("operation")=="source" else None)
+            if row["operation"]=="raster_task.nonnegative":
+                params[DETAIL_PROJECT]=key in owned_pm_projections
+            if row["operation"]=="spatial.xarray_mean":
+                params["_scoped_mean_before_bounded_detail"]=any(
+                    other["operation"]=="fusion.spatiotemporal_detail" and key in other["parents"]
+                    for other in records.values())
+            if row["operation"] in {"downscale.qp","bias.dynamic_regime"}:
+                params[WEATHER_FITTER]=key in weather_fitters
+            if row["operation"]=="downscale.qp":
+                params[QP_JOINT_OWNER]=key in qp_for_selected_joint
+                params[DETAIL_QP]=qp_sources.get(key)
+                params[RAW_QP]=raw_qp.get(key)
+            from .raster_ordinary_live_centres import DETAIL_SOURCE as DETAIL_ORDINARY, JOINT_AFFINE_SOURCE
+
+            if row["operation"]==JOINT_RF:
+                params[JOINT_AFFINE_SOURCE]=any(
+                    other["operation"]=="bias.station_affine" and other["parents"]==[key]
+                    for other in records.values())
+            if row["operation"]=="fusion.spatiotemporal_detail":
+                params[DETAIL_ORDINARY]=key in detail_ordinary_producers
+                params[DETAIL_QP]=key in qp_parents
+                params[NATIVE_DETAIL_TARGET]=key in detail_local_grid_nodes
+                params[NATIVE_CENTRE_TARGET]=key in detail_centre_producers
+            if row["operation"] in {"spatial.nearest","spatial.bilinear","spatial.regrid.nearest","spatial.regrid.bilinear","raster_task.fusion.idw",
+                            "raster_task.pchip","raster_task.spatial.bilinear","raster_task.spatial.nearest","spatial.xarray_cubic",
+                            "raster_task.station.pykrige_ordinary"}:
+                params["_verified_detail_distinct_centre_successor"]=key in detail_centre_successors
+            if row["operation"]=="spatial.regrid.conservative":
+                from .detail_native_conservative import KEY as DETAIL_EXACT_AREA
+
+                params[DETAIL_EXACT_AREA]=key in detail_area_successors
+            if row["operation"] == "scale.semantic_stack":
+                params[DETAIL_STACK]=key in detail_stacks
+                params["_scoped_stack_raw_unit_successor"] = key in stack_unit_producers and self.context.variable != "feature_stack"
+                from .stack_named_pm_station import KEY as STACK_PM_SOURCE
+
+                params[STACK_PM_SOURCE]=len(row["parents"])==2 and all(
+                    records[j]["operation"]=="source" for j in row["parents"]) and any(
+                    convert["operation"]=="units.harmonize" and convert["parents"]==[key] and any(
+                        q["operation"]=="fusion.station_rf_background" and q["parents"]==[u] for q in records.values())
+                    for u,convert in records.items())
+            if row["operation"]=="bias.xsdba_scaling":
+                from .detail_balanced_prior import KEY as DETAIL_BALANCE
+
+                params[DETAIL_BALANCE]=None
+                if len(row["parents"])==1:
+                    before=records[row["parents"][0]]
+                    raw=before["parents"]
+                    if (before["operation"]=="fusion.spatiotemporal_detail" and len(raw)==2
+                            and all(records[k]["operation"]=="source" for k in raw)):
+                        recipe=before["parameters"]
+                        params[DETAIL_BALANCE]=dict(roots=tuple(int(records[k]["parameters"]["source"][6:]) for k in raw),
+                            fine_index=recipe["fine_index"],detail_strength=recipe["detail_strength"])
+            if row["operation"] in {"bias.xsdba_qdm","bias.xsdba_dqm","bias.xsdba_eqm"}:
+                axes = quantile_native_pressure.get(key, ())
+                params["_verified_quantile_native_pressure_successor"] = next(iter(axes)) if len(axes) == 1 else None
+            if row["operation"]=="temporal.raster_nearest":
+                params[NEAREST_SWITCH]=key in nearest_clock_producers
+                params[DQM_NEAREST_SWITCH]=key in nearest_dqm_producers
+                params[NATIVE_NEAREST_EDK]=key in native_nearest_edk
+                params["_detail_nearest_edk_original_axes"]=detail_nearest_edk_inputs.get(key)
+            if row["operation"]==NATIVE_NEAREST_B:
+                params[NATIVE_NEAREST_EDK]=len(row["parents"])==1 and row["parents"][0] in native_nearest_edk
+                params[EDK_NATIVE_INTERIOR]=key in edk_live_raw_repair_nodes
+                from .station_rf_edk_epoch import A as RF_BACKGROUND, DIRECT as RF_EDK
+                if len(row["parents"]) == 1:
+                    producer = records[row["parents"][0]]
+                    params[RF_EDK] = (producer["operation"] in {RF_BACKGROUND,JOINT_RF,WEATHER_RF} and len(producer["parents"]) == 1
+                                      and records[producer["parents"][0]]["operation"] == "source")
+                else:
+                    params[RF_EDK] = False
+            if row['operation'] == 'temporal.raster_linear':
+                params[KEY] = key in temporal_linear_producers
+                params[LINEAR_STACK] = key in linear_stacks
+                params[BASELINE_KEY] = key in native_baseline_producers
+                params[DAILY_STATE_SUCCESSOR] = key in daily_state_producers
+                params[COARSE_LINEAR] = key in raster_linear_coarse
+                params[DETAIL_LINEAR] = key in detail_native_linears
+            if row['operation'] != 'source':
+                from .prior_graph_replay import BIAS_ALGORITHMS, compile_prefix, guard_no_double_correction
+
+                managed_station_fill = False
+                if "_station_grid_workflow" in self.context.parameters:
+                    from .station_grid_workflow import STATION_GRID_ALGORITHMS, compile_station_grid_prefix
+                    if row['operation'] in STATION_GRID_ALGORITHMS:
+                        # This separate binder proves originals are unchanged, uses
+                        # only new missing slots, and pairs same-prefix earlier history.
+                        managed_station_fill = True
+                        params['_station_grid_prefix'] = compile_station_grid_prefix(records, key)
+                if not managed_station_fill:
+                    guard_no_double_correction(records, key)
+                if row['operation'] in BIAS_ALGORITHMS:
+                    params['_training_replay_prefix'] = compile_prefix(records, key)
             bindings={'p'+str(i):(p,'field') for i,p in enumerate(row['parents'])}
             if row['operation']!='source':
                 from .contracts import accepts_source_count
@@ -487,7 +1833,8 @@ class Executor:
                     values = field.value.dataset[measure_variable].values
                     finite = int(np.count_nonzero(np.isfinite(values)))
                     step['output_coverage'] = dict(values=int(values.size), nonfinite=int(values.size) - finite)
-        return result['outputs']['field'].value.dataset,result['trace']
+        bundle = result['outputs']['field'].value
+        return (bundle if keep_bundle else bundle.dataset),result['trace']
 
 
 def parameter_variants(spec,parents,variable):

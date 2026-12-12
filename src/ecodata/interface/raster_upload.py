@@ -1,5 +1,5 @@
 """User-facing uploaded-raster workflow. No reference field or task-class input."""
-from dataclasses import asdict,dataclass
+from dataclasses import asdict,dataclass,replace
 from hashlib import sha256
 from time import perf_counter
 import numpy as np
@@ -10,8 +10,9 @@ from ecodata.algorithms.registry import create_default_registry
 from ecodata.algorithms.router import AlgorithmSelector
 from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
 from ecodata.algorithms.raster_reconstruction_task import (edges,degradation,compatible,result,
-    RasterBaselineAdapter,NonnegativeRaster,CoarseObservationProjection,reconstruction_plans)
-from ecodata.core.schemas import EcoDataBundle
+    RasterBaselineAdapter,NonnegativeRaster,CoarseObservationProjection,reconstruction_plans,_interpolated_centre_support,
+    _selection_context)
+from ecodata.core.schemas import EcoDataBundle,TransformRecord
 from ecodata.evaluation.quality_gates import RawInputQualityGate
 from ecodata.recognition import recognise_file
 
@@ -34,15 +35,154 @@ class ShapePreservingRaster:
         license="BSD-3-Clause",source_url="https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.PchipInterpolator.html",
         capabilities=("continuous_spatial_resampling","observed_monotone_shape_preservation"),input_contract=dict(source_arity=1),
         notes="C1 piecewise cubic slopes from observed secants; no invented subcell peak amplitude/location; axis order fixed")
-    def compatibility(self,context):return Compatibility(not compatible(context),tuple(compatible(context)))
+    @staticmethod
+    def _source_plane(context):
+        from ecodata.algorithms.pressure_plane import horizontal_pressure_profile, selected_metpy_pressure
+        from ecodata.algorithms.station_level_plane import selected_kriging_plane
+
+        context, height = selected_kriging_plane(context)
+        pressure,selected = None,None
+        if height is None and context.sources:
+            context,selected = selected_metpy_pressure(context,keep_profile=True)
+            if selected is None:
+                pressure = horizontal_pressure_profile(context.sources[0].dataset,context.variable,method="PCHIP")
+        if context.sources:
+            context = _selection_context(context)
+            source = context.sources[0]
+            ds = source.dataset
+            field = ds.get(context.variable)
+            if field is not None and "time" in field.coords and field.time.dims == ():
+                from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+                from ecodata.algorithms.unchanged_time_support import _matches_time_coordinate
+
+                time = field.time
+                bounds = time.attrs.get("bounds") or time.encoding.get("bounds") or (
+                    "time_bounds" if "time_bounds" in ds else None)
+                temporal = field.attrs.get("temporal_semantics", ds.attrs.get("temporal_semantics"))
+                if bounds is not None or temporal in {"mean", "interval_mean", "accumulation", "interval_total"}:
+                    if (bounds not in ds or not _utc_declared(ds, field)
+                            or not _matches_time_coordinate(time, ds[bounds])):
+                        raise ValueError("PCHIP interval raster requires actual ordered UTC bounds containing its real time label")
+                    if time.attrs.get("bounds") != bounds:
+                        clock = time.assign_attrs(bounds=bounds)
+                        clock.encoding = {k:v for k,v in time.encoding.items() if k != "bounds"}
+                        ds = ds.assign_coords(time=clock)
+                        context = replace(context, sources=(replace(source, dataset=ds), *context.sources[1:]))
+        return context, height, pressure, selected
+
+    @staticmethod
+    def _daily_measured_geometry_scope(context):
+        from ecodata.algorithms.raster_nearest_daily_station import daily_station_nearest_plan
+        from ecodata.core.exceptions import SchemaError
+
+        plan = daily_station_nearest_plan(context)
+        if plan is not None:
+            field = context.sources[0].dataset[context.variable]
+            y,x = plan[1]
+            target_cells = len(y)*len(x)
+            if field.size > 131072 or target_cells*field.sizes["time"] > 131072:
+                raise SchemaError("Bounded daily PCHIP exceeds the checked source or destination native work budget")
+        return plan
+
+    def compatibility(self,context):
+        from ecodata.core.exceptions import SchemaError
+
+        try:
+            if self._daily_measured_geometry_scope(context) is not None:
+                return Compatibility(True, ())
+            local, height, pressure, selected = self._source_plane(context)
+            review = local
+            if pressure is not None:
+                source=local.sources[0]
+                review=replace(local,sources=(replace(source,dataset=source.dataset.isel({pressure.name:0})),))
+        except (ValueError, KeyError, TypeError, SchemaError) as error:
+            return Compatibility(False, (str(error),))
+        reasons = compatible(review)
+        if not reasons:
+            raster = review.sources[0].dataset
+            for axis in ("lat", "lon"):
+                coord = raster.coords.get(axis)
+                if (coord is None or coord.dims != (axis,) or coord.size < 2
+                        or coord.dtype.kind not in "fiu" or not np.isfinite(coord.values).all()
+                        or not np.all(np.diff(coord.values) > 0)):
+                    reasons.append("PCHIP needs at least two finite increasing real coordinates on each lat/lon raster axis")
+                    break
+        if not reasons and any(v is not None for v in (height,pressure,selected)):
+            scope = "Selected-height" if height is not None else (
+                "Selected-pressure" if selected is not None else "Pressure-profile")
+            source = local.sources[0].dataset
+            targets = ((source.lat, np.asarray(local.target_lat)), (source.lon, np.asarray(local.target_lon)))
+            if any(query.ndim != 1 or not query.size or not np.isfinite(query).all()
+                   or len(np.unique(query)) != len(query)
+                   or query.min() < axis.min() or query.max() > axis.max()
+                   for axis, query in targets):
+                reasons.append(scope+" PCHIP needs finite distinct coordinates inside the actual source footprint")
+            elif all(np.isin(query, axis).all() for axis, query in targets):
+                reasons.append(scope+" PCHIP has no new target coordinates; do not repeat existing samples")
+            if (pressure is not None or selected is not None) and any(axis.dims!=(axis.name,) or axis.size<2 or
+                    not np.isfinite(axis).all() or not np.all(np.diff(axis)>0) for axis,_ in targets):
+                reasons.append("Pressure-profile PCHIP requires two finite increasing horizontal axes")
+        return Compatibility(not reasons, tuple(reasons))
+
     def run(self,context):
-        source=context.sources[0].dataset;a=source[context.variable].values
+        if (daily := self._daily_measured_geometry_scope(context)) is not None:
+            from ecodata.algorithms.raster_nearest_daily_station import run_daily_station_nearest
+            return run_daily_station_nearest(context,daily,self.run,self.spec.id,centre_method=self.spec.id)
+        check = self.compatibility(context)
+        if not check.eligible:
+            raise ValueError("; ".join(check.reasons))
+        started=perf_counter()
+        actual = context.sources[0].dataset[context.variable]
+        context, height, pressure, selected = self._source_plane(context)
+        source=context.sources[0].dataset
+        field=source[context.variable]
         lat=np.clip(context.target_lat,source.lat.min().item(),source.lat.max().item())
         lon=np.clip(context.target_lon,source.lon.min().item(),source.lon.max().item())
-        stage=PchipInterpolator(source.lat.values,a,axis=0,extrapolate=False)(lat)
-        output=PchipInterpolator(source.lon.values,stage,axis=1,extrapolate=False)(lon)
-        return result(context,self.spec.id,output,dict(backend="SciPy PCHIP",axis_order="lat then lon",
-            observed_shape_only=True,unobserved_peaks_identifiable=False,boundary="constant nearest edge"))
+        stage=PchipInterpolator(source.lat.values,field.values,axis=-2,extrapolate=False)(lat)
+        output=PchipInterpolator(source.lon.values,stage,axis=-1,extrapolate=False)(lon)
+        report=dict(backend="SciPy PCHIP",axis_order="lat then lon",observed_shape_only=True,
+                    unobserved_peaks_identifiable=False,boundary="constant nearest edge",
+                    exact_singleton_snapshot="time" in actual.dims)
+        if pressure is not None:
+            from ecodata.algorithms.contracts import AlgorithmResult
+            from ecodata.algorithms.unchanged_time_support import preserve_unchanged_time_support
+
+            if output.shape != (pressure.size,len(lat),len(lon)) or not np.isfinite(output).all():
+                raise ValueError("PCHIP must retain a finite horizontal field for every actual pressure")
+            ds=xr.Dataset({context.variable:((pressure.name,"lat","lon"),output,dict(field.attrs))},
+                coords={pressure.name:pressure,"lat":lat,"lon":lon,"time":source.time},attrs=dict(source.attrs))
+            for axis in ("lat","lon"):
+                ds[axis].attrs.update({k:v for k,v in source[axis].attrs.items() if k!="bounds"})
+            ds=preserve_unchanged_time_support(source,ds)
+            provenance=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            if origin:=ds.attrs.get("algorithm_id"):
+                ds.attrs["source_algorithm_id"]=origin
+            ds.attrs.update(provenance,algorithm_id=self.spec.id)
+            ds[context.variable].attrs.update(provenance)
+            report.update(preserved_pressure_axis=pressure.name,pressure_units=pressure.attrs["units"],
+                          preserved_pressure_levels=pressure.values.tolist(),vertical_interpolation=False,
+                          boundary="no extrapolation on verified pressure profiles")
+            bundle=context.sources[0]
+            prediction=AlgorithmResult(replace(bundle,dataset=ds),self.spec.id,report)
+            prediction=_interpolated_centre_support(prediction,context,point_kernel=True)
+            record=TransformRecord(self.spec.id,prediction.report,int(field.size),int(output.size),perf_counter()-started)
+            return replace(prediction,data=replace(prediction.data,history=bundle.history+(record,)))
+        prediction=result(context,self.spec.id,output,report)
+        if selected is not None:
+            ds=prediction.data.dataset.assign_coords({selected.name:selected})
+            provenance=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            ds.attrs.update(provenance)
+            ds[context.variable].attrs.update(provenance)
+            prediction=replace(prediction,data=replace(prediction.data,dataset=ds),report=dict(prediction.report,
+                selected_pressure=dict(coordinate=selected.name,value=float(selected.item()),unit=selected.attrs["units"]),
+                boundary="no extrapolation on verified selected pressure"))
+            return _interpolated_centre_support(prediction,context,point_kernel=True)
+        if height is not None:
+            ds = prediction.data.dataset.assign_coords(z=source.z)
+            prediction = replace(prediction, data=replace(prediction.data, dataset=ds),
+                                 report=dict(prediction.report, selected_height_m=height))
+            return _interpolated_centre_support(prediction,context,point_kernel=True)
+        return _interpolated_centre_support(prediction,context,compare_cell_bounds=True)
 
 
 def upload_registry():

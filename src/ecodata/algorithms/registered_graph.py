@@ -156,7 +156,7 @@ def failure_feedback(error):
                   algorithm=last.get("algorithm") or details.get("algorithm") or failed.get("operation"))
     if last.get("planning_status"):
         result["planning_status"] = last["planning_status"]
-    for name in ("requirements", "actual_inputs", "expected_inputs"):
+    for name in ("requirements", "actual_inputs", "expected_inputs", "skip_reason", "retained_input", "no_operation"):
         if name in details:
             result[name] = details[name]
     return result
@@ -1024,6 +1024,12 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
                 raise
             key = exc.trace[-1].get("node") if exc.trace else None
             node = by_key.get(key)
+            if exc.details.get("kind") in {"no_new_information", "no_op"}:
+                # A protected pass-through is not a failed connector. Never
+                # replan into another algorithm or claim that the sink ran.
+                if node:
+                    exc.details["step"] = node["id"]
+                raise
             if node is None or not (auto_bridge or context.parameters.get("allow_method_replanning") is True):
                 raise
             last_error = exc
@@ -1059,8 +1065,20 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
             if records[bindings[parent]]["operation"] == "source":
                 actual.append(context.sources[int(parent.split(":")[1])])
             else:
-                output, _ = executor.execute(records, bindings[parent])
-                actual.append(EcoDataBundle(output))
+                from .station_series import DAILY_RECOVERY, SAMPLED_HOURLY_BASELINES, scoped_hourly_station_grid_edge
+
+                # Only these exact edges need the in-process producer receipt;
+                # a copied dataset attribute cannot authorize the adaptation.
+                producer = records[bindings[parent]]["operation"]
+                keep_receipt = ((node["algorithm"] in (SAMPLED_HOURLY_BASELINES | DAILY_RECOVERY)
+                                 and producer == "bridge.grid_to_points")
+                                or scoped_hourly_station_grid_edge(producer, node["algorithm"]))
+                if keep_receipt:
+                    bundle, _ = executor.execute(records, bindings[parent], keep_bundle=True)
+                    actual.append(bundle)
+                else:
+                    output, _ = executor.execute(records, bindings[parent])
+                    actual.append(EcoDataBundle(output))
         local = replace(executor.context, sources=tuple(actual), validation_reference=None)
         rejected = []
         planner_details = {}

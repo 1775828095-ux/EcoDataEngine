@@ -309,8 +309,29 @@ def _family_parameter_specs(algorithm_id: str, input_contract: dict[str, Any]) -
             "gamma": _param_entry(float, 0.5, [0.25, 0.5, 0.75], "Barnes smoothing parameter"),
             "search_radius": _param_entry(float | None, None, {"type": "number", "exclusiveMinimum": 0}, "Optional search radius"),
         }
+    if algorithm_id.startswith("bias.prior_series_"):
+        return {"replay_training_prefix": _param_entry(
+            bool, False, [True, False],
+            "Refit the requested prior calibration on exact earlier pairs through the resolved upstream steps",
+        )}
     if algorithm_id.startswith("bias.xsdba_"):
+        replay = {"replay_training_prefix": _param_entry(
+            bool, False, [True, False],
+            "Replay the resolved upstream simulation steps on separately bound earlier training data",
+        )} if algorithm_id in {"bias.xsdba_scaling", "bias.xsdba_dqm", "bias.xsdba_eqm", "bias.xsdba_qdm", "bias.xsdba_extreme"} else {}
+        extreme = {
+            "cluster_thresh": _param_entry(str | None, None, {"type": "string", "minLength": 1},
+                  "Explicit unit-bearing threshold on the actual source, not inferred from held data"),
+            "q_thresh": _param_entry(float, .95, {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                   "Conditional quantile among large values"),
+            "frac": _param_entry(float, .25, {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                   "Fraction used by the official extreme transition"),
+            "power": _param_entry(float, 1., {"type": "number", "exclusiveMinimum": 0},
+                   "Power used by the official extreme transition"),
+        } if algorithm_id == "bias.xsdba_extreme" else {}
         return {
+            **replay,
+            **extreme,
             "nquantiles": _param_entry(int, 20, [10, 20, 50], "Number of quantile bins"),
             "adjustment_kind": _param_entry(Literal["+", "*"], "+", ["+", "*"], "Additive or multiplicative scaling"),
         }
@@ -429,10 +450,17 @@ def _infer_ports_and_transform(spec: AlgorithmSpec, input_contract: dict[str, An
                 "grid": PortSpec(name="grid", accepted_kinds=(KIND_GRID, KIND_TIMED_GRID, KIND_RECTILINEAR), semantic_types=sem, role="primary"),
                 "observations": PortSpec(name="observations", accepted_kinds=(KIND_TIME_SERIES, KIND_POINT_TABLE, KIND_STATION_TABLE), semantic_types=sem, role="observations"),
             }
-        elif aid in {"fusion.uncertainty_weighted", "fusion.quality_aware"}:
+        elif aid == "fusion.uncertainty_weighted":
+            # Sigma can be present on the input or bound to the actual output
+            # support from separately approved evidence at execution.
             in_ports = {
-                "source_0": PortSpec(name="source_0", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, requires_uncertainty=(aid == "fusion.uncertainty_weighted"), role="primary"),
-                "source_1": PortSpec(name="source_1", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, requires_uncertainty=(aid == "fusion.uncertainty_weighted"), role="background"),
+                "source_0": PortSpec(name="source_0", accepted_kinds=(*GRID_KINDS, KIND_TIME_SERIES), semantic_types=sem, requires_unit=True, role="primary"),
+                "source_1": PortSpec(name="source_1", accepted_kinds=(*GRID_KINDS, KIND_TIME_SERIES), semantic_types=sem, requires_unit=True, role="background"),
+            }
+        elif aid == "fusion.quality_aware":
+            in_ports = {
+                "source_0": PortSpec(name="source_0", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, role="primary"),
+                "source_1": PortSpec(name="source_1", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, role="background"),
             }
         elif aid == "fusion.kriging_edk":
             in_ports = {"background": PortSpec(name="background", accepted_kinds=FIELD_KINDS, semantic_types=sem, role="background")}

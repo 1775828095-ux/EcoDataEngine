@@ -374,6 +374,13 @@ def make_context(parsed,request,*,allow_unaligned_time=False):
             from ecodata.io.structures import table_frame
             if observations is not None:raise ValueError("Multiple observation resources require an explicit combined dataset")
             observations=table_frame(ds)
+            observations.attrs.update({key:ds.attrs[key] for key in
+                ("time_basis","timezone","temporal_semantics","source_role","ecodata_resource_provenance","crs",
+                 "vertical_unit","vertical_datum") if key in ds.attrs})
+            if "z" in ds:
+                for attribute, name in (("units", "z_units"), ("vertical_datum", "z_vertical_datum")):
+                    if attribute in ds.z.attrs:
+                        observations.attrs[name] = ds.z.attrs[attribute]
             observations_crs=ds.attrs.get("crs")
         elif role=="state":
             if state is not None:raise ValueError("Ambiguous repeated fitted state")

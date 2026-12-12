@@ -401,6 +401,7 @@ def make_field_workflow_protocol(scan, context, bound, approved_fields, *, task_
     import re
     from .discovery import source_profile
     from .workflow_resources import WORKFLOW_RESOURCE_ROLES, protected_metadata
+    from .workflow_auto_ports import identity, is_measured_station_parent
     from .scan import member_identity
 
     revisions = {path: stamp for path, *stamp in scan.get("signature", ())}
@@ -436,6 +437,8 @@ def make_field_workflow_protocol(scan, context, bound, approved_fields, *, task_
                          or context.get("station_group") and row.get("format") == "CSV" and name == "value"):
             role = "observations"
         source = dict(id=f"source:{position}", field_id=fid, variable=name)
+        if identifier := identity(metadata.get("source_id")):
+            source["application_source_identity"] = identifier
         # Field dimensions describe the variable. File dimensions may also include
         # unrelated axes (e.g. vertical levels on a surface precipitation product).
         header = source_profile(dict(row, fields=[field]))
@@ -443,7 +446,7 @@ def make_field_workflow_protocol(scan, context, bound, approved_fields, *, task_
             "format", "time_resolution", "spatial_resolution", "coordinate_reference",
             "coverage_window", "spatial_structure") if header.get(key) is not None and header[key] != []}
         for key in ("unit", "type", "dimensions", "shape", "physical_variable", "standard_name",
-                    "physical_family", "temporal_semantics", "time_cell_methods", "declared_time_resolution"):
+                    "physical_family", "temporal_semantics", "spatial_semantics", "time_cell_methods", "declared_time_resolution"):
             value = field.get(key)
             if value is None or value == "":
                 value = declared.get(key)
@@ -461,6 +464,10 @@ def make_field_workflow_protocol(scan, context, bound, approved_fields, *, task_
         declared_role = "fitted_state" if declared_role == "state" else declared_role
         if declared_role in WORKFLOW_RESOURCE_ROLES:
             source["resource_role"] = declared_role
+            if declared_role in {"output_uncertainty", "station_series_target", "calibration_observations",
+                                 "gp_independent_station_observations", "edk_independent_station_observations",
+                                 "rf_background_independent_station_observations"}:
+                source["binding_use"] = "supporting_resource_only"
             for attr in ("ecodata_resource_for", "ecodata_resource_variable", "ecodata_resource_provenance"):
                 if isinstance(metadata.get(attr), str):
                     source[attr] = metadata[attr]
@@ -469,6 +476,13 @@ def make_field_workflow_protocol(scan, context, bound, approved_fields, *, task_
             source["protected"] = True
         elif field_key(index, field) in scan.get("station_reserved_fields", ()):
             source.update(protected=True, reservation="station_split")
+        if is_measured_station_parent(source):
+            from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS
+            source["allowed_numerical_observation_ports"] = {"fusion.residual": "second_parent"}
+            if (profile.get("physical_variable") == "precipitation_amount"
+                    and profile.get("spatial_semantics") == "point"):
+                source["allowed_numerical_observation_ports"].update(
+                    {algorithm:"second_parent" for algorithm in sorted(STATION_GRID_ALGORITHMS)})
         sources.append(source)
     if not sources and not errors:
         errors.append("No checked numerical field has been bound to this task")
@@ -494,8 +508,8 @@ def field_workflow_option(entry, task):
     graph = deepcopy(entry.get("graph"))
     if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not graph["nodes"]:
         raise ValueError("Field workflow needs at least one registered algorithm node")
-    metadata = {key: entry[key] for key in ("resource_bindings", "variable") if key in entry}
-    for key in ("resource_bindings", "variable"):
+    metadata = {key: entry[key] for key in ("resource_bindings", "variable", "acceptance_reference") if key in entry}
+    for key in ("resource_bindings", "variable", "acceptance_reference"):
         if key in graph:
             nested_value = graph.pop(key)
             if key in metadata and metadata[key] != nested_value:
@@ -519,6 +533,11 @@ def field_workflow_option(entry, task):
     if not isinstance(graph.get("output"), str):
         raise ValueError("Missing field workflow output ID")
     graph["output"] = aliases.get(graph["output"], graph["output"])
+    resources = metadata.get("resource_bindings", {})
+    if not isinstance(resources, dict) or set(resources) - set(protocol["resource_roles"]):
+        raise ValueError("Unrecognized workflow resource role")
+    from .workflow_auto_ports import complete, is_measured_station_parent
+    graph, resources, automatic = complete(graph, sources, resources)
     option = validate_graph_option(dict(graph=graph), protocol, for_recommendation=True)
     from .workflow_authority import check_model_nodes
     approval = protocol.get("model_preprocessing")
@@ -527,8 +546,21 @@ def field_workflow_option(entry, task):
     referenced = [src for src in sources if src["id"] in roots]
     if not referenced:
         raise ValueError("Workflow must consume a task field")
-    if any(src.get("binding_use") == "supporting_resource_only" for src in referenced):
-        raise ValueError("Bind additional training fields through resource_bindings; keep the task's original target")
+    for src in referenced:
+        if src.get("binding_use") != "supporting_resource_only":
+            continue
+        consumers = [(node["algorithm"], pos) for node in option["graph"]["nodes"]
+                     for pos, parent in enumerate(node["parents"]) if parent == src["id"]]
+        from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS
+        station_consumers = {"fusion.residual"} | STATION_GRID_ALGORITHMS
+        verified_station_edge = any(algorithm in STATION_GRID_ALGORITHMS and pos == 1
+                                    for algorithm,pos in consumers)
+        if not is_measured_station_parent(src) or not consumers or any(
+                pos != 1 or (algorithm not in station_consumers and not (
+                    algorithm == "bridge.grid_to_points" and verified_station_edge))
+                for algorithm,pos in consumers):
+            raise ValueError("Bind additional training fields through resource_bindings; a measured station field "
+                             "can only be the explicit second parent of fusion.residual")
     from ecodata.algorithms.registered_graph import named_products
     from ecodata.algorithms.platform_search import platform_registry
     products = named_products(option["graph"], platform_registry())
@@ -536,17 +568,30 @@ def field_workflow_option(entry, task):
     variable = metadata.get("variable", terminal or referenced[0]["variable"])
     if terminal and variable != terminal or variable not in {s["variable"] for s in referenced} | set(products.values()):
         raise ValueError("Workflow variable must match the exact scanned field name or a declared output product")
-    resources = metadata.get("resource_bindings", {})
-    if not isinstance(resources, dict) or set(resources) - set(protocol["resource_roles"]):
-        raise ValueError("Unrecognized workflow resource role")
     if any(not isinstance(ref, str) or ref not in aliases for ref in resources.values()):
         raise ValueError("Each workflow resource must refer to a checked field ID on this task")
     by_field = {src["field_id"]: src for src in sources}
+    if any(node["parameters"].get("replay_training_prefix") is True for node in option["graph"]["nodes"]):
+        if not {"training_reference", "historical_simulation"} <= resources.keys() or "fitted_state" in resources:
+            raise ValueError("历史上游重放需要分别绑定先期实测参考与先期原始模拟，不能直接沿用拟合系数")
+        ids = [resources["training_reference"], resources["historical_simulation"]]
+        if len(set(ids)) != 2 or any(by_field[fid].get("protected") for fid in ids):
+            raise ValueError("历史实测和历史模拟必须是不同的训练资料，不能使用受保护评分字段")
+    from .workflow_sampling import REFERENCE_ROLES
+    reserved = [item["field_id"] for item in sources if item.get("protected") and not item.get("training_view")
+                and str(item.get("role", "")).casefold() in REFERENCE_ROLES]
+    reference = metadata.get("acceptance_reference", reserved[0] if len(reserved) == 1 else None)
+    if reference is not None and (not isinstance(reference, str) or reference not in by_field
+            or not by_field[reference].get("protected") or reference in resources.values()
+            or reference in {src["field_id"] for src in referenced}):
+        raise ValueError("正式评分参考必须是已声明的独立字段，不能同时作为算法输入")
     if any(by_field[fid].get("binding_use") == "supporting_resource_only"
            and by_field[fid].get("resource_role") != role for role, fid in resources.items()):
         raise ValueError("Additional training field does not declare the requested resource role")
     return dict(option, id="field_workflow", task=task["id"], field_workflow=True,
                 scope=dict(variable=variable), field_bindings=deepcopy(sources), resource_bindings=dict(resources),
+                automatic_connections=automatic,
+                **({"acceptance_reference": reference} if reference else {}),
                 output_requirements=dict(protocol.get("output_requirements", {})),
                 **({"model_preprocessing_approval": approval["approval_id"]} if approval else {}),
                 reason=str(entry.get("reason", ""))[:600], advisory_only=True,

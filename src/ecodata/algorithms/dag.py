@@ -183,11 +183,17 @@ class NumericalDAGExecutor:
                     "fingerprint": a.fingerprint()} for k, a in outputs.items()}, "status": "PASS"})
             return {"outputs": values[sink], "intermediates": values, "trace": trace}
         except Exception as exc:
-            trace.append({"status": "FAIL", "node": active_node, "operation": operation,
-                          "failure_type": type(exc).__name__, "error": f"{type(exc).__name__}: {exc}"})
+            supplied = getattr(exc, "details", None) or {}
+            skipped = supplied.get("kind") in {"no_new_information", "no_op"}
+            if skipped:
+                trace.append({"status":"SKIPPED_NO_NEW_INFORMATION", "node":active_node, "operation":operation,
+                              "executed":False, "reason":str(exc)})
+            else:
+                trace.append({"status":"FAIL", "node":active_node, "operation":operation,
+                              "failure_type":type(exc).__name__, "error":f"{type(exc).__name__}: {exc}"})
             details = dict(kind=phase, step=active_node, algorithm=operation, actual_inputs=actual_inputs,
                            expected_inputs=expected_inputs)
-            details.update(getattr(exc, "details", None) or {})
+            details.update(supplied)
             raise DAGError(str(exc), trace, details=details) from exc
 
     def from_golem(self, graph):

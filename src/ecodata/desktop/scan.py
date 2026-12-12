@@ -462,7 +462,7 @@ def original_fields(row, content):
         for name,variable in dataset.variables.items():
             if name==GEOMETRY:
                 continue
-            keys=("standard_name","physical_variable","long_name","var_desc","temporal_semantics")
+            keys=("standard_name","physical_variable","long_name","var_desc","temporal_semantics","spatial_semantics")
             metadata={key:str(variable.attrs[key]) for key in keys if variable.attrs.get(key) is not None}
             attributes={key:str(variable.attrs[key]) for key in (*REFERENCE_ATTRIBUTES,*REFERENCE_METADATA)
                         if variable.attrs.get(key) is not None}
@@ -573,7 +573,8 @@ def scientific(row, path):
                     getattr(companion,"source_scale_factor",None) is not None or
                     getattr(v,"source_fill_value",None) is not None)
                 row["fields"].append(dict(name=k,type=str(v.dtype),unit=str(getattr(v,"units","")).strip(),
-                    standard_name=str(getattr(v,"standard_name","")), physical_variable=str(getattr(v,"physical_variable","")), long_name=str(getattr(v,"long_name","")).strip(), var_desc=str(getattr(v,"var_desc","")).strip(), raw_companion=raw_companion, temporal_semantics=str(getattr(v,"temporal_semantics","")), dimensions=list(v.dimensions), axis=bool(coordinate) or k.casefold() in AXES or (k.casefold()=="tflag" and tuple(d.casefold() for d in v.dimensions)==("tstep","var","date-time")) or k in bounds or k.casefold().endswith(("_bounds","_bnds")) or v.dimensions==(k,)))
+                    standard_name=str(getattr(v,"standard_name","")), physical_variable=str(getattr(v,"physical_variable","")), long_name=str(getattr(v,"long_name","")).strip(), var_desc=str(getattr(v,"var_desc","")).strip(), raw_companion=raw_companion, temporal_semantics=str(getattr(v,"temporal_semantics","")), spatial_semantics=str(getattr(v,"spatial_semantics","")),
+                    dimensions=list(v.dimensions), shape=list(v.shape), axis=bool(coordinate) or k.casefold() in AXES or (k.casefold()=="tflag" and tuple(d.casefold() for d in v.dimensions)==("tstep","var","date-time")) or k in bounds or k.casefold().endswith(("_bounds","_bnds")) or v.dimensions==(k,)))
                 row["fields"][-1].update({key: str(v.getncattr(key))[:80] for key in ("role", "split", "protected")
                                           if key in v.ncattrs()})
                 clocks = [clock for dim in v.dimensions for clock in clocks_by_dimension.get(dim, ())]

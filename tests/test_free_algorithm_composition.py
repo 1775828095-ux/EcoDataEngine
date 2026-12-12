@@ -101,6 +101,7 @@ def test_compose_pipeline_chains_qc_units_edk_ds_and_constraint():
         auto_bridge=True,
     )
     out = result.data.dataset["temperature"]
+    assert result.data.dataset.attrs["bias_adjustment_applied"] == "bias.dynamic_regime"
     assert out.attrs["units"] == "K"
     assert np.isfinite(out.values).all()
     assert float(out.min()) >= 0.0
@@ -113,6 +114,37 @@ def test_compose_pipeline_chains_qc_units_edk_ds_and_constraint():
         "bias.dynamic_regime",
         "constraint.declared_range_projection",
     ]
+
+
+@pytest.mark.parametrize("first,last", [
+    ("bias.xsdba_scaling", "bias.dynamic_regime"),
+    ("bias.dynamic_regime", "bias.xsdba_scaling"),
+])
+def test_dynamic_regime_counts_as_calibration_in_either_direction(first,last):
+    from ecodata.algorithms.prior_graph_replay import DOUBLE_CORRECTION, guard_no_double_correction
+
+    records = {
+        "raw": dict(operation="source", parents=[]),
+        "a": dict(operation=first, parents=["raw"]),
+        "unit": dict(operation="units.harmonize", parents=["a"]),
+        "b": dict(operation=last, parents=["unit"]),
+    }
+    guard_no_double_correction(records, "a")  # A standalone/parallel candidate still works.
+    with pytest.raises(ValueError, match=DOUBLE_CORRECTION):
+        guard_no_double_correction(records, "b")
+
+
+@pytest.mark.parametrize("marker", ["bias_adjustment_applied", "calibration_signature"])
+def test_dynamic_regime_rejects_already_calibrated_input_before_numerics(marker):
+    from ecodata.algorithms.composable_plugins import DynamicRegimeCalibrationPlugin
+    from ecodata.algorithms.prior_graph_replay import DOUBLE_CORRECTION
+
+    source = _sample_grid(np.ones((2,2)), unit="K")
+    source.dataset.attrs[marker] = "bias.xsdba_scaling"
+    # The physical provenance check does not need to inspect training values.
+    result = DynamicRegimeCalibrationPlugin().compatibility(
+        AlgorithmContext((source,), "temperature", "continuous"))
+    assert not result.eligible and result.reasons == (DOUBLE_CORRECTION,)
 
 
 def test_algorithm_selector_discovers_dynamic_multistep_dags():
