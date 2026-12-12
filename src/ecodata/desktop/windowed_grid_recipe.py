@@ -493,6 +493,16 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     return report, out
 
 
+def check_grid_memory(window, times):
+    """The dense path retains float64 frames while stacking a second copy."""
+    import psutil
+    minimum = int(window.width) * int(window.height) * len(times) * np.dtype(float).itemsize * 2
+    available = psutil.virtual_memory().available
+    if minimum > available:
+        raise ValueError(f"整网格处理至少需要 {minimum/2**30:.2f} GiB，当前可用 {available/2**30:.2f} GiB。"
+                         "未启动全量计算。已有分块执行记录时，可单独复验冻结网格方案。")
+
+
 def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     import json
     from .pair_processing import artifact
@@ -525,6 +535,13 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
             raise ValueError("双源物理定义缺失或冲突，不能冒充同变量融合")
         if continuation and not seeds and not gap_requested:
             raise ValueError("当前网格变异支持EPSG:4326静态栅格，或至少三个真实共同时间的已声明瞬时量/带日区间累计量；未执行被拒方案")
+        if a.times is not None:
+            if continuation and model_id == "data_only" and not gap_requested and not task.get("target_format"):
+                from .sampled_grid import try_stream
+                product = try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key)
+                if product is not None:
+                    return product
+            check_grid_memory(window, times)
         gap_inputs = []
         results, shared_times, shared_fields, valid_times, coverage = [], [], [], [], []
         locked = task.get('locked_holdout', {}).get('times')

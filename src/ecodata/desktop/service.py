@@ -1313,7 +1313,7 @@ def bundle(result, planning=None, review=None):
     from ecodata.interface.downloads import package_results
     from .output_review import format_conversion
     from .issues import output,unique
-    audit={k:v for k,v in result.items() if k not in {"files","component_archive","research_archive"}}
+    audit={k:v for k,v in result.items() if k not in {"files","component_archive","research_archive","grid_product","grid_products"}}
     if "component_archive" in result:
         audit["component_archive_member"]="model_component.zip"
     if audit["search"]: audit["search_label"]="本次搜索找到的最优方案"
@@ -1357,6 +1357,17 @@ def export_bundle(result, destination, planning=None, review=None):
     try:
         temporary.write_bytes(bundle(result,planning,review))
         attachments = {"component_archive":"model_component.zip","research_archive":"research_results.zip"}
+        products = dict(result.get("grid_products", {}))
+        if "grid_product" in result:
+            product = result["grid_product"]
+            products[product.name] = product
+        if products:
+            with zipfile.ZipFile(temporary,"a",allowZip64=True) as archive:
+                for name, product in products.items():
+                    if Path(name).name != name or name in archive.namelist():
+                        raise ValueError("网格产品文件名无效或重复")
+                    archive.write(product,name,compress_type=zipfile.ZIP_STORED)
+            _check_delivery_zip(temporary)
         if any(key in result for key in attachments):
             with zipfile.ZipFile(temporary,"a") as archive:
                 for key,name in attachments.items():

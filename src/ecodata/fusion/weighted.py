@@ -80,7 +80,7 @@ def aligned_fields(sources, variable):
         if value.attrs.get("physical_variable") != physical_variable:
             raise SemanticError("Fusion sources represent different physical variables")
         if set(value.dims) != set(reference.dims):
-            raise SchemaError("Fusion sources have incompatible named axes; align before fusion")
+            raise SchemaError("Fusion sources have incompatible named axes; align to the same named dimensions before fusion")
         if first.attrs.get("crs") != dataset.attrs.get("crs"):
             from rasterio.crs import CRS
             if not first.attrs.get("crs") or not dataset.attrs.get("crs") or CRS.from_user_input(first.attrs["crs"]) != CRS.from_user_input(dataset.attrs["crs"]):

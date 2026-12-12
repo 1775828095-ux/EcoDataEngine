@@ -572,6 +572,8 @@ class Window(QMainWindow):
         self.recommendation_details_button=self.button(recactions,'查看检查详情',self.open_recommendation_details)
         self.recommendation_details_button.hide()
         recactions.addStretch()
+        self.replay_button=self.button(recactions,"复验冻结网格方案",self.replay_grid)
+        self.replay_button.setToolTip("载入原分块执行记录，逐块回读并比对全量摘要。此操作不重新搜索或评定精度。")
         self.search_button=self.button(recactions,"继续处理",self.continue_recommendations,primary=True)
         recbox.addLayout(recactions)
         self.tabs.addTab(recommend,"2  处理依据与方案")
@@ -2558,6 +2560,25 @@ class Window(QMainWindow):
         if proceed == QMessageBox.StandardButton.Yes:
             self.path.setText(str(destination))
             self.scan_now()
+
+    def replay_grid(self):
+        from .grid_replay import replay
+        import json
+        if self.thread is not None or self.auto_run or self.recommendation_review_busy:
+            raise ValueError("请等待输入检查完成。")
+        if not self.scan or self.decision_model != "data_only" or self.conversion_only.isChecked():
+            raise ValueError("请先在仅数据处理模式下扫描原网格。")
+        if self.result:
+            raise ValueError("请先保存当前结果。")
+        path=QFileDialog.getOpenFileName(self,"选择已冻结的分块执行记录","","JSON (*.json)")[0]
+        if not path:return
+        receipt=json.loads(Path(path).read_text(encoding="utf8"))
+        scan=self.scan
+        self.selected_recommendations=[]
+        self.run_temp=TemporaryDirectory(dir=self.task.name,prefix="replay-")
+        folder=Path(self.run_temp.name)
+        self.record_step("冻结方案复验","执行已记录的算法图并比对全量数值摘要，不参与当前方案排名。")
+        self.work(lambda log:replay(scan,receipt,folder,log), lambda result:self.show_result(result,"data_only"))
 
     def continue_recommendations(self):
         if self.recommendation_review_busy or self.thread is not None:

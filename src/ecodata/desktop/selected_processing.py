@@ -31,6 +31,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
 
     assert_current(scan, exclude=folder)
     files, artifacts, reports, formats, outputs, notes = [], [], [], [], [], []
+    grid_products = {}
     searches, failures, score_only_tasks = {}, [], set()
     native_updates=[]
     regime_options = {"regime_key": api_key} if api_key and not mock else {}
@@ -146,6 +147,9 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         for key, value in (result.get("grid_searches") or result.get("batch_searches") or {}).items():
             searches[key] = dict(value,backend=route or "station_search")
         files.extend((prefix+name,raw) for name,raw in result["files"])
+        if "grid_product" in result:
+            product = result["grid_product"]
+            grid_products[prefix + product.name] = product
         artifacts.extend(dict(row,name=prefix+row["name"]) for row in result["local"]["artifacts"])
     research = None
     research_tasks = scan.get("research_tasks",{}).get(model_id,[])
@@ -207,6 +211,8 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         processing_completed=bool(files) and bool(continuation.get("completed_steps")),local=dict(artifacts=artifacts,native_ready=False,
             reason=" ".join(dict.fromkeys(notes)),
             model_input=dict(whole_model_missing=notes if model_id and model_id!='data_only' else [])))
+    if grid_products:
+        result["grid_products"] = grid_products
     import json
     for rpt in reports:
         raw_rep = rpt.get("report")
