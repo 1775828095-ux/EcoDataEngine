@@ -1,5 +1,6 @@
 """Expose field graphs on the manual planning and checked-alignment screens."""
-from .recommendations import field_workflow_option, make_field_workflow_protocol, shared_algorithm_catalogue
+from .holdout_plan import station_probe_deferred
+from .recommendations import attach_samples, field_workflow_option, make_field_workflow_protocol, shared_algorithm_catalogue
 from .release_gate import resolve_field, task_fields
 from .sampling_plan import IDENTIFIERS, TIME, normalized
 
@@ -44,6 +45,21 @@ def extend_plan(brief, scan, selection=(), *, checked=(), variable=None):
             for key in ("unit", "dimensions", "temporal_semantics", "standard_name"):
                 if field.get(key):
                     source[key] = field[key]
+        development = []
+        for source in protocol["sources"]:
+            fid = source["field_id"]
+            source_id = fid.split(".", 1)[0]
+            index = int(source_id[1:]) - 1
+            if source.get("protected") or station_probe_deferred(scan, index, fields[fid]):
+                continue
+            development.append({**source, "id": fid})
+        pair = dict(fields=ids, pair_details=development)
+        attach_samples(scan, [pair])
+        samples = {item["id"]: item for item in development}
+        for source in protocol["sources"]:
+            if evidence := samples.get(source["field_id"]):
+                source.update(perturbed_samples=evidence["perturbed_samples"],
+                              recommendation_sample_basis=evidence["recommendation_sample_basis"])
         tasks.append(dict(id=task_id, field_workflow_protocol=protocol))
     if tasks:
         brief["field_workflow_tasks"] = tasks

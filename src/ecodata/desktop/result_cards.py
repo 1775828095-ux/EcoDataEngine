@@ -109,6 +109,8 @@ class ResultCards(QWidget):
                 body.addWidget(label(row['task'], 'selectionScope'))
             title=(row.get('selection_label', '本次选中')+' · ' if metrics else
                    '已执行 · ' if row.get('performed') else '')+row['title']
+            if row.get("source_type"):
+                title += " · " + row["source_type"]
             body.addWidget(label(title, 'recommendationTitle'))
             if metrics:
                 fields=[('RMSE','RMSE'),('MAE','MAE'),('count','样本')]
@@ -176,7 +178,9 @@ class ResultCards(QWidget):
             layout.setSpacing(5)
             heading = row["title"]
             if row["metrics"] and row.get('rank') is not None:
-                heading = f"第 {row['rank']} 名 · {heading} · {row['family']}"
+                heading = f"第 {row['rank']} 名 · {heading}"
+            if detail := row.get("source_type") or row.get("family"):
+                heading += " · " + detail
             if row["selected"] and row["metrics"]:
                 heading += ' · '+row.get('selection_label','本次最优')
             elif row.get("performed"):

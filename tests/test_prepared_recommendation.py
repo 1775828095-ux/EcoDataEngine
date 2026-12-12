@@ -26,7 +26,8 @@ def test_recommendation_context_budget_trims_samples_and_keeps_metadata(monkeypa
     approved = service.preview(summary)
     envelope = json.loads(approved.body)
     assert envelope['messages'][0]['content'] == json.loads(reference.body)['messages'][0]['content']
-    assert json.loads(envelope['messages'][1]['content']) == json.loads(approved.summary) == expected
+    expected_payload = json.loads(json.loads(reference.body)['messages'][1]['content'])
+    assert json.loads(envelope['messages'][1]['content']) == json.loads(approved.summary) == expected_payload
     assert len(approved.body) + reserved <= service.DEEPSEEK_CONTEXT_LIMIT
     assert summary['tasks'][0]['pretrial_evidence']['source_sample_counts'] == dict.fromkeys(field_ids, 48)
 

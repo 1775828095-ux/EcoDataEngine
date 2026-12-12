@@ -1,10 +1,13 @@
 """Station adapters for official PyKrige and MetPy; no local interpolation kernels."""
 from __future__ import annotations
 
+from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 from time import perf_counter
 
 import numpy as np
+import pandas as pd
+import re
 import xarray as xr
 from pyproj import CRS, Transformer
 from scipy.spatial import Delaunay
@@ -78,6 +81,96 @@ def station_inputs(context, minimum=3):
     return source, target, axes, train, points, query, outside, original_count - len(train)
 
 
+def _is_utc_basis(*values):
+    labels = {str(value).strip().casefold() for value in values if value not in (None, "")}
+    return bool(labels) and labels <= {"utc", "etc/utc", "z", "+00:00"}
+
+
+def verified_station_epoch(train, context):
+    """Return the actual observation instant, not a guessed timezone or nominal date."""
+    if "time" not in train or train.time.isna().any():
+        return None
+    declared = (context.observations.attrs.get("time_basis"), context.parameters.get("observation_time_basis"))
+    for attrs in (context.observations.attrs,):
+        semantics = attrs.get("temporal_semantics")
+        if semantics and str(semantics).strip().casefold() not in {"instant","instantaneous","point_in_time"}:
+            return None
+    declared_utc = _is_utc_basis(*declared)
+    if any(value not in (None, "") for value in declared) and not declared_utc:
+        return None
+    stamps = []
+    for value in train.time:
+        if not isinstance(value, (str, np.datetime64, pd.Timestamp)):
+            return None
+        if isinstance(value, str) and not re.search(r"[T ]\d{2}:\d{2}", value):
+            return None
+        try:
+            stamp = pd.Timestamp(value)
+        except (ValueError, TypeError):
+            return None
+        if pd.isna(stamp) or (stamp.tz is None and not declared_utc):
+            return None
+        stamps.append(stamp.tz_localize("UTC") if stamp.tz is None else stamp.tz_convert("UTC"))
+    if not stamps or len(set(stamps)) != 1:
+        return None
+    return stamps[0].tz_localize(None).to_datetime64()
+
+
+def training_station_keys(train, context):
+    """Ephemeral matching of canonical station bounds; store fingerprints, not raw station values."""
+    transform = Transformer.from_crs(context.parameters["observation_crs"], "EPSG:4326", always_xy=True)
+    lon, lat = transform.transform(train.longitude.to_numpy(float), train.latitude.to_numpy(float))
+    names = (str(item).strip().casefold() for item in train.station_id.dropna()) if "station_id" in train else ()
+    tokens = [f"loc|{y:.7f}|{x:.7f}" for x, y in zip(lon, lat)]
+    tokens.extend(f"id|{name}" for name in names if name)
+    return sorted({sha256(item.encode()).hexdigest() for item in tokens})
+
+
+def _epoch_for_targets(epoch, *grids, label="Kriging"):
+    if epoch is None:
+        return None
+    for grid in grids:
+        if "time" not in grid.coords:
+            continue
+        clock = grid.time
+        if (clock.size != 1 or clock.dtype.kind != "M" or np.isnat(clock.values).any()
+                or not _is_utc_basis(clock.attrs.get("timezone"), clock.attrs.get("time_basis"),
+                                     grid.attrs.get("time_basis"), grid.attrs.get("timezone"))):
+            # A declared but unverifiable geometry clock cannot validate the relation.
+            return None
+        if np.asarray(clock).ravel()[0] != epoch:
+            raise SchemaError(f"{label} observations and explicit grid epoch differ")
+    return epoch
+
+
+def _declared_kriging_height_reference(source, target, train, context):
+    """Check submitted height metadata; a horizontal CRS is not a vertical datum."""
+    from ecodata.engines.units import UnitEngine
+
+    declared_units = [context.parameters.get("vertical_unit")]
+    declared_units.extend(context.observations.attrs[key] for key in ("vertical_unit", "z_units")
+                          if key in context.observations.attrs)
+    if "elevation_unit" in train:
+        declared_units.extend(train.elevation_unit.unique())
+    if any(not isinstance(unit, str) or not UnitEngine().equivalent(unit, "m")
+           for unit in declared_units):
+        raise SchemaError("Kriging training and target elevations must have explicitly compatible metre units")
+    frames = [context.observations.attrs[key] for key in ("vertical_datum", "z_vertical_datum")
+              if key in context.observations.attrs]
+    if "vertical_datum" in train:
+        frames.extend(train.vertical_datum.unique())
+    declared_frame = {str(frame).strip() for frame in frames}
+    if (any(frame.casefold() in {"", "nan", "none", "unknown", "<na>"} for frame in declared_frame)
+            or len(declared_frame) > 1):
+        raise SchemaError("Kriging training elevations must describe a single explicit vertical datum")
+    training_frame = next(iter(declared_frame), None)
+    geometry_frames = {str(grid.attrs["vertical_datum"]).strip() for grid in (source, target)
+                       if grid.attrs.get("vertical_datum")}
+    if geometry_frames and geometry_frames != {training_frame}:
+        raise SchemaError("Kriging training elevations and target geometry have different or unverified vertical datums")
+    return training_frame
+
+
 class PyKrigePlugin:
     def __init__(self, method):
         self.method = method
@@ -108,10 +201,12 @@ class PyKrigePlugin:
             reasons.append("Kriging only accepts continuous physical variables")
         try:
             inputs = station_inputs(context, 4)
+            _epoch_for_targets(verified_station_epoch(inputs[3], context), inputs[0], inputs[1])
             if self.method.endswith("3d") and ("z" not in inputs[3] or context.parameters.get("target_z") is None or context.parameters.get("vertical_unit") != "m"):
                 reasons.append("INPUT_REQUIREMENT_MISSING: z, target_z and vertical_unit=m")
             elif self.method.endswith("3d"):
                 self.target_levels(context)
+                _declared_kriging_height_reference(inputs[0], inputs[1], inputs[3], context)
                 if not np.isfinite(inputs[3].z.to_numpy(float)).all():
                     reasons.append("3D Kriging requires finite training-station elevations")
             if self.method == "regression" and not context.auxiliaries:
@@ -139,6 +234,7 @@ class PyKrigePlugin:
         values = train.value.to_numpy(float)
         kwargs = {"variogram_model": context.parameters.get("variogram_model", "linear"), "pseudo_inv": True}
         variance = None
+        auxiliary_used = False
         if self.method == "ordinary":
             from pykrige.ok import OrdinaryKriging
             estimator = OrdinaryKriging(points[:, 0], points[:, 1], values, **kwargs)
@@ -150,6 +246,7 @@ class PyKrigePlugin:
                     allow_masked_queries=context.parameters.get("mask_missing_query_covariates", False))
                 kwargs.update(drift_terms=["specified"], specified_drift=[drift[:, i] for i in range(drift.shape[1])])
                 execute_kwargs = {"specified_drift_arrays": [target_drift[:, i] for i in range(target_drift.shape[1])]}
+                auxiliary_used = True
             else:
                 kwargs.update(drift_terms=["regional_linear"])
                 execute_kwargs = {}
@@ -170,6 +267,7 @@ class PyKrigePlugin:
                                          variogram_model=kwargs["variogram_model"], verbose=False)
             estimator.fit(drift, points, values)
             prediction = estimator.predict(target_drift, query)
+            auxiliary_used = True
         else:
             from pykrige.ok3d import OrdinaryKriging3D
             from pykrige.uk3d import UniversalKriging3D
@@ -182,6 +280,12 @@ class PyKrigePlugin:
                                                      np.tile(query[:, 1], len(z)), np.repeat(z, len(query)))
         coords = ({name: target[name] for name in target.coords} if axes==('point',) else
                   {axis: target[axis] for axis in axes})
+        epoch = _epoch_for_targets(verified_station_epoch(train, context), source, target)
+        if epoch is not None:
+            coords["time"] = xr.DataArray(epoch, attrs={"timezone": "UTC", "standard_name": "time"})
+        elif "time" in coords:
+            # A geometry coordinate alone does not identify the epoch of training observations.
+            coords.pop("time")
         dims = axes
         if self.method.endswith("3d"):
             coords["z"] = z
@@ -190,12 +294,59 @@ class PyKrigePlugin:
         output = xr.Dataset({context.variable: (dims, np.asarray(prediction).reshape(shape))}, coords=coords)
         if self.method.endswith("3d"):
             output.z.attrs["units"] = "m"
+            if datum := _declared_kriging_height_reference(source, target, train, context):
+                output.z.attrs["vertical_datum"] = datum
         if variance is not None:
             output["kriging_variance"] = (dims, np.asarray(variance).reshape(shape))
-        report = {"backend": "PyKrige", "version": self.spec.version, "method": self.method,
+        output.attrs["station_interpolation_origin"] = self.spec.id
+        if epoch is not None:
+            output.attrs["time_basis"] = "UTC"
+        # The source field supplies geometry, not measured/cell-area
+        # provenance for the station model's point prediction.
+        provenance = dict(spatial_semantics="point_estimate", source_role="model_estimate",
+                          ecodata_resource_provenance="model_estimate")
+        output.attrs.update(provenance)
+        output[context.variable].attrs.update(provenance)
+        report = {"training_station_keys": training_station_keys(train, context),
+                  "verified_observation_epoch": None if epoch is None else str(epoch),
+                  "backend": "PyKrige", "version": self.spec.version, "method": self.method,
                   "training_count": len(train), "dropped_records": dropped,
                   "outside_station_hull_fraction": float(outside.mean()),
-                  "test_used_for_fitting": False, "auxiliary_used": bool(context.auxiliaries)}
+                  "test_used_for_fitting": False, "auxiliary_supplied": bool(context.auxiliaries),
+                  "auxiliary_used": auxiliary_used}
+        if self.method.endswith("3d"):
+            report["target_elevations_m"] = [float(level) for level in z]
+            if datum := output.z.attrs.get("vertical_datum"):
+                report["verified_metre_vertical_datum"] = datum
+        from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
+
+        if self.method == "regression" or (self.method == "ordinary" and context.parameters.get(FOREST_FIT_SCOPE) is True):
+            from .gp_observation_interpolation_parent import attest, RECEIPT
+
+            if site_fit := attest(context,source,self.spec.id,train,epoch,dropped=dropped,axes=axes):
+                report[RECEIPT]=site_fit
+        if self.method == "universal" and epoch is not None and axes == ("lat","lon"):
+            measured = context.observations.attrs
+            identity = measured.get("source_id")
+            crs = measured.get("crs")
+            from pyproj.exceptions import CRSError
+            try:
+                verified_crs = bool(crs) and CRS.from_user_input(crs).equals(
+                    CRS.from_user_input(context.parameters["observation_crs"]),ignore_axis_order=True)
+            except (CRSError,ValueError,TypeError):
+                verified_crs = False
+            physical = source[context.variable].attrs.get("physical_variable")
+            if (isinstance(identity,str) and identity.strip() and verified_crs
+                    and measured.get("source_role") in {"measured","observation","observations","station_observations"}
+                    and measured.get("temporal_semantics") in {"instantaneous","instant","point_in_time"}
+                    and {"station_id","qc_flag","variable"} <= set(train) and not dropped
+                    and physical and set(train.variable)=={physical}
+                    and train.station_id.notna().all() and train.station_id.is_unique
+                    and not train.station_id.astype(str).str.strip().eq("").any()
+                    and train.qc_flag.eq("VALID").all()):
+                from .gp_pressure_parent import cohort_receipt
+
+                report["_universal_measured_cohort"] = cohort_receipt(context,train)
         return finish(context, self.spec, output, report, started)
 
 
@@ -243,6 +394,30 @@ def station_plugins():
         MetPyStationPlugin(method) for method in ("linear", "natural_neighbor", "barnes", "cressman")) + (MetPyVerticalPlugin(),)
 
 
+METPY_TARGET_ROLE = "station_interpolation_target_grid"
+METPY_CENTRE_SUPPORT = "station-interpolated estimate at target centres"
+
+
+def metpy_geometry_context(context):
+    """A geometry-only context resource belongs to standalone MetPy, not B."""
+    from dataclasses import replace
+
+    approved = context.parameters.get(METPY_TARGET_ROLE)
+    if approved is None:
+        return context
+    if (context.parameters.get("paired_target")
+            or not isinstance(approved, xr.Dataset) or approved.data_vars
+            or set(approved.coords) not in ({"lat", "lon"}, {"y", "x"})
+            or not approved.attrs.get("crs")):
+        raise SchemaError("Explicit station interpolation target must be a geometry-only rectilinear grid with CRS")
+    for axis in approved.coords:
+        values = approved[axis]
+        if (values.dims != (axis,) or values.size < 2 or values.dtype.kind not in "iuf"
+                or not np.isfinite(values).all() or len(np.unique(values)) != values.size):
+            raise SchemaError("Station interpolation target requires finite unique coordinates on its own axes")
+    return replace(context, parameters=dict(context.parameters, target_grid=approved))
+
+
 class MetPyStationPlugin:
     def __init__(self, method):
         self.method = method
@@ -253,7 +428,8 @@ class MetPyStationPlugin:
             license="BSD-3-Clause", backend="MetPy", source_url="https://github.com/Unidata/MetPy",
             capabilities=("observation_interpolation", "irregular_spatial_interpolation"),
             preconditions=("training_station_split", "explicit_crs", "same_unit", "noncollinear_stations"),
-            input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "spatial_kind": "stations", "requires_observations": True},
+            input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "spatial_kind": "stations", "requires_observations": True,
+                            "optional_resources": [METPY_TARGET_ROLE]},
             output_contract={"kind": "grid", "outside_hull": "missing" if method in {"linear", "natural_neighbor"} else "radius_dependent"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
@@ -264,7 +440,8 @@ class MetPyStationPlugin:
         if context.semantic_type != "continuous":
             reasons.append("Station interpolation requires continuous data")
         try:
-            station_inputs(context)
+            source, target, _, train, *_ = station_inputs(metpy_geometry_context(context))
+            _epoch_for_targets(verified_station_epoch(train, context),source,target,label="MetPy")
         except (SchemaError, IndexError, ValueError) as exc:
             reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons), ("Uncovered regions remain NaN; no hidden extrapolation",))
@@ -275,16 +452,55 @@ class MetPyStationPlugin:
         if not check.eligible:
             raise SchemaError("; ".join(check.reasons))
         started = perf_counter()
-        source, target, axes, train, points, query, outside, dropped = station_inputs(context)
+        source, target, axes, train, points, query, outside, dropped = station_inputs(metpy_geometry_context(context))
         options = {key: context.parameters[key] for key in ("minimum_neighbors", "gamma", "kappa_star", "search_radius") if key in context.parameters}
         values = interpolate_to_points(points, train.value.to_numpy(float), query, interp_type=self.method, **options)
+        target_coords = (target.coords if axes == ("point",) else {axis: target[axis] for axis in axes})
+        coords = {}
+        for name, coordinate in target_coords.items():
+            if name == "time":
+                continue
+            # A scalar time can be attached to every horizontal coordinate;
+            # strip it unless independently verified from the observations.
+            if "time" in coordinate.coords and coordinate.time.ndim == 0:
+                coordinate = coordinate.reset_coords("time", drop=True)
+            coords[name] = coordinate
+        epoch = _epoch_for_targets(verified_station_epoch(train, context), source, target, label="MetPy")
+        if epoch is not None:
+            coords["time"] = xr.DataArray(epoch,attrs={"timezone":"UTC","standard_name":"time"})
         output = xr.Dataset({context.variable: (axes, np.asarray(values).reshape(tuple(target.sizes[a] for a in axes)))},
-                            coords=({name:target[name] for name in target.coords} if axes==('point',) else
-                                    {axis: target[axis] for axis in axes}))
+                            coords=coords)
+        # MetPy estimates station values at query centres, not integrals or
+        # means over the target cells. Do not inherit support from the geometry field.
+        output[context.variable].attrs.update(spatial_semantics="point_estimate",
+                                              spatial_support_basis=METPY_CENTRE_SUPPORT)
+        output.attrs["spatial_semantics"] = "point_estimate"
+        if epoch is not None:
+            output.attrs["time_basis"] = "UTC"
         report = {"backend": "MetPy", "version": self.spec.version, "method": self.method,
                   "training_count": len(train), "dropped_records": dropped,
                   "outside_station_hull_fraction": float(outside.mean()),
-                  "nan_fraction": float(np.isnan(values).mean()), "test_used_for_fitting": False}
+                  "nan_fraction": float(np.isnan(values).mean()), "test_used_for_fitting": False,
+                  "parent_input_role": "target_geometry", "parent_numeric_values_used": False,
+                  "verified_observation_epoch": None if epoch is None else str(epoch)}
+        from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
+
+        if self.method in {"natural_neighbor","cressman"} or (
+                self.method in {"linear","barnes"} and context.parameters.get(FOREST_FIT_SCOPE) is True):
+            from .gp_observation_interpolation_parent import attest, RECEIPT
+
+            if site_fit := attest(context,source,self.spec.id,train,epoch,dropped=dropped,axes=axes):
+                report[RECEIPT]=site_fit
+                output.attrs["station_interpolation_origin"]=self.spec.id
+                for attrs in (output.attrs,output[context.variable].attrs):
+                    attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+        if self.method == "barnes":
+            # The later affine stage may check independence without receiving
+            # raw training coordinates or values as extra output fields.
+            output.attrs["station_interpolation_origin"] = self.spec.id
+            report["training_station_keys"] = training_station_keys(train, context)
+        if context.parameters.get(METPY_TARGET_ROLE) is not None:
+            report["target_geometry_source"] = "explicit_scoped_station_interpolation_target_grid"
         return finish(context, self.spec, output, report, started)
 
 
@@ -318,8 +534,20 @@ class MetPyVerticalPlugin:
         target_unit = context.parameters.get("target_vertical_unit") or unit
         original, desired = np.asarray(coordinate.values, float), np.asarray(target, float)
         pressure_scales = {"Pa": 1., "hPa": 100., "mbar": 100.}
-        is_pressure = (coordinate.attrs.get("standard_name") == "air_pressure"
-                       or unit in pressure_scales)
+        declared_pressure = coordinate.attrs.get("standard_name") == "air_pressure"
+        is_pressure = declared_pressure or unit in pressure_scales
+        if declared_pressure and unit not in pressure_scales:
+            # Linear interpolation in an unchanged unit can preserve valid
+            # pressure aliases (for example hectopascal). It must still
+            # reject a height or a unitless synthetic index labelled pressure.
+            try:
+                from metpy.units import units as registry
+
+                pressure_units = registry.get_dimensionality(unit) == registry.get_dimensionality("Pa")
+            except (ImportError, TypeError, ValueError, LookupError, AttributeError):
+                pressure_units = False
+            if not pressure_units:
+                raise SchemaError("Declared air_pressure requires a physical pressure unit, not height or an index")
         if target_unit != unit:
             if not is_pressure or unit not in pressure_scales or target_unit not in pressure_scales:
                 raise SchemaError("Only declared pressure units can be automatically converted on a vertical axis")
@@ -380,7 +608,18 @@ class MetPyVerticalPlugin:
                     output[context.variable][{axis: i}] = source[context.variable].isel({axis: indices[level]})
         if not np.isfinite(output[context.variable]).any():
             raise SchemaError("Vertical conversion produced no finite values")
+        sample_statistic_receipt = {}
+        original_field = source[context.variable]
+        statistic = original_field.attrs.get("spatial_statistic")
+        if (not exact and source[axis].attrs.get("standard_name") == "air_pressure"
+                and statistic in {"sample_min","sample_max","sample_mean","sample_median"}
+                and original_field.attrs.get("spatial_semantics") == "grid_estimate"):
+            statistic_kind = statistic.removeprefix("sample_")
+            output[context.variable].attrs.update(spatial_statistic="interpolated_"+statistic,
+                source_spatial_statistic=statistic,
+                spatial_support_basis=f"vertical interpolation of retained per-level sample {statistic_kind}, not a new verified statistic")
+            sample_statistic_receipt[f"destination_sample_{statistic_kind}_verified"]=False
         return finish(context, self.spec, output, dict(backend="MetPy", method="exact selection" if exact else "interpolation",
-            source_unit=source[axis].attrs["units"], output_unit=units, source_levels=original.size,
+            vertical_coordinate=axis, source_unit=source[axis].attrs["units"], output_unit=units, source_levels=original.size,
             target_levels=levels.tolist(), log_vertical=context.parameters.get("log_vertical", False),
-            omitted_vertical_fields=sorted(set(source.data_vars)-set(output.data_vars))), started)
+            omitted_vertical_fields=sorted(set(source.data_vars)-set(output.data_vars)),**sample_statistic_receipt), started)

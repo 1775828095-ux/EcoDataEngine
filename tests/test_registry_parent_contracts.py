@@ -37,7 +37,9 @@ def test_producer_ports_are_exhaustive_and_unused_inputs_cannot_be_attached():
 def test_fitted_history_uses_matching_entity_and_prior_data_instead_of_refitting():
     registry=platform_registry()
     dates=pd.date_range('2015-10-01',periods=4,freq='h')
-    ds=xr.Dataset({'rain':('time',[1.,np.nan,2.,3.],{'units':'mm'})},coords={'time':dates},attrs={'entity_id':'A'})
+    ds=xr.Dataset({'rain':('time',[1.,np.nan,2.,3.],dict(
+        units='mm',spatial_semantics='point',temporal_semantics='instantaneous'))},
+        coords={'time':dates},attrs={'entity_id':'A','time_basis':'UTC'})
     state=dict(variable='rain',unit='mm',training_end='2014-12-31',medians=np.arange(24.)+9.)
     ctx=AlgorithmContext((EcoDataBundle(ds),),'rain','continuous',parameters=dict(entity_history={'A':state}))
     proposal=graph('baseline.temporal_hour_median',['source:0'])
@@ -86,7 +88,8 @@ def test_recommendation_checks_actual_parent_subset_and_preserves_quality_block(
     proposed = graph(operation, ["source:1"])
 
     def provider(payload):
-        assert payload["requirements"]["matches"][operation]["eligible"]
+        assert payload["algorithms"][operation]["executable"]
+        assert "discovery" not in payload
         return {"graph": proposed}
 
     with recommendation_session(provider):
@@ -158,7 +161,9 @@ def test_projections_match_physical_pixels_even_if_square_or_stored_in_reverse()
     from dataclasses import replace
     from ecodata.algorithms.raster_reconstruction_task import CoarseObservationProjection,NonnegativeRaster,degradation
     row=np.arange(6.)*.01+33;col=np.arange(6.)*.01+120
-    fine=xr.Dataset({'v':(('lat','lon'),np.arange(36.).reshape(6,6),{'units':'1'})},coords={'lat':row,'lon':col},attrs={'crs':'EPSG:4326'})
+    fine=xr.Dataset({'v':(('lat','lon'),np.arange(36.).reshape(6,6),dict(
+        units='1',physical_variable='relative_humidity',spatial_semantics='cell_mean'))},
+        coords={'lat':row,'lon':col},attrs={'crs':'EPSG:4326'})
     coarse,op=degradation(fine,3,'v')
     ctx=AlgorithmContext((EcoDataBundle(fine),),'v','continuous',tuple(row),tuple(col),parameters={'coarse_reference':coarse,'degradation_operator':op})
     qp=CoarseObservationProjection()

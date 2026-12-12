@@ -219,6 +219,9 @@ def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneou
             ds['time_bounds']=(('time','bounds'),np.column_stack([part.interval_start.to_numpy(dtype='datetime64[ns]'),part.interval_end.to_numpy(dtype='datetime64[ns]')]))
         return ds
     state=fitted_prior(train,source_id=source_id,unit=unit,station=frame.station.iloc[0])
+    from .precipitation_response import amount, fit_occurrence
+    if amount(variable, temporal_semantics):
+        fit_occurrence(train, state)
     return field,state,source_id
 
 
@@ -631,6 +634,10 @@ def submit(inputs,request,folder,*,budget=None,seed=11,progress=None):
                     quality_pass=best['quality']['status']=='PASS',risk_limits=request.get('review_risk_limits'),
                     require_stable_gain=not (request.get('accept_declared_block_risk') is True
                                              and request.get('review_risk_limits')))
+                from .precipitation_response import amount, enforce_response
+                if amount(request['variable'], temporal_sem):
+                    with xr.open_dataset(result['product']) as candidate:
+                        enforce_response(gate,candidate,data,[reference,held],request['variable'])
                 if result['status']!='PASS':
                     gate.update(status='SEARCH_INCOMPLETE',recommended=False,search_status=result['status'])
                 isolation=request.get('recommendation_isolation')

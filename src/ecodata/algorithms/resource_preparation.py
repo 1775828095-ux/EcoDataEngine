@@ -42,7 +42,7 @@ def _metadata(dataset, field, key):
     return field.attrs.get(key, dataset.attrs.get(key))
 
 
-def _prior_series(dataset, source, variable, *, simulation=False):
+def _prior_series(dataset, source, variable, *, simulation=False, matched_modeled_point=False):
     from ecodata.algorithms.platform_search import _original_observations
 
     original = dataset[variable]
@@ -55,13 +55,21 @@ def _prior_series(dataset, source, variable, *, simulation=False):
         raise ValueError("Prior and application fields need the same declared station/entity")
     if simulation and (not source.attrs.get("source_id") or dataset.attrs.get("source_id") != source.attrs["source_id"]):
         raise ValueError("Historical simulation must bind the application source_id")
+    source_support=_metadata(source,target,"spatial_semantics")
+    if matched_modeled_point:
+        if (simulation or source_support!="point_estimate"
+                or target.attrs.get("source_role")!="model_estimate"
+                or _metadata(dataset,original,"spatial_semantics")!="point"):
+            raise ValueError("Prior point geometry cannot replace the model estimates or the original measured input")
+    elif _metadata(dataset,original,"spatial_semantics")!=source_support:
+        raise ValueError("Prior and application variable, unit, support and clock basis must match explicitly")
     if any(_metadata(dataset, original, key) in (None, "", "UNKNOWN") or
            _metadata(dataset, original, key) != _metadata(source, target, key)
-           for key in ("units", "physical_variable", "spatial_semantics", "temporal_semantics", "time_basis")):
+           for key in ("units", "physical_variable", "temporal_semantics", "time_basis")):
         raise ValueError("Prior and application variable, unit, support and clock basis must match explicitly")
     if _metadata(dataset, original, "physical_definition") != _metadata(source, target, "physical_definition"):
         raise ValueError("Prior and application physical definitions differ")
-    if target.attrs.get("spatial_semantics") != "point":
+    if not matched_modeled_point and target.attrs.get("spatial_semantics") != "point":
         raise ValueError("Station prior estimation requires declared point support")
     for series in (field, target):
         if "time" not in series.dims or any(series.sizes[dim] != 1 for dim in series.dims if dim != "time"):
@@ -181,9 +189,9 @@ def _derive_priors(context, resources, params, receipt):
             receipt["entity_history"] = {"status":"BLOCKED","reason":str(exc)}
 
 
-def coarse_operator(coarse, variable, target_lat, target_lon):
+def coarse_operator(coarse, variable, target_lat, target_lon, target_grid=None):
     from scipy import sparse
-    from ecodata.algorithms.raster_reconstruction_task import edges,overlap_weights
+    from ecodata.algorithms.raster_reconstruction_task import edges, grid_edges, overlap_weights
 
     if not coarse.attrs.get("crs") or not CRS.from_user_input(coarse.attrs["crs"]).equals(CRS.from_epsg(4326)):
         raise ValueError("Area observation operator requires declared WGS84")
@@ -192,8 +200,16 @@ def coarse_operator(coarse, variable, target_lat, target_lon):
         not np.isfinite(coarse[variable]).all()):
         raise ValueError("Coarse reference requires a finite 2D pixel-average or flux field")
     coarse = coarse.sortby(["lat","lon"])
-    ay=overlap_weights(edges(np.sort(target_lat)),edges(coarse.lat),True)
-    ax=overlap_weights(edges(np.sort(target_lon)),edges(coarse.lon))
+    target_edges = {}
+    for axis, desired in (("lat", target_lat), ("lon", target_lon)):
+        if target_grid is not None:
+            if axis not in target_grid.coords or not np.array_equal(np.sort(target_grid[axis]), np.sort(desired)):
+                raise ValueError("Declared target grid must carry the exact target coordinate labels")
+            target_edges[axis] = grid_edges(target_grid.sortby(axis), axis)
+        else:
+            target_edges[axis] = edges(np.sort(desired))
+    ay=overlap_weights(target_edges["lat"],grid_edges(coarse,"lat"),True)
+    ax=overlap_weights(target_edges["lon"],grid_edges(coarse,"lon"))
     return coarse,sparse.kron(ay,ax,format="csr")
 
 
@@ -223,16 +239,17 @@ def prepare(context, resources, coarse, request, *, input_variable):
             if request["task"]!="spatial" or context.semantic_type!="continuous" or context.target_lat is None or context.target_lon is None:
                 raise ValueError("Declared coarse consistency requires a continuous spatial target grid")
             primary = context.sources[0].dataset
-            if coarse is not None:
-                attrs = primary[input_variable].attrs
-                target = coarse[input_variable]
-                if any(not attrs.get(k) or attrs[k]!=target.attrs.get(k) for k in ("physical_variable","units","spatial_semantics")):
-                    raise ValueError("Coarse reference and application variable, unit and pixel support must match")
-                if ("time" in primary.coords)!=("time" in coarse.coords) or (
-                        "time" in primary.coords and not primary.time.equals(coarse.time)):
-                    raise ValueError("Coarse reference and application must bind the same actual time")
-            reference,operator = coarse_operator(coarse if coarse is not None else primary,input_variable,
-                                                  context.target_lat,context.target_lon)
+            if coarse is None:
+                raise ValueError("Provide a separate original coarse observation resource; no fallback to the application field")
+            attrs = primary[input_variable].attrs
+            target = coarse[input_variable]
+            if any(not attrs.get(k) or attrs[k]!=target.attrs.get(k) for k in ("physical_variable","units","spatial_semantics")):
+                raise ValueError("Coarse reference and application variable, unit and pixel support must match")
+            if ("time" in primary.coords)!=("time" in coarse.coords) or (
+                    "time" in primary.coords and not primary.time.equals(coarse.time)):
+                raise ValueError("Coarse reference and application must bind the same actual time")
+            reference,operator = coarse_operator(coarse, input_variable, context.target_lat, context.target_lon,
+                                                 target_grid=params.get("target_grid"))
             existing_operator = params.get("degradation_operator")
             if existing_operator is not None:
                 from scipy.sparse import csr_matrix

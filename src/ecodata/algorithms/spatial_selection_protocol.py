@@ -9,6 +9,75 @@ import pandas as pd
 from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 
 
+def smooth_ratio(field, query, stations, background, log_ratio):
+    """Fit coordinates and background magnitude on the retained support only."""
+    from scipy.interpolate import RBFInterpolator
+    out = field.copy()
+    for i, row in enumerate(field):
+        mask = np.isfinite(log_ratio[i])
+        xy = stations[mask]
+        center = xy.mean(axis=0)
+        if np.ptp(xy[:,0]) >= 180:
+            raise ValueError('Longitude wrapping requires a projected local domain')
+        scale = np.array([np.cos(np.deg2rad(center[1])),1.])
+        coords = (xy-center)*scale
+        width = np.linalg.norm(np.ptp(coords,axis=0))
+        if width == 0:
+            raise ValueError('No spatial extent')
+        target = row>0
+        x = coords/width
+        q = (query[target]-center)*scale/width
+        amounts = np.log(background[i,mask])
+        if np.ptp(amounts)>np.sqrt(np.finfo(float).eps):
+            x = np.column_stack([x,(amounts-amounts.mean())/np.ptp(amounts)])
+            q = np.column_stack([q,(np.log(row[target])-amounts.mean())/np.ptp(amounts)])
+        if len(x)<=x.shape[1]+1 or np.linalg.matrix_rank(x-x.mean(0))<x.shape[1]:
+            raise ValueError('Insufficient independent spatial support')
+        y = log_ratio[i,mask]
+        if target.any():
+            fit = RBFInterpolator(x,y,neighbors=min(64,len(x)),kernel='thin_plate_spline')
+            out[i,target] *= np.exp(np.clip(fit(q),y.min(),y.max()))
+    return out
+
+
+def confirmed_distance_control(schemes):
+    """One-way veto for the frozen fallback, never promote an enhancement."""
+    current=schemes.get('bounded_control',{})
+    base=schemes.get('station_control',{})
+    if any(r.get('status')!='PASS' for r in (current,base)):
+        return False
+    a,b=current['metrics'],base['metrics']
+    return bool(a['count']==b['count'] and a['count']>0
+                and a['RMSE']<b['RMSE'] and a['MAE']<=b['MAE'])
+
+
+def stable_distance_control(rows, control_key):
+    """Require a paired gain larger than one regional standard error.
+
+    A conservative development heuristic only, never a confirmation test.
+    Aggregate repeated dates within region before measuring variability.
+    """
+    def regional(row):
+        groups = {}
+        for b in row['blocked_validation']['blocks']:
+            groups.setdefault(b['region'], []).append(b['metrics']['RMSE'])
+        return {k: np.mean(v) for k, v in groups.items()}
+    baseline = next(r for r in rows if r['key']==control_key)
+    reference = regional(baseline)
+    accepted = [baseline]
+    if len(reference) >= 2:
+        for r in rows:
+            if r['metrics']['objective'] >= baseline['metrics']['objective']:
+                continue
+            candidate = regional(r)
+            if candidate.keys() != reference.keys():
+                continue
+            gains = np.array([reference[k]-candidate[k] for k in reference])
+            if gains.mean() > gains.std(ddof=1)/np.sqrt(len(gains)):
+                accepted.append(r)
+    return min(accepted,key=lambda r:(r['metrics']['objective'],r['algorithm_nodes'],r['key']))['key']
+
+
 def spatial_blocks(meta):
     xy = meta[['longitude', 'latitude']].to_numpy(float)
     if len(xy)<6:
@@ -42,7 +111,7 @@ def split_dates(times):
         limitation='Observed date range only; seasons and future domains not covered remain UNKNOWN')
 
 
-def split_locations(meta, seed, *, explicit_test=False, declaration=None):
+def split_locations(meta, seed, *, explicit_test=False, declaration=None, target_xy=None):
     """Only coordinates/identities enter splitting; never reference values."""
     ids = meta.station_id.to_numpy()
     if declaration is not None:
@@ -75,8 +144,28 @@ def split_locations(meta, seed, *, explicit_test=False, declaration=None):
     splitter = GroupKFold(n_splits=n_splits)
     folds = [(ids[selection[a]].tolist(), ids[selection[b]].tolist())
              for a, b in splitter.split(selection, groups=remaining)]
-    return dict(selection_ids=ids[selection].tolist(), test_ids=ids[held].tolist(),
-                folds=folds, reason=reason, backend='sklearn GroupShuffleSplit / GroupKFold',
+    # When the target is beyond one side of the network, hold out entire
+    # strips along that axis. Keep the same untouched outer stations and
+    # all original geographic blocks intact, with each location scored once.
+    geometry = 'grouped_blocks'
+    if target_xy is not None:
+        xy = meta[['longitude','latitude']].to_numpy(float)[selection]
+        target = np.asarray(target_xy, float)
+        outside = np.r_[(target < xy.min(0)).mean(0), (target > xy.max(0)).mean(0)]
+        axis = int(outside.argmax() % 2)
+        if outside.max() > .5 and np.ptp(xy[:,0]) < 180 and np.ptp(target[:,0]) < 180:
+            # Geographic IDs encode the original longitude/latitude bins.
+            # Never split a single axial band across different folds.
+            stride = 1 + max(2, min(4, int(np.sqrt(len(meta) / 4))))
+            band = remaining // stride if axis == 0 else remaining % stride
+            strips = [np.unique(remaining[band == i]) for i in np.unique(band)]
+            proposed = [(ids[selection[~np.isin(remaining,g)]].tolist(),
+                         ids[selection[np.isin(remaining,g)]].tolist()) for g in strips]
+            if all(len(train)>=3 and held for train,held in proposed):
+                folds=proposed
+                geometry='longitude_strips' if axis==0 else 'latitude_strips'
+    return dict(geometry=geometry,selection_ids=ids[selection].tolist(), test_ids=ids[held].tolist(),
+                folds=folds, reason=reason, backend='sklearn GroupShuffleSplit / GroupKFold' if geometry=='grouped_blocks' else 'coordinate ordered block holdout',
                 block_by_station={str(i):int(b) for i,b in zip(ids, blocks)},
                 limitation='Quantile geographic blocks (singleton locations for fewer than six); correlation length and upstream independence unknown')
 

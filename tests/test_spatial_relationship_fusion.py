@@ -271,3 +271,116 @@ def test_unknown_product_pieces_are_not_mosaicked():
     items,q,_=fixture();parsed,_=api.parse_inputs(items);fields=[ds for role,ds in parsed if role in {'primary','background'}]
     result,relations=mosaic_fields(fields,'temperature',pd.DatetimeIndex(fields[0].time.values))
     assert len(result)==2 and not relations
+
+@pytest.mark.parametrize("geometry", ["same_grid", "incomplete_background", "different_grid"])
+def test_no_observation_time_only_retains_a_complete_exact_background(tmp_path, geometry):
+    inputs, request, observations = fixture()
+    observed = observations.loc[observations.time != observations.time.min()]
+    inputs[0] = api.SearchInput('obs.csv', 'observations', observed.to_csv(index=False).encode())
+    if geometry != "different_grid":
+        inputs = [item for item in inputs if item.role != "target"]
+    parsed, audit = api.parse_inputs(inputs)
+    search = SpatialSearch(SpatialTask.build(parsed, request, audit), tmp_path, BUDGET, 11)
+    key = search.intern('spatial.residual_idw', [search.leaves[0]], dict(power=2.))
+    primary = search.task.native_fields[0]
+    if geometry == "incomplete_background":
+        primary.temperature.values[0, 0, 0] = np.nan
+    if geometry != "same_grid":
+        with pytest.raises(ValueError, match="Final field incomplete"):
+            search.product(key)
+        return
+    result, _ = search.product(key)
+    np.testing.assert_array_equal(result.temperature.isel(time=0).values, primary.temperature.isel(time=0).values)
+    np.testing.assert_array_equal(result.background_fallback_without_observations.values, [1] + [0] * 9)
+    assert np.isfinite(result.temperature).all()
+    assert not np.array_equal(result.temperature.isel(time=1).values, primary.temperature.isel(time=1).values)
+    assert result.attrs['product_source_family'] == 'MULTISOURCE'
+    assert json.loads(result.attrs['executed_algorithm_chain'])[-1] == 'spatial.residual_idw'
+    fallback = json.loads(result.attrs['background_fallback'])
+    assert (fallback['total_time_count'], fallback['time_count']) == (10, 1)
+
+    from ecodata.desktop.output_review import cards
+
+    outcome = dict(
+        best={'source_family': 'MULTISOURCE'},
+        product=str(tmp_path / 'product.nc'),
+        candidate_product=str(tmp_path / 'exploratory-candidate.nc'),
+        delivery_status='BASELINE_RETAINED',
+        recommendation_review={'status': 'TRIAL_AVAILABLE'},
+        selected_graph={'records': {node.id: search.records[node.id] for node in search.nodes(key)}},
+        current_input_deployment={'candidate_background_fallback': fallback},
+    )
+    rows = cards({'research_records': [dict(tool='platform_search', status='PASS', label='fusion', outcome=outcome)]},
+                 {'source_formats': ['NetCDF'], 'target_format': 'NetCDF'})
+    assert rows[0]['title'] == '融合产物 · 残差反距离权重融合'
+    assert '9 个采用融合计算' in rows[0]['reason']
+    assert 'exploratory-candidate.nc' in rows[0]['reason']
+    assert rows[1]['title'] == '默认交付 · 单源背景'
+
+def test_recommendation_binds_retained_observations_and_aligns_field_inputs(tmp_path):
+    inputs, request, _ = fixture()
+    request["nonnegative"] = True
+    parsed, audit = api.parse_inputs(inputs)
+    search = SpatialSearch(SpatialTask.build(parsed, request, audit), tmp_path, BUDGET, 11)
+    sources = [key for key in search.leaves if search.records[key]["operation"] == "spatial.source"]
+    components, resources = search.recommendation_ports(0)
+
+    edk = dict(nodes=[dict(id="edk", algorithm="fusion.kriging_edk",
+                           parents={"background": "source:0"}, parameters={})], output="edk")
+    key = search.bind_recommendation(edk, sources, components, resources)
+    assert search.nodes(key)[-1].inputs["observations"] == (resources["observations"], "field")
+
+    for algorithm, parameters in (
+        ("fusion.primary_weighted_mean", {"primary_index": 0, "primary_share": 0.75}),
+        ("fusion.series_missing_fallback", {"primary_index": 1}),
+    ):
+        graph = dict(nodes=[
+            dict(id="fusion", algorithm=algorithm, parents=["source:0", "observations"], parameters=parameters),
+            dict(id="output", algorithm="raster_task.nonnegative", parents=["fusion"], parameters={}),
+        ], output="output")
+        key = search.bind_recommendation(graph, sources, components, resources)
+        nodes = search.nodes(key)
+        assert [node.operation for node in nodes] == [
+            "spatial.source", "spatial.observations", "spatial.idw", algorithm, "constraint.series_nonnegative"
+        ]
+        assert nodes[-2].parameters["primary_index"] == parameters["primary_index"]
+        search.execute(key, "recommended_graph")
+        result = search.development_trial(key)
+        assert result["status"] == "PASS", result.get("error")
+        assert result["metrics"]["count"] > 0
+
+def test_drift_kriging_preserves_empty_epochs_without_waiving_training_checks(monkeypatch):
+    from ecodata.algorithms import registered_graph
+    from ecodata.algorithms.spatial_registry_binding import execute_registry_field
+
+    times = pd.date_range("2020-01-01", periods=3, freq="h")
+    positions = np.column_stack((np.arange(8), np.arange(8)))
+    source = np.full((3, 8), 290.)
+    retained = source.copy()
+    retained[0] = np.nan
+    fitted = []
+
+    def execute(graph, registry, context, **kwargs):
+        count = np.isfinite(context.observations["value"]).sum()
+        if count < 8:
+            raise ValueError("at least 8 valid training stations")
+        fitted.append((count, kwargs["auto_bridge"]))
+        return context.sources[0].dataset.copy(), [{"resolved_graph": graph}]
+
+    monkeypatch.setattr(registered_graph, "execute_field_graph", execute)
+    cohort = dict(allxy=positions, sxy=positions, times=times)
+    request = dict(variable="temperature", unit="K", temporal_semantics="instantaneous")
+    registry = api.platform_registry()
+    fields = [(source, {})]
+    output, report = execute_registry_field(registry, "fusion.kriging_edk", fields, cohort, request,
+                                            parameters={}, retained=retained, native_binding=True)
+    assert fitted == [(8, True), (8, False)]
+    np.testing.assert_array_equal(output.time.values, times.values)
+    assert np.isnan(output.temperature.values[0]).all()
+    np.testing.assert_array_equal(output.temperature.values[1:], source[1:])
+    assert report["no_retained_observations_at"] == [str(times[0])]
+
+    retained[1, 0] = np.nan
+    with pytest.raises(ValueError, match="at least 8"):
+        execute_registry_field(registry, "fusion.kriging_edk", fields, cohort, request,
+                               parameters={}, retained=retained, native_binding=True)

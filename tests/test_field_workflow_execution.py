@@ -131,12 +131,13 @@ def test_same_name_in_swapped_files_cannot_reuse_existing_trial(task):
     assert "Source member changed" in row["description"]
 
 
-def test_full_failure_is_returned_to_provider_and_cannot_change_confirmed_units(tmp_path):
+@pytest.mark.parametrize(("invalid_index", "phase"), [(-1, "acceptance"), (-9, "full")])
+def test_frozen_failure_is_reported_without_replanning(tmp_path, invalid_index, phase):
     from ecodata.desktop.field_workflows import selected_result
     folder = tmp_path / "records"
     folder.mkdir()
     rain = np.ones(40)
-    rain[-1] = np.inf
+    rain[invalid_index] = np.inf
     xr.Dataset({"rain": ("time", rain, {"units": "mm"})},
                coords={"time": pd.date_range("2020-01-01", periods=40)}).to_netcdf(folder / "rain.nc")
     scan, _ = Scanner().scan(folder)
@@ -153,9 +154,15 @@ def test_full_failure_is_returned_to_provider_and_cannot_change_confirmed_units(
         return proposal(t, fid, unit="km")
     with pytest.raises(ValueError) as failure:
         selected_result(scan, row, provider=repair)
-    assert calls[0]["previous_feedback"]["phase"] == "full"
-    assert [item["status"] for item in failure.value.workflow_trials] == ["FAILED", "REPAIR_FAILED"]
-    assert "user-confirmed" in failure.value.workflow_trials[-1]["reason"]
+    assert not calls
+    assert row["graph"]["nodes"][0]["parameters"]["target_unit"] == "cm"
+    failed = failure.value.workflow_trials[-1]
+    assert failed["status"] == "FAILED"
+    assert failed["phase"] == phase
+    assert "Inf" in failed["failure"]["reason"]
+    if phase == "full":
+        assert failure.value.workflow_trials[0]["phase"] == "acceptance"
+        assert failure.value.workflow_trials[0]["status"] == "PASS"
 
 
 def test_manual_plan_preserves_checked_alignment_scope_and_rejects_unknown_field(task):

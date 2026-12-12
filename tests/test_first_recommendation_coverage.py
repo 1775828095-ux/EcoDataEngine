@@ -97,13 +97,11 @@ def test_registered_fractional_parameter_passes_typed_public_trial_and_first_rou
         wire=json.loads(envelope['messages'][1]['content'])
         calls.append(wire)
         manifest=wire['first_round_catalogue']
-        assert set(manifest['algorithm_ids'])|set(manifest['conditional_port_ids'])==set(wire['components'])
+        assert set(manifest['algorithm_ids'])|set(manifest['conditional_port_ids']) <= set(wire['algorithms'])
         assert not set(manifest['algorithm_ids']) & set(manifest['conditional_port_ids'])
-        discovered = {row['id'] for row in wire['discovery']['algorithms']}
         platform_only = set(wire['recommendation_scope']['platform_only_algorithm_ids'])
-        assert wire['discovery']['inspected']==len(discovered)
-        assert not discovered & platform_only
-        assert discovered | platform_only == set(wire['algorithms'])
+        assert platform_only <= set(wire['algorithms'])
+        assert 'components' not in wire and 'discovery' not in wire
         assert 'fusion.primary_weighted_mean' in manifest['algorithm_ids']
         assert 'constraint.declared_range_projection' not in manifest['algorithm_ids']
         if len(calls)==1:

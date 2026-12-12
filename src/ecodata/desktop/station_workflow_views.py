@@ -107,16 +107,27 @@ def read_training_view(scan, task_id, binding, stack):
         from .workflow_inputs import _subset
         raw = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row))))
         data = raw[name]
-        if data.ndim != 3 or data.dims[0] != "time" or not np.issubdtype(raw.time.dtype, np.datetime64):
-            raise ValueError("Native training grid requires a decoded time axis and two spatial dimensions")
+        if data.ndim not in (2, 3) or data.dims[0] != "time" or not np.issubdtype(raw.time.dtype, np.datetime64):
+            raise ValueError("Native training grid requires a decoded time axis and native spatial coordinates")
         it, iy, ix = (sample[column].to_numpy(dtype=int) for column in ("native_t", "native_y", "native_x"))
-        if (any(np.any(v < 0) or np.any(v >= n) for v, n in zip((it, iy, ix), data.shape))
+        indices = (it, ix) if data.ndim == 2 else (it, iy, ix)
+        if (any(np.any(v < 0) or np.any(v >= n) for v, n in zip(indices, data.shape))
                 or not np.array_equal(raw.time.values[it], sample.grid_time.to_numpy())):
             raise ValueError("Frozen station times do not match the native grid")
         times = np.unique(it)
-        tile = dict(zip(data.dims, (times, slice(iy.min(), iy.max() + 1), slice(ix.min(), ix.max() + 1))))
-        shape = (len(times), int(np.ptp(iy)) + 1, int(np.ptp(ix)) + 1)
-        if shape[0] * shape[1] * shape[2] > 2_000_000:
+        if data.ndim == 2:
+            from .station_grid import grid_geometry_eligible
+            if iy.any() or not grid_geometry_eligible(row, field):
+                raise ValueError("Frozen native cells require a paired latitude/longitude axis")
+            cells = np.unique(ix)
+            tile = dict(zip(data.dims, (times, cells)))
+            shape = (len(times), len(cells))
+            points = (np.searchsorted(times, it), np.searchsorted(cells, ix))
+        else:
+            tile = dict(zip(data.dims, (times, slice(iy.min(), iy.max() + 1), slice(ix.min(), ix.max() + 1))))
+            shape = (len(times), int(np.ptp(iy)) + 1, int(np.ptp(ix)) + 1)
+            points = (np.searchsorted(times, it), iy - iy.min(), ix - ix.min())
+        if np.prod(shape) > 2_000_000:
             raise ValueError("Frozen native grid footprint exceeds the bounded field trial")
         ds = _subset(raw, field, tile)
         if ds[name].shape != shape or not np.array_equal(ds.time.values, raw.time.values[times]):
@@ -130,7 +141,6 @@ def read_training_view(scan, task_id, binding, stack):
         # Keep the native grid for downstream spatial operations, but gather
         # only the authorized (time,row,column) tuples. A rectangular geometry
         # can also contain another station's final evaluation cells.
-        points = (np.searchsorted(times, it), iy - iy.min(), ix - ix.min())
         indexers = {dim: xr.Variable('record', indices) for dim, indices in zip(data.dims, points)}
         measured = ds[name].isel(indexers).to_numpy()
         values = np.full(shape, np.nan, dtype=np.result_type(measured.dtype, np.float32))

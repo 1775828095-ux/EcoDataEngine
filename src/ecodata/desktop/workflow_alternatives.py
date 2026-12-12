@@ -26,16 +26,22 @@ def include_training_resources(scan, protocol, approved_fields):
         meta = row.get("metadata", {})
         role = meta.get("ecodata_resource_role")
         role = "fitted_state" if role == "state" else role
+        provenance_verified = bool(meta.get("ecodata_resource_provenance")) or (
+            role == "historical_simulation" and meta.get("source_id")
+            and meta.get("source_id") == meta.get("ecodata_resource_for"))
         if ((meta.get("ecodata_resource_for"), meta.get("ecodata_resource_variable")) not in products
-                or role not in WORKFLOW_RESOURCE_ROLES or not meta.get("ecodata_resource_provenance")
-                or str(meta.get("split", "")).lower() not in {"train", "training", "development"}
+                or role not in WORKFLOW_RESOURCE_ROLES or not provenance_verified
+                or (role not in {"output_uncertainty", "station_series_target"}
+                    and str(meta.get("split", "")).lower() not in {"train", "training", "development"})
                 or protected_metadata(row) or protected_metadata(meta)):
             continue
         fields = [(f"D{index + 1}.F{offset}", field) for offset, field in enumerate(row["fields"], 1)
                   if not field.get("axis")]
         # Match the field conventions enforced by the resource reader. A multi-field
         # resource without an identifiable value stays outside automatic discovery.
-        preferred = "value" if role == "observations" else meta["ecodata_resource_variable"]
+        preferred = {"observations": "value", "calibration_observations": "value", "output_uncertainty": "uncertainty",
+                     "edk_independent_station_observations": "value",
+                     "rf_background_independent_station_observations": "value"}.get(role, meta["ecodata_resource_variable"])
         matches = [(fid, field) for fid, field in fields if field["name"] == preferred]
         if not matches and len(fields) == 1:
             matches = fields

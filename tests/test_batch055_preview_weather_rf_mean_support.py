@@ -1,0 +1,4 @@
+from test_batch054_spatial_estimates_are_not_areas import test_rf_actual_new_estimate_bins_are_not_measured_areas as actual_area_control
+
+def test_weather_forest_with_independent_observations_cannot_falsely_certify_area_mean():
+    actual_area_control(61,"weather","mean")

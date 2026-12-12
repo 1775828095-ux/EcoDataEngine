@@ -33,6 +33,8 @@ def field_values(values,field):
         if field.get('source_column',source)!=source:
             raise ValueError('复合字段与已登记来源列冲突')
         return (decode(value,width,component) for value in values)
+    if (marker := field.get("source_missing_marker")) is not None:
+        return numeric(None if str(value).strip() == marker else value for value in values)
     return numeric(values)
 
 

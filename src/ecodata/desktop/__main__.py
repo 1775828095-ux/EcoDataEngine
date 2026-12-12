@@ -572,6 +572,8 @@ class Window(QMainWindow):
         self.recommendation_details_button=self.button(recactions,'查看检查详情',self.open_recommendation_details)
         self.recommendation_details_button.hide()
         recactions.addStretch()
+        self.replay_button=self.button(recactions,"复验冻结网格方案",self.replay_grid)
+        self.replay_button.setToolTip("载入原分块执行记录，逐块回读并比对全量摘要。此操作不重新搜索或评定精度。")
         self.search_button=self.button(recactions,"继续处理",self.continue_recommendations,primary=True)
         recbox.addLayout(recactions)
         self.tabs.addTab(recommend,"2  处理依据与方案")
@@ -610,6 +612,9 @@ class Window(QMainWindow):
         self.candidate_label=QLabel('其他已验证方案（可选）')
         choice.addWidget(self.candidate_label)
         self.candidate_select=QComboBox()
+        self.candidate_select.setAccessibleName('其他已验证方案')
+        self.candidate_label.setBuddy(self.candidate_select)
+        self.candidate_select.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.candidate_select.setMinimumWidth(280)
         choice.addWidget(self.candidate_select,1)
         self.candidate_export=self.button(choice,'导出所选方案数据产品',self.export_candidate_now)
@@ -1052,6 +1057,9 @@ class Window(QMainWindow):
         self.auto_phase=None
         can_continue=any(selectable(row) and not row.get('advisory_only') for row in self.recommendation_rows)
         if reply.get('failures') and not (can_continue or self.original_background_ready()):
+            inspection = inspection_checks(self.scan or {}, self.decision_model, reply)
+            if inspection:
+                self.present_issues([*problems, *inspection])
             self.report_milestone('部分检查未完成，请到第二步「处理依据与方案」查看待核实事项。')
             self.tabs.setCurrentIndex(1)
             return
@@ -1346,7 +1354,10 @@ class Window(QMainWindow):
             if reply is None:
                 lines[2] = "DeepSeek 将根据工具实际读取的证据提出候选，未知信息保留待核验。"
             elif reply.get('mode')=='本地检查':
-                lines[2] = "已按本地文件核验工程及已声明任务，线上推荐未完成。"
+                if any(row.get("origin") == "verified_station_grid_fields" for row in reply.get("decisions", ())):
+                    lines[2] = "已根据原始字段核对站点观测与网格的绑定，可查看本地配对和试跑检查。"
+                else:
+                    lines[2] = "已按本地文件核验工程及已声明任务，线上推荐未完成。"
         deferred=[row for row in self.scan["rows"] if not row["fields"] and
                   any("预算" in reason or "定向" in reason for reason in row["pending"])]
         if deferred:
@@ -2550,6 +2561,25 @@ class Window(QMainWindow):
             self.path.setText(str(destination))
             self.scan_now()
 
+    def replay_grid(self):
+        from .grid_replay import replay
+        import json
+        if self.thread is not None or self.auto_run or self.recommendation_review_busy:
+            raise ValueError("请等待输入检查完成。")
+        if not self.scan or self.decision_model != "data_only" or self.conversion_only.isChecked():
+            raise ValueError("请先在仅数据处理模式下扫描原网格。")
+        if self.result:
+            raise ValueError("请先保存当前结果。")
+        path=QFileDialog.getOpenFileName(self,"选择已冻结的分块执行记录","","JSON (*.json)")[0]
+        if not path:return
+        receipt=json.loads(Path(path).read_text(encoding="utf8"))
+        scan=self.scan
+        self.selected_recommendations=[]
+        self.run_temp=TemporaryDirectory(dir=self.task.name,prefix="replay-")
+        folder=Path(self.run_temp.name)
+        self.record_step("冻结方案复验","执行已记录的算法图并比对全量数值摘要，不参与当前方案排名。")
+        self.work(lambda log:replay(scan,receipt,folder,log), lambda result:self.show_result(result,"data_only"))
+
     def continue_recommendations(self):
         if self.recommendation_review_busy or self.thread is not None:
             raise ValueError('后台检查和补充推荐尚未完成，请稍候。')
@@ -3248,19 +3278,27 @@ class Window(QMainWindow):
 
     def set_candidate_options(self,result):
         from .result_summary import candidate_options
+        rows = candidate_options(result) if result else []
+        tasks = {row["task"] for row in rows}
         self.candidate_select.clear()
-        for row in candidate_options(result) if result else []:
+        for row in rows:
             score=row['metrics']
-            title=recommendations.recipe_name(row['steps'])
-            selected=' · 本次选中' if row['selected'] else ''
-            phase='变异候选' if row['phase']=='mutation' else '推荐起点' if row['phase']=='recommended_graph' else '已评价对照'
-            self.candidate_select.addItem(f"{phase} · {title} · RMSE {score['RMSE']:.4g}{selected}",row)
+            selected=' · 默认交付' if row['selected'] else ' · 可试用' if row.get('trial') else ''
+            phase={"mutation": "变异候选", "recommended_graph": "推荐起点",
+                   "station": "站点留出复核"}.get(row["phase"], "已评价对照")
+            task = f"{row['task']} · " if len(tasks) > 1 else ""
+            title = f"{task}第 {row['rank']} 名 · {row['title']} · {row['source_type']} · RMSE {score['RMSE']:.4g}"
+            self.candidate_select.addItem(title + selected, row)
+            self.candidate_select.setItemData(self.candidate_select.count() - 1, f"{phase} · {title}{selected}",
+                                              Qt.ItemDataRole.ToolTipRole)
+        if rows:
+            self.candidate_select.setCurrentIndex(next((i for i, row in enumerate(rows) if row["selected"]), 0))
         available=self.candidate_select.count()>0
         self.candidate_select.setEnabled(available)
         self.candidate_export.setEnabled(available)
         for widget in (self.candidate_label,self.candidate_select,self.candidate_export,self.candidate_note):widget.setVisible(available)
         if not available:
-            self.candidate_note.setText('完成支持候选回放的搜索后，可选择已通过评价的方案。默认结果仍按原流程导出。')
+            self.candidate_note.clear()
         else:self.candidate_changed()
 
     def candidate_changed(self,*_):
@@ -3269,11 +3307,12 @@ class Window(QMainWindow):
         reference=('格点代理，不能代表独立实测精度' if row['reference_basis'] in {'PRIMARY_GRID_RECONSTRUCTION_PROXY','REDUCED_SCALE_PRODUCT_RECONSTRUCTION','COARSE_PRODUCT_RECONSTRUCTION_ONLY'}
                    else '按已声明的验证参考；独立性以验收记录为准')
         parameters=json.dumps(row['parameters'],ensure_ascii=False)
-        self.candidate_note.setText(f"同队列数值评价通过 · MAE {row['metrics']['MAE']:.4g} · 样本 {row['metrics']['count']} · {reference}\n"
-            f"参数 {parameters}。每任务显示前10项，同验证预测的重复图合并。导出前重新执行并核验产品；不替换默认工程包。")
+        self.candidate_select.setToolTip(self.candidate_select.currentText())
+        self.candidate_note.setText(f"{row['title']} · {row['source_type']} · MAE {row['metrics']['MAE']:.4g} · "
+            f"样本 {row['metrics']['count']}\n{reference}。" + (f" 参数 {parameters}。" if row["parameters"] else ""))
 
     def export_candidate_now(self):
-        from .result_summary import export_evaluated_candidate
+        from .result_summary import export_evaluated_candidate, export_station_candidate
         row=self.candidate_select.currentData()
         if not row or not self.result:raise ValueError('请先完成搜索并选择已评价的候选')
         assert_current(self.scan)
@@ -3289,10 +3328,16 @@ class Window(QMainWindow):
             with zipfile.ZipFile(path) as archive:receipt=json.loads(archive.read('selection.json'))
             same=receipt['default_product_comparison']['same_values']
             notice='本输入上的产品数值与默认方案相同。' if same else '所选产品与默认方案存在数值差异，不代表精度更高。'
-            self.candidate_note.setText(self.candidate_note.text()+'\n'+notice)
-            self.statusBar().showMessage('所选方案数据已导出；默认工程包未改变：'+path.name)
-        self.work(lambda _:export_evaluated_candidate(row['search_folder'],row['key'],destination),
-            finished)
+            current=self.candidate_select.currentData()
+            if current == row:
+                self.candidate_note.setText(self.candidate_note.text()+'\n'+notice)
+            self.statusBar().showMessage(f'已导出 {row["title"]} · {path.name}')
+        def perform(_):
+            if row.get("product"):
+                return export_station_candidate(row, destination)
+            return export_evaluated_candidate(row['search_folder'], row['key'], destination)
+
+        self.work(perform, finished)
 
     def export_now(self):
         self.check_config()

@@ -319,8 +319,11 @@ def station_columns(names, task):
     if len({name.casefold() for name in names}) != len(names):
         raise ValueError("站点表列名重复，无法安全配对")
     columns = []
-    for aliases in (STATION_COLUMNS, ("time_utc", "date", "time", "timestamp", "datetime"),
-                    ("longitude", "lon"), ("latitude", "lat")):
+    clock = task.get("station_clock")
+    axes = ((("station",), (clock["time_column"],), ("lon",), ("lat",)) if clock else
+            (STATION_COLUMNS, ("time_utc", "date", "time", "timestamp", "datetime"),
+             ("longitude", "lon"), ("latitude", "lat")))
+    for aliases in axes:
         name = column_name(names, aliases)
         if name is None:
             raise ValueError("站点表缺少配对字段：" + "/".join(aliases))
@@ -336,6 +339,7 @@ def station_columns(names, task):
         columns.extend(name for name in names if name in SIGNATURE)
     columns.extend(name for name in names if name.casefold() in
                    {'qc_flag','interval_start','interval_end','interval_start_utc','interval_end_utc'})
+    columns.extend(name for name in task.get("observation_metadata_columns", ()) if name in names)
     return list(dict.fromkeys(columns))
 
 

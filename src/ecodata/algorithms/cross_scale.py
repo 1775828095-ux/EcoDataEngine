@@ -35,7 +35,18 @@ class SemanticCrossScaleStackPlugin:
 
     @staticmethod
     def _datasets(context: AlgorithmContext) -> tuple[xr.Dataset, ...]:
-        return tuple(source.dataset for source in context.sources) + tuple(context.auxiliaries)
+        from .preprojection_uncertainty import exclude_from_features
+
+        from .stack_exact_category_composition import encode_live_composition
+        from .stack_live_prior_forest import verified_plane
+
+        parts=tuple(source.dataset for source in context.sources)
+        if plane:=verified_plane(context):
+            parts=parts[:plane.parent_index]+(plane.plane,)+parts[plane.parent_index+1:]
+            datasets=parts
+        else:
+            datasets=parts+tuple(context.auxiliaries)
+        return encode_live_composition(context,tuple(exclude_from_features(dataset) for dataset in datasets))
 
     def compatibility(self, context: AlgorithmContext) -> Compatibility:
         reasons = []
@@ -43,11 +54,15 @@ class SemanticCrossScaleStackPlugin:
             reasons.append("该插件生成 feature_stack，不生成任意目标物理变量")
         if context.target_lat is None or context.target_lon is None:
             reasons.append("缺少目标 lat/lon 网格")
-        if len(self._datasets(context)) < (1 if context.parameters.get("alignment_only") else 2):
+        try:
+            datasets = self._datasets(context)
+        except SchemaError as exc:
+            return Compatibility(False,(str(exc),))
+        if len(datasets) < (1 if context.parameters.get("alignment_only") else 2):
             reasons.append("跨尺度特征栈至少需要两个来源")
         crs_values = set()
         usable = 0
-        for dataset in self._datasets(context):
+        for dataset in datasets:
             if not any({"lat","lon"} <= set(field.dims) for field in dataset.data_vars.values()):
                 reasons.append("Each connected feature source must supply a field on the spatial grid")
             crs = dataset.attrs.get("crs")
@@ -66,8 +81,18 @@ class SemanticCrossScaleStackPlugin:
                         reasons.append(f"{name} 缺少单位；分类变量应使用 units=1")
         if usable < (1 if context.parameters.get("alignment_only") else 2):
             reasons.append("至少需要两个带 lat/lon 的可用变量")
-        if len(crs_values) != 1 or any(not dataset.attrs.get("crs") for dataset in self._datasets(context)):
+        if len(crs_values) != 1 or any(not dataset.attrs.get("crs") for dataset in datasets):
             reasons.append("所有来源必须明确且使用同一 CRS")
+        if not reasons:
+            from .stack_exact_temporal_support import shared_actual_bounds
+            from .stack_exact_pressure_support import verified_common_pressure
+            from .exact_kriging_feature_height import verified_height_scope
+
+            try:
+                shared_actual_bounds(datasets)
+                verified_common_pressure(context,datasets)
+                verified_height_scope(context,datasets)
+            except SchemaError as exc:reasons.append(str(exc))
         return Compatibility(not reasons, tuple(dict.fromkeys(reasons)), ("网格加密只改变表达网格，不代表真实信息尺度提高",))
 
     @staticmethod
@@ -94,6 +119,7 @@ class SemanticCrossScaleStackPlugin:
         if not compatibility.eligible:
             raise SchemaError("跨尺度特征准备不可执行：" + "；".join(compatibility.reasons))
         started = perf_counter()
+        datasets = self._datasets(context)
         target_lat = np.asarray(context.target_lat, dtype=float)
         target_lon = np.asarray(context.target_lon, dtype=float)
         raw_variables = {}
@@ -102,7 +128,11 @@ class SemanticCrossScaleStackPlugin:
         transformations = []
         seen_names = set()
 
-        for dataset in self._datasets(context):
+        for source_index, dataset in enumerate(datasets):
+            history = context.sources[source_index].history if source_index < len(context.sources) else ()
+            live_mode = bool(history and history[-1].method == "spatial.xarray_most_common"
+                             and history[-1].parameters.get("method") == "most_common")
+            declared_mode = dataset.attrs.get("algorithm_id") == "spatial.xarray_most_common"
             for name, original in dataset.data_vars.items():
                 if not {"lat", "lon"}.issubset(original.dims):
                     continue
@@ -117,6 +147,10 @@ class SemanticCrossScaleStackPlugin:
                 finer_target = not same_grid and self._is_finer(field, target_lat, target_lon)
 
                 if kind == "categorical":
+                    # A same-grid one-hot of a dominant category denotes
+                    # membership of the modal class, not its subcell area share.
+                    # Never change ordinary original land-class indicators.
+                    modal_membership = same_grid and (live_mode or declared_mode)
                     categories = [value.item() if hasattr(value, "item") else value for value in np.unique(field.values[np.isfinite(field.values)])]
                     categories = [int(value) if isinstance(value, float) and value.is_integer() else value for value in categories]
                     for category in categories:
@@ -125,10 +159,19 @@ class SemanticCrossScaleStackPlugin:
                         indicator.attrs.update(units="1", data_kind="continuous", spatial_semantics="cell_mean", source_variable=name, category_value=category)
                         method = "identity" if same_grid else "nearest" if finer_target else "conservative"
                         aligned = self._regrid(indicator, method, target_lat, target_lon)
+                        if modal_membership:
+                            from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                            aligned.attrs.update(spatial_semantics="category_membership_indicator",
+                                spatial_support_basis="Same-cell membership of the dominant category, not subcell area coverage",
+                                areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
                         raw_variables[fraction_name] = aligned
                         feature_arrays.append(aligned)
                         feature_names.append(fraction_name)
-                    transformations.append({"variable": name, "semantic": "categorical", "method": "aligned one-hot" if same_grid else "nearest one-hot" if finer_target else "conservative category fractions", "information_scale_increased": False})
+                    transformation={"variable": name, "semantic": "categorical", "method": "aligned one-hot" if same_grid else "nearest one-hot" if finer_target else "conservative category fractions", "information_scale_increased": False}
+                    if modal_membership:
+                        transformation.update(dominant_category_membership=True,subcell_area_fraction=False)
+                    transformations.append(transformation)
                     continue
 
                 semantics = field.attrs.get("spatial_semantics")
@@ -144,7 +187,11 @@ class SemanticCrossScaleStackPlugin:
                 raw_variables[name] = aligned
                 feature_arrays.append(aligned)
                 feature_names.append(name)
-                transformations.append({"variable": name, "semantic": "continuous", "method": method, "information_scale_increased": False})
+                transformation={"variable": name, "semantic": "continuous", "method": method, "information_scale_increased": False}
+                if field.attrs.get("category_encoding") == "live_unchanged_composition_channel":
+                    transformation.update(actual_original_category_code=field.attrs["category_code"],
+                                          new_area_fraction_estimation=False)
+                transformations.append(transformation)
 
         normalized = []
         normalization = {}
@@ -155,12 +202,20 @@ class SemanticCrossScaleStackPlugin:
             scale = std if std > 0 else 1.0
             normalized.append(((field - mean) / scale).expand_dims(feature=[name]))
             normalization[name] = {"mean": mean, "std": scale, "source_units": field.attrs.get("units", "")}
-        feature_stack = xr.concat(normalized, dim="feature").astype(np.float32)
+        from .stack_exact_pressure_support import verified_common_pressure
+
+        pressure=verified_common_pressure(context,datasets)
+        if pressure and pressure["static_not_pressure_matched"]:
+            # Only the validated dynamic fields carry a pressure/time label.
+            # Merging lesser scalar coordinates does not create a static sample.
+            feature_stack=xr.concat(normalized,dim="feature",coords="minimal").astype(np.float32)
+        else:
+            feature_stack=xr.concat(normalized,dim="feature").astype(np.float32)
         output = xr.Dataset(raw_variables, coords={"lat": target_lat, "lon": target_lon})
         output["feature_stack"] = feature_stack
         output["feature_stack"].attrs.update(units="1", long_name="normalized semantics-aware cross-scale features")
         output.attrs.update(
-            crs=self._datasets(context)[0].attrs["crs"],
+            crs=datasets[0].attrs["crs"],
             processing_stage="semantic_cross_scale_feature_preparation",
             normalization=json.dumps(normalization, ensure_ascii=False),
             resolution_claim="Aligned grid resolution is not a claim of recovered physical detail.",
@@ -168,6 +223,39 @@ class SemanticCrossScaleStackPlugin:
         elapsed = perf_counter() - started
         record = TransformRecord(self.spec.id, {"transformations": transformations}, sum(field.size for field in feature_arrays), feature_stack.size, elapsed, compatibility.warnings)
         report = {"status": "PASS", "features": feature_names, "transformations": transformations, "runtime_seconds": elapsed, "physical_detail_claim": False}
+        from .stack_exact_temporal_support import shared_actual_bounds, retain_actual_bounds
+
+        if common := shared_actual_bounds(datasets):
+            output=retain_actual_bounds(output,common)
+            report["actual_shared_utc_interval_preserved"]=True
+        from .preprojection_uncertainty import excluded_diagnostics
+
+        supplied=tuple(source.dataset for source in context.sources)+tuple(context.auxiliaries)
+        excluded=sorted({name for dataset in supplied for name in excluded_diagnostics(dataset)})
+        if excluded:
+            report["excluded_preprojection_diagnostics"]=excluded
+            output.attrs["excluded_preprojection_diagnostics"]=" ".join(excluded)
+        if pressure:
+            report["verified_common_physical_pressure"]=pressure
+            for name,value in output.data_vars.items():
+                if name in pressure["static_not_pressure_matched"] or (
+                        value.attrs.get("source_variable") in pressure["static_not_pressure_matched"]):
+                    # Stack coordinates are shared in the NetCDF container;
+                    # static data are explicitly not measurements at that level.
+                    value.attrs["vertical_support"]="static feature; not measured or estimated at the stack pressure"
+        from .exact_kriging_feature_height import verified_height_scope
+
+        if height:=verified_height_scope(context,datasets):
+            report["verified_common_kriging_feature_height"]=height
+        from .stack_live_prior_forest import verified_plane
+
+        if forest:=verified_plane(context):
+            original_name=forest.recovery_mask.name
+            if original_name in output:
+                raise SchemaError("The verified native forest recovery audit channel cannot be an ordinary feature")
+            output[original_name]=forest.recovery_mask
+            report["actual_prior_forest_archive_excluded_from_feature_roles"]=forest.archive_id
+            report["actual_prior_forest_recovery_mask_preserved"]=original_name
         return AlgorithmResult(EcoDataBundle(output, (record,)), self.spec.id, report)
 
 

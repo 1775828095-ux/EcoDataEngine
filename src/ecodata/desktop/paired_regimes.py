@@ -121,15 +121,19 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         values, _ = apply_frozen_policy(report["frozen_tree"], features, predictions)
         output = base.copy(deep=True)
         output[variable].values[:] = values.reshape(output[variable].shape)
-        metrics = []
+        metrics, references = [], []
         for mask in (eligible & ~sealed, eligible & sealed):
             truth = base[variable].isel(time=mask).copy(deep=True)
             truth.values[:] = obs[mask].reshape(truth.shape)
             truth.attrs["split"] = "search_validation"
+            references.append(truth)
             scorer = BlockedSearchValidation(truth, variable)
             metrics.extend([scorer(output.sel(time=truth.time)), scorer(base.sel(time=truth.time))])
         gate = review(*metrics, quality_pass=bool(np.isfinite(values).all()),
                       risk_limits=request.get("review_risk_limits"))
+        from ecodata.algorithms.precipitation_response import amount, enforce_response
+        if amount(variable, request.get("temporal_semantics")):
+            enforce_response(gate, output, base, references, variable)
         apply_recommendation_isolation(gate, isolation)
         report["delivery_review"] = gate
         if gate["recommended"]:

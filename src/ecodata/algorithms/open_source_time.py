@@ -16,6 +16,181 @@ from ecodata.algorithms.open_source_stations import installed
 from ecodata.core.exceptions import SchemaError
 
 
+_VERIFIED_DAILY_STATION_RATIO_RATE = object()
+_DAILY_RAIN_REPAIR_LABELS = {"daily_nearest":"nearest", "daily_ffill":"forward-fill", "daily_linear":"linear"}
+_COMPLETE_MONTH_REPAIRS = {"daily_ffill", "daily_linear"}
+
+
+def _actual_station_ratio_rate(context):
+    if context.parameters.get("_verified_daily_station_ratio_rate") is not _VERIFIED_DAILY_STATION_RATIO_RATE:
+        return None
+    source = context.sources[0].dataset
+    a = source[context.variable]
+    if (a.attrs.get("units") != "mm/day" or a.attrs.get("spatial_semantics") != "point"
+            or a.dims != ("time","lat","lon") or a.sizes["lat"] != 1 or a.sizes["lon"] != 1):
+        raise SchemaError("Verified station daily-rate aggregation requires an actual mm/day single-station series")
+    return source
+
+
+def _actual_prior_station_ratio_rate(context):
+    """Recognize a live prior-series product without treating its rate as an amount."""
+    from ecodata.engines.units import UnitEngine
+
+    source = context.sources[0]
+    if not source.history:
+        return None
+    method = source.history[-1].method
+    if (method not in {"bias.prior_series_ratio", "bias.prior_series_monthly_ratio"}
+            or source.dataset.attrs.get("calibration_signature") != method.removeprefix("bias.")):
+        return None
+    field = source.dataset[context.variable]
+    if (field.dims != ("time","lat","lon") or (field.sizes["lat"],field.sizes["lon"]) != (1,1)
+            or field.attrs.get("spatial_semantics") not in {"point","point_estimate"}
+            or field.attrs.get("physical_variable") not in {"precipitation_amount","rainfall_amount","precipitation_flux","rainfall_flux"}
+            or not field.attrs.get("units")):
+        return None
+    try:
+        UnitEngine().affine(field.attrs["units"],"mm/day")
+    except (ValueError,TypeError,KeyError,SchemaError):
+        return None
+    return method
+
+
+def _verified_rain_monthly_integral(context):
+    """Recognize the only additional scoped integral: verified daily UTC mm/day to monthly mm."""
+    from pandas.tseries.frequencies import to_offset
+
+    options = context.parameters
+    if options.get("statistic") != "accumulation":
+        return False
+    field = context.sources[0].dataset[context.variable]
+    repairs = _actual_daily_repair_station_rate(context)
+    fallback = _actual_daily_station_fallback(context)
+    prior = _actual_prior_station_ratio_rate(context) == "bias.prior_series_ratio"
+    live_fill = repairs is not None and repairs[2] in _COMPLETE_MONTH_REPAIRS
+    if not (prior or live_fill or (fallback is not None and fallback[1])):
+        return False
+    if options.get("temporal_semantics", field.attrs.get("temporal_semantics")) != "rate":
+        return False
+    source_meanings = {"rate", "interval_mean"} if prior else {"rate", "interval_mean", "accumulation"}
+    if (context.model_constraints.get("output_unit") != "mm" or field.attrs.get("units") != "mm/day"
+            or field.attrs.get("temporal_semantics") not in source_meanings
+            or to_offset(options["target_frequency"]) != pd.offsets.MonthBegin(1)):
+        prefix = "Prior ratio" if prior else "Recovered station"
+        raise SchemaError(prefix + " rain-rate integration requires actual daily mm/day means, monthly periods, and explicit mm output")
+    return True
+
+
+def _actual_daily_repair_station_rate(context):
+    """Identify actually executed daily recovery, not a marked file."""
+    source = context.sources[0]
+    if (not source.history or not source.history[-1].method.startswith("reconstruction.")
+            or source.history[-1].method.removeprefix("reconstruction.") not in _DAILY_RAIN_REPAIR_LABELS):
+        return None
+    field = source.dataset[context.variable]
+    if (field.dims != ("time","lat","lon") or (field.sizes["lat"],field.sizes["lon"]) != (1,1)
+            or field.attrs.get("spatial_semantics") not in {"point","point_estimate"}
+            or field.attrs.get("physical_variable") != "precipitation_amount"
+            or field.attrs.get("units") != "mm/day"):
+        return None
+    return (source.dataset, source.history[-1].parameters.get("filled"),
+            source.history[-1].method.removeprefix("reconstruction."))
+
+
+_CALENDAR_RECOVERY = "reconstruction.daily_month_mean"
+
+
+def _verified_calendar_recovery_integral(context):
+    """Use only actual verified complete prior-filled daily depths for this new edge."""
+    from pandas.tseries.frequencies import to_offset
+    from .verified_daily_recovery_output import verified_daily_recovery_output
+
+    source = context.sources[0]
+    if not (source.history and source.history[-1].method == _CALENDAR_RECOVERY):
+        return None
+    options = context.parameters
+    if options.get("statistic") not in {"sum", "accumulation"}:
+        return None
+    if (options.get("statistic") != "accumulation"
+            or options.get("temporal_semantics") != "rate"
+            or to_offset(options["target_frequency"]) != pd.offsets.MonthBegin(1)
+            or context.model_constraints.get("output_unit") != "mm"):
+        raise SchemaError("Calendar-climatology xclim rain integration requires true daily mm/day rates, complete UTC calendar months, and explicit mm output")
+    verified = verified_daily_recovery_output(context, _CALENDAR_RECOVERY)
+    if verified is None:
+        raise SchemaError("Calendar-climatology xclim integration requires a separately verified same-station target and complete earlier independent measured calendar")
+    return verified
+
+
+def _actual_daily_station_fallback(context):
+    source = context.sources[0]
+    if not source.history or source.history[-1].method != "fusion.series_missing_fallback":
+        return None
+    field = source.dataset[context.variable]
+    if not (field.dims == ("time", "lat", "lon") and field.shape[1:] == (1,1)
+            and field.attrs.get("spatial_semantics") == "point"
+            and field.attrs.get("physical_variable") == "precipitation_amount"
+            and field.attrs.get("units") in {"mm", "mm/day"}):
+        return None
+    return source.dataset, source.history[-1].parameters.get("verified_daily_observation_fallback")
+
+
+def _carry_independent_fallback_days(output, periods, proof):
+    starts, ends, coverage = periods
+    dates = np.asarray(proof["replaced_utc_days"], dtype="datetime64[ns]")
+    counts = np.array([np.count_nonzero((start <= dates) & (dates < end))
+                      for start,end in zip(starts.values,ends.values)],dtype=np.int32)
+    if len(np.unique(dates)) != len(dates) or counts.sum() != len(dates) or (counts > coverage).any():
+        raise SchemaError("Independent fallback dates do not match the real monthly UTC totals")
+    dims = ("time","lat","lon")
+    output["independent_fallback_observed_day_count"] = (dims,counts[:,None,None],
+        {"units":"1","source_id":proof["fallback_source_id"],"long_name":"days obtained from independent original measurements"})
+    output["retained_primary_observed_day_count"] = (dims,(np.asarray(coverage)-counts)[:,None,None],
+        {"units":"1","source_id":proof["primary_source_id"],"long_name":"days retained from primary original measurements"})
+    output["independent_fallback_observed_utc_day"] = ("fallback_observed_record",dates,
+        {"time_basis":"UTC","source_id":proof["fallback_source_id"]})
+    return dict(proof, per_period_fallback_observed_day_count=counts.tolist(),
+                per_period_primary_observed_day_count=(np.asarray(coverage)-counts).tolist())
+
+
+def _carry_station_rate_days(source, output, variable, periods, immediate_fill_count, *, prefix="station_grid"):
+    """Retain traceable original UTC dates rather than attaching a daily mask to the new monthly axis."""
+    from .station_grid_fusion import canonical_daily_bounds, declared_utc_day
+
+    source = canonical_daily_bounds(source)
+    declared_utc_day(source, variable)
+    field = source[variable]
+    name = field.attrs.get("recovery_mask")
+    mask = source.get(name) if name else None
+    if (mask is None or mask.dims != field.dims or mask.dtype.kind not in "biu"
+            or not np.isin(mask.values, (0,1)).all()):
+        raise SchemaError("Verified daily station aggregation requires the executed binary recovery-day mask")
+    starts, ends, coverage = periods
+    days = source.time_bounds.values[:,0]
+    flagged = days[np.asarray(mask.values[:,0,0],dtype=bool)]
+    if type(immediate_fill_count) is not int or len(flagged) != immediate_fill_count:
+        # A derived station path can carry older estimates or independent
+        # measured fills. The aggregate mean is still valid, but the
+        # combined mask is not a count of this ratio model's own fills.
+        return None
+    restored = np.array([np.count_nonzero((day <= flagged) & (flagged < stop))
+                         for day, stop in zip(starts.values, ends.values)],dtype=np.int32)
+    if restored.sum() != len(flagged):
+        raise SchemaError("Station recovered days lack their actual calendar-period support")
+    count_dims = ("time","lat","lon")
+    output[prefix+"_estimated_day_count"] = (count_dims,restored[:,None,None],
+        {"units":"1","long_name":"number of actual input days filled by model-based estimation"})
+    retained = np.asarray(coverage,dtype=np.int32) - restored
+    output[prefix+"_retained_day_count"] = (count_dims,retained[:,None,None],
+        {"units":"1","long_name":"number of retained original station days used"})
+    output[prefix+"_filled_utc_day"] = (prefix+"_recovered_record",flagged,
+        {"time_basis":"UTC","long_name":"start of each actual upstream day with a model-estimated station fill"})
+    return dict(filled_utc_days=[str(pd.Timestamp(day).date()) for day in flagged],
+                per_period_estimated_day_count=restored.tolist(),
+                per_period_retained_station_day_count=retained.tolist(),
+                estimates_are_not_observations=True)
+
+
 class XclimStatisticsPlugin:
     def __init__(self):
         self.spec = AlgorithmSpec(
@@ -76,10 +251,39 @@ class XclimStatisticsPlugin:
         if operation not in self.spec.input_contract["operations"]:
             reasons.append("INPUT_REQUIREMENT_MISSING: supported statistic")
         meaning = p.get("temporal_semantics", a.attrs.get("temporal_semantics"))
+        from .raster_daily_state_xclim import checked_consumer
+
+        try:
+            checked_consumer(context)
+        except (ValueError,TypeError,KeyError) as exc:
+            reasons.append(str(exc))
         if meaning not in {"state", "interval_mean", "interval_total", "rate"}:
             reasons.append("INPUT_REQUIREMENT_MISSING: confirmed temporal_semantics")
         if operation == "sum" and meaning != "interval_total":
             reasons.append("sum requires interval totals; do not sum temperature or rates")
+        if operation == "sum" and _actual_station_ratio_rate(context) is not None:
+            reasons.append("Actual station daily values are rates in mm/day; do not relabel them as interval totals")
+        if (operation in {"sum","accumulation"} and meaning == "interval_total"
+                and _actual_prior_station_ratio_rate(context) is not None):
+            reasons.append("Prior station ratio calibration yields actual daily rates; do not relabel them as interval totals")
+        try:
+            _verified_rain_monthly_integral(context)
+            _verified_calendar_recovery_integral(context)
+        except (SchemaError, ValueError, KeyError, TypeError) as exc:
+            reasons.append(str(exc))
+        repairs = _actual_daily_repair_station_rate(context)
+        fallback = _actual_daily_station_fallback(context)
+        from .xclim_monthly_support import _one_month
+
+        if operation in {"sum","accumulation"} and meaning == "interval_total":
+            if repairs is not None:
+                label = _DAILY_RAIN_REPAIR_LABELS[repairs[2]]
+                reasons.append(f"Actual daily {label} output contains rates in mm/day; do not relabel them as interval totals")
+            if fallback is not None and a.attrs.get("units") == "mm/day":
+                reasons.append("Independent daily fallback output contains rates in mm/day; do not relabel them as interval totals")
+        if (fallback is not None and _one_month(p.get("target_frequency")) and operation in {"mean","sum","accumulation"}
+                and not fallback[1]):
+            reasons.append("Monthly station fallback needs actual same-station daily support and two independent original measured sources")
         if meaning in {"interval_total", "rate"} and a.attrs.get("units") in {"K", "degC", "degree_Celsius"}:
             reasons.append("Temperature is a state, not an accumulated total or rate")
         if operation == "accumulation" and meaning not in {"rate", "interval_total"}:
@@ -109,14 +313,36 @@ class XclimStatisticsPlugin:
         options = {k: p[k] for k in ("statistic", "target_frequency", "threshold", "comparison") if k in p}
         options["temporal_semantics"] = p.get("temporal_semantics", a.attrs.get("temporal_semantics"))
         periods = None
-        if p.get("ape_complete_periods"):
+        calendar = _verified_calendar_recovery_integral(context)
+        integrated_rate = _verified_rain_monthly_integral(context) or calendar is not None
+        repairs = _actual_daily_repair_station_rate(context)
+        fallback = _actual_daily_station_fallback(context)
+        from .xclim_monthly_support import _one_month
+
+        scoped_month = (_one_month(options["target_frequency"])
+                        and options["statistic"] in {"mean","sum","accumulation"}
+                        and ((repairs is not None and repairs[2] in _COMPLETE_MONTH_REPAIRS) or fallback is not None))
+        if p.get("ape_complete_periods") or integrated_rate or scoped_month:
             from .ape_capabilities import complete_daily_periods
 
             meaning = options["temporal_semantics"]
-            if (options["statistic"], meaning) not in {("sum", "interval_total"), ("mean", "interval_mean")}:
+            observed_depth_total = (scoped_month and fallback is not None
+                                    and (options["statistic"], meaning, a.attrs.get("units"))
+                                        == ("accumulation", "interval_total", "mm"))
+            if (not integrated_rate and not observed_depth_total
+                    and (options["statistic"], meaning) not in {("sum", "interval_total"), ("mean", "interval_mean")}):
                 raise SchemaError("APE period aggregation requires interval totals or interval means with a matching statistic")
             try:
-                periods = complete_daily_periods(context.sources[0].dataset, a, options["target_frequency"])
+                source = context.sources[0].dataset
+                if integrated_rate or scoped_month:
+                    from .station_grid_fusion import canonical_daily_bounds, declared_utc_day
+
+                    source = canonical_daily_bounds(source)
+                    declared_utc_day(source, context.variable)
+                    stamps = pd.DatetimeIndex(a.time.values)
+                    if not (stamps == stamps.normalize()).all() or (a.values < 0).any():
+                        raise SchemaError("Monthly station rain statistics require nonnegative daily UTC input labelled at midnight")
+                periods = complete_daily_periods(source, a, options["target_frequency"])
             except (ValueError, TypeError) as exc:
                 raise SchemaError(str(exc)) from exc
         with tempfile.TemporaryDirectory(prefix="ecodata_xclim_") as directory:
@@ -132,21 +358,116 @@ class XclimStatisticsPlugin:
         output = output.rename({"result": context.variable})
         if not np.isfinite(output[context.variable].values).all():
             raise SchemaError("xclim produced nonfinite statistics")
+        field = output[context.variable]
+        field.attrs["xclim_target_frequency"] = str(options["target_frequency"])
         if periods is not None:
             starts, ends, counts = periods
             actual = output.contributing_sample_count
             if (not np.array_equal(output.time.values, starts.values)
                     or not bool((actual == xr.DataArray(counts, dims=("time",),
                                                         coords={"time": output.time})).all())
-                    or output[context.variable].attrs.get("units") != a.attrs["units"]):
+                    or output[context.variable].attrs.get("units") != ("mm" if integrated_rate else a.attrs["units"])):
                 raise SchemaError("xclim period labels, coverage or units differ from the declared interval contract")
             output["time_bounds"] = (("time", "bounds"), np.stack([starts.values, ends.values], axis=1))
             output.time.attrs["bounds"] = "time_bounds"
-            output[context.variable].attrs["temporal_semantics"] = meaning
+            output[context.variable].attrs["temporal_semantics"] = "interval_total" if integrated_rate else meaning
+            if integrated_rate:
+                # Each proven interval is exactly one day; integrate the daily
+                # rate and independently check the official xclim worker output.
+                oracle = a.resample(time=options["target_frequency"]).sum().values
+                if not np.allclose(field.values, oracle, rtol=1e-12, atol=0):
+                    raise SchemaError("xclim monthly total disagrees with the integral of actual 24-hour rates")
+                output[context.variable].attrs.update(
+                    physical_definition="precipitation depth integrated over the verified calendar month",
+                    source_rate_unit="mm/day", source_temporal_semantics=a.attrs["temporal_semantics"])
+            from .xclim_monthly_support import stamp_monthly_support
+
+            original=context.sources[0].dataset
+            output = stamp_monthly_support(output, context.variable, original,
+                                           options["target_frequency"], starts, ends, counts)
+            if (options["statistic"]=="mean" and _one_month(options["target_frequency"])
+                    and original.attrs.get("crs")=="EPSG:4326" and a.dims==("time","lat","lon")
+                    and a.attrs.get("spatial_semantics")=="cell_mean"):
+                from .raster_reconstruction_task import grid_edges
+
+                for axis in ("lat","lon"):
+                    name=original[axis].attrs.get("bounds") or original[axis].encoding.get("bounds")
+                    if name in original and np.array_equal(output[axis],original[axis]):
+                        try:
+                            grid_edges(original,axis)
+                        except (ValueError,TypeError):
+                            continue
+                        output[name]=original[name].variable
+                        output[axis].attrs["bounds"]=name
+        source = _actual_station_ratio_rate(context)
+        station_rate_mean = (source is not None and periods is not None
+                             and options["statistic"] == "mean" and options["temporal_semantics"] == "interval_mean")
+        station_days = (_carry_station_rate_days(source, output, context.variable, periods,
+                                                 p.get("_station_ratio_executed_fill_count"))
+                        if station_rate_mean else None)
+        repair_days = None
+        if (repairs is not None and periods is not None
+                and ((options["statistic"] == "mean" and options["temporal_semantics"] == "interval_mean") or integrated_rate)
+                and type(repairs[1]) is int and repairs[1] > 0):
+            repair_days = _carry_station_rate_days(repairs[0],output,context.variable,periods,repairs[1],
+                                                   prefix=repairs[2])
+        calendar_days = None
+        if calendar is not None:
+            calendar_days = _carry_station_rate_days(calendar[0],output,context.variable,periods,calendar[1],
+                                                     prefix="daily_month_mean")
+            if calendar_days is None:
+                raise SchemaError("Calendar-climatology xclim integration lost the actual filled UTC dates")
+        measured_days = (_carry_independent_fallback_days(output, periods, fallback[1])
+                         if scoped_month and fallback is not None else None)
+        from .raster_daily_state_xclim import checked_consumer, record_consumer
+
+        daily_evidence={}
+        if verification := checked_consumer(context):
+            output,daily_evidence=record_consumer(context,output,verification)
         recovery = {role: value for role, value in p.get("resource_preparation", {}).items()
                     if role in {"daily_archive", "daily_time_basis"}}
-        return finish(context, self.spec, output, {"backend": "xclim", **options,
+        report = {"backend": "xclim", **options,
             "input_samples": a.time.size, "accuracy_verified": False,
             "missing_policy": "original daily values only" if recovery else "reject",
             "resource_preparation": recovery,
-            "output_units": output[context.variable].attrs["units"]}, started)
+            "output_units": output[context.variable].attrs["units"], **daily_evidence}
+        if integrated_rate:
+            report["physical_rate_integration"] = dict(daily_input_unit="mm/day", calendar_output_unit="mm",
+                                                       verified_daily_counts=periods[2].tolist(), time_basis="UTC")
+        if calendar_days is not None:
+            # The xclim worker computes values and sample counts, not source identity.
+            from .station_grid_fusion import canonical_daily_bounds
+
+            raw = canonical_daily_bounds(calendar[0])
+            output.attrs = {**raw.attrs, **output.attrs}
+            field.attrs.update({k:raw[context.variable].attrs[k] for k in ("physical_variable", "spatial_semantics")
+                                if k in raw[context.variable].attrs},
+                               source_role=raw.attrs["source_role"])
+            output.time.attrs["time_basis"] = "UTC"
+            report["upstream_daily_month_mean_fills"] = calendar_days
+        if station_days is not None:
+            report["upstream_daily_station_fills"] = station_days
+        if repair_days is not None:
+            report["upstream_" + repairs[2] + "_fills"] = repair_days
+        if measured_days is not None:
+            report["upstream_independent_measured_fallback"] = measured_days
+        if periods is not None:
+            from ecodata.temporal.hour_median_daily_provenance import carry_complete_periods
+            from .forest_xclim_lineage import retain_forest_days
+
+            carry_complete_periods(context.sources[0],output,context.variable,periods)
+            output, forest_evidence=retain_forest_days(context,output,periods)
+            report.update(forest_evidence)
+        result = finish(context, self.spec, output, report, started)
+        if measured_days is not None:
+            result.data.dataset[context.variable].attrs["source_fallback_measured_utc_days"] = "independent_fallback_observed_utc_day"
+        if station_rate_mean or repairs is not None or calendar_days is not None:
+            attrs = result.data.dataset[context.variable].attrs
+            attrs.pop("recovery_mask", None)
+            if calendar_days is not None:
+                attrs["source_station_filled_utc_days"] = "daily_month_mean_filled_utc_day"
+            if station_days is not None:
+                attrs["source_station_filled_utc_days"] = "station_grid_filled_utc_day"
+            if repair_days is not None:
+                attrs["source_station_filled_utc_days"] = repairs[2] + "_filled_utc_day"
+        return result

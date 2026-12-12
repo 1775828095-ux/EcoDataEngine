@@ -246,6 +246,7 @@ def describe_field(row,fid,field,model_id,*,native_role=None,model_matches=()):
                 **({"wind_speed_preparation": {"components": wind, "method": "vector_magnitude", "unit": "m/s"}}
                    if wind else {}),
                 temporal_semantics=field.get("temporal_semantics") or None,
+                **({"station_table_profile": field["station_table_profile"]} if field.get("station_table_profile") else {}),
                 **({"time_cell_methods":field["time_cell_methods"],"time_cell_methods_basis":"CF cell_methods"}
                    if field.get("time_cell_methods") else {}),
                 source_column=field.get("source_column"),
@@ -299,7 +300,9 @@ def discover(scan, model_id=None, task_goal="auto"):
                     inspection_mode='on_demand_tools' if scan.get('on_demand') else 'legacy_shallow',
                     initial_directory=scan.get('initial_directory'),
                     **({'task_goal':task_goal} if task_goal in TASK_GOALS else {})), {}
+    from .asos_station import attach_asos_metadata
     from .native_dispatch import inspect
+    attach_asos_metadata(scan["rows"], scan.get("engineering_docs", []))
     native=inspect(scan,model_id)
     native_roles={claim["file"]:claim["role"] for claim in native.get("claims",[])}
     model_roles=[]
@@ -356,12 +359,16 @@ def source_profile(row):
     step, spatial = resolution(dict(row, resolution=row.get("resolution", {})))
     return dict(format=row.get("format"), dimensions=row.get("dimensions"),
                 spatial_structure=row.get("roles", []), spatial_resolution=spatial,
+                **({"station_time": {k:row["station_clock"][k] for k in ("time_column", "timezone")}}
+                   if row.get("station_clock") else {}),
                 coordinate_reference=row.get("coordinate_reference"),
                 time_resolution=step, coverage_window=coarse_time_coverage(row),
                 coverage_continuity="unverified",
                 fields=[dict(variable=field["name"], unit=field.get("unit"),
                              shape=field.get("shape"), dimensions=field.get("dimensions"),
-                             temporal_semantics=field.get("temporal_semantics"))
+                             temporal_semantics=field.get("temporal_semantics"),
+                             **({"station_table_profile": field["station_table_profile"]}
+                                if field.get("station_table_profile") else {}))
                         for field in row.get("fields", ()) if not field.get("axis")],
                 basis="header_and_coordinate_summary")
 
@@ -678,7 +685,11 @@ def check(scan,candidates,reply,approved_summary,*,station_matches=None,sampled_
         seen.add((cid,action))
         if (cid,"preprocess") in prepared and action in {"align_time","convert_units"}:
             continue
-        row=dict(candidate=cid,action=action,online_action=online_action,status="条件不足",block_code="scope")
+        row=dict(candidate=cid,action=action,status="条件不足",block_code="scope")
+        if allowed[cid].get("match_basis") == "verified_station_grid_fields":
+            row["origin"] = "verified_station_grid_fields"
+        else:
+            row["online_action"] = online_action
         results.append(row)
         if (cid,"preprocess") in prepared and action=="fusion":
             row.update(block_code="preprocessing_first",next_step="recommendation_only",status="先执行已核实前处理",

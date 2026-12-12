@@ -95,8 +95,8 @@ def parent_bridge_steps(registry, context, algorithm, parameters, *, rejected=No
                 if point_reference is not None:
                     step["parents_extra"] = [parent_ids[point_reference]]
             elif bridge == "bridge.reproject_crs":
-                if extensive or not state.crs or "lat" not in dataset.coords or "lon" not in dataset.coords:
-                    unavailable(i, bridge, "needs declared CRS and lat/lon coordinates; extensive quantities require a conservative operator")
+                if extensive or not state.crs or not ({"lat", "lon"} <= set(dataset.coords) or {"y", "x"} <= set(dataset.coords)):
+                    unavailable(i, bridge, "needs declared CRS and rectilinear coordinates; extensive quantities require a conservative operator")
                     continue
                 step["parameters"] = {**step["parameters"], "resampling": "nearest" if state.semantic_type == "categorical" else "bilinear"}
             safe.append(step)
@@ -111,7 +111,11 @@ def parent_bridge_steps(registry, context, algorithm, parameters, *, rejected=No
         steps[i] = safe
 
     time_bases = {ds.attrs.get("time_basis") for ds in sources if ds.attrs.get("time_basis")}
-    if algorithm in _ALIGNED_FUSION and len(time_bases) <= 1 and len(states) >= 2 and all(state.has_time for state in states):
+    interval_frequency_mismatch = (
+        any(state.temporal_semantics in {"mean", "interval_mean", "accumulation"} for state in states)
+        and len({state.time_frequency for state in states}) > 1
+    )
+    if algorithm in _ALIGNED_FUSION and len(time_bases) <= 1 and len(states) >= 2 and all(state.has_time for state in states) and not interval_frequency_mismatch:
         import pandas as pd
         from ecodata.algorithms.bridges import ExactTimeWindowBridge
 
