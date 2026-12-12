@@ -10,6 +10,31 @@ from ecodata.core.exceptions import SchemaError, SemanticError
 from ecodata.core.schemas import EcoDataBundle, TransformRecord, TransformResult
 
 
+TOTAL_REPROJECTION_REASON = (
+    "Cell totals require conservative allocation by source/target cell overlap; "
+    "nearest and bilinear CRS reprojection cannot preserve per-cell totals."
+)
+
+
+def requires_total_conservation(dataset, variable, semantic_type=None):
+    """Identify extensive spatial support without treating temporal sums as spatial totals."""
+    import re
+
+    field = dataset[variable]
+    # Field declarations override dataset-wide defaults on mixed-variable grids.
+    support = field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics"))
+    kind = field.attrs.get("data_kind", dataset.attrs.get("data_kind"))
+    if support == "cell_total" or kind in {"integer_count", "cell_total"} or semantic_type in {"integer_count", "cell_total"}:
+        return True
+    methods = str(field.attrs.get("cell_methods", "")).casefold()
+    # CF can write either "area: sum" or grouped coordinate axes ("lat: lon: sum").
+    for axes in re.findall(r"((?:\b[a-z_]\w*\s*:\s*)+)sum\b", re.sub(r"\([^)]*\)", "", methods)):
+        names = {value.strip() for value in axes.split(":") if value.strip()}
+        if names & {"area", "lat", "lon", "latitude", "longitude", "x", "y"}:
+            return True
+    return False
+
+
 def normalize_grid_axes(dataset: xr.Dataset, axes=("lat", "lon")):
     """Reverse descending axes together with all dependent arrays."""
     reversed_axes = []
@@ -38,6 +63,40 @@ class RegridConfig:
     variable: str = "value"
 
 
+# Cell estimates may target comparison with a cell-mean reference while
+# using a centre-value kernel rather than an actual areal operator.
+UNVERIFIED_CENTRE_SUPPORT = "unverified_centre_estimate"
+
+
+def mark_nonconservative_warp_support(source, output, variables, method):
+    """A nearest/bilinear warp does not integrate over the destination footprint."""
+    affected = []
+    for variable in variables:
+        support = source[variable].attrs.get("spatial_semantics", source.attrs.get("spatial_semantics"))
+        if support in {"cell_mean", "flux"}:
+            # Keep the declared estimand for comparison and plotting. Do not
+            # let a centre estimate qualify as the matching areal statistic.
+            output[variable].attrs.update(
+                areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
+                spatial_support_basis=f"{method} CRS warp of source cell centres; no verified destination cell overlap")
+            affected.append(variable)
+        elif method == "nearest" and support in {"category", "cell_category"}:
+            output[variable].attrs.update(
+                spatial_semantics="category_point_estimate", source_spatial_semantics=support,
+                areal_support_status=UNVERIFIED_CENTRE_SUPPORT, source_role="model_estimate",
+                spatial_support_basis="nearest CRS warp of categorical centres; no verified destination area shares")
+            affected.append(variable)
+    return affected
+
+
+def uses_unverified_centre_support(dataset, variable):
+    return any(attrs.get("areal_support_status") == UNVERIFIED_CENTRE_SUPPORT
+               # Earlier visible-anchor exports lacked the explicit receipt
+               # but marked the same unsupported product as reconstructed.
+               or attrs.get("data_role") == "cross_sensor_residual_reconstruction"
+               for attrs in (dataset.attrs, dataset[variable].attrs))
+
+
 class GridRegridder:
     name = "spatial.regrid"
 
@@ -64,8 +123,26 @@ class GridRegridder:
         spatial = dataset[self.config.variable].attrs.get(
             "spatial_semantics", dataset.attrs.get("spatial_semantics")
         )
-        if self.config.method == "conservative" and spatial not in {"cell_mean", "flux"}:
-            raise SemanticError("Conservative regridding requires cell_mean or flux spatial semantics")
+        field = dataset[self.config.variable]
+        if self.config.method == "bilinear" and spatial in {"category_fraction","category_fraction_estimate"}:
+            categories=field.coords.get("category")
+            if (categories is None or categories.dims!=("category",) or categories.size<2
+                    or categories.to_index().has_duplicates or categories.isnull().any()
+                    or field.attrs.get("units")!="1" or not np.isfinite(field).all()
+                    or bool(((field<-1e-9) | (field>1.+1e-9)).any())
+                    or not np.allclose(field.sum("category"),1.,atol=1e-9,rtol=0)):
+                raise SemanticError("Bilinear category probabilities require a finite normalized composition and unique categories")
+            targets={"lat":self.config.target_lat,"lon":self.config.target_lon}
+            if any(min(targets[a])<float(dataset[a].min()) or max(targets[a])>float(dataset[a].max()) for a in targets):
+                raise SemanticError("Bilinear category probabilities require targets inside the actual source centre coverage")
+        if (self.config.method in {"nearest", "bilinear"} and spatial in {"point", "point_estimate"}
+                and field.sizes["lat"] == field.sizes["lon"] == 1):
+            raise SemanticError("A single located station is not a raster; retain its point support and recovery history")
+        if self.config.method == "conservative":
+            if spatial not in {"cell_mean", "flux"}:
+                raise SemanticError("Conservative regridding requires cell_mean or flux spatial semantics")
+            if uses_unverified_centre_support(dataset, self.config.variable):
+                raise SemanticError("Conservative regridding requires verified areal support; centre-estimated values do not qualify")
 
     def apply(self, data: EcoDataBundle) -> TransformResult:
         normalized, reversed_axes = normalize_grid_axes(data.dataset)
@@ -77,13 +154,69 @@ class GridRegridder:
         target = xr.Dataset(coords={"lat": np.asarray(self.config.target_lat), "lon": np.asarray(self.config.target_lon)})
         from ecodata.engines.grid import GridEngine
         output, backend = GridEngine().regrid(selected, target, self.config.method)
+        from ecodata.algorithms.unchanged_time_support import preserve_unchanged_time_support
+
+        output = preserve_unchanged_time_support(data.dataset, output)
         output.attrs.update(data.dataset.attrs)
         output.attrs.update(
             {"processing_stage": "spatial_regridded", "spatial_regridding_method": self.config.method}
         )
         output[variable].attrs.update(data.dataset[variable].attrs)
+        # Changed nearest/bilinear labels are centre-value estimates, not
+        # new area integrals. Preserve the original support only as provenance.
+        source_support = data.dataset[variable].attrs.get(
+            "spatial_semantics", data.dataset.attrs.get("spatial_semantics"))
+        changed_centres = any(not np.array_equal(data.dataset[a], output[a]) for a in ("lat", "lon"))
+        if (self.config.method=="bilinear" and changed_centres
+                and source_support in {"category_fraction","category_fraction_estimate"}):
+            result=output[variable]
+            if (not np.isfinite(result).all() or bool(((result<-1e-9)|(result>1.+1e-9)).any())
+                    or not np.allclose(result.sum("category"),1.,atol=1e-9,rtol=0)):
+                raise SemanticError("Regridded category probabilities must still form a finite normalized composition")
+            attrs=dict(spatial_semantics="category_fraction_estimate",source_spatial_semantics="category_fraction",
+                areal_support_status=UNVERIFIED_CENTRE_SUPPORT,source_role="model_estimate",
+                ecodata_resource_provenance="model_estimate",
+                spatial_support_basis="interpolated category composition at new centres; not destination area shares")
+            output.attrs.update(attrs)
+            result.attrs.update(attrs)
+            backend={**backend,"destination_area_fraction_verified":False}
+        if (self.config.method in {"nearest", "bilinear"} and changed_centres
+                and source_support in {"cell_mean", "flux", "cell_min", "cell_max", "cell_median"}):
+            output[variable].attrs.update(spatial_semantics="grid_estimate",
+                                          source_spatial_semantics=source_support)
+            if "spatial_semantics" in output.attrs:
+                output.attrs.update(spatial_semantics="grid_estimate",
+                                    source_spatial_semantics=source_support)
+            if statistic := output[variable].attrs.get("spatial_statistic"):
+                output[variable].attrs.update(spatial_statistic="interpolated_" + statistic,
+                                              source_spatial_statistic=statistic)
+        if self.config.method == "nearest" and changed_centres and source_support in {"category", "cell_category"}:
+            support = dict(spatial_semantics="category_point_estimate", source_spatial_semantics=source_support,
+                           areal_support_status=UNVERIFIED_CENTRE_SUPPORT, source_role="model_estimate",
+                           spatial_support_basis="nearest original categorical samples; no verified destination area shares")
+            output.attrs.update(support)
+            output[variable].attrs.update(support)
+            backend = {**backend, "destination_area_fraction_verified": False}
         for axis in ("lat", "lon"):
-            output[axis].attrs.update(data.dataset[axis].attrs)
+            source_axis, target_axis = data.dataset[axis], output[axis]
+            target_bounds = target_axis.attrs.pop("bounds", None) or target_axis.encoding.get("bounds")
+            target_axis.encoding.pop("bounds", None)
+            attrs = dict(source_axis.attrs)
+            source_bounds = attrs.pop("bounds", None) or source_axis.encoding.get("bounds")
+            target_axis.attrs.update(attrs)
+            # A spatial transform cannot inherit the source cells' footprints
+            # under changed target labels. Retain independently generated
+            # target support, or preserve the source evidence at identical labels.
+            if (target_bounds not in output and source_axis.equals(target_axis)
+                    and source_bounds in data.dataset):
+                bounds = data.dataset[source_bounds]
+                if bounds.ndim == 2 and bounds.dims[0] == axis and bounds.shape == (source_axis.size, 2):
+                    target_bounds = source_bounds
+                    output[target_bounds] = bounds
+            if target_bounds in output:
+                bounds = output[target_bounds]
+                if bounds.ndim == 2 and bounds.dims[0] == axis and bounds.shape == (target_axis.size, 2):
+                    output[axis].attrs["bounds"] = target_bounds
         record = TransformRecord(
             method=f"{self.name}.{self.config.method}",
             parameters={"method": self.config.method, "variable": variable, "reversed_axes": reversed_axes, **backend},

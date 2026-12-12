@@ -26,6 +26,39 @@ def _context(*, include_slope: bool = True) -> AlgorithmContext:
     )
 
 
+@pytest.mark.skipif(not (GalileoFeaturePlugin._default_repo()/"data/models/nano/encoder.pt").is_file(),
+                    reason="official Galileo Nano runtime not installed")
+def test_scanned_channels_support_preprocessing_encoding_and_consuming_new_field(tmp_path):
+    from io import BytesIO
+    from ecodata.desktop import field_workflows, manual_workflows, service
+    from ecodata.desktop.scan import Scanner
+
+    raw = _context().sources[0].dataset.copy(deep=True)
+    raw.elevation.attrs["units"] = "m"
+    folder = tmp_path / "inputs"
+    folder.mkdir()
+    raw.to_netcdf(folder / "terrain.nc")
+    scan, _ = Scanner().scan(folder)
+    selection = [(0,"primary")]
+    summary = manual_workflows.extend_plan(service.planning_summary(scan, selection, "convert", "NetCDF"), scan, selection)
+    task = summary["field_workflow_tasks"][0]
+    ids = {item["variable"]:item["field_id"] for item in task["field_workflow_protocol"]["sources"]}
+    params = {"patch_size":2, "input_resolution_m":30, "month":8}
+    steps = [dict(id="height",algorithm="units.harmonize",parents=[ids["elevation"]],parameters={"target_unit":"m"}),
+             dict(id="encode",algorithm="features.galileo_nano",parents=["height",ids["slope"]],parameters=params),
+             dict(id="vector",algorithm="units.harmonize",parents=["encode"],parameters={"target_unit":"1"})]
+    entry = dict(task=task["id"], graph=dict(nodes=steps,output="vector"), variable="galileo_embedding")
+    candidate, = manual_workflows.decode([entry],[task])["field_workflows"]
+    field_workflows.verify(scan,[candidate])
+    assert candidate.get("field_trial_passed"),candidate["field_trials"]
+    product = field_workflows.selected_result(scan,candidate)
+    expected = GalileoFeaturePlugin().run(AlgorithmContext((EcoDataBundle(raw),),"galileo_embedding","continuous",parameters=params))
+    with xr.open_dataset(BytesIO(product["files"][0][1])) as actual:
+        xr.testing.assert_allclose(actual.galileo_embedding,expected.data.dataset.galileo_embedding)
+        assert actual.x.values.tolist()==[.5,2.5,4.5,6.5]
+    assert [n["algorithm"] for n in product["original_report"][0]["executed_graph"]["nodes"]] == [n["algorithm"] for n in steps]
+
+
 def test_galileo_rejects_incomplete_official_group():
     result = GalileoFeaturePlugin().compatibility(_context(include_slope=False))
     assert not result.eligible

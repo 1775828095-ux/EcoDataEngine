@@ -2,11 +2,12 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from dataclasses import replace
 
 from ecodata.algorithms.contracts import AlgorithmContext
 from ecodata.algorithms.platform_search import platform_registry
 from ecodata.algorithms.registered_graph import (
-    apply_prepared_recommendation, execute_field_graph, recommendation_session,validate,
+    apply_prepared_recommendation, execute_field_graph, proposal_request, recommendation_session,validate,
 )
 from ecodata.core.schemas import EcoDataBundle
 
@@ -49,6 +50,8 @@ def test_fitted_history_uses_matching_entity_and_prior_data_instead_of_refitting
     state['knn']=KNeighborsRegressor(n_neighbors=1).fit(calendar_features(past),[4.,7.,8.,9.])
     knn,_=execute_field_graph(graph('baseline.temporal_calendar_knn',['source:0']),registry,ctx)
     assert knn.rain.values.tolist()==[1.,7.,2.,3.]
+    missing=proposal_request(registry, replace(ctx, parameters={}), {"task": "temporal"})
+    assert not missing["requirements"]["matches"]["baseline.temporal_hour_median"]["eligible"]
     state['training_end']='2016-01-01'
     with pytest.raises(Exception,match='Training end must precede'):
         execute_field_graph(proposal,registry,ctx)
@@ -69,6 +72,70 @@ def test_frozen_explicit_graph_survives_active_provider(tmp_path):
     request=dict(recommended_graphs=[graph('spatial.median_filter',['source:0'])],recommendations_frozen=True)
     with recommendation_session(lambda payload:pytest.fail('frozen graph was overwritten')):
         assert apply_prepared_recommendation(None,None,request,tmp_path)==(request,0.)
+
+
+def test_recommendation_checks_actual_parent_subset_and_preserves_quality_block(tmp_path):
+    registry = platform_registry()
+    field = xr.Dataset({"rain": ("time", [-2., 3.], {"units": "mm", "physical_variable": "precipitation"})},
+                       coords={"time": pd.date_range("2021-01-01", periods=2, freq="h")})
+    source = EcoDataBundle(field)
+    context = AlgorithmContext((source, source), "rain", "continuous", model_constraints={"nonnegative": True})
+    operation = "constraint.series_nonnegative"
+    request = {"task": "temporal"}
+    assert not registry.get(operation).compatibility(context).eligible
+    proposed = graph(operation, ["source:1"])
+
+    def provider(payload):
+        assert payload["requirements"]["matches"][operation]["eligible"]
+        return {"graph": proposed}
+
+    with recommendation_session(provider):
+        prepared, _ = apply_prepared_recommendation(registry, context, request, tmp_path)
+    result, _ = execute_field_graph(prepared["recommended_graphs"][0]["graph"], registry, context)
+    np.testing.assert_allclose(result.rain, [0., 3.])
+    blocked = replace(context, input_quality={"status": "BLOCK"})
+    assert not proposal_request(registry, blocked, request)["requirements"]["matches"][operation]["eligible"]
+
+
+def test_discovery_uses_real_parameter_proposals_without_overriding_explicit_values():
+    registry = platform_registry()
+    source = EcoDataBundle(xr.Dataset({"v": ("time", [1., 2.], {"units": "1", "physical_variable": "v"})},
+                                      coords={"time": [0, 1]}))
+    context = AlgorithmContext((source, source), "v", "continuous")
+    operation = "fusion.primary_weighted_mean"
+    request = {"task": "temporal"}
+    payload = proposal_request(registry, context, request)
+    row = next(row for row in payload["discovery"]["algorithms"] if row["id"] == operation)
+    parameters = row["trials"][0]["parameters"]
+    assert 0.5 < parameters["primary_share"] < 1
+    assert payload["requirements"]["matches"][operation]["eligible"]
+    result, _ = execute_field_graph(graph(operation, ["source:0", "source:1"], **parameters), registry, context)
+    np.testing.assert_allclose(result.v, [1., 2.])
+    invalid = replace(context, parameters={"primary_share": .1})
+    assert not proposal_request(registry, invalid, request)["requirements"]["matches"][operation]["eligible"]
+    different = EcoDataBundle(source.dataset.assign(v=source.dataset.v.assign_attrs(physical_variable="other")))
+    mismatch = replace(context, sources=(source, different))
+    assert not proposal_request(registry, mismatch, request)["requirements"]["matches"][operation]["eligible"]
+
+
+def test_daily_month_mean_graph_uses_prior_state_and_preserves_observed_values():
+    registry = platform_registry()
+    time = pd.date_range("2021-02-01", periods=3)
+    field = xr.Dataset({"rain": (("time", "lat", "lon"), [[[2.]], [[np.nan]], [[4.]]],
+                       {"units": "mm/day", "physical_variable": "precipitation_amount",
+                        "spatial_semantics": "point", "temporal_semantics": "accumulation"})},
+                       coords={"time": time, "lat": [32.], "lon": [66.]}, attrs={"source_id": "A"})
+    state = xr.Dataset({"month_mean": ("month", np.arange(12.) + 8.)},
+                       attrs={"training_end": "2020-12-31", "calibration_source_id": "A"})
+    context = AlgorithmContext((EcoDataBundle(field),), "rain", "continuous", parameters={"fitted_state": state})
+    proposed = graph("reconstruction.daily_month_mean", ["source:0"])
+    result, trace = execute_field_graph(proposed, registry, context)
+    np.testing.assert_array_equal(result.rain.values.ravel(), [2., 9., 4.])
+    np.testing.assert_array_equal(result.time, time)
+    assert any(edge["to"].endswith(".state") for node in trace for edge in node["edges"])
+    missing = replace(context, parameters={})
+    assert not registry.get("reconstruction.daily_month_mean").compatibility(missing).eligible
+    assert not proposal_request(registry, missing, {"task": "temporal"})["requirements"]["matches"]["reconstruction.daily_month_mean"]["eligible"]
 
 
 def test_three_real_parent_values_flow_and_unrelated_axes_cannot_broadcast():

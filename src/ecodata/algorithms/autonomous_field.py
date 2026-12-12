@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 from ecodata.core.schemas import EcoDataBundle
 from ecodata.algorithms.contracts import Compatibility,AlgorithmResult
-from ecodata.algorithms.autonomous_decision import Executor,canonical,algorithm_nodes,clean,round_robin,parameter_variants
+from ecodata.algorithms.autonomous_decision import Executor,canonical,algorithm_nodes,clean,round_robin,parameter_variants,candidate_record_routes
 from ecodata.algorithms.dag import Artifact
 from ecodata.algorithms.numerical_search import save
 
@@ -81,14 +81,6 @@ def field_registry(registry,context=None):
 def build_context(inputs,request):
     from ecodata.algorithms.platform_search import parse_inputs,make_context
     parsed,audit=parse_inputs(inputs);context,quality,_=make_context(parsed,request,allow_unaligned_time=True)
-    if request.get('complementary_observation_operator'):
-        from ecodata.algorithms.spatiotemporal_detail import Reconstruction
-        sources=context.sources
-        if len(sources)!=2:raise ValueError('Complementary observation operator requires two declared sources')
-        sizes=[s.dataset.sizes['lat']*s.dataset.sizes['lon'] for s in sources]
-        fine=int(np.argmax(sizes));coarse=1-fine
-        operator=Reconstruction(sources[fine].dataset,sources[coarse].dataset,request)
-        context=replace(context,parameters=dict(context.parameters,reconstruction=operator))
     return context,audit,quality
 
 
@@ -157,7 +149,7 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
         search_fine=fine.isel(time=[i for i in range(fine.sizes['time']) if i!=middle])
         deployment_context,_,_=build_context(inputs,request)
         inputs=list(inputs);item=inputs[fine_index]
-        inputs[fine_index]=SearchInput(item.filename,item.role,search_fine.to_netcdf(),item.metadata)
+        inputs[fine_index]=item.with_netcdf(search_fine.to_netcdf())
     context,audit,quality=build_context(inputs,request);registry=field_registry(platform_registry(),context)
     reference=validation.reference
     objective_name='Mean calendar-year hidden-site RMSE' if context.parameters.get('objective_scope')=='calendar_year_RMSE' else 'RMSE on all finite reference cells'
@@ -190,6 +182,82 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
             return parameter_variants(spec,[states[p] for p in parents],context.variable)
         return [{}]
     ledger=(folder/'attempts.jsonl').open('x',encoding='utf-8')
+    def evaluate(spec, requested, parents, param, bridges, new):
+        nonlocal executed, best, best_single
+        record=dict(algorithm=spec.id, parents=list(parents), parameters=param)
+        if bridges:
+            record.update(planner='APE', requested_parents=list(requested), bridge_steps=bridges)
+        key='g'+str(executed);executed+=1
+        records[key]=dict(operation=spec.id,parents=list(parents),parameters=param)
+        record.update(key=key,algorithm_nodes=algorithm_nodes(records,key))
+        try:
+            output,trace=engine.execute(records,key)
+            record.update(status='INTERMEDIATE_ONLY',trace=trace)
+            # Guard unusable intermediate explosion; no raw
+            # target values or statistics enter this gate.
+            if context.variable not in output or output[context.variable].size==0:raise ValueError('Empty numeric state')
+            fingerprint=Artifact('state',EcoDataBundle(output)).fingerprint()
+            if fingerprint not in seen:
+                seen[fingerprint]=key;states[key]=output;new.append(key)
+            else:record['equivalent_state']=seen[fingerprint]
+            try:
+                record['metrics']=measured(output,reference,context);record['status']='ELIGIBLE_OUTPUT'
+                rank=(record['metrics']['objective'],record['algorithm_nodes'],key)
+                if best is None or rank<(best['metrics']['objective'],best['algorithm_nodes'],best['key']):best=record
+                if record['algorithm_nodes']==1 and (best_single is None or rank<(best_single['metrics']['objective'],1,best_single['key'])):best_single=record
+            except (ValueError,KeyError,IndexError) as exc:record['terminal_reason']=str(exc)
+        except Exception as exc:record.update(status='EXECUTION_FAILED',error=str(exc))
+        rows.append(record);ledger.write(json.dumps(record,default=str)+'\n');ledger.flush()
+        if progress:progress(dict(candidate=key,status=record['status'],attempts=attempts))
+        return record['status'] != 'EXECUTION_FAILED'
+
+    def execution_budget_used():
+        return executed >= budget['objective_limit'] or perf_counter()-started >= budget['wall_seconds']
+
+    def try_candidate(spec, parents, initial, new):
+        nonlocal attempts
+        signature=canonical([spec.id, parents, initial])
+        if signature in tried or exhausted():return
+        tried.add(signature)
+        attempts+=1
+        local=replace(context,sources=tuple(EcoDataBundle(states[p]) for p in parents),
+            parameters=dict(context.parameters,**(initial or {})),validation_reference=None,validation_role=None)
+        diagnostics={}
+        attempted=False
+        try:
+            routes=candidate_record_routes(registry,local,spec.id,initial,parents,records,diagnostics,execution_budget_used)
+            for bound,bridges in routes:
+                if execution_budget_used() or (attempted and exhausted()):break
+                if initial is None:
+                    # Some producers generate parameters only on aligned inputs.
+                    # Give them the computed parents, without access to score data.
+                    try:
+                        prepared=replace(local,sources=tuple(EcoDataBundle(engine.execute(records,key)[0]) for key in bound))
+                        options=list(registry.get(spec.id).parameter_proposals(prepared,rng))
+                    except Exception as exc:
+                        if attempted:attempts+=1
+                        attempted=True
+                        failure=dict(algorithm=spec.id,requested_parents=list(parents),parents=bound,
+                                     bridge_steps=bridges,planner='APE',status='BRIDGE_EXECUTION_FAILED',error=str(exc))
+                        ledger.write(json.dumps(failure,default=str)+'\n')
+                        continue
+                else:
+                    options=[initial]
+                succeeded=False
+                for param in options:
+                    if execution_budget_used() or (attempted and exhausted()):break
+                    if attempted:attempts+=1
+                    attempted=True
+                    succeeded=evaluate(spec,parents,bound,param,bridges,new) or succeeded
+                if succeeded:break
+            if not attempted:
+                diagnostics['status']=('SEARCH_BUDGET_EXHAUSTED' if execution_budget_used() else
+                                       'PLANNING_FAILED' if diagnostics.get('planning_status')=='APE_FAILED' else 'INCOMPATIBLE')
+        except Exception as exc:
+            diagnostics.update(status='CONTRACT_ERROR',error=str(exc))
+        if 'status' in diagnostics:
+            record=dict(algorithm=spec.id,parents=list(parents),parameters=initial,**diagnostics)
+            ledger.write(json.dumps(record,default=str)+'\n')
     try:
         while frontier and not exhausted():
             layers+=1;new=[];keys=list(states)
@@ -216,43 +284,16 @@ def submit(inputs,request,evaluation,folder,*,budget,seed=11,validation=None,pro
                 yield from round_robin([producer(parent,count,spec) for spec in producer_order])
             streams=[proposals_for(parent,count) for count in range(1,layers+2) for parent in frontier]
             for spec,parents in round_robin(streams):
+                if exhausted():break
+                # Parameter proposals can be empty until a bridge has aligned the
+                # observed input coordinates. Probe APE once for that binding.
+                yielded=False
+                for param in parameters(spec,parents):
+                    yielded=True
+                    try_candidate(spec,parents,param,new)
                     if exhausted():break
-                    for param in parameters(spec,parents):
-                        if exhausted():break
-                        token=canonical([spec.id,parents,param])
-                        if token in tried:continue
-                        tried.add(token);attempts+=1
-                        record=dict(algorithm=spec.id,parents=list(parents),parameters=param)
-                        local=replace(context,sources=tuple(EcoDataBundle(states[p]) for p in parents),
-                            parameters=dict(context.parameters,**param),validation_reference=None,validation_role=None)
-                        try:
-                            check=registry.get(spec.id).compatibility(local)
-                            if not check.eligible:
-                                record.update(status='INCOMPATIBLE',reasons=list(check.reasons));ledger.write(json.dumps(record,default=str)+'\n');continue
-                        except Exception as exc:
-                            record.update(status='CONTRACT_ERROR',error=str(exc));ledger.write(json.dumps(record,default=str)+'\n');continue
-                        key='g'+str(executed);executed+=1
-                        records[key]=dict(operation=spec.id,parents=list(parents),parameters=param)
-                        record.update(key=key,algorithm_nodes=algorithm_nodes(records,key))
-                        try:
-                            output,trace=engine.execute(records,key)
-                            record.update(status='INTERMEDIATE_ONLY',trace=trace)
-                            # Guard unusable intermediate explosion; no raw
-                            # target values or statistics enter this gate.
-                            if context.variable not in output or output[context.variable].size==0:raise ValueError('Empty numeric state')
-                            fingerprint=Artifact('state',EcoDataBundle(output)).fingerprint()
-                            if fingerprint not in seen:
-                                seen[fingerprint]=key;states[key]=output;new.append(key)
-                            else:record['equivalent_state']=seen[fingerprint]
-                            try:
-                                record['metrics']=measured(output,reference,context);record['status']='ELIGIBLE_OUTPUT'
-                                rank=(record['metrics']['objective'],record['algorithm_nodes'],key)
-                                if best is None or rank<(best['metrics']['objective'],best['algorithm_nodes'],best['key']):best=record
-                                if record['algorithm_nodes']==1 and (best_single is None or rank<(best_single['metrics']['objective'],1,best_single['key'])):best_single=record
-                            except (ValueError,KeyError,IndexError) as exc:record['terminal_reason']=str(exc)
-                        except Exception as exc:record.update(status='EXECUTION_FAILED',error=str(exc))
-                        rows.append(record);ledger.write(json.dumps(record,default=str)+'\n');ledger.flush()
-                        if progress:progress(dict(candidate=key,status=record['status'],attempts=attempts))
+                if not yielded and hasattr(registry.get(spec.id),'parameter_proposals'):
+                    try_candidate(spec,parents,None,new)
             frontier=new
         if not frontier and not exhausted():stop='OBSERVED_FRONTIER_CLOSED_DEFAULT_PARAMETERS_ONLY'
     finally:ledger.close()

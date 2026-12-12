@@ -11,6 +11,16 @@ from ecodata.evaluation.blocked_confirmation import apply_recommendation_isolati
 from .recommendations import recommend_regime_plan
 
 
+def observable_features(rows, clock, background):
+    features = pd.DataFrame(dict(background=np.asarray(background), month=clock.month, hour=clock.hour))
+    for coordinate in ('latitude', 'longitude'):
+        if coordinate in rows:
+            values = rows[coordinate].to_numpy(dtype=float)
+            if np.isfinite(values).all():
+                features[coordinate] = values
+    return features
+
+
 def evaluate(frame, station, request, directory, *, api_key, progress=None):
     protocol = station["paired_protocol"]
     variable = request["variable"]
@@ -43,7 +53,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         eligible = ~np.isin(days, list(set(days[~sealed]) & set(days[sealed])))
     else:
         eligible = np.ones(len(clock), dtype=bool)
-    features = pd.DataFrame(dict(background=bg, month=clock.month, hour=clock.hour))
+    features = observable_features(rows.set_index('grid_time').reindex(clock), clock, bg)
     cid = str(station["best"]["key"])
     predictions = {"original_background": bg, cid: pred}
     if cid == "original_background" or np.array_equal(bg, pred):

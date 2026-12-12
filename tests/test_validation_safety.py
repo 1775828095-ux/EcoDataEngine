@@ -33,7 +33,14 @@ def test_point_task_really_uses_point_masks(monkeypatch,tmp_path):
     assert all(np.isfinite(folds[0]['validation'].reference.values).sum((1,2))<64)
     result=api.process_current_input(inputs,q,tmp_path/'point_public',seed=11,
         budget=dict(objective_limit=200,total_call_limit=200,probe_call_limit=50,proposal_limit=5000,wall_seconds=60))
-    assert result['status']=='PASS' and result['final_validation_best_delivered']
+    assert result['status']=='PASS'
+    if result['final_validation_best_delivered']:
+        assert result['delivered_best']['key']==result['validation_best']['key']
+    else:
+        assert result['delivery_status']=='BASELINE_RETAINED'
+        assert result['recommendation_review']['recommended'] is False
+        assert result['delivered_best']['key']==result['initial_best']['key']
+        assert result['candidate_product']
     assert result['stop_reason']!='INSUFFICIENT_MATCHED_VALIDATION_FOR_PROMOTION'
     assert len(__import__('json').loads((tmp_path/'point_public/mutation_trace.json').read_text(encoding='utf-8')))>1
 

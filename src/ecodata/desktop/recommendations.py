@@ -83,7 +83,7 @@ def recipe_name(steps):
 
 def is_private_fusion_candidate(row):
     return (row.get("task", "").endswith(":fusion")
-            and not row.get("station_baseline")
+            and not row.get("field_workflow") and not row.get("station_baseline")
             and row.get("final_verified_recommendation") is not True
             and not row.get("search_admission"))
 
@@ -97,12 +97,16 @@ def display_record(row):
 def attach_samples(scan, pairs):
     from .holdout_plan import export_field
     from .sample_values import RECOMMENDATION_SAMPLE_LIMIT
+    from .workflow_resources import protected_metadata
 
     samples={}
     for pair in pairs:
         for field in pair.get("pair_details",[]):
             fid=field.get("id","")
             if fid not in pair["fields"]:
+                continue
+            if protected_metadata(field):
+                field.update(perturbed_samples=[], recommendation_sample_basis="protected_input")
                 continue
             if fid not in samples:
                 try:
@@ -113,7 +117,10 @@ def attach_samples(scan, pairs):
                         raise ValueError("invalid field")
                     row=scan["rows"][index]
                     selected=row["fields"][offset]
-                    payload=export_field(scan,index,selected,phase="recommendation",limit=RECOMMENDATION_SAMPLE_LIMIT)
+                    if any(protected_metadata(item) for item in (row, row.get("metadata", {}), selected)):
+                        payload = dict(basis="protected_input", perturbed_samples=[])
+                    else:
+                        payload=export_field(scan,index,selected,phase="recommendation",limit=RECOMMENDATION_SAMPLE_LIMIT)
                     samples[fid]=(
                         payload.get("perturbed_samples",[]),
                         (payload.get("sampling") or {}).get("basis") or payload.get("basis"),
@@ -253,17 +260,21 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         raise ValueError("没有通过首页核验的任务")
     # Samples are added only to the candidate-specific recommendation request.
     if sampled_workflow:
-        joint = [task for task in tasks if task["operation"] == "fusion" and task["allowed_recipes"]
-                 and not task["advisory_only"]]
+        joint = [task for task in tasks if task["operation"] == "fusion" and not task["advisory_only"]]
         if scan.get("on_demand"):
             from .holdout_plan import reserve_station_fields
 
             reserve_station_fields(scan, gated, joint)
-        attach_samples(scan, [task["context"] for task in joint if not task['context'].get('station_group')])
+        if include_samples:
+            attach_samples(scan, [task["context"] for task in tasks if not task['context'].get('station_group')
+                                  and not task.get("advisory_only")])
         if scan.get("on_demand"):
             from .holdout_plan import freeze
+            from .shared_samples import attach_shared_samples, mark_shared_consumers
 
+            mark_shared_consumers(gated, joint)
             freeze(scan, gated, joint)
+            attach_shared_samples(scan, gated, joint)
         for task in joint:
             if task['context'].get('station_group'):
                 continue  # Only the prepared SpatialTask may expose its retained development cohort.
@@ -274,17 +285,18 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                     sample_counts[field["id"]] = len(field.get("perturbed_samples", ()))
             task["sample_complete"] = bool(sample_counts) and all(sample_counts.values())
             options = task["allowed_recipes"]
-            shared_steps = set(options[0]["steps"]).intersection(*(option["steps"] for option in options[1:]))
+            shared_steps = (set(options[0]["steps"]).intersection(*(option["steps"] for option in options[1:]))
+                            if options else set())
             task["pretrial_evidence"] = dict(
                 source_sample_counts=sample_counts,
                 sample_comparison="unpaired_perturbed_examples",
-                shared_steps=[step for step in options[0]["steps"] if step in shared_steps],
+                shared_steps=[step for step in options[0]["steps"] if step in shared_steps] if options else [],
                 distinguishing_steps={option["id"]: [step for step in option["steps"] if step not in shared_steps]
                                       for option in options},
                 comparison_baseline="preserve_primary_source",
             )
         # A prerequisite is already included in the fixed recipe for this pair.
-        covered = {task["candidate"] for task in joint if task["route"] in {
+        covered = {task["candidate"] for task in joint if task["allowed_recipes"] and task["route"] in {
             "indexed_table_recipe", "windowed_grid_recipe", "station_grid", "independent_grid_search"}}
         tasks = [task for task in tasks if task["candidate"] not in covered or task["operation"] not in {
             "align_space", "align_time", "compare_station_grid"}]
@@ -310,6 +322,8 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                              enumerate(zip(source_order,('primary','background'),strict=True))],
                     alignments=list(dict.fromkeys(step for option in task['allowed_recipes'] for step in option['steps'] if step in ALIGN)),
                     node_fields=['id','algorithm','parents','parameters'],output='any connected node or source',
+                    execution_context=dict(task='windowed_grid_fusion',grid_gap_recovery=False,
+                        support='Two aligned source grids. Score on joint valid cells; preserve missing cells outside support.'),
                     evaluation='Run the proposed graph on locked windows. Reconstruction is proxy evidence only.',
                     legacy_recipes='Compatibility examples only. Bind compatible Registry algorithms using explicit parents.')
         if (prepared_graph_service and not task.get('bayesian_recipe_gate') and task['operation']=='fusion'
@@ -324,6 +338,7 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 sources=[dict(id='source:0',role='prepared_station_background')],
                 components=paired_station_graph_components(nonnegative=is_nonneg),
                 state='Chronological training state fitted by the public paired adapter (including prior ratios, monthly_ratio when 12 months exist, and split=train training_reference/historical_simulation); never a supplied parameter',
+                training_observations='Located retained station labels bind to the observation port when a node requires them. Coordinates, observation and paired times, unit and available QC are checked. Locked scoring observations are excluded.',
                 evaluation='Disjoint reference remains local; all proposed graphs require actual execution and final review',
                 node_fields=['id','algorithm','parents','parameters'],output='algorithm node id',
                 legacy_recipes='Compatibility examples only; not an algorithm whitelist')
@@ -349,20 +364,12 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         elif (task['operation'] in {'align_space','align_time','convert_units'} and not task.get('advisory_only')
               and route in {'pair_processing','independent_alignment'} and 'temporal.wide_table_interpolation' not in bound.get('methods',())):
             from ecodata.algorithms.platform_search import platform_registry
-            from ecodata.algorithms.port_contracts import KIND_RECTILINEAR, KIND_TIMED_GRID, PortState
             variable=bound.get('quantity') or bound.get('variable')
             if not variable:continue
             count=max(1,len(task.get('context',{}).get('fields',())) or 2)
             per_source_time=task['operation']=='align_time'
             if per_source_time:count=1
-            src_states = []
-            for detail in task.get('context', {}).get('pair_details', ())[:count]:
-                unit = detail.get('unit')
-                crs = detail.get('coordinate_reference')
-                dims = tuple(detail.get('dimensions') or ())
-                has_time = 'time' in dims if dims else None
-                kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
-                src_states.append(PortState(kind=kind, dims=dims, unit=unit if unit not in {None, 'unknown', 'UNKNOWN'} else None, crs=crs, has_time=has_time).model_dump())
+            src_states = [alignment_source_state(detail) for detail in task.get('context', {}).get('pair_details', ())[:count]]
             task['graph_protocol']=dict(version='registered_graph_v1',mode='alignment_graph',source_count=count,
                 variable=variable,
                 sources=[dict(id=f'source:{i}',role='prepared_input') for i in range(count)],
@@ -374,14 +381,231 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                 time_frequency_reason=bound.get('time_frequency_reason'),
                 evaluation='Executable preprocessing/alignment DAG verified by PortState propagation and Raw/Result quality gates',
                 legacy_recipes='Examples only; DS proposes explicit parent edges')
-    request=dict(stage="recommendation",target_model=approved["target_model"],tasks=recommendation_metadata(tasks),
+    from .discovery import source_profile
+    approved_fields = {field["id"]: field for source in approved.get("sources", ())
+                       for field in source.get("fields", ()) if "id" in field}
+    from .workflow_alternatives import include_training_resources
+    for task in tasks:
+        bound = gated.get((task["candidate"], task["operation"]), {})
+        task["field_workflow_protocol"] = make_field_workflow_protocol(
+            scan, task["context"], bound, approved_fields)
+        include_training_resources(scan, task["field_workflow_protocol"], approved_fields)
+    selected_ids = {source["field_id"] for task in tasks for source in task["field_workflow_protocol"]["sources"]}
+    profiles = {}
+    for i, row in enumerate(scan["rows"], 1):
+        fields = [field for offset, field in enumerate(row["fields"], 1) if f"D{i}.F{offset}" in selected_ids]
+        if fields:
+            profiles[f"D{i}"] = source_profile(dict(row, fields=fields))
+    request=dict(data_profiles=profiles, stage="recommendation",target_model=approved["target_model"],tasks=recommendation_metadata(tasks),
                  shared_algorithm_catalogue=shared_algorithm_catalogue(),
-                 task_requirements=approved.get('task_requirements',{}),
+                 recommendation_scope="full_registry", task_requirements=approved.get('task_requirements',{}),
                  engineering_documents=documents,
                  project_context_document_ids=approved.get("project_context_document_ids",[]),
                  engineering_inventory=approved.get("engineering_inventory",[]))
     assert_current(scan)
     return request
+
+def make_field_workflow_protocol(scan, context, bound, approved_fields, *, task_id=None):
+    """Bind only this task's checked fields, preserving their declared order."""
+    import re
+    from .discovery import source_profile
+    from .workflow_resources import WORKFLOW_RESOURCE_ROLES, protected_metadata
+    from .workflow_auto_ports import identity, is_measured_station_parent
+    from .scan import member_identity
+
+    revisions = {path: stamp for path, *stamp in scan.get("signature", ())}
+    sources = []
+    seen = set()
+    errors = []
+    for position, entry in enumerate(context.get("fields", ())):
+        fid = entry.get("id") if isinstance(entry, dict) else entry
+        match = re.fullmatch(r"D([1-9][0-9]*)\.F([1-9][0-9]*)", fid) if isinstance(fid, str) else None
+        if not match or fid in seen:
+            errors.append(f"Unrecognized or duplicate task field ID: {fid}")
+            continue
+        seen.add(fid)
+        index, offset = (int(part) - 1 for part in match.groups())
+        try:
+            row = scan["rows"][index]
+            field = row["fields"][offset]
+            name = field["name"]
+        except (IndexError, KeyError):
+            errors.append(f"Scanned field is unavailable: {fid}")
+            continue
+        declared = approved_fields.get(fid, {})
+        if (approved_fields and fid not in approved_fields or not isinstance(name, str) or not name
+                or declared.get("variable_name", name) != name
+                or declared.get("header", field.get("original_header", name)) != field.get("original_header", name)):
+            errors.append(f"Checked field identity differs from scan: {fid}")
+            continue
+        metadata = row.get("metadata", {})
+        roles = [role for role in (field.get("role"), metadata.get("source_role"), row.get("role"),
+                                   declared.get("role")) if isinstance(role, str) and role]
+        role = next(iter(roles), None)
+        if not role and (index == bound.get("table_index") and bound.get("route") in {"station_grid", "indexed_table_recipe"}
+                         or context.get("station_group") and row.get("format") == "CSV" and name == "value"):
+            role = "observations"
+        source = dict(id=f"source:{position}", field_id=fid, variable=name)
+        if identifier := identity(metadata.get("source_id")):
+            source["application_source_identity"] = identifier
+        # Field dimensions describe the variable. File dimensions may also include
+        # unrelated axes (e.g. vertical levels on a surface precipitation product).
+        header = source_profile(dict(row, fields=[field]))
+        profile = {key: header[key] for key in (
+            "format", "time_resolution", "spatial_resolution", "coordinate_reference",
+            "coverage_window", "spatial_structure") if header.get(key) is not None and header[key] != []}
+        for key in ("unit", "type", "dimensions", "shape", "physical_variable", "standard_name",
+                    "physical_family", "temporal_semantics", "spatial_semantics", "time_cell_methods", "declared_time_resolution"):
+            value = field.get(key)
+            if value is None or value == "":
+                value = declared.get(key)
+            if value is not None and value != "":
+                profile[key] = value
+        source["field_profile"] = dict(profile, basis="header_and_coordinate_summary",
+                                       coverage_continuity="unverified")
+        source["field_profile"]["reporting_clock"] = field.get("reporting_clock") or row.get("reporting_clock") or {
+            "label_basis": "unknown", "bounds_status": "unknown"}
+        if token := member_identity(row, revisions):
+            source["member_token"] = token
+        if role:
+            source.update(role=role, protected=False)
+        declared_role = metadata.get("ecodata_resource_role")
+        declared_role = "fitted_state" if declared_role == "state" else declared_role
+        if declared_role in WORKFLOW_RESOURCE_ROLES:
+            source["resource_role"] = declared_role
+            if declared_role in {"output_uncertainty", "station_series_target", "calibration_observations",
+                                 "gp_independent_station_observations", "edk_independent_station_observations",
+                                 "rf_background_independent_station_observations"}:
+                source["binding_use"] = "supporting_resource_only"
+            for attr in ("ecodata_resource_for", "ecodata_resource_variable", "ecodata_resource_provenance"):
+                if isinstance(metadata.get(attr), str):
+                    source[attr] = metadata[attr]
+        from .holdout_plan import field_key
+        if any(protected_metadata(item) for item in (field, metadata, row, declared)):
+            source["protected"] = True
+        elif field_key(index, field) in scan.get("station_reserved_fields", ()):
+            source.update(protected=True, reservation="station_split")
+        if is_measured_station_parent(source):
+            from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS
+            source["allowed_numerical_observation_ports"] = {"fusion.residual": "second_parent"}
+            if (profile.get("physical_variable") == "precipitation_amount"
+                    and profile.get("spatial_semantics") == "point"):
+                source["allowed_numerical_observation_ports"].update(
+                    {algorithm:"second_parent" for algorithm in sorted(STATION_GRID_ALGORITHMS)})
+        sources.append(source)
+    if not sources and not errors:
+        errors.append("No checked numerical field has been bound to this task")
+    from .workflow_authority import public_permission
+    approval = public_permission(scan, task_id, sources)
+    return dict(version="registered_graph_v1", sources=sources, source_count=len(sources),
+                **({"model_preprocessing": approval} if approval else {}),
+                binding_status="unavailable" if errors else "bound", binding_issues=errors,
+                output_requirements={k: bound[src] for k, src in (("unit", "target_unit"), ("frequency", "target_time_frequency"))
+                                     if isinstance(bound.get(src), str) and bound[src].strip()},
+                resource_roles=list(WORKFLOW_RESOURCE_ROLES))
+
+
+def field_workflow_option(entry, task):
+    """Normalize catalogue and source identifiers before handing the graph to execution."""
+    import re
+
+    protocol = task["field_workflow_protocol"]
+    if protocol["binding_status"] != "bound":
+        raise ValueError("; ".join(protocol["binding_issues"]))
+    sources = protocol["sources"]
+    aliases = {source["field_id"]: source["id"] for source in sources}
+    graph = deepcopy(entry.get("graph"))
+    if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not graph["nodes"]:
+        raise ValueError("Field workflow needs at least one registered algorithm node")
+    metadata = {key: entry[key] for key in ("resource_bindings", "variable", "acceptance_reference") if key in entry}
+    for key in ("resource_bindings", "variable", "acceptance_reference"):
+        if key in graph:
+            nested_value = graph.pop(key)
+            if key in metadata and metadata[key] != nested_value:
+                raise ValueError(f"Conflicting {key} inside and outside graph")
+            metadata[key] = nested_value
+    extra = set(graph) - {"nodes", "output"}
+    if extra:
+        raise ValueError("Unrecognized field workflow graph keys: " + ", ".join(sorted(map(str, extra))))
+    for node in graph["nodes"]:
+        if not isinstance(node, dict) or not isinstance(node.get("id"), str):
+            raise ValueError("Missing field workflow node ID")
+        if re.fullmatch(r"D[0-9]+\.F[0-9]+|source:[0-9]+", node["id"]):
+            raise ValueError("A workflow node shadows a reserved source or field ID: " + node["id"])
+        parents = node.get("parents")
+        if isinstance(parents, dict) and all(isinstance(parent, str) for parent in parents.values()):
+            node["parents"] = {port: aliases.get(parent, parent) for port, parent in parents.items()}
+        elif isinstance(parents, list) and all(isinstance(parent, str) for parent in parents):
+            node["parents"] = [aliases.get(parent, parent) for parent in parents]
+        else:
+            raise ValueError("Field workflow needs explicit parent IDs")
+    if not isinstance(graph.get("output"), str):
+        raise ValueError("Missing field workflow output ID")
+    graph["output"] = aliases.get(graph["output"], graph["output"])
+    resources = metadata.get("resource_bindings", {})
+    if not isinstance(resources, dict) or set(resources) - set(protocol["resource_roles"]):
+        raise ValueError("Unrecognized workflow resource role")
+    from .workflow_auto_ports import complete, is_measured_station_parent
+    graph, resources, automatic = complete(graph, sources, resources)
+    option = validate_graph_option(dict(graph=graph), protocol, for_recommendation=True)
+    from .workflow_authority import check_model_nodes
+    approval = protocol.get("model_preprocessing")
+    check_model_nodes(option["graph"], sources, approval, task["id"])
+    roots = {parent for node in option["graph"]["nodes"] for parent in node["parents"]}
+    referenced = [src for src in sources if src["id"] in roots]
+    if not referenced:
+        raise ValueError("Workflow must consume a task field")
+    for src in referenced:
+        if src.get("binding_use") != "supporting_resource_only":
+            continue
+        consumers = [(node["algorithm"], pos) for node in option["graph"]["nodes"]
+                     for pos, parent in enumerate(node["parents"]) if parent == src["id"]]
+        from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS
+        station_consumers = {"fusion.residual"} | STATION_GRID_ALGORITHMS
+        verified_station_edge = any(algorithm in STATION_GRID_ALGORITHMS and pos == 1
+                                    for algorithm,pos in consumers)
+        if not is_measured_station_parent(src) or not consumers or any(
+                pos != 1 or (algorithm not in station_consumers and not (
+                    algorithm == "bridge.grid_to_points" and verified_station_edge))
+                for algorithm,pos in consumers):
+            raise ValueError("Bind additional training fields through resource_bindings; a measured station field "
+                             "can only be the explicit second parent of fusion.residual")
+    from ecodata.algorithms.registered_graph import named_products
+    from ecodata.algorithms.platform_search import platform_registry
+    products = named_products(option["graph"], platform_registry())
+    terminal = products.get(option["graph"]["output"])
+    variable = metadata.get("variable", terminal or referenced[0]["variable"])
+    if terminal and variable != terminal or variable not in {s["variable"] for s in referenced} | set(products.values()):
+        raise ValueError("Workflow variable must match the exact scanned field name or a declared output product")
+    if any(not isinstance(ref, str) or ref not in aliases for ref in resources.values()):
+        raise ValueError("Each workflow resource must refer to a checked field ID on this task")
+    by_field = {src["field_id"]: src for src in sources}
+    if any(node["parameters"].get("replay_training_prefix") is True for node in option["graph"]["nodes"]):
+        if not {"training_reference", "historical_simulation"} <= resources.keys() or "fitted_state" in resources:
+            raise ValueError("历史上游重放需要分别绑定先期实测参考与先期原始模拟，不能直接沿用拟合系数")
+        ids = [resources["training_reference"], resources["historical_simulation"]]
+        if len(set(ids)) != 2 or any(by_field[fid].get("protected") for fid in ids):
+            raise ValueError("历史实测和历史模拟必须是不同的训练资料，不能使用受保护评分字段")
+    from .workflow_sampling import REFERENCE_ROLES
+    reserved = [item["field_id"] for item in sources if item.get("protected") and not item.get("training_view")
+                and str(item.get("role", "")).casefold() in REFERENCE_ROLES]
+    reference = metadata.get("acceptance_reference", reserved[0] if len(reserved) == 1 else None)
+    if reference is not None and (not isinstance(reference, str) or reference not in by_field
+            or not by_field[reference].get("protected") or reference in resources.values()
+            or reference in {src["field_id"] for src in referenced}):
+        raise ValueError("正式评分参考必须是已声明的独立字段，不能同时作为算法输入")
+    if any(by_field[fid].get("binding_use") == "supporting_resource_only"
+           and by_field[fid].get("resource_role") != role for role, fid in resources.items()):
+        raise ValueError("Additional training field does not declare the requested resource role")
+    return dict(option, id="field_workflow", task=task["id"], field_workflow=True,
+                scope=dict(variable=variable), field_bindings=deepcopy(sources), resource_bindings=dict(resources),
+                automatic_connections=automatic,
+                **({"acceptance_reference": reference} if reference else {}),
+                output_requirements=dict(protocol.get("output_requirements", {})),
+                **({"model_preprocessing_approval": approval["approval_id"]} if approval else {}),
+                reason=str(entry.get("reason", ""))[:600], advisory_only=True,
+                name=recipe_name(option["steps"]), description="已登记算法图，等待绑定真实字段并验证输出")
+
 
 def algorithm_registry():
     return {key: ALGORITHM_NAMES.get(key,value) for key,value in
@@ -391,6 +615,7 @@ def algorithm_registry():
 def paired_station_graph_components(*, nonnegative=False):
     """Expose single-source time-series/bias/QC/constraint contracts executable on paired station cohorts."""
     from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.contracts import accepts_source_count
     from ecodata.algorithms.port_contracts import contract_for_spec
 
     registry = platform_registry()
@@ -405,10 +630,11 @@ def paired_station_graph_components(*, nonnegative=False):
             continue
         plugin = registry.get(identifier)
         c = contract_for_spec(spec, plugin)
-        if not c.executable or c.source_arity != 1:
+        if not c.executable or not accepts_source_count(spec.input_contract, 1):
             continue
         out[identifier] = dict(
             source_arity=c.source_arity,
+            min_sources=c.min_sources,
             parameter_domains=dict(c.parameter_domains),
             requires_parameters=list(c.requires_parameters),
             input_ports={k: v.model_dump() for k, v in c.input_ports.items()},
@@ -453,16 +679,36 @@ def alignment_graph_components(registry, *, per_source_time=False):
 
 def shared_algorithm_catalogue():
     from ecodata.algorithms.platform_search import platform_registry
-    from ecodata.algorithms.registered_graph import catalogue
+    from ecodata.algorithms.registered_graph import binding_contract, catalogue
 
-    entries=catalogue(platform_registry())
+    from ecodata.algorithms.spatial_fusion_task import COMPONENTS, graph_components
+
+    registry=platform_registry()
+    entries=catalogue(registry)
+    for identifier, contract in graph_components(registry).items():
+        if identifier in COMPONENTS and identifier not in entries:
+            requirements=dict(adapter='spatial_estimation')
+            if identifier in {'spatial.affine','spatial.ratio','spatial.aux_affine'}:
+                requirements['allow_training']=True
+            if identifier=='spatial.aux_affine':
+                requirements['auxiliary']=True
+            entries[identifier]=dict(id=identifier,name=identifier,executable=True,
+                candidate_role='processing',input_contract=contract,backend=COMPONENTS[identifier]['backend'],
+                input_ports=contract['input_ports'],output_port=contract['output_port'],
+                parent_bindings=binding_contract(contract, contract['input_ports']),
+                task_prerequisites=requirements)
     for identifier,entry in entries.items():entry['name']=ALGORITHM_NAMES.get(identifier,entry['name'])
+    for identifier, entry in entries.items():
+        if identifier.startswith('reconstruction.grid_gap_'):
+            entry['task_prerequisites'] = dict(grid_gap_recovery=True,
+                parent='one continuous time/lat/lon grid',
+                note='Explicit gap recovery task required; not a node parameter or an automatic part of grid fusion.')
     if "fusion.residual" in entries:
         entries["fusion.residual"]["station_fit_variants"] = ["linear", "rf"]
     return entries
 
 
-def requested_evidence(scan, plan, requests):
+def requested_evidence(scan, plan, requests, *, max_samples=None):
     from .holdout_plan import exposures, export_field
     from .sample_values import RECOMMENDATION_SAMPLE_LIMIT, RECOMMENDATION_SAMPLE_POOL
 
@@ -476,7 +722,14 @@ def requested_evidence(scan, plan, requests):
         task_id, kind, target = (request.get(key) for key in ("task", "kind", "target"))
         if not all(isinstance(item, str) and len(item) <= 80 for item in (task_id, kind, target)):
             continue
-        scope = (task_id, kind, target)
+        profile = request.get('sample_profile')
+        if profile is not None and (not isinstance(profile, str) or kind != 'numeric_samples'
+                                    or profile not in {'spatial_variation', 'temporal_sequence', 'distribution',
+                                                       'paired_station_grid_history'}):
+            results.append(dict(task=task_id, kind=kind, target=target, status='outside_scope',
+                                basis='unknown_sample_profile'))
+            continue
+        scope = (task_id, kind, target, profile)
         if scope in seen:
             continue
         seen.add(scope)
@@ -512,7 +765,25 @@ def requested_evidence(scan, plan, requests):
                 continue
             # Initial sampling records the whole authorized recommendation partition.
             # A follow-up may use more values from that same partition, never open a new one.
-            if "recommendation" in exposures(scan, index, field):
+            from .shared_samples import additional_samples, paired_station_followup, station_followup
+
+            if profile == 'paired_station_grid_history':
+                results.append(dict(base, **paired_station_followup(scan, task, index, field['name'])))
+                continue
+            if profile or scan.get('_station_evidence_trials', {}).get(task_id) and not scan.get(
+                    'shared_sample_registry', {}).get(target):
+                options = {} if max_samples is None else dict(max_samples=max_samples)
+                targeted = station_followup(scan, index, field, task_id, profile or 'distribution', **options)
+                if targeted is not None or profile in {'spatial_variation', 'temporal_sequence'}:
+                    results.append(dict(base, **(targeted or dict(status='unavailable',
+                                        basis='no_verified_partition_for_requested_profile'))))
+                    continue
+            shared = additional_samples(scan, index, field, task_id)
+            if shared is not None:
+                results.append(dict(base, **shared))
+                continue
+            events = exposures(scan, index, field)
+            if "recommendation" in events and "recommendation_followup" not in events:
                 payload = export_field(scan, index, field, phase="recommendation_followup",
                                        limit=RECOMMENDATION_SAMPLE_POOL)
                 extra = payload.get("perturbed_samples", ())[RECOMMENDATION_SAMPLE_LIMIT:]
@@ -527,7 +798,18 @@ def requested_evidence(scan, plan, requests):
 
 
 def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, on_request=None, scan=None, gated=None):
-    """One shared online recommendation protocol over the checked recipe catalog."""
+    rows, receipt = _recommend_plan(plan, decisions, mock=mock, api_key=api_key, progress=progress,
+                                    on_request=on_request, scan=scan, gated=gated)
+    if scan is not None and any(row.get("field_workflow") for row in rows):
+        from .field_workflows import verify
+        from .service import prepared_graph_provider
+        provider = None if mock else prepared_graph_provider(api_key, progress)
+        verify(scan, rows, provider=provider, progress=progress)
+    return rows, receipt
+
+
+def _recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, on_request=None, scan=None, gated=None):
+    """One online protocol over the full registry and task-scoped evidence."""
     from . import service
     station_tasks = [task for task in plan["tasks"] if task.get("route") == "station_grid"
                      and task["operation"] == "fusion" and task.get("requires_sample_acceptance")
@@ -543,7 +825,7 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
         other_tasks = [task for task in plan["tasks"] if task["id"] not in station_ids]
         if not other_tasks:
             return rows, receipt
-        other_rows, other_receipt = recommend_plan(
+        other_rows, other_receipt = _recommend_plan(
             dict(plan, tasks=other_tasks), decisions, mock=mock, api_key=api_key, progress=progress,
             on_request=on_request, scan=scan)
         receipt["other_recommendation"] = {key: value for key, value in other_receipt.items() if key != "api_receipts"}
@@ -554,7 +836,7 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
     receipts=[]
     followup = {}
     try:
-        if progress:progress('DeepSeek正在从已核验的具体算法组合中推荐；推荐仍须真实数值验证')
+        if progress:progress('DeepSeek 正在根据完整算法目录和任务证据构图，候选由平台本地试跑')
         may_request = bool(scan and scan.get("on_demand") and not plan.get("final_verified_recommendation"))
         outbound = dict(plan, can_request_recommendation_evidence=True) if may_request else plan
         approved=service.preview(outbound)
@@ -562,7 +844,7 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
             on_request(approved)
         can_repair = (not mock and not plan.get('final_verified_recommendation')
                       and not plan.get('station_trial_selection')
-                      and any(t.get('graph_protocol') for t in plan.get('tasks', ())))
+                      and any(t.get('graph_protocol') or t.get('field_workflow_protocol') for t in plan.get('tasks', ())))
         failed_rows = []
         reply = None
         try:
@@ -653,7 +935,7 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
     cache = {}
     assert_current(scan)
     for recommendation in recommendations:
-        if recommendation.get("id") == "registry_advice" or recommendation.get('graph_contract_failed'):
+        if recommendation.get("field_workflow") or recommendation.get("id") == "registry_advice" or recommendation.get('graph_contract_failed'):
             continue
         task = tasks.get(recommendation["task"])
         if not task or task.get("engineering_fusion_plan"):
@@ -703,7 +985,7 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
             recommendation["requires_final_confirmation"] = True
         elif recipe_trials.required(execution) or task["operation"] == "fusion":
             key = ("joint_holdout", task["id"], tuple(recommendation["steps"]))
-            graph = recommendation.get('graph')
+            graph = recommendation.get('requested_graph', recommendation.get('graph'))
             trial_steps = recommendation["steps"]
             if graph is not None:
                 from ecodata.algorithms.registered_graph import graph_signature
@@ -711,6 +993,10 @@ def review_holdouts(scan, approved, plan, recommendations, gated):
                 key=('registered_graph',task['id'],graph_signature(graph),recommendation.get('alignment'))
             if missing_input and (
                 (execution or {}).get('route') == 'station_grid'
+                or (missing_input == 'insufficient_sample_coverage'
+                    and (execution or {}).get('locked_holdout')
+                    and (execution or {}).get('route') in {
+                        'windowed_grid_recipe', 'indexed_table_recipe', 'independent_grid_search'})
                 or (
                     missing_input == 'initial_recommendation_unavailable'
                     and (execution or {}).get('route') in {
@@ -770,8 +1056,24 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
                               for row in rows if row.get("task") == task_id):
             continue
         task = gated.get(tuple(task_id.split(":", 1)), {})
+        if task.get('route') == 'station_grid':
+            reserved = next((row for row in rows if row.get('task') == task_id
+                             and row.get('station_report', {}).get('basis') == 'station_formal_minimum'
+                             and (row['station_report'].get('stations_with_separate_reserve')
+                                  or row['station_report'].get('stations_with_partial_reserve'))), None)
+            if reserved is not None:
+                admission = dict(protocol="rejected-recipe-search-v1", route="station_grid", status="SEARCH_ONLY",
+                                 reason="separate_station_confirmation_reserved")
+                task['search_after_rejection'] = admission
+                rows.append(dict(task=task_id, id="station_reserved_search", steps=[],
+                                 name="在已预留的站点时段上比较本地方案", description=reserved['reason'],
+                                 reason=reserved['reason'], search_admission=admission,
+                                 recommendation_origin="platform_search_continuation",
+                                 execution_fields=reserved.get('execution_fields', []),
+                                 execution_release=dict(status="search_only", checks=[], blockers=[])))
+                continue
         rejected = [row for row in rows if row.get("task") == task_id
-                    and not row.get("station_two_stage")
+                    and not row.get("station_two_stage") and not row.get("field_workflow")
                     and row.get("execution_release", {}).get("status") in {"failed","pending"}]
         numeric = []
         for row in rejected:
@@ -843,13 +1145,19 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
     receipts = []
 
     def send(payload):
-        preview = service.preview(payload)
+        task = tasks[payload["task"]]
+        scoped_ids = {item["field_id"] for item in task.get("field_workflow_protocol", {}).get("sources", ())}
+        scopes = {item.split(".", 1)[0] for item in scoped_ids}
+        context = task.get("context", {})
+        preview = service.preview(dict(payload, context=context,
+                                       data_profiles={key: value for key, value in plan.get("data_profiles", {}).items()
+                                                      if key in scopes}))
         return service.send(preview, preview.digest, mock, api_key=api_key, on_progress=progress,
                             on_receipt=receipts.append)
 
     for index, first in enumerate(rows):
         task = tasks.get(first["task"])
-        if not task or first.get("station_two_stage"):
+        if not task or first.get("station_two_stage") or first.get("field_workflow"):
             continue
         key = task["candidate"], task["operation"]
         protocol=task.get('graph_protocol')
@@ -860,14 +1168,7 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
                 audit=report['diagnostic_sampling']
                 return dict(report,acceptance_sampling=audit,status=audit['status'],basis=report['diagnostic_basis'])
             if protocol and row.get('graph') is not None and report.get('basis') == 'joint_grid_holdout_unavailable':
-                audit = dict(
-                    population=1, inspected=1, scored=0, failed=1, unscored=0, unscored_units=[],
-                    inspected_indices=[0], posterior_probability=0.0, posterior_target=0.95,
-                    best_possible_probability=0.0, rejectable_share=0.05, revision_required=True,
-                    remaining_after_review=0, acceptance_rule='graph_execution_contract',
-                    failures=[dict(unit='0/0/0', rule='graph_execution_contract_failed', unscored=False)],
-                )
-                return dict(report, acceptance_sampling=audit, status='failed', basis='graph_execution_contract_failed')
+                return dict(report, status='failed', basis='graph_execution_contract_failed')
             return report
         report = revision_report(first)
         if first.get("execution_release", {}).get("status") not in {"failed", "pending"} or not recipe_trials.needs_revision(report):
@@ -878,9 +1179,9 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
             execution = dict(gated[key], bayesian_review_scope=scope)
             steps=option['steps']
             if option.get('graph') is not None:
-                execution['trial_graph']=option['graph']
+                execution['trial_graph']=option.get('requested_graph', option['graph'])
                 if option.get('alignment'):steps=[option['alignment']]
-            if scope["mode"] == "development":
+            if scope and scope["mode"] == "development":
                 return recipe_trials.review(scan, task["id"], execution, steps,
                                             model=plan["target_model"]["id"])
             final_row.clear()
@@ -908,7 +1209,7 @@ def finalize_recipes(plan, rows, *, mock, api_key, progress):
     """Ask DeepSeek to confirm only full recipes that passed local acceptance."""
     passed = {}
     for row in rows:
-        if row.get("station_two_stage") or row.get("bayesian_revision_status") == "passed" and row.get("final_verified_recommendation"):
+        if row.get("field_workflow") or row.get("station_two_stage") or row.get("bayesian_revision_status") == "passed" and row.get("final_verified_recommendation"):
             continue
         row.pop("final_verified_recommendation", None)
         row.pop("final_recommendation_origin", None)
@@ -936,10 +1237,14 @@ def finalize_recipes(plan, rows, *, mock, api_key, progress):
                 text = f"{option['description']}。{evidence}"
                 recipes.append(dict(option, description=text))
         if recipes:
-            tasks.append(dict(id=task["id"], candidate=task["id"], operation=task["operation"], context={},
-                              allowed_recipes=recipes, engineering_note="仅从通过本地验收的完整方案中确认"))
+            tasks.append(dict(id=task["id"], candidate=task["id"], operation=task["operation"],
+                              context=task.get("context", {}), allowed_recipes=recipes,
+                              engineering_note="仅确认通过本地验收的结果"))
+    reviewed_sources = {fid.split(".", 1)[0] for task in tasks for fid in task["context"].get("fields", ())
+                        if isinstance(fid, str)}
     reviewed = dict(stage="recommendation", target_model=plan["target_model"], tasks=tasks,
-                    final_verified_recommendation=True)
+                    data_profiles={key: value for key, value in plan.get("data_profiles", {}).items()
+                                   if key in reviewed_sources}, final_verified_recommendation=True)
     selected, receipt = recommend_plan(reviewed, [], mock=mock, api_key=api_key, progress=progress)
     if receipt["status"] == "PLATFORM_FALLBACK":
         return receipt
@@ -1127,54 +1432,53 @@ def explanation_text(row):
         '',detail.get('boundary') or '推荐不代表精度提升，必须经过真实评价。'])
 
 
-def validate_graph_option(entry,protocol):
+def alignment_source_state(detail):
+    from ecodata.algorithms.port_contracts import PortState, field_geometry
+
+    dims = tuple(detail.get('dimensions') or ())
+    kind, _ = field_geometry(dims)
+    unit = detail.get('unit')
+    crs = detail.get('coordinate_reference')
+    if isinstance(crs, dict):
+        crs = crs.get('authority') if crs.get('status') == 'declared' else None
+    return PortState(kind=kind, dims=dims, unit=unit if unit not in {None, 'unknown', 'UNKNOWN'} else None,
+                     crs=crs, has_time='time' in dims if dims else None).model_dump()
+
+
+def validate_graph_option(entry, protocol, *, for_recommendation=False):
+    # Expose the APE preview alongside the original request for the numerical trial.
     from ecodata.algorithms.platform_search import platform_registry
     from ecodata.algorithms.port_contracts import PortState, contract_for_spec, propagate_graph_states
     from ecodata.algorithms.registered_graph import validate as validate_graph
     registry=platform_registry()
     graph=validate_graph(entry.get('graph'),registry,protocol['source_count'],
-                         components=protocol.get('components'),resources=protocol.get('resources',()))
-    if 'components' in protocol and any(node['algorithm'] not in protocol['components'] for node in graph['nodes']):
-        raise ValueError('Graph requires an algorithm without matching output ports on this task')
+                         components=protocol.get('components'),resources=protocol.get('resources',()),
+                         for_recommendation=for_recommendation)
     alignments = set(protocol.get('alignments') or ())
-    if alignments and any(node['algorithm'] in alignments for node in graph['nodes']):
+    if not for_recommendation and alignments and any(node['algorithm'] in alignments for node in graph['nodes']):
         bad = next(node['algorithm'] for node in graph['nodes'] if node['algorithm'] in alignments)
         raise ValueError('Alignment algorithm belongs in alignment, not inside graph.nodes: ' + bad)
     repaired = False
+    planning_issue = None
+    original_graph = graph
     if protocol.get('source_states'):
-        src_states = [PortState(**s) if isinstance(s, dict) else s for s in protocol['source_states']]
-        _, diagnostics = propagate_graph_states(
-            graph, registry, source_states=src_states,
-            resources=tuple(protocol.get('resources', ())), components=protocol.get('components'),
-        )
-        bridgeable = {(d['node'], d['parent']): d['suggested_bridges'] for d in diagnostics if d.get('suggested_bridges')}
-        if bridgeable:
-            comps = protocol.get('components')
-            if all(step['algorithm'] in comps if comps is not None else True for steps in bridgeable.values() for step in steps):
-                used_ids = {f'source:{i}' for i in range(protocol['source_count'])} | set(protocol.get('resources', ())) | {n['id'] for n in graph['nodes']}
-                rewire = {}
-                new_nodes = []
-                for node in graph['nodes']:
-                    updated_parents = []
-                    for p in node['parents']:
-                        steps = bridgeable.get((node['id'], p))
-                        cur = p
-                        if steps and (node['id'], p) not in rewire:
-                            for b_idx, step in enumerate(steps):
-                                bid = f"bridge_{node['id']}_{b_idx}"
-                                while bid in used_ids:
-                                    bid += '_'
-                                used_ids.add(bid)
-                                new_nodes.append(dict(id=bid, algorithm=step['algorithm'], parents=[cur], parameters=dict(step.get('parameters') or {})))
-                                cur = bid
-                            rewire[(node['id'], p)] = cur
-                        elif (node['id'], p) in rewire:
-                            cur = rewire[(node['id'], p)]
-                        updated_parents.append(cur)
-                    new_nodes.append(dict(id=node['id'], algorithm=node['algorithm'], parents=updated_parents, parameters=dict(node['parameters'])))
-                if len(new_nodes) <= 8:
-                    graph = validate_graph(dict(nodes=new_nodes, output=graph['output']), registry, protocol['source_count'],
-                                           components=comps, resources=protocol.get('resources', ()))
+        from ecodata.algorithms.ape_planner import ApePlanningError
+        from ecodata.algorithms.registered_graph import plan_port_adapters
+
+        states = [PortState(**s) if isinstance(s, dict) else s for s in protocol['source_states']]
+        components = protocol.get('components')
+        _, diagnostics = propagate_graph_states(graph, registry, source_states=states,
+                resources=tuple(protocol.get('resources', ())), components=components)
+        choices = {(d['node'], d['parent']): d['suggested_bridges'] for d in diagnostics if d.get('suggested_bridges')}
+        if choices:
+            try:
+                preview = plan_port_adapters(graph, choices)
+            except ApePlanningError as error:
+                planning_issue = str(error)
+            else:
+                if preview != graph and len(preview['nodes']) <= 8:
+                    graph = validate_graph(preview, registry, protocol['source_count'], components=components,
+                                           resources=protocol.get('resources', ()), for_recommendation=for_recommendation)
                     repaired = True
     for node in graph['nodes']:
         comp = (protocol.get('components') or {}).get(node['algorithm']) or {}
@@ -1217,7 +1521,9 @@ def validate_graph_option(entry,protocol):
                     raise ValueError('Graph parameter outside registered domain: '+key)
     option=dict(id='generated_graph',graph=graph,steps=[node['algorithm'] for node in graph['nodes']])
     if repaired:
-        option['auto_repaired'] = True
+        option.update(auto_repaired=True, preview_planner='APE', requested_graph=original_graph)
+    if planning_issue:
+        option['preview_planning_issue'] = planning_issue
     if protocol.get('variable'):option['scope']=dict(variable=protocol['variable'])
     if 'alignments' in protocol:
         choices=protocol['alignments']
@@ -1232,7 +1538,7 @@ def validate(raw, summary):
     if not isinstance(entries,list):
         raise ValueError("DeepSeek 未返回算法推荐列表")
     tasks = {task["id"]: task for task in summary["tasks"]}
-    options={(task["id"],recipe["id"]):recipe for task in tasks.values() for recipe in task["allowed_recipes"]}
+    options={(task["id"],recipe["id"]):recipe for task in tasks.values() for recipe in task.get("allowed_recipes", ())}
     advisory_tasks={task["id"]:task for task in summary["tasks"] if task.get("advisory_only")}
     catalogue = summary.get("shared_algorithm_catalogue", {})
     recommendations=[]
@@ -1248,7 +1554,45 @@ def validate(raw, summary):
         key=(entry.get("task"),entry.get("recipe"))
         if not all(isinstance(k,str) for k in key) or key in seen:
             continue
-        if tasks.get(key[0], {}).get("engineering_fusion_plan"):
+        task = tasks.get(key[0], {})
+        # Older clients may return just a sequence of operations. Only a single
+        # task source gives such a response an unambiguous starting edge.
+        fields = task.get("field_workflow_protocol", {}).get("sources", ())
+        legacy_ids = entry.get("algorithms")
+        if (not (final or station_selection) and key[1] == "registry_advice" and len(fields) == 1
+                and isinstance(legacy_ids, list) and 1 <= len(legacy_ids) <= 8
+                and all(isinstance(aid, str) and aid in catalogue for aid in legacy_ids)):
+            parent = fields[0]["id"]
+            nodes = []
+            for i, aid in enumerate(legacy_ids):
+                nodes.append(dict(id=f"step{i}", algorithm=aid, parents=[parent], parameters={}))
+                parent = nodes[-1]["id"]
+            entry = dict(entry, graph=dict(nodes=nodes, output=parent))
+            try:
+                field_workflow_option(entry, task)
+            except (ValueError, KeyError, TypeError) as exc:
+                graph_errors.setdefault(key[0], []).append("Explicit bindings or parameters required: " + str(exc))
+            else:
+                key = (key[0], "field_workflow")
+        field_trial = (key[1] == "field_workflow" or
+                       key[1] == "generated_graph" and not task.get("graph_protocol"))
+        if field_trial and task.get("field_workflow_protocol") and not (final or station_selection):
+            try:
+                option = field_workflow_option(entry, task)
+            except (ValueError, KeyError, TypeError) as exc:
+                graph_errors.setdefault(key[0], []).append(str(exc))
+                continue
+            from ecodata.algorithms.registered_graph import graph_signature
+            identity = (key[0], "field_workflow", graph_signature(option["graph"]),
+                        option["scope"]["variable"], tuple(sorted(option["resource_bindings"].items())))
+            if identity not in graph_keys:
+                number = 1 + sum(row.get("field_workflow", False) for row in recommendations if row["task"] == key[0])
+                if number > 1:
+                    option["id"] = f"field_workflow_{number}"
+                graph_keys.add(identity)
+                recommendations.append(option)
+            continue
+        if task.get("engineering_fusion_plan"):
             continue
         revision = {}
         if station_selection:
@@ -1262,6 +1606,9 @@ def validate(raw, summary):
                 revision = {"revision": {field: proposed[field][:limit]
                             for field, limit in (("time_matching", 100), ("correction", 100), ("reason", 600))
                             if isinstance(proposed.get(field), str)}}
+                if isinstance(proposed.get('graph'),dict) and task.get('graph_protocol'):
+                    # Keep graph edges for the same station proposal validator and numerical runner.
+                    revision['revision']['graph'] = proposed['graph']
             if key[1] == RETAIN:
                 recommendations.append(dict(task=key[0], id=RETAIN, steps=[], reason=str(entry.get("reason", ""))[:600],
                                             **revision))
@@ -1275,14 +1622,14 @@ def validate(raw, summary):
         if key[0] in tasks and key[1]=='generated_graph' and tasks[key[0]].get('graph_protocol') and not final:
             task=tasks[key[0]]
             try:
-                option=validate_graph_option(entry,task['graph_protocol'])
+                option=validate_graph_option(entry,task['graph_protocol'],for_recommendation=True)
             except (ValueError,KeyError,TypeError) as error:
                 graph_errors.setdefault(key[0],[]).append(str(error))
                 continue
             from .recipe_trials import revision_key
             identity=(key[0],revision_key(option))
             if identity in graph_keys:continue
-            if any(task_id==key[0] for task_id,_ in graph_keys):
+            if any(len(item)==2 and item[0]==key[0] for item in graph_keys):
                 option['id']=f"generated_graph_{len(graph_keys)+1}"
             graph_keys.add(identity)
             quantities={f.get('physical_family') for f in task['context'].get('pair_details',[])}-{None,'UNKNOWN'}
@@ -1365,15 +1712,17 @@ def validate(raw, summary):
             confirmed.add(task_id)
         else:raise ValueError('；'.join(reasons))
     missing={t["id"] for t in summary["tasks"]}-{r["task"] for r in recommendations}
+    catalogue_proposals = ({row["task"] for row in recommendations if row["id"] == "registry_advice" or row.get("field_workflow")}
+                           if not (final or station_selection) else set())
     missing.update(task["id"] for task in tasks.values()
                    if (task.get("requires_sample_acceptance") or task.get("engineering_requires_fusion"))
-                   and task["id"] not in confirmed)
+                   and task["id"] not in confirmed and task["id"] not in catalogue_proposals)
     if missing:
         raise ValueError("以下任务未收到有效推荐，请重试："+", ".join(sorted(missing)))
     return recommendations
 
 
-def classify_development_sample(features, blocks, task, send):
+def classify_development_sample(features, blocks, task, send, *, request_evidence=None, spatial_evidence=None):
     """Initial classification before algorithm proposals, using authorized development rows."""
     import numpy as np
     from ecodata.algorithms.dynamic_regime_selection import (
@@ -1397,7 +1746,16 @@ def classify_development_sample(features, blocks, task, send):
         return rules_to_tree([dict(rule, candidate_id="pending") for rule in rules],
             default_candidate="pending", observable_features=list(features),
             candidate_ids=["pending"], max_depth=budget.max_depth)
+    if spatial_evidence is not None:
+        payload['spatial_development_evidence'] = spatial_evidence()
+    if request_evidence is not None:
+        payload.update(can_request_recommendation_evidence=True,
+                       evidence_fields=task.get('context', {}).get('fields', ()))
     reply = send("classify_inputs", payload)
+    payload.pop('can_request_recommendation_evidence', None)
+    if request_evidence is not None and isinstance(reply.get('evidence_requests'), list):
+        reply = send("classify_inputs_evidence", dict(payload,
+                     recommendation_evidence=request_evidence(reply['evidence_requests'])))
     try:
         tree = _parse_classification(reply)
     except (UnobservableConditionError, ValueError, KeyError, TypeError) as exc:

@@ -1,7 +1,9 @@
 """Readable desktop report for completed local searches."""
 import json
+from math import isfinite
+from pathlib import Path
 
-from .output_review import collect_steps
+from .output_review import FAMILY_NAMES, collect_steps, plan_name
 
 
 def seed_usage(folder, search):
@@ -42,31 +44,134 @@ def nonspatial_winner(search, graphs):
         validation_best_delivered=search.get('final_validation_best_delivered'))
 
 
-def candidate_options(result,limit=10):
-    """Only already measured candidates, never an invented improvement label."""
-    from .output_review import searches
-    options=[]
-    for task,search in searches(result).items():
-        if not search.get('search_folder'):continue
-        seen=set()
-        for row in search.get('rankings',[]):
-            behavior=row.get('same_predictions_as') or row['key']
-            if behavior in seen:continue
-            seen.add(behavior)
-            options.append(dict(task=task,search_folder=search['search_folder'],key=row['key'],
-                metrics=row['metrics'],steps=row.get('steps') or [row['algorithm']],parameters=row.get('parameters',{}),
-                selected=row['selected'],phase=row['phase'],
-                reference_basis=search.get('evidence',{}).get('reference_basis','UNKNOWN')))
-            if len(seen)>=limit:break
+def scored_metrics(score):
+    return bool(score.get("count") or score.get("denominator")) and all(
+        isinstance(score.get(name), (int, float)) and isfinite(score[name]) for name in ("RMSE", "MAE"))
+
+
+def station_method(best, *, paired=False):
+    trace = best.get("trace") or ()
+    steps = list(dict.fromkeys(node["operation"] for node in trace
+                               if node.get("operation") and node["operation"] != "source"
+                               and not node["operation"].startswith("resource.")))
+    family = best.get("source_family")
+    if not family and paired and trace:
+        inputs = [node for node in trace if node.get("operation") == "source"]
+        resources = [node for node in trace if (node.get("operation") or "").startswith("resource.")]
+        has_observations = any(
+            node["operation"] in {"resource.state", "resource.conditioning_observations"}
+            or node.get("parameters", {}).get("resource") == "training_reference" for node in resources)
+        if len(inputs) > 1 or (inputs and has_observations):
+            family = "MULTISOURCE"
+        elif len(inputs) == 1 and not resources:
+            family = "SINGLE_SOURCE"
+    if not steps and best.get("key") == "s0":
+        family = "SINGLE_SOURCE"
+        steps = ["spatial.source"]
+    return steps, family
+
+
+def candidate_options(result):
+    """List scored candidates with a saved path for deploying the exact graph."""
+    from .output_review import search_alignment, searches
+    options = []
+    for task, search in searches(result).items():
+        if not search.get("search_folder"):
+            continue
+        folder = Path(search["search_folder"])
+        if not all((folder / name).is_file() for name in
+                   ("candidate_results.json", "request.json", "summary.json", "graphs.json", "product.nc")):
+            continue
+        if not (folder / "replay_inputs" / "index.json").is_file() and not (folder.parent / "inputs").is_dir():
+            continue
+        alignment = search_alignment(result, search)
+        for row in search.get("rankings", ()):
+            score = row["metrics"]
+            if not row.get("exportable") or not scored_metrics(score):
+                continue
+            steps = [*alignment, *(row.get("steps") or [row["algorithm"]])]
+            options.append(dict(task=task, search_folder=str(folder), key=row["key"],
+                rank=row["rank"], metrics=score, steps=steps, title=plan_name(steps, row["family"]),
+                source_type=FAMILY_NAMES.get(row["family"], "来源待核验"), parameters=row.get("parameters", {}),
+                selected=row["selected"], phase=row["phase"],
+                reference_basis=search.get("evidence", {}).get("reference_basis", "UNKNOWN")))
+    for group in result.get("original_report", ()):
+        if not isinstance(group, dict) or not isinstance(group.get("report"), list):
+            continue
+        for detail in group["report"]:
+            run = detail.get("mutation_search") or {}
+            best = run.get("best") or {}
+            default = run.get("product")
+            chosen = run.get("candidate_product") or default
+            review = run.get("recommendation_review") or {}
+            if (not default or not chosen or not Path(chosen).is_file() or not Path(default).is_file()
+                    or not scored_metrics(best.get("metrics") or {})
+                    or (best.get("quality") or {}).get("status") != "PASS"
+                    or not scored_metrics(run.get("independent_evaluation") or {})
+                    or not review.get("recommended") and review.get("status") != "TRIAL_AVAILABLE"):
+                continue
+            score = dict(best["metrics"])
+            score["count"] = score.get("count") or score["denominator"]
+            steps, family = station_method(best, paired=bool(run.get("paired_protocol")))
+            if not steps:
+                continue
+            options.append(dict(task=f"{group['task']} · 站点 {run['station']}", key=best["key"],
+                rank=1, metrics=score, steps=steps, title=plan_name(steps, family),
+                source_type=FAMILY_NAMES.get(family, "来源待核验"), parameters={},
+                selected=default == chosen, phase="station", reference_basis="HELD_STATION_OBSERVATIONS",
+                product=chosen, default_product=default, trace=best.get("trace", []),
+                trial=not review.get("recommended")))
     return options
+
+
+def write_candidate_archive(product, report, graph, destination):
+    from tempfile import NamedTemporaryFile
+    from zipfile import ZipFile, ZIP_DEFLATED
+
+    with NamedTemporaryFile(dir=destination.parent, suffix=".zip", delete=False) as stream:
+        stage = Path(stream.name)
+    try:
+        with ZipFile(stage, "w", ZIP_DEFLATED) as archive:
+            archive.write(product, "selected-product.nc")
+            archive.writestr("selection.json", json.dumps(report, ensure_ascii=False, indent=2, default=str))
+            archive.writestr("graph.json", json.dumps(graph, ensure_ascii=False, indent=2, default=str))
+        with ZipFile(stage) as archive:
+            if archive.testzip():
+                raise ValueError("所选产品 ZIP 回读失败")
+        stage.replace(destination)
+    finally:
+        stage.unlink(missing_ok=True)
+    return destination
+
+
+def export_station_candidate(row, destination):
+    import numpy as np
+    import xarray as xr
+
+    chosen = Path(row["product"]).resolve(strict=True)
+    default = Path(row["default_product"]).resolve(strict=True)
+    destination = Path(destination).resolve()
+    if destination in {chosen, default}:
+        raise ValueError("不能覆盖已验证产物")
+    with xr.open_dataset(chosen) as product, xr.open_dataset(default) as background:
+        product, background = xr.align(product, background, join="exact")
+        fields = [name for name in product.data_vars if name in background.data_vars
+                  and np.issubdtype(product[name].dtype, np.number)
+                  and name not in product.coords and name not in background.coords]
+        if not fields:
+            raise ValueError("所选方案没有可回读的预测字段")
+        same = all(np.array_equal(product[name].values, background[name].values, equal_nan=True) for name in fields)
+    report = dict(selection="USER_SELECTED", chosen_key=row["key"], validation_metrics=row["metrics"],
+                  reference_basis=row["reference_basis"], trial_available=row["trial"],
+                  native_writeback=False, original_engineering_archive_changed=False,
+                  default_product_comparison=dict(same_values=same))
+    return write_candidate_archive(chosen, report, dict(executed_steps=row["trace"]), destination)
 
 
 def export_evaluated_candidate(folder,key,destination):
     """Deploy a user-chosen, passed graph; keep the default engineering ZIP intact."""
-    from pathlib import Path
     from ecodata.core.temporary import TemporaryDirectory
-    from tempfile import NamedTemporaryFile
-    import hashlib,math,zipfile
+    import hashlib,math
     from ecodata.algorithms.platform_search import SearchInput,execute_evaluated_candidate
     folder=Path(folder).resolve();destination=Path(destination).resolve()
     def load(path):return json.loads(path.read_text(encoding='utf8'))
@@ -111,21 +216,14 @@ def export_evaluated_candidate(folder,key,destination):
             same_evaluation_support=True,original_engineering_archive_changed=False,native_writeback=False,native_model_executed=False,
             note='所选方案的数据产品；不替换默认工程包，不代表独立实测精度提升',deployment=receipt,
             default_product_comparison=comparison)
-        with NamedTemporaryFile(dir=destination.parent,suffix='.zip',delete=False) as stream:stage=Path(stream.name)
-        try:
-            with zipfile.ZipFile(stage,'w',zipfile.ZIP_DEFLATED) as archive:
-                archive.write(receipt['product'],'selected-product.nc')
-                archive.writestr('selection.json',json.dumps(report,ensure_ascii=False,indent=2,default=str))
-                archive.writestr('graph.json',json.dumps(receipt['graph'],ensure_ascii=False,indent=2))
-            with zipfile.ZipFile(stage) as archive:
-                if archive.testzip():raise ValueError('所选产品ZIP回读失败')
-            stage.replace(destination)
-        finally:stage.unlink(missing_ok=True)
-    return destination
+        return write_candidate_archive(receipt['product'], report, receipt['graph'], destination)
 
 
 def ranked_candidates(folder, search):
     path = folder / "candidate_results.json"
+    if not path.exists() and search.get('static_protocol'):
+        folder = folder / "search"
+        path = folder / "candidate_results.json"
     if not path.exists():
         return []
     rows = json.loads(path.read_text(encoding="utf8"))
@@ -139,6 +237,8 @@ def ranked_candidates(folder, search):
         dict(rank=rank, key=row["key"], family=row["source_family"],
              phase=row["phase"], metrics=row["metrics"], algorithm=graphs[row["key"]]["operation"],
              steps=collect_steps(row["key"], graphs), parameters=graphs[row["key"]].get("parameters", {}),
+             exportable=bool(row.get("fixed_support_sha256")
+                             and row["fixed_support_sha256"] == search["best"].get("fixed_support_sha256")),
              same_predictions_as=row.get('same_validation_predictions_as'),
              selected=row["key"]==selected,review_status=(search.get('recommendation_review') or {}).get('status'))
         for rank,row in enumerate(passed,1)

@@ -135,7 +135,13 @@ def prepare(task, times, seed):
             native_input_sha256=[sha256(d[variable].values.tobytes()).hexdigest() for d in clipped],
             degraded_input_sha256=[sha256(d[variable].values.tobytes()).hexdigest() for d in degraded])
         cohort=dict(y=conditioning[variable].values.reshape(len(times),-1),query_count=len(query),
-            sources=sources,aux=[],sxy=sxy,allxy=np.concatenate([query,sxy]))
+            sources=sources,aux=[],sxy=sxy,allxy=np.concatenate([query,sxy]),
+            times=pd.DatetimeIndex(conditioning.time.values), conditioning_role='degraded_product',
+            target_lat=tuple(reference.lat.values), target_lon=tuple(reference.lon.values),
+            source_ids=[d.attrs['source_id'] for d in degraded],
+            source_attrs=[dict(d[variable].attrs) for d in degraded],
+            source_bounds={i:d.time_bounds for i,d in enumerate(clipped)
+                           if 'time_bounds' in d and 'time' in d.time_bounds.dims})
         return plan,dict(cohort=cohort,reference=values,selected=selected,test=test,split=split,query=query,
                          intermediate_grid=intermediate)
     except ValueError as exc:

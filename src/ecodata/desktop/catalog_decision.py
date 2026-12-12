@@ -238,10 +238,40 @@ def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,prog
                     questions=[*previous,*followup.get("questions",[])])
     return dict(answer,field_checks=list(evidence.values()))
 
+def verified_station_pair(scan, originals):
+    """Resolve an unambiguous field binding for a two-source gain evaluation."""
+    from .station_grid import eligible
+
+    by_source = defaultdict(list)
+    for index, fid, field in originals.values():
+        if not field.get("axis"):
+            by_source[index].append((fid, field))
+    if len(by_source) != 2:
+        return None
+    left, right = by_source
+    a, b = scan["rows"][left], scan["rows"][right]
+    match = None
+    for aid, af in by_source[left]:
+        quantity, _ = discovery.field_identity(a, af)
+        if not quantity or not af.get("unit"):
+            continue
+        for bid, bf in by_source[right]:
+            if (not bf.get("unit") or discovery.field_identity(b, bf)[0] != quantity
+                    or not (eligible(a, af, b) or eligible(b, bf, a))):
+                continue
+            if discovery.pair_units(a, af, b, bf)["status"] not in {"equivalent", "convertible"}:
+                continue
+            if match is not None:
+                return None
+            match = (aid, bid)
+    return match
+
+
 def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
     evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     single_evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     field_groups={}
+    excluded_fields = set()
     for allowed,response in responses:
         for key in ("decisions","questions"):
             for item in response.get(key,[]):
@@ -253,6 +283,8 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
                 ):
                     continue
                 if len(refs)==1:
+                    if key == "decisions" and item.get("action") in {"reject", "direct"}:
+                        excluded_fields.add(refs[0])
                     if key=="decisions" and item.get("action") in {"align_time","align_space","convert_units","preprocess","quality_screen","direct"}:
                         single_evidence[refs[0]][key].append(item)
                     elif key=="questions" and isinstance(item.get("check"),str) and item["check"] in CHECKS:
@@ -268,6 +300,14 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
                 if key=="questions" and (not isinstance(item.get("check"),str) or item["check"] not in CHECKS):
                     continue
                 evidence[pair][key].append(item)
+    verified = None
+    if summary.get("task_goal") == "evaluate_gain" and not evidence and not field_groups:
+        verified = verified_station_pair(scan, originals)
+        if (verified and excluded_fields.isdisjoint(verified)
+                and any(set(verified) <= allowed for allowed, _ in responses)):
+            evidence[verified]["decisions"].append(dict(
+                fields=list(verified), action="fusion", goal="evaluate_gain",
+                reason="本地字段核验发现唯一的同物理量站点与网格输入，交给原有试跑流程检查。"))
     candidates={}
     pairs=[]
     dialogue={}
@@ -279,6 +319,10 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
             continue
         pair,local=discovery.describe_pair(
             scan,cid,*(originals[fid] for fid in refs),summary["target_model"]["id"],details)
+        if refs == verified:
+            pair["match_basis"] = "verified_station_grid_fields"
+            for decision in decisions:
+                decision["origin"] = "verified_station_grid_fields"
         pairs.append(pair)
         candidates[cid]=local
         actions={row["action"] for row in decisions}

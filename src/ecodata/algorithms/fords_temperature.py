@@ -9,7 +9,7 @@ from time import perf_counter
 import numpy as np
 import xarray as xr
 from ecodata.algorithms.contracts import AlgorithmSpec, Compatibility
-from ecodata.algorithms.fords import source_verified, COMMIT
+from ecodata.algorithms.fords import COMMIT, geographic_grid, source_verified
 from ecodata.algorithms.open_source_spatial import finish, grid_target
 from ecodata.algorithms.open_source_stations import installed
 from ecodata.core.exceptions import SchemaError
@@ -56,8 +56,10 @@ class ForDsTemperaturePlugin:
                 reasons.append("Explicit geographic time x lat x lon temperature required")
             if a.attrs.get("units") != "K" or a.attrs.get("standard_name") != "air_temperature":
                 reasons.append("Confirmed air_temperature in K required")
-            if a.dtype.kind not in "fiu" or not np.isfinite(a.values).all():
-                reasons.append("Temperature contains invalid values")
+            if not geographic_grid(source) or not geographic_grid(target):
+                reasons.append("Source and target require explicit geographic CRS and finite unique latitude/longitude")
+            if a.dtype.kind not in "fiu" or not np.isfinite(a.values).all() or (a <= 0).any():
+                reasons.append("Air temperature in Kelvin must be finite and positive")
             if "elevation_coarse" not in source or source.elevation_coarse.attrs.get("units") != "m":
                 reasons.append("Coarse reference DEM in m required")
             elif source.elevation_coarse.dims != ("lat", "lon") or source.elevation_coarse.dtype.kind not in "fiu" or not np.isfinite(source.elevation_coarse.values).all():
@@ -91,8 +93,8 @@ class ForDsTemperaturePlugin:
                 raise SchemaError("Official ForDs temperature failed: " + proc.stderr[-2000:])
             with np.load(folder / "output.npz", allow_pickle=False) as data:
                 values, baseline, lapse = data["values"], data["baseline"], data["coarse_lapse"]
-        if values.shape != (source.time.size, target.lat.size, target.lon.size) or not np.isfinite(values).all():
-            raise SchemaError("ForDs output invalid; refuse fallback from failed official calculation")
+        if values.shape != (source.time.size, target.lat.size, target.lon.size) or not np.isfinite(values).all() or (values <= 0).any():
+            raise SchemaError("ForDs output failed shape or positive, finite Kelvin check")
         ds = xr.Dataset({context.variable: (("time", "lat", "lon"), values),
                          "without_terrain": (("time", "lat", "lon"), baseline), "elevation": target.elevation},
                         coords={"time": source.time, "lat": target.lat, "lon": target.lon}, attrs=dict(source.attrs))

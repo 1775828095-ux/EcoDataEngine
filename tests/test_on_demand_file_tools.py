@@ -233,3 +233,61 @@ def test_final_json_gets_only_one_bounded_format_correction(tmp_path,monkeypatch
     assert not checked and not gated
     assert len(messages)==2
     assert '不重新读取文件' in messages[-1][-1]['content']
+
+
+@pytest.mark.parametrize("variables", [("air_temperature", "air_temperature"),
+                                       ("air_temperature", "sea_surface_temperature")])
+def test_header_inspection_links_observation_definition_without_exporting_records(tmp_path, variables):
+    from ecodata.desktop.file_tools import inspect, sendable_inspection
+
+    body = ("time,station_id,longitude,latitude,value (K),unit,variable,temporal_semantics,crs\n"
+            f"2024-01-01T00:00:00Z,PRIVATE_STATION,110,30,289.123,K,{variables[0]},instantaneous,EPSG:4326\n"
+            f"2024-01-01T01:00:00Z,PRIVATE_STATION,110,30,290.456,K,{variables[1]},instantaneous,EPSG:4326\n")
+    archive_path = tmp_path / "input.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("stations.csv", body)
+    inspected = inspect(archive_path, "read_header", {"path": "stations.csv"})
+    public = sendable_inspection(inspected, "stations.csv")
+    field = next(field for field in public["row"]["fields"] if field["name"] == "value")
+    assert field["type"] == "number"
+    if len(set(variables)) == 1:
+        assert field["physical_variable"] == "air_temperature"
+        assert field["temporal_semantics"] == "instantaneous"
+        assert field["station_table_profile"]["columns"]["time"] == "time"
+        assert field["station_table_profile"]["crs"] == "EPSG:4326"
+        assert field["station_table_profile"]["temporal_coverage"] == "unverified"
+    else:
+        assert "station_table_profile" not in field
+        assert "physical_variable" not in field
+    wire = json.dumps(public)
+    assert "PRIVATE_STATION" not in wire and "289.123" not in wire
+
+def test_recognized_research_task_receives_its_input_reader(tmp_path, monkeypatch):
+    from ecodata.desktop import research_dispatch
+
+    root = tmp_path / "input"
+    root.mkdir()
+    observation = b"time,temperature\n2024-01-01,289\n"
+    (root / "obs.csv").write_bytes(observation)
+    (root / "task.json").write_text(json.dumps(dict(
+        schema=research_dispatch.SCHEMA, tool="platform_search", model_id="cmaq",
+        inputs=[dict(path="obs.csv", role="observations")],
+    )), encoding="utf-8")
+    tools = FileTools(root)
+    try:
+        assert tools.call("read_text", {"path": "task.json"})["ok"]
+        assert tools.call("read_header", {"path": "obs.csv"})["ok"]
+        scan = tools.scan()
+    finally:
+        tools.close()
+
+    def execute(task, resources, stage, progress):
+        name, payload = resources.get(task["inputs"][0]["path"])
+        assert (name, payload) == ("obs.csv", observation)
+        return dict(status="PASS")
+
+    monkeypatch.setattr(research_dispatch, "platform_search", execute)
+    tasks = research_dispatch.discover(scan, "cmaq")
+    result = research_dispatch.run(scan, tasks, tmp_path / "output")
+    record, = result["research_records"]
+    assert record["status"] == "PASS", record.get("reason")

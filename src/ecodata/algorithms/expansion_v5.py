@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from functools import lru_cache
 from time import perf_counter
 
 import numpy as np
@@ -35,6 +36,44 @@ def verified(algorithm):
         and hashlib.sha256((OUT/r["file"]).read_bytes()).hexdigest() == r["sha256"] for r in rows)
 
 
+@lru_cache(maxsize=8)
+def _liif_imports(executable, _runtime_mtime, _packages_mtime):
+    probe = ("import importlib.util,json; print(json.dumps([name for name in "
+             "('torch','tensorboardX') if importlib.util.find_spec(name) is None]))")
+    try:
+        result = subprocess.run([str(executable), "-c", probe], check=True, capture_output=True, text=True, timeout=10)
+        return tuple(json.loads(result.stdout))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ("unverified V5 Python imports",)
+
+
+def _liif_availability():
+    problems = []
+    status = "available"
+    if not RUNTIME.is_file():
+        status = "dependency_missing"
+        problems.append("V5 Python runtime missing")
+    else:
+        packages = RUNTIME.parent.parent / "Lib/site-packages"
+        missing = _liif_imports(RUNTIME, RUNTIME.stat().st_mtime_ns, packages.stat().st_mtime_ns if packages.is_dir() else 0)
+        if missing:
+            status = "dependency_missing"
+            problems.append("Missing V5 Python modules: " + ", ".join(missing))
+    absent = [name for name in ("liif_era5_local.pt", "liif_training.json") if not (OUT / name).is_file()]
+    if absent:
+        if RUNTIME.is_file():
+            status = "weights_missing"
+        problems.append("Missing locally trained checkpoint or training evidence: " + ", ".join(absent))
+    source = ROOT / "external/liif"
+    inputs = ("source_evidence.json", "utils.py", "models/edsr.py", "models/liif.py", "models/mlp.py", "models/models.py")
+    unavailable = [name for name in inputs if not (source / name).is_file()]
+    if unavailable:
+        if status == "available":
+            status = "dependency_missing"
+        problems.append("Missing pinned LIIF source or manifest: " + ", ".join(unavailable))
+    return status, "; ".join(problems)
+
+
 class V5Plugin:
     def __init__(self, kind):
         self.kind = kind
@@ -42,22 +81,47 @@ class V5Plugin:
         emission = kind.startswith("emiproc")
         repository = "yinboc/liif" if learn else ("C2SM-RCM/emiproc" if emission else "pytroll/pyresample")
         package = "emiproc" if emission else "pyresample"
-        available = RUNTIME.exists() and ((OUT/"liif_training.json").exists() and (OUT/"liif_era5_local.pt").exists()
-            if learn else (RUNTIME.parent.parent/"Lib/site-packages"/package/"__init__.py").exists())
+        if learn:
+            status, notes = _liif_availability()
+        else:
+            installed = (RUNTIME.parent.parent / "Lib/site-packages" / package / "__init__.py").is_file()
+            status = "available" if RUNTIME.is_file() and installed else "dependency_missing"
+            notes = "" if status == "available" else f"V5 worker and {package} must be installed"
         self.spec = AlgorithmSpec("v5."+kind, kind, "official pinned source" if learn else ("2.10.0" if emission else "1.35.0"),
-            "model_preprocessing" if emission else "single_source_scale", "available" if available else "dependency_missing",
+            "model_preprocessing" if emission else "single_source_scale", status,
             ("time_grid",) if learn else (("emission_grid",) if emission else ("curvilinear_grid",)),
             ("cell_total",) if emission else ("continuous",), scale_range=(1.5, 4.) if learn else (1., float("inf")),
             requires_weights=learn, license="BSD-3-Clause" if learn or emission else "LGPL-3.0-or-later",
             backend=repository, source_url="https://github.com/"+repository,
             capabilities=("learned_arbitrary_environmental_reconstruction", "continuous_spatial_resampling") if learn else (("emission_spatial_allocation",) if kind == "emiproc_spatial" else
                 (("emission_temporal_allocation",) if emission else ("multi_grid_regridding", "curvilinear_regridding"))),
-            input_contract={"source_arity": 1, "model_preprocessing_opt_in": emission, "trained_variable": "air_temperature K" if learn else None},
-            output_contract={"kind": "grid", "arbitrary_variables": False},
-            official_entry_point=kind, verification_status="VERIFIED" if verified("v5."+kind) else "PARTIAL",
+            input_contract={"source_arity": 1, "model_preprocessing_opt_in": emission,
+                            **({"requires_parameters": ["radius_m"]} if kind.startswith("pyresample") else {}),
+                            "trained_variable": "air_temperature K" if learn else None},
+            output_contract={"kind": "grid", "arbitrary_variables": False,
+                             **({"ape_effect": "curvilinear_to_declared_grid"} if kind.startswith("pyresample") else {})},
+            notes=notes, official_entry_point=kind, verification_status="VERIFIED" if verified("v5."+kind) else "PARTIAL",
             verification_evidence=("output/algorithm_library_expansion/v5/execution_manifest.json",))
 
+    def bind_ape_adapter(self, context, state):
+        """Offer resampling only for a declared method, radius and target geometry."""
+        method = context.parameters.get("resampling")
+        if (method not in ("nearest", "bilinear") or self.kind != "pyresample_" + method
+                or state.has_uncertainty or state.spatial_semantics in {"cell_total", "flux"}
+                or state.semantic_type != "continuous"):
+            return None
+        radius = context.parameters.get("radius_m")
+        grid = target_grid(context)
+        if (not isinstance(radius, (int, float)) or isinstance(radius, bool)
+                or not np.isfinite(radius) or radius <= 0 or grid is None):
+            return None
+        if self.compatibility(context).eligible:
+            return dict(algorithm=self.spec.id, parameters=dict(radius_m=radius))
+        return None
+
     def compatibility(self, context):
+        if self.spec.status != "available":
+            return Compatibility(False, (self.spec.notes,))
         if not RUNTIME.exists() or not context.sources or context.variable not in context.sources[0].dataset:
             return Compatibility(False, ("V5 environment and target field required",))
         ds = context.sources[0].dataset
@@ -149,10 +213,20 @@ class V5Plugin:
             source, target, output, options = [folder/n for n in ("source.nc", "target.nc", "output.nc", "options.json")]
             context.sources[0].dataset.to_netcdf(source, engine="h5netcdf")
             target_grid(context).to_netcdf(target, engine="h5netcdf")
-            data = {k: v for k, v in context.parameters.items() if k != "target_grid"}
+            # Only the registered backend options cross this process boundary.
+            # Resource datasets and validation receipts remain on the local executor.
+            options_used = {"radius_m"} if self.kind.startswith("pyresample") else {"ratios", "daily_total_date"}
+            data = {key: context.parameters[key] for key in options_used if key in context.parameters}
             data["variable"] = context.variable
             options.write_text(json.dumps(data), encoding="utf-8")
-            subprocess.run([str(RUNTIME), str(ROOT/"tools/run_capability_v5_backend.py"), self.kind, str(source), str(target), str(output), str(options)], check=True, capture_output=True, text=True, timeout=120)
+            try:
+                subprocess.run([str(RUNTIME), str(ROOT/"tools/run_capability_v5_backend.py"), self.kind,
+                                str(source), str(target), str(output), str(options)], check=True,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            except subprocess.CalledProcessError as exc:
+                details = (exc.stderr or "").strip().splitlines()
+                reason = details[-1][:500] if details else f"exit code {exc.returncode}"
+                raise SchemaError(f"V5 backend {self.kind} failed: {reason}") from exc
             result = xr.load_dataset(output, engine="h5netcdf")
             report = json.loads(Path(str(output)+".json").read_text(encoding="utf-8"))
         if report.get("conservation_relative_error", 0) > 1e-8:

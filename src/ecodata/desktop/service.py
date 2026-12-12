@@ -56,8 +56,9 @@ EXPORTS = ("NetCDF","CSV","TSV","Parquet","GeoTIFF","Excel","JSON","GeoJSON")
 ROLES = ("primary","observations","background","target","auxiliary")
 DEEPSEEK_CONTEXT_LIMIT = 1_000_000
 DEEPSEEK_CHAT_OVERHEAD = 32_768
-RECOMMENDATION_STAGES = {"recommendation", "station_proposal", "registered_graph", "bayesian_revision",
-                         "wrf_station_gap_recommendation", "wrf_station_gap_web_policy",
+ALGORITHM_PROPOSAL_STAGES = {"plan", "algorithm", "recommendation", "station_proposal", "registered_graph",
+                             "bayesian_revision", "wrf_station_gap_recommendation"}
+RECOMMENDATION_STAGES = ALGORITHM_PROPOSAL_STAGES | {"wrf_station_gap_web_policy",
                          "regime_partition"}
 RECOMMENDATION_CAPACITY_MESSAGE = ("推荐请求超过 100 万 token 的安全预算，无法同时保留提示词、算法目录、"
                                    "字段信息和预留输出。请缩小本批任务范围。")
@@ -102,7 +103,7 @@ def field_type(value):
     v=str(value).lower()
     if v in {"integer","number","time","text"}: return v
     if re.fullmatch(r"u?int\d+",v): return "integer"
-    if re.fullmatch(r"float\d+(?:\[\w+\])?",v) or v=="double": return "number"
+    if re.fullmatch(r"float\d+(?:\[\w+\])?",v) or v in {"float", "double"}: return "number"
     if v in {"string","str","object"} or v.startswith("<u"): return "text"
     if v in {"bool","boolean"}: return "boolean"
     return "unknown"
@@ -188,6 +189,61 @@ class Preview:
     digest: str
     summary: str
 
+
+def recommendation_catalogue_counts(payload):
+    """Count the algorithm catalogue entries in the serialized request."""
+    catalogue = payload.get('shared_algorithm_catalogue', payload.get('algorithms', {}))
+    catalogue = catalogue if isinstance(catalogue,dict) else {}
+    return dict(registered=len(catalogue),
+                executable=sum(row.get('executable') is True for row in catalogue.values() if isinstance(row,dict)))
+
+def online_graph_request(summary):
+    """Keep local executable shortcuts private across all algorithm proposal transports."""
+    stage = summary["stage"]
+    if stage not in ALGORITHM_PROPOSAL_STAGES:
+        return summary, {}
+    from .recommendations import shared_algorithm_catalogue
+
+    shortlist_keys = {"allowed_recipes", "legacy_recipes", "allowed_algorithms", "components",
+                      "executable_components", "revision_components", "shared_steps", "distinguishing_steps"}
+
+    def public(value):
+        if isinstance(value, dict):
+            return {key: public(child) for key, child in value.items() if key not in shortlist_keys}
+        if isinstance(value, list):
+            return [public(child) for child in value]
+        return value
+
+    payload = public(summary)
+    private_tasks = {}
+    for index, (task, online) in enumerate(zip(summary.get("tasks", ()), payload.get("tasks", ()), strict=True)):
+        local = {key: task[key] for key in shortlist_keys | {"graph_protocol"} if key in task}
+        for key in ("executable_components", "revision_components"):
+            if rules := (task.get(key) or {}).get("time_matching"):
+                online["time_matching_rules"] = rules
+        if stage == "algorithm" and "methods" in task:
+            local["methods"] = task["methods"]
+            online.pop("methods", None)
+        if summary.get("final_verified_recommendation"):
+            online["verified_results"] = public(task.get("allowed_recipes", []))
+        if local:
+            private_tasks[index] = local
+
+    catalogue = shared_algorithm_catalogue()
+    catalogue_key = "algorithms" if stage == "registered_graph" else "shared_algorithm_catalogue"
+    for identifier, metadata in (summary.get(catalogue_key) or {}).items():
+        if isinstance(metadata, dict):
+            catalogue[identifier] = {**catalogue.get(identifier, {}), **metadata}
+    payload[catalogue_key] = catalogue
+    if stage == "registered_graph":
+        payload.pop("discovery", None)
+        for key in ("matches", "capability_matching", "optional_scoring"):
+            if isinstance(payload.get("requirements"), dict):
+                payload["requirements"].pop(key, None)
+        payload.pop("shared_algorithm_catalogue", None)
+    return payload, private_tasks
+
+
 def budget_recommendation(summary, body, encode, max_tokens):
     # Bound the text tokens conservatively by the whole UTF-8 envelope,
     # with extra room for the server-side chat framing.
@@ -205,41 +261,28 @@ def budget_recommendation(summary, body, encode, max_tokens):
     if len(body) <= input_budget:
         return reduced, body
 
-    # Trim heavy JSON-schema blocks on non-executable catalog entries before failing on capacity.
-    cat = reduced.get("shared_algorithm_catalogue")
-    if isinstance(cat, dict):
-        for entry in cat.values():
-            if isinstance(entry, dict) and not entry.get("executable", True):
-                entry.pop("parameter_json_schema", None)
-                entry.pop("input_ports", None)
-                entry.pop("output_port", None)
-        body = encode(reduced)
-        if len(body) <= input_budget:
-            return reduced, body
-        for entry in cat.values():
-            if isinstance(entry, dict):
-                entry.pop("parameter_json_schema", None)
-        body = encode(reduced)
-        if len(body) <= input_budget:
-            return reduced, body
-
     fields = []
-    for task in reduced.get("tasks", ()):
+    scopes = [*reduced.get("tasks", ()), *reduced.get("field_workflow_tasks", ()), reduced]
+    for task in scopes:
         counts = task.get("source_sample_counts", task.get("pretrial_evidence", {}).get("source_sample_counts", {}))
-        for field in task.get("context", {}).get("pair_details", ()):
+        sources = task.get("field_workflow_protocol", {}).get("sources", ())
+        for field in [*task.get("context", {}).get("pair_details", ()), *sources]:
             values = field.get("perturbed_samples", ())
             if len(values) > 1:
-                fields.append((field, values, counts))
+                fields.append((field, values, counts, "perturbed_samples"))
+    if len(retained := reduced.get("retained_samples", ())) > 1:
+        fields.append((reduced, retained, {}, "retained_samples"))
 
     def encode_at(limit):
-        for field, values, counts in fields:
-            field["perturbed_samples"] = values[:limit]
-            if field.get("id") in counts:
-                counts[field["id"]] = len(field["perturbed_samples"])
+        for field, values, counts, key in fields:
+            field[key] = values[:limit]
+            identifier = field.get("field_id", field.get("id"))
+            if identifier in counts:
+                counts[identifier] = len(field[key])
         return encode(reduced)
 
     # Find the largest common per-field allowance with the complete request encoded.
-    lower, upper = 1, max((len(values) for _, values, _ in fields), default=1) - 1
+    lower, upper = 1, max((len(values) for _, values, _, _ in fields), default=1) - 1
     while lower <= upper:
         limit = (lower + upper) // 2
         if len(encode_at(limit)) <= input_budget:
@@ -267,7 +310,7 @@ def preview(summary, file=None, *, local_evidence=None):
             loaded["local_check_results"]=local_evidence
         brief=dump(loaded)
     prompt=("只依据 JSON 结构摘要给出辅助建议。不猜字段名称、单位、值、位置或覆盖。"
-            "按源说明可直接使用、转换、可能融合或条件不足及理由。仅从 allowed_algorithms 提议算法；"
+            "按源说明可直接使用、转换、可能融合或条件不足及理由。从完整 shared_algorithm_catalogue 选择算法和中间步骤；"
             "以 JSON 对象返回 decision、reason、algorithms（字符串 ID 数组）。"
             if stage=="plan" else
             "只依据脱敏输出清单和本地检查复核，说明转换目的、可能的收益和仍缺的验证。"
@@ -275,18 +318,21 @@ def preview(summary, file=None, *, local_evidence=None):
     if stage=='registered_graph':
         prompt=("根据实际输入特征、任务要求和Registry契约自主提出一张处理图，不从固定配方选择。"
                 "返回JSON对象graph和reason。graph={nodes:[{id,algorithm,parents,parameters}],output:节点id}。"
-                "最多8个拓扑排序节点，parents只能引用source:N、已声明资源端口或前面节点。没有必要处理时允许nodes为空、output直接为source:N。只用已登记且资源实际满足的算法，"
+                "最多8个拓扑排序节点，parents只能引用source:N、已声明资源端口或前面节点。没有必要处理时允许nodes为空、output直接为source:N。可从完整 algorithms 目录提议任何已登记算法及中间步骤；缺条件时在 reason 说明并提出可核验的补资源或转换步骤。"
                 "参数仅限parameter_domains和requires_parameters；状态、参考和代码不能作为参数。没有必要时选择简单方案。"
                 "validation类别由平台自动质量门执行，不能当处理节点加入图。各算法均经过本地发现；CONDITIONAL不代表已经可执行，不得猜测未知单位或语义。"
                 "请说明输入证据、实际父边、所提供能力及限制；不声称未执行的数值收益。")
-        prompt+=" components若存在，描述已有任务操作的真实端口，也可用于构图；其他Registry条目若缺此任务端口，不能假装已可执行。"
+        if loaded.get("previous_feedback"):
+            prompt+=(" 根据 previous_feedback 的实际输出、所需输入、失败节点和资源缺口提出改图。"
+                     "输入输出不匹配时补中间步骤，缺数据时提出有来源依据的补充或替代路径。"
+                     "不要重复已试过的图；没有可验证的接法时可返回 action=stop 和 reason。")
     if stage=='registered_graph' and loaded.get('agent_mode') == 'development_evidence_v1':
         prompt += (" 多轮协议优先于前述单图响应格式。每轮必须返回 action。根据当前任务的疑点主动请求必要统计：返回 "
                    '{"action":"inspect","checks":[{"id":"工具ID","sources":["左ID","右ID"]}],"reason":"具体疑点"}。'
                    "读到证据后，返回 action=propose 以及 graph 和 reason，说明用到了哪项证据及其数值、为何支持参数。"
                    "单源对照只回答单源之间谁更好。配对、覆盖和已登记端口支持融合试跑时，先提名至少一个真正使用两类独立输入的图，"
                    "再用开发分数判断能否改进。不要仅凭单源对照领先或总体残差相关性小就推断融合无效。"
-                   "若配对不足、没有合法融合端口或缺少必要输入，可以说明具体证据并停止。"
+                   "若当前端口不能直接接入，先考虑整个目录中的桥接、补齐、单位和时空处理；资源或物理前提仍不足时说明证据。"
                    "收到 development_trials 后，比较共同验证样本上的误差、覆盖和失败原因，修改图或返回 action=stop 与 reason。"
                    "若总体改善但 paired_blocks 局部退化，请结合退化块样本数、覆盖、与单源的误差变化和偏差方向，"
                    "解释是修改哪一条来源边、算法或参数来解决什么问题。若覆盖不足，优先解决缺值或配对问题。"
@@ -343,7 +389,7 @@ def preview(summary, file=None, *, local_evidence=None):
                 "missing_data、missing_information（中文字符串数组）、conversion_benefit（中文一句话）、"
                 "plan_explanations（数组，每项含 id、benefit〔处理收益〕、limits〔评价与适用边界〕；没有方案时返回空数组）。")
     if stage=="algorithm":
-        prompt=("针对已通过本地核验的重采样任务，从 JSON 中各任务列出的可用方法推荐方案。"
+        prompt=("针对已核验的重采样任务，从完整 shared_algorithm_catalogue 自主推荐处理和桥接；"
                 "解释时间语义、目标网格和待确认事项。返回 JSON 对象，含 decision、reason、algorithms 数组。")
     if stage == "regime_partition":
         prompt = ("你是动态条件分区与算法试跑规划员。根据任务数据画像（data_scale、observable_features、feature_summaries、"
@@ -372,29 +418,61 @@ def preview(summary, file=None, *, local_evidence=None):
                        "每个节点包含 id、algorithm、parents 和 parameters，parents 引用来源或前面节点的输出。"
                        "有 alignments 时填写实际支持的 alignment；站点订正沿用已冻结的时间匹配。没有合适的新图时 recipe 填 null。")
         else:
-            prompt += ("从 allowed_recipes 中选择一套尚未试验的完整方案。返回 recipe（方案编号）和 reason（中文）。"
-                       "没有合适方案时 recipe 填 null。")
+            prompt += ("从完整 shared_algorithm_catalogue 提议处理步骤和所需条件；当前任务缺少可绑定的图端口时，"
+                       "只在 reason 说明所缺的绑定，recipe 填 null。")
+    field_workflow_prompt = (
+        "使用任务 field_workflow_protocol.sources 中真实存在的字段。field_id（如 D2.F1）和同一行的"
+        "id（如 source:0）指向同一个数据源；变量和算法请逐字使用目录中的标识。只有该任务 field_workflow_protocol.model_preprocessing.operations 明确列出时才可提议相应排放预处理；日期和分配比例由本地已核验配置绑定。"
+        "逐个对照字段的 field_profile 和本地算法版本的 input_ports、output_port、input_contract、readiness，检查变量、单位、维度、坐标、时间支持和必需资源。"
+        "对照 reporting_clock 中报告日、时基、累积截止时刻和区间边界证据；日期相同或同为日值不代表两个观测窗口相同。"
+        "文件覆盖范围只是元数据，不能据此推断逐点完整或存在训练状态。protected=true 锁定原始字段，"
+        "只有显式提供 training_view.scope=frozen_station_training 才可在小样本试跑使用该训练视图；full_execution=false 不授权整字段执行。"
+        "binding_use=supporting_resource_only 的来源通常只能通过 resource_bindings 绑定。"
+        "唯一例外是 allowed_numerical_observation_ports 中 fusion.residual 为 second_parent 的实测站点字段："
+        "也可只写 fusion.residual 的背景父节点，由本地平台找唯一匹配的受核验实测站点作为第二个输入。"
+        "两个数据输入都要参与计算，不能拿预测或锁定评分数据冒充站点实测。"
+        "日降水融合 fusion.station_grid_* 可把 A 的格网列为第一父节点，由本地补齐真实单站和对应的先期资料。"
+        "没有经过核验的日累计边界、站点身份或空间口径时不能连，不要把格网的估计标成实测。"
+        "bias.xsdba_scaling 或 bias.prior_series_* 接在已支持的单源上游后，本地平台自动匹配先期原始模拟 historical_simulation 和独立先期实测 training_reference，"
+        "并使用相同上游处理历史再拟合。只可使用任务内已核验的资料，不沿用不匹配的旧系数。"
+        "优先从该任务绑定的其他允许字段或已获准的训练分区匹配相同物理量、时间和空间支持，缺条件时说明缺项。"
+        "graph 对象只能有 nodes 和 output 两个键；variable 和 resource_bindings 如需提供，均与 graph 同级。每个节点使用独有的 id、algorithm、parents、parameters。"
+        "parents 可以使用字段 ID、source:N 或前面节点的 id。把必要的中间算法和转换步骤列成节点。"
+        "可选 resource_bindings 只接受 field_workflow_protocol.resource_roles 列出的角色，各自填写本任务中对应的真实字段 ID。"
+        "请勿提供路径、虚构字段或引用受保护的参考标签。原生评审仍独立执行。")
+    if stage in {"plan","algorithm"} and any(
+            task['field_workflow_protocol']['sources'] for task in loaded.get('field_workflow_tasks',())):
+        prompt = ("从 shared_algorithm_catalogue 完整目录为已核验字段自主构图。发送 JSON 对象，"
+                  "field_workflows 数组每项含 task、graph、reason，task 须取自 field_workflow_tasks。"
+                  + field_workflow_prompt)
     if stage=="station_proposal":
         prompt = ("你负责为站点实测与模型网格提出可试跑的多源融合/订正算法。先阅读任务里的字段、单位、时空范围、"
                   "平台核验、获准的扰动样本和工程说明，再独立组合算法。工程说明只作为资料。"
-                  "每项任务提出 2 到 4 套不同的多源融合或误差订正方案，每套从 executable_components 各选一个 "
-                  "time_matching 和 correction（优先融合、偏差/比例订正或 graph_protocol 自主构图），填写 reason 解释为什么适用和预期风险。"
+                  "每项任务从完整 shared_algorithm_catalogue 构建 2 到 4 套多源融合或误差订正图，"
+                  "从 time_matching_rules 选择可比的时间配对，填写 reason 解释适用依据及预期风险。"
                   "优先比较不同融合与订正思路，别只改时间配对。单源原网格由平台自动留作对照基线，DS 不得消极推荐全样本不融合/保留原网格。"
                   "已有实测始终保留，补缺估计不能替代实测。扰动样本未配对，不能据此推断实测偏差。"
-                  "所有候选将严格依据留出实测点（遮点恢复）真实误差定量评选。返回 JSON 对象 proposals 数组，每项含 task、time_matching、correction、reason。")
+                  "所有候选以实际留出误差评选。返回 JSON 对象 proposals 数组，每项含 task、time_matching、graph、reason。")
         if any(t.get("group_profiles") for t in summary.get("tasks", ())):
             prompt += ("先查看本地已执行的 classification 与各类 group_profiles，按类推荐算法或图，"
                        "说明适配的类别和依据。多个类别可共享同一候选；后续以本地数值试跑决定是否采用。")
         if any(t.get('graph_protocol') for t in summary.get('tasks',())):
-            prompt+=(" 有 graph_protocol 的任务可在任意方案中用 graph 替代 correction，自主连接有契约的算法。"
+            prompt+=(" 按 graph_protocol 的来源与资源端口，自主连接完整目录里的算法。"
                      "给出 time_matching、reason 和 graph={nodes:[{id,algorithm,parents,parameters}],output}。"
-                     "优先从任务 graph_protocol.components 中选择实际支持 source:0 的算子（如 bias.xsdba_eqm/dqm/qdm/scaling、"
-                     "bias.prior_series_affine/ratio/monthly_ratio、quality.robust_spike_mask、constraint.series_nonnegative 等），"
+                     "从完整共享目录考虑能处理 source:0 或可通过中间步骤接入的算子。"
                      "一个源为已配对的背景，时间校准状态与 split=train 训练参考由平台在训练段拟合；开发、正式评分点仅用于评价。"
-                     "对齐方式必须来自该任务的 time_matching，节点与父边必须满足 graph_protocol。")
+                     "graph_protocol 的 source:0 是配好的逐站背景序列；field_workflow_protocol 的 source:N 对应绑定的原始字段，两者的编号不可互换。"
+                     "根据 training_summary 的每站样本数、时间步长、可拟合比例的站数和常数背景站数选择方法和参数。"
+                     "关注训练段观测与背景中的零值计数。乘性订正若需除以零均值或零分位数有失效风险，先核对分母支持。"
+                     "quality.robust_spike_mask 的 clip_mode=nan 会把判定的尖峰设为缺测；若采用，说明恢复来源并在图中显式连接。"
+                     "全部固定评分点必须有有限预测，不能删除难以预测的点来通过评分。"
+                     "time_matching 用来固定试跑的站点配对基线。图节点可来自完整目录，并说明有待本地核验的数据和资源。")
+        if any(t.get("field_workflow_protocol") for t in summary.get("tasks", ())):
+            prompt += (" 需要用原始字段试跑跨算法组合时，可在 proposals 之外的 field_workflows 数组中"
+                       "另提一条 {task,graph,reason}。" + field_workflow_prompt)
         if summary.get("repair_feedback"):
             prompt += (" repair_feedback 给出了上一轮试跑各候选在分块上的真实误差、退化或报错原因。"
-                       "请勿重复已失败或不兼容的算子/参数组合，结合 graph_protocol.components 提出新的有效方案或组合图。")
+                       "请勿重复已失败或不兼容的算子/参数组合，从完整共享目录提出新的组合图。")
         if summary.get("can_request_recommendation_evidence"):
             prompt += (" 如果字段、样本或文档证据不足，先返回 evidence_requests 数组，最多四项。"
                        "每项含 task、kind（field_metadata、numeric_samples 或 document_excerpt）、target（字段或文档 ID）。"
@@ -408,11 +486,11 @@ def preview(summary, file=None, *, local_evidence=None):
                 "为什么，以及在什么条件下次选或保留单源更稳妥。共有步骤不能用来区分候选。"
                 "source_sample_counts 为实际收到的样本数。扰动样本只用于理解量级，各字段样本不保证逐点对应，"
                 "不能用它们相减推断配对偏差或声称已测得收益。某源无样本、前提未经验证或候选只有对齐方式不同时，明确说明剩余不确定性。"
-                "无 graph_protocol 的任务从 allowed_recipes 至少选一个真实多源融合或订正候选，有 graph_protocol 的任务按下文自主构图。"
-                "使用固定配方的融合任务优先选出最值得进入遮点恢复验证的融合/订正方案，"
+                "有 graph_protocol 的任务从完整目录自主构图。有 field_workflow_protocol 时可用 field_workflow 提交跨目录试跑图。"
+                "从完整目录自主提出最值得进入遮点恢复试跑的融合或订正图，"
                 "并给 pretrial_assessment（likely_gain、uncertain、prefer_baseline 三选一）。严禁在未经遮点恢复数值对比前主观保守推荐单源或空操作；"
                 "缺乏配对偏差依据时填 uncertain 并提交真实融合候选试跑，只有存在明确硬阻断（如物理量冲突或无共同支撑）时才填 prefer_baseline 并照实写明原因。"
-                "对齐或转换任务可以推荐独立方案，适用时给出最多四个。保留给定步骤及顺序，不编造编号。"
+                "对齐或转换任务也可从完整目录组合步骤，适用时给出最多四个方案。"
                 "融合说明要覆盖时空配对、缺测处理以及共同覆盖区如何融合。若只适合补缺，说明原因。"
                 "平台随后在本地用留出的参考数据核验预期。有独立实测时据其验证，代理参考只能评价对应的代理任务。"
                 "engineering_requires_fusion 为 true 时按任务契约满足对齐、补缺和融合要求。"
@@ -426,21 +504,28 @@ def preview(summary, file=None, *, local_evidence=None):
                 "和 fusion_trial（具体融合算法、单源基线及如何用本地留出评分选优），均为中文字符串。"
                 "不同时间统计口径只在可比窗口评估，禁止把多日合成插值成逐小时真值。"
                 "native_reference_search 使用原版已登记的卫星质量筛选和尺度适配。"
-                "该路线没有 graph_protocol 时可从 allowed_recipes 推荐融合或单源初始候选；"
+                "该路线没有 graph_protocol 时可按整个共享目录建议新接法，也可推荐原生融合或单源候选；"
                 "留出卫星格点只作代理参考。")
+        if (not summary.get("final_verified_recommendation") and not summary.get("station_trial_selection")
+                and any(t.get("field_workflow_protocol") for t in summary.get("tasks", ()))):
+            prompt += (" 对包括 advisory_only 在内的各类任务均可用 recipe=field_workflow 提交"
+                       "{task,recipe,graph,reason} 做本地真实字段试跑。若没有 graph_protocol，"
+                       "generated_graph 也走该字段试跑入口。能构图时优先提交图，再附必要的条件说明。"
+                       + field_workflow_prompt)
         if any(task.get('graph_protocol') for task in summary.get('tasks',[])):
-            prompt += ("具有graph_protocol的任务优先自行组合真实算法，不受allowed_recipes限制；该字段仅保留旧示例。"
+            prompt += ("具有 graph_protocol 的任务从整个目录构造图。"
                        "从shared_algorithm_catalogue的实际能力、executable标识、input_ports/output_port端口契约和parameter_domains选择，不以算法名称猜能力。"
+                       "若有 task_prerequisites，须和本任务的 graph_protocol.execution_context 核对。未满足的任务开关不能写入节点参数绕过。"
                        "当两源单位、CRS、时间口径或网格/站点形态不一致时，可在上游接入units.harmonize、bridge.reproject_crs、bridge.grid_to_points、bridge.points_to_grid或temporal.semantic等桥接算子，再连接fusion.*、station.*或constraint.*。"
                        "若任务或graph_protocol提供了target_time_frequency（含用户指定user_specified或按数据类型自动推荐data_recommended），时间重采样节点temporal.semantic应显式使用该target_time_frequency参数。"
                        "返回recipe=generated_graph及graph={nodes:[{id,algorithm,parents,parameters}],output:节点id}。"
                        "节点按拓扑排列，parents明确引用source:N、已声明resources或前面节点id，禁止未使用分支。"
                        "最多8个算法节点；必须优先组合有效的桥接/订正/融合算子，避免消极返回空 nodes 退回单一 source:N；只用已登记parameter_domains或requires_parameters参数，不传状态、参考或代码。"
-                       "task的components是已有科学操作的真实任务端口，可与Registry绑定算法组合；不支持的端口不能假装可用。validation由平台自动执行，不能当作处理节点。"
-                       "缺依赖、权重、观测或合法状态的算法不能假装适用。推荐只作搜索起点，真实误差与最终复核由本地决定。")
+                       "validation 由平台自动执行。"
+                       "缺依赖、权重、观测或合法状态的算法可以给出条件性方案，并说明待补条件。推荐图由本地绑定、试跑和质量检验。")
             if any(t.get('route') == 'windowed_grid_recipe' and t.get('graph_protocol') for t in summary['tasks']):
                 prompt += ("双栅格窗口的 generated_graph 推荐，alignment 是枚举值，必须逐字复制该任务 graph_protocol.alignments 中的一个字符串；"
-                           "alignment 是入图前的前置空间对齐步骤，不要把 raster_task.spatial.* 等对齐算子放进 graph.nodes（且它们需要纯 2D 网格，与带 time 维的图节点不兼容）。"
+                           "alignment 是固定试跑前置的空间对齐约定。可以继续提议图内有科学必要的空间处理，平台会核对维度和输出目标。"
                            "中文解释、单位和空间范围写在 reason。source:0、source:1 是由所选 alignment 对齐后的两个带 time 维度的 3D 来源，优先在 graph.nodes 组合质控（如 quality.robust_spike_mask）、偏差校正、缺口补齐与多源融合算子。"
                            "若某一步需要前一步产物，请在 parents 中填前一步节点 id。理由中说明各输入怎样进入输出。")
         if summary.get("station_trial_selection"):
@@ -448,7 +533,7 @@ def preview(summary, file=None, *, local_evidence=None):
                       "逐项比较 time_blocks，说明在哪些时间块改善、在哪些退化，比较候选和原网格的偏差方向、"
                       "点数和站点数。rmse_change、mae_change、loss_change 都是候选减原网格，负数改善、正数退化。"
                       "严格以遮点恢复真实定量误差为唯一评判准则：禁止因为个别时间块波动或不同季节/强弱工况存在分异而一刀切主观放弃融合。"
-                      "只能从 allowed_recipes 中对应 development_trials 的 status 为 scored 的方案里选择 recipe（可同时给 revision 继续调优）；"
+                      "从 development_trials 中选择 status 为 scored 的方案编号作为 recipe（可同时给 revision 继续调优）；"
                       "若某任务中所有候选的 status 均为 failed（即单一固定参数无法在开发块通过），请填写 recipe=\"retain_grid\" 并在 reason 中指明分组适配差异，平台会自动触发局部融合挑战（local_fusion_challenger）与分组/图变异搜索（paired_regimes/mutation），不会直接放弃融合。"
                       "平台随后用另一批实测独立初筛，正式初筛结果尚未产生。"
                       "每项任务返回一条，JSON 对象 recommendations 数组，每项含 task、recipe、reason。")
@@ -457,11 +542,13 @@ def preview(summary, file=None, *, local_evidence=None):
                            "说明最终采用修改、保留已有方案还是保留原网格的理由。本轮只给最终选择。")
             else:
                 prompt += (" 检查是否应根据块间差异调整你的算法组合。有证据支持调整时，在该项另填 revision 对象，"
-                           "含 time_matching、correction 和 reason，只从 revision_components 选择尚未试跑的组合，"
+                           "含 time_matching、reason 和 graph。使用 shared_algorithm_catalogue 的完整算法 ID "
+                           "组成 graph，节点填 id、algorithm、parents、parameters，并声明 output；"
+                           "上游产物通过 parents 引用，缺失资源时说明缺什么，避免重复已试的同图。"
                            "并解释要解决哪个时间块的问题。recipe 仍填写本轮已评分的首选或 retain_grid。"
                            "修改会先在相同时间块本地重跑再选择。没有合理的调整时省略 revision。")
         elif summary.get("final_verified_recommendation"):
-            prompt = ("仅从每个任务的 allowed_recipes 中确认一个已通过本地验收的完整方案。"
+            prompt = ("从每个任务的 verified_results 中确认一个已通过本地验收的结果。"
                       "说明选择理由，不改算法和步骤，不请求更多数据。"
                       "返回 recommendations 数组，每项含 task、recipe、reason。")
         elif summary.get("can_request_recommendation_evidence"):
@@ -495,6 +582,8 @@ def preview(summary, file=None, *, local_evidence=None):
             "需要了解字段量级时可请求 numeric_samples。样本已加随机小数，只用于理解量级，不能用于评分。"
             "禁止请求未处理的原始值、路径、坐标或任意代码。"
         )
+    if stage=="station_proposal" and loaded.get('repair_feedback'):
+        prompt += " 修复轮最多返回四个尚未试跑的方案。每个理由只解释最关键的失败及对应改动，避免输出完整目录、长篇复述和重复图。"
     if stage=="decision":
         prompt+=" 已识别到两边共同物理量时，用英文标准标识填 physical_quantity（如 air_temperature），平台将用原版单位引擎实测换算。可以推荐单位、格式、时间、空间及站点配对的独立处理或融合前置组合。"
     if stage=="decision" and loaded.get("catalog_first"):
@@ -547,6 +636,23 @@ def preview(summary, file=None, *, local_evidence=None):
             "有足够资料时，给出决定和组合；"
             "没有把握时一次列出所有要补读的字段。local_check_results 中 final_round 为 true 时，结合本地回传给出最终决定和算法组合，停止追问。"
         )
+    if stage in {"registered_graph", "station_proposal", "recommendation", "bayesian_revision"}:
+        prompt += (" 构图时逐节点读取该算法的 parent_bindings 和 input_ports。"
+                   "named_bindings 为 true 时优先用 parents 对象，键逐字对应 port_order，值填真实来源、"
+                   "已声明的任务资源或已运行的上游节点 ID。其他算法按规定数量和顺序填 parents 数组。"
+                   "转换后只把转换节点接入对应端口，不重复接原始来源。额外任务资源只能通过任务声明的资源方式提供。"
+                   "站点试跑的已配对背景不能当作原始网格和观测两路使用。"
+                   "需要两个原始字段的算法应在原始字段工作流中分别绑定，缺少合法输入时明确指出缺哪个端口。")
+    if summary.get("can_request_recommendation_evidence") and stage in {"station_proposal", "recommendation", "regime_partition"}:
+        prompt += (" 数值补问可带 sample_profile，按候选算法真正缺少的输入特征请求。"
+                   "比较空间变化用 spatial_variation（同一时刻的不同位置），"
+                   "需要同点时间上下文用 temporal_sequence，判断值域分布用 distribution。需要同站历史实测和网格配对用 paired_station_grid_history。"
+                   "按算法目录 sample_requirements 区分空间观测、同站历史配对、逐月覆盖和独立任务资源。"
+                   "配对拟合依赖平台本地已核对的完整历史观测与同期网格；分别抽到的两列数值不能当作时间配对。"
+                   "平台只返回未外发且获准的开发样本；无法取得时会说明原因。")
+        if stage == 'regime_partition':
+            prompt += ("需要补问时先返回 evidence_requests，最多四项，每项包含 task（当前任务）、"
+                       "kind=numeric_samples、target（evidence_fields 中的字段 ID）和 sample_profile。")
     if stage in {"decision","recommendation"} and not summary.get("station_trial_selection"):
         prompt += " 不同物理变量不能直接加权平均，但任务需要共同网格或时刻时可提出align_space/align_time；保留各自单位与瞬时/平均/累计语义。目标优先用明确用户或模型网格，没有时只提出共同支持的工程对齐方案，不能猜最优尺度或精度收益。"
         if stage == "recommendation" and not summary.get("final_verified_recommendation"):
@@ -575,6 +681,8 @@ def preview(summary, file=None, *, local_evidence=None):
         prompt+=" 已识别到两边共同物理量时，用英文标准标识填 physical_quantity（如 air_temperature），平台将用原版单位引擎实测换算。可以推荐单位、格式、时间、空间及站点配对的独立处理或融合前置组合。"
     if stage=="decision" and loaded.get("catalog_first"):
         output_tokens=8192
+    if stage=="station_proposal" and loaded.get('repair_feedback'):
+        output_tokens=max(output_tokens,6144)
     if stage=="file_classification":
         output_tokens=max(4096,min(65536,len(loaded.get("files",[]))*42))
     effort="high" if stage in {"decision","recommendation","station_proposal","fusion_review","bayesian_revision","regime_partition"} else "low"
@@ -595,13 +703,17 @@ def preview(summary, file=None, *, local_evidence=None):
             envelope["stream_options"] = {"include_usage":True}
         return compact(envelope).encode("utf8")
 
-    body = encode(loaded)
+    published, private_tasks = online_graph_request(loaded)
+    body = encode(published)
     if stage in RECOMMENDATION_STAGES:
-        bounded, body = budget_recommendation(loaded, body, encode, max_tokens)
-        if bounded is not loaded:
-            brief = dump(bounded)
+        bounded, body = budget_recommendation(published, body, encode, max_tokens)
+        validation = dict(loaded, **{k:v for k,v in bounded.items() if k!='graph_protocol'})
+        if private_tasks:
+            validation["tasks"] = [dict(task, **private_tasks.get(index, {}))
+                                   for index, task in enumerate(bounded["tasks"])]
+        brief = dump(validation)
         if file is not None:
-            Path(file).write_text(brief,encoding="utf8")
+            Path(file).write_text(dump(bounded),encoding="utf8")
     return Preview(stage,body,hashlib.sha256(body).hexdigest(),brief)
 
 def verify_api_key(key):
@@ -695,12 +807,14 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
         raise ValueError("待发送内容已改变，须重新审核")
     context_budget = {}
     if approved.stage in RECOMMENDATION_STAGES:
-        output_tokens = json.loads(approved.body)["max_tokens"]
+        envelope = json.loads(approved.body)
+        output_tokens = envelope["max_tokens"]
         bound = len(approved.body) + DEEPSEEK_CHAT_OVERHEAD + output_tokens
         if bound > DEEPSEEK_CONTEXT_LIMIT:
             raise RequestCapacityError(RECOMMENDATION_CAPACITY_MESSAGE)
         context_budget = dict(context_budget=dict(request_bytes=len(approved.body), output_tokens_reserved=output_tokens,
-                                                  conservative_total=bound, limit=DEEPSEEK_CONTEXT_LIMIT))
+                                                  conservative_total=bound, limit=DEEPSEEK_CONTEXT_LIMIT),
+                              candidate_catalogue=recommendation_catalogue_counts(json.loads(envelope['messages'][1]['content'])))
     if mock and approved.stage=="file_classification":
         files=json.loads(approved.summary)["files"]
         return dict(classifications=[dict(file=file["id"],kind=(
@@ -864,6 +978,9 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             raise ValueError("DeepSeek 未返回 WRF 候选对象。")
         return output
     if approved.stage == "regime_partition":
+        if (isinstance(output, dict) and isinstance(output.get('evidence_requests'), list)
+                and json.loads(approved.summary).get('can_request_recommendation_evidence')):
+            return dict(evidence_requests=output['evidence_requests'][:4])
         if not isinstance(output, dict) or not (isinstance(output.get("groups"), list) or isinstance(output.get("tree"), dict)):
             raise ValueError("DeepSeek 未返回有效的动态分区条件（需包含 groups 数组或 tree 对象）")
         return output
@@ -880,7 +997,7 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
                     return output
                 if action == 'propose' and graph_reply:
                     return dict(output, action=action)
-            elif graph_reply:
+            elif graph_reply or (json.loads(approved.summary).get('previous_feedback') and output.get('action') == 'stop'):
                 return output
         raise ValueError('DeepSeek did not return a supported Registry action')
     if approved.stage=="station_proposal":
@@ -915,21 +1032,36 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             return output
         from .decision_checks import parse_reply
         return dict(mode="DeepSeek API",**parse_reply(output))
+    if (isinstance(output, dict) and approved.stage in {"plan", "algorithm"} and "algorithms" not in output
+            and isinstance(output.get("field_workflows"), list) and json.loads(approved.summary).get("field_workflow_tasks")):
+        output["algorithms"] = []
     if not isinstance(output,dict) or not isinstance(output.get("algorithms"),list):
         raise ValueError("DeepSeek 返回结构不符合要求")
     summary=json.loads(approved.summary)
-    ids={v["id"] for v in summary.get("allowed_algorithms",[])}
-    if approved.stage=="algorithm":
-        ids={m for task in summary.get("tasks",[]) for m in task["methods"]}
+    ids = (set(summary.get("shared_algorithm_catalogue", {})) if approved.stage in {"plan", "algorithm"}
+           else {item["id"] for item in summary.get("allowed_algorithms", ())})
+    workflow_result = {}
+    if approved.stage in {"plan", "algorithm"} and summary.get("field_workflow_tasks") and "field_workflows" in output:
+        from .manual_workflows import decode
+        workflow_result = decode(output["field_workflows"], summary["field_workflow_tasks"])
     return dict(mode="DeepSeek API",decision=str(output.get("decision",""))[:500],
-                reason=str(output.get("reason",""))[:6000],
+                reason=str(output.get("reason",""))[:6000], **workflow_result,
                 algorithms=list(dict.fromkeys(k for k in output["algorithms"] if isinstance(k,str) and k in ids)))
 
 def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal, config_text, *, physical_quantity=None,
             verify_station_group=False,source_fields=None):
     assert_current(scan)
     if not selection: raise ValueError("请勾选要核验的数据")
+    scan.pop("_model_preprocessing_permission", None)
     rows=[(scan["rows"][idx],r) for idx,r in selection]
+    cfg = json.loads(config_text) if mode == "native" else {}
+    if mode == "native" and not isinstance(cfg, dict):
+        raise ValueError("原生工程配置须为 JSON 对象")
+    if mode == "native" and "field_workflow" in cfg:
+        primary = [(row, role) for row, role in rows if role == "primary"]
+        if len(primary) != 1 or any(role not in {"primary", "target"} for _, role in rows):
+            raise ValueError("请勾选一个排放主场，并将其余所需文件标为 target")
+        rows = primary  # Target coordinates are read at their bound ports for the real trial.
     if sum(row["bytes"] for row,_ in rows)>256*1024**2: raise ValueError("所选输入合计超过深读上限 256 MiB")
     payload=[(PurePosixPath(row["name"]).name, r, read_selected(row)) for row,r in rows]
     if any(len(data)!=row["bytes"] for (row,_),(_,_,data) in zip(rows,payload)):
@@ -995,10 +1127,11 @@ def prepare(scan, selection, mode, profile, role, fmt, variable, unit, temporal,
     from ecodata.recognition import recognise_file
     ds,desc=recognise_file(name,data,record_read_source=False)
     if mode=="native":
-        cfg=json.loads(config_text)
         from ecodata.interface.engineering_conversion import MODES
         if not profile or cfg.get("mode") not in MODES.get(profile["id"],set()):
             raise ValueError("原生工程入口仅支持 CMAQ 排放和 CAMx 排放/初始/边界；需要匹配的本地配置")
+        from .workflow_authority import confirm_model_preprocessing
+        confirm_model_preprocessing(scan, selection, profile, cfg, ds, variable)
         state.update(data=data,config=cfg)
         return state,dict(status="准备原版工程转换；转换时执行模型专用契约",portrait=desc.as_dict())
     check={}
@@ -1139,6 +1272,7 @@ def run(state, folder, confirmed, progress=None, *, model_id=None):
     if search:
         from .local_search import pareto_comparison
         audit["pareto_comparison"]=pareto_comparison(rankings)
+        audit["search_folder"] = str(folder / "search")
     audit["files"]=files
     if mode == "fusion" and fmt and fmt != "NetCDF":
         from .format_export import convert_result_outputs
@@ -1160,6 +1294,7 @@ def run_station_batch(tasks, folder, model_id, progress=None):
         searches[task_id] = dict(best=search["best"], selected_graph=search["selected_graph"],
             evidence=result["fusion_evidence"], confirmed_initial=search["confirmed_initial"],
             portrait_strategy=search.get("portrait_strategy"), rankings=result["rankings"],
+            search_folder=result.get("search_folder"),
             pareto_comparison=result.get("pareto_comparison"))
         for name, raw in result["files"]:
             files.append((f"station-{number}-{name}", raw))

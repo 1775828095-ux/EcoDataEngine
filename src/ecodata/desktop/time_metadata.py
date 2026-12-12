@@ -3,6 +3,48 @@ from pathlib import PurePosixPath
 import re
 
 
+def parquet_reporting_clock(schema):
+    """Export recognized date meanings from the footer, never arbitrary metadata."""
+    bases = {"reported_daily_date": "reported_daily_date",
+             "reported calendar date, not utc instant": "reported_daily_date",
+             "utc": "utc", "utc instant": "utc"}
+    metadata = [schema.metadata or {}]
+    for field in schema:
+        if field.name.casefold() in {"time", "time_utc", "date", "datetime", "timestamp"}:
+            metadata.append(field.metadata or {})
+    declarations = {block[b"time_basis"].decode("utf8", errors="replace").strip().casefold()
+                    for block in metadata if block.get(b"time_basis")}
+    meanings = {bases.get(value, "unknown") for value in declarations}
+    basis = next(iter(meanings)) if len(meanings) == 1 else "unknown"
+    result = dict(label_basis=basis, bounds_status="not_declared",
+                  evidence="parquet_footer" if declarations else "no_clock_declaration")
+    if {"interval_start", "interval_end"} <= set(schema.names):
+        result["bounds_status"] = "interval_columns_unverified"
+    if basis == "reported_daily_date":
+        result["represents_utc_instant"] = False
+    elif basis == "utc" and "utc instant" in declarations:
+        result["represents_utc_instant"] = True
+    if "observation_time_local" in schema.names:
+        result["local_observation_time_column"] = "observation_time_local"
+    return result
+
+
+def netcdf_reporting_clock(dataset_attrs, time_bounds_name, variable_names):
+    """A CF epoch encodes a coordinate. It alone cannot locate a daily accumulation."""
+    from ecodata.algorithms.daily_resources import is_native_cpc
+
+    status = "not_declared"
+    if time_bounds_name:
+        status = "declared_unverified" if time_bounds_name in variable_names else "declared_missing"
+    result = dict(label_basis="unknown", bounds_status=status, evidence="netcdf_header")
+    if is_native_cpc(dataset_attrs):
+        result.update(label_basis="reported_daily_date", represents_utc_instant=False,
+                      accumulation_end_utc="12:00", evidence="declared_cpc_daily_accumulation")
+    elif str(dataset_attrs.get("time_basis", "")).strip().upper() == "UTC":
+        result.update(label_basis="utc")
+    return result
+
+
 def cell_methods(value, axes):
     """Keep the order of CF time operations, separate from spatial operations."""
     text = re.sub(r"\([^)]*\)", "", str(value))

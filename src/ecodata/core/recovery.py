@@ -104,6 +104,56 @@ def promote_shared_coordinates(dataset,keys=('crs','time_basis')):
         if value is not None:dataset.attrs[key]=value
 
 
+def restore_unchanged_field(source, output, variable):
+    """Restore metadata only on an unchanged field with provable axis identity."""
+    if variable not in source or variable not in output:
+        return output, []
+    original, current = source[variable], output[variable]
+    if original.dims != current.dims or original.shape != current.shape:
+        return output, []
+    missing_time = "time" in current.dims and "time" not in output.coords
+    keys = ("crs", "time_basis")
+    coordinate_fields = [key for key in keys if not coordinate_value(output, variable, key)]
+    missing_unit = "units" not in current.attrs
+    if not (missing_time or coordinate_fields or missing_unit):
+        return output, []
+    if coordinate_conflicts(source, variable) or coordinate_conflicts(output, variable):
+        return output, []
+    for key in keys:
+        before, after = (coordinate_value(ds, variable, key) for ds in (source, output))
+        if before and after and not _same_metadata(key, before, after):
+            return output, []
+    left_coords = set(original.coords) - ({"time"} if missing_time else set())
+    if left_coords != set(current.coords) or any(not original.coords[k].variable.equals(current.coords[k].variable)
+                                                for k in left_coords):
+        return output, []
+    if ("time_bounds" in source or "time_bounds" in output) and (
+            "time_bounds" not in source or "time_bounds" not in output
+            or not source.time_bounds.variable.equals(output.time_bounds.variable)):
+        return output, []
+    if not original.variable.equals(current.variable):
+        return output, []
+    result, changes = output.copy(deep=False), []
+    for key in coordinate_fields:
+        value = coordinate_value(source, variable, key)
+        if value and key not in current.attrs and key not in output.attrs:
+            result[variable].attrs[key] = value
+            changes.append(key)
+    source_unit = original.attrs.get("units")
+    dataset_unit = source.attrs.get("units")
+    unit_declarations = (dataset_unit, output.attrs.get("units"))
+    if missing_unit and _known(source_unit) and all(not _known(value) or value == source_unit
+                                                    for value in unit_declarations):
+        result[variable].attrs["units"] = source_unit
+        changes.append("units")
+    if missing_time and "time" in original.coords and original.time.dims == ("time",):
+        clock = original.indexes.get("time")
+        if isinstance(clock, pd.DatetimeIndex) and clock.is_unique and clock.is_monotonic_increasing and not clock.hasnans:
+            result = result.assign_coords(time=original.time)
+            changes.append("time")
+    return result, changes
+
+
 def _equal_intervals(dataset,variable,time):
     """Only estimate amounts or means on a known, regular interval support."""
     from ecodata.core.exceptions import SchemaError
@@ -531,16 +581,21 @@ def search_inputs(inputs):
     """Never fill primary/reference labels before independent evaluation."""
     from dataclasses import replace
     from ecodata.recognition import recognise_file
+    from ecodata.algorithms.resource_preparation import upload_role
     result=[]
     for item in inputs:
         if item.role not in {'primary','background','auxiliary'}:
             result.append(item);continue
-        ds,_=recognise_file(item.filename,item.content)
+        ds,_=recognise_file(item.read_filename,item.content)
+        role=upload_role(item.role,ds,item.metadata or {})
+        if role != item.role:
+            result.append(replace(item,role=role))
+            continue
         repaired,report=recover(ds,item.filename,role=item.role,fill=item.role!='primary',
             docs=(item.metadata or {}).get('recovery_documents',[]))
         changed=report.get('repairs') or any(r.get('action')=='AUTO_COMPLETED' for r in report.get('metadata',[]))
         if changed:
-            result.append(replace(item,content=serialize(repaired),
+            result.append(replace(item.with_netcdf(serialize(repaired)),
                 metadata=dict(item.metadata or {},recovery_input_sha256=hashlib.sha256(item.content).hexdigest())))
         else:result.append(item)
     return result

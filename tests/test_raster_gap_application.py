@@ -96,3 +96,67 @@ def test_application_contract_public_random_and_no_mutation(monkeypatch,tmp_path
     bad=deepcopy(request);bad['application_contract']['unit']='K'
     from ecodata.algorithms.profile_matching import prepare_model_request
     with pytest.raises(ValueError,match='identity'):prepare_model_request(bad)
+
+
+
+@pytest.mark.parametrize("case", ["catalogue", "uploaded", "duplicates", "missing_covariate", "future"])
+def test_grid_forest_supplements_unique_prior_pairs_from_more_than_one_file(tmp_path, case):
+    import io
+
+    from ecodata.desktop.field_workflows import execute
+    from test_field_workflow_resources import trial, write_field
+
+    source, auxiliary, _, _ = sample()
+    catalogue = tmp_path / "catalogue"
+    catalogue.mkdir()
+    fields = [write_field(tmp_path, "app.nc", source, "fvc")]
+    prior = auxiliary[["training_target"]].isel(time=slice(0, 2)).rename(training_target="fvc")
+    prior.fvc.attrs = dict(source.fvc.attrs, split="train")
+    prior.attrs.update(split="train", ecodata_resource_role="training_reference", ecodata_resource_for="observed",
+                       ecodata_resource_variable="fvc", ecodata_resource_provenance="measured")
+    first = prior.isel(time=slice(0, 1)).copy(deep=True)
+    first.fvc.values.flat[18:] = np.nan
+    if case == "duplicates":
+        second = first.copy(deep=True)
+    else:
+        second = prior.isel(time=slice(1, 2)).copy(deep=True)
+        second.fvc.values.flat[2:] = np.nan
+    if case == "future":
+        second = second.assign_coords(time=source.time.values[:1])
+    if case == "uploaded":
+        fields.extend([write_field(tmp_path, "first.nc", first, "fvc"),
+                       write_field(tmp_path, "second.nc", second, "fvc")])
+    else:
+        first.to_netcdf(catalogue / "first.nc")
+        second.to_netcdf(catalogue / "second.nc")
+
+    predictors = auxiliary[["lai"]].assign_attrs(
+        ecodata_resource_role="auxiliary", ecodata_resource_for="observed", ecodata_resource_variable="fvc")
+    if case == "missing_covariate":
+        predictors.lai.values[1] = np.nan
+    predictors.to_netcdf(catalogue / "predictors.nc")
+    row = trial(fields, "reconstruction.prior_grid_forest", {})
+    row["field_workflow"] = True
+    row["graph"]["nodes"][0]["parameters"] = {"grid_predictor_features": ["lai"]}
+
+    def run():
+        return execute({"rows": fields, "resource_catalog_directory": catalogue}, row, full=True)
+
+    if case in {"duplicates", "missing_covariate", "future"}:
+        message = "found 18 usable pairs"
+        if case == "future":
+            message += ".*overlap the original application period"
+        with pytest.raises(ValueError, match=message):
+            run()
+        return
+
+    artifact, _, report = run()
+    evidence = report["resources"]["grid_training_pairs"]
+    assert evidence["usable_pairs"] == 20
+    assert evidence["matched_historical_times"] == 2
+    assert [entry["file"] for entry in evidence["history_files"]] == ["first.nc", "second.nc"]
+    assert report["quality"] == "QUALITY_ACCEPTED"
+    with xr.open_dataset(io.BytesIO(artifact[1])) as output:
+        valid = np.isfinite(source.fvc)
+        assert np.isfinite(output.fvc).all()
+        np.testing.assert_array_equal(output.fvc.values[valid], source.fvc.values[valid])

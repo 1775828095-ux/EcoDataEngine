@@ -188,6 +188,8 @@ def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
 
 
 def needs_revision(report):
+    if report.get("basis") == "graph_execution_contract_failed":
+        return True
     audit = report.get("acceptance_sampling", {})
     status = report.get("status", audit.get("status"))
     return bool(audit.get("inspected_indices") and
@@ -201,8 +203,14 @@ def revision_scope(audit, previous_scope=None):
     population = audit["population"]
     previous = set(audit["inspected_indices"])
     if previous_scope:
+        if previous_scope.get("population") != population:
+            return None
+        if previous_scope.get("unit") is not None and previous_scope["unit"] != audit.get("unit"):
+            return None
         previous.update(previous_scope["previous"])
         previous.update(previous_scope["development_new"])
+    if population < 1 or any(not 0 <= index < population for index in previous):
+        return None
     # Keep enough untouched groups to match the participants whenever possible.
     target = min(population // 2, BAYESIAN_CHECKPOINT // 2)
     count = max(0, target - len(previous))
@@ -213,12 +221,16 @@ def revision_scope(audit, previous_scope=None):
     balanced = quota and stratified_posterior(sizes, (quota, quota), (0, 0)) >= BAYESIAN_TARGET
     if not balanced and population > BAYESIAN_CHECKPOINT:
         return None
-    return dict(population=population, previous=tuple(sorted(previous)), development_new=tuple(new),
+    return dict(population=population, unit=audit.get("unit"), previous=tuple(sorted(previous)), development_new=tuple(new),
                 seed=randbits(64), mode="stratified" if balanced else "census", mask_phase=3)
 
 
 def revision_feedback(report):
-    audit = report["acceptance_sampling"]
+    if report.get("basis") == "graph_execution_contract_failed":
+        return dict(assessment=report["basis"], reason=report.get("reason"))
+    audit = report.get("acceptance_sampling")
+    if not audit:
+        return None
     scores = report.get("unit_scores", report.get("sampled_scores", ()))
 
     def summarize(items):
@@ -267,7 +279,7 @@ def request_revision(send, task_id, previous, feedback, options, comparisons, de
         if protocol and recipe=='generated_graph':
             try:
                 from .recommendations import recipe_name
-                choice=validate_graph_option(reply,protocol)
+                choice=validate_graph_option(reply,protocol,for_recommendation=True)
                 if previous.get('time_matching') and previous.get('correction'):
                     choice.update(time_matching=previous['time_matching'],correction='generated_graph')
                 choice.setdefault('name', recipe_name(choice.get('steps', ())) or 'DS修正图')
@@ -296,12 +308,17 @@ def tune_recipe(first, report, options, evaluate, send, progress, recoverable, *
         if protocol and len(history)>=2:
             return current, report, history, "graph_revision_budget_reached"
         previous_feedback = revision_feedback(report)
-        scope = revision_scope(report["acceptance_sampling"], scope)
-        if scope is None:
-            return current, report, history, "insufficient_untouched_evidence"
-        development = dict(scope, mode="development", mask_phase=1 + len(history) % 2)
-        measured = evaluate(current, development)
-        before = revision_feedback(measured) if measured.get("acceptance_sampling") else None
+        development = None
+        before = None
+        if report.get("acceptance_sampling"):
+            scope = revision_scope(report["acceptance_sampling"], scope)
+            if scope is None:
+                return current, report, history, "insufficient_untouched_evidence"
+            development = dict(scope, mode="development", mask_phase=1 + len(history) % 2)
+            before = revision_feedback(evaluate(current, development))
+        elif scope is not None:
+            # The failed formal trial did not report which locked groups it inspected.
+            return current, report, history, "scoring_unavailable"
         if progress:
             progress(f"第 {len(history)+1} 轮重荐：DeepSeek 正在根据上一轮初筛结果和偏差修改方案。")
         try:
@@ -315,14 +332,13 @@ def tune_recipe(first, report, options, evaluate, send, progress, recoverable, *
             return current, report, history, "no_valid_new_recipe"
         choice["task"] = first["task"]
         tried.add(revision_key(choice))
-        trial = evaluate(choice, development)
-        after = revision_feedback(trial) if trial.get("acceptance_sampling") else None
+        after = revision_feedback(evaluate(choice, development)) if development is not None else None
         if progress:
             progress(f"方案 {choice['id']} 已冻结，正在用原评分机制复跑初筛。")
         report = evaluate(choice, scope)
-        evidence = revision_feedback(report) if report.get("acceptance_sampling") else None
+        evidence = revision_feedback(report)
         comparison = dict(previous_recipe=current["id"], recipe=choice["id"], before=before, after=after,
-                          configuration=revision_configuration(choice), mask_phase=development["mask_phase"],
+                          configuration=revision_configuration(choice), mask_phase=development["mask_phase"] if development else None,
                           formal_review=evidence)
         comparisons.append(comparison)
         history.append(dict(recipe=choice["id"], previous_formal_review=previous_feedback,

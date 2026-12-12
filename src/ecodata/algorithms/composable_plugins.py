@@ -5,6 +5,7 @@ Selection (DS) as composable DAG nodes inside ``AlgorithmRegistry``.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from time import perf_counter
 from typing import Any
 
@@ -50,6 +51,11 @@ class RobustSpikeMaskPlugin:
         reasons = []
         if not context.sources or context.variable not in context.sources[0].dataset:
             reasons.append(f"缺少变量 {context.variable}")
+        elif context.variable=="galileo_embedding" and (
+                context.sources[0].dataset.attrs.get("algorithm")=="features.galileo_nano"
+                or context.sources[0].dataset[context.variable].attrs.get("source_role")=="learned_feature"
+                or (context.sources[0].history and context.sources[0].history[-1].method=="features.galileo_nano")):
+            reasons.append("Physical MAD spike screening cannot replace learned Nano feature components; use a validated feature-space detector")
         elif np.asarray(context.sources[0].dataset[context.variable].values).size < 1:
             reasons.append("有效像元不足，无法计算鲁棒离散度")
         return Compatibility(not reasons, tuple(reasons))
@@ -82,12 +88,20 @@ class RobustSpikeMaskPlugin:
             if quarantined:
                 arr[bad] = np.nan if clip_mode == "nan" else med
         ds[context.variable] = xr.DataArray(arr, dims=field.dims, coords=field.coords, attrs=dict(field.attrs))
-        report = {"k_sigma": k_sigma, "clip_mode": clip_mode, "quarantined": quarantined}
+        # Bind output-error evidence to the actual normalized parameters used
+        # by this kernel, including defaults, not the model/sidecar description.
+        from hashlib import sha256
+        import json
+
+        recipe = dict(algorithm=self.spec.id, version=self.spec.version, k_sigma=k_sigma, clip_mode=clip_mode)
+        fingerprint = sha256(json.dumps(recipe, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        report = {"k_sigma": k_sigma, "clip_mode": clip_mode, "quarantined": quarantined,
+                  "uncertainty_recipe_fingerprint": fingerprint}
         rec = TransformRecord(self.spec.id, report, int(arr.size), int(arr.size), perf_counter() - started)
         return AlgorithmResult(EcoDataBundle(ds, context.sources[0].history + (rec,)), self.spec.id, report)
 
 
-def _extract_training_observations(context: AlgorithmContext) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _extract_training_observations(context: AlgorithmContext, *, verify_edk_response=False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return strictly training-scoped (lon, lat, values) arrays without validation leakage."""
     obs_raw = context.observations
     if obs_raw is None:
@@ -110,7 +124,29 @@ def _extract_training_observations(context: AlgorithmContext) -> tuple[np.ndarra
     ok = np.isfinite(vals) & np.isfinite(lons) & np.isfinite(lats)
     if np.count_nonzero(ok) < 8:
         raise SchemaError("有效训练观测不足 8 个点")
+    if verify_edk_response and context.sources:
+        _validate_edk_response(context, frame.loc[ok])
     return lons[ok], lats[ok], vals[ok]
+
+
+def _validate_edk_response(context, retained):
+    """EDK predicts the measured response; the drift has separate units."""
+    from ecodata.engines.units import UnitEngine
+
+    field = context.sources[0].dataset.get(context.variable)
+    if field is None:
+        return
+    physical = str(field.attrs.get("physical_variable") or "").strip().casefold()
+    if physical and "variable" in retained:
+        names = {str(v).strip().casefold() for v in retained["variable"].dropna() if str(v).strip()}
+        if names - {physical, context.variable.strip().casefold()}:
+            raise SchemaError("EDK measured response quantity does not match the declared output physical variable")
+    unit = str(field.attrs.get("units") or "").strip()
+    if unit:
+        measured = {str(v).strip() for name in ("unit", "units") if name in retained
+                    for v in retained[name].dropna() if str(v).strip()}
+        if any(v != unit and not UnitEngine().equivalent(v, unit) for v in measured):
+            raise SchemaError("EDK measured response unit does not match the declared output unit; convert explicitly before fitting")
 
 
 def _resolve_drift_dataset(context: AlgorithmContext) -> tuple[xr.Dataset, str]:
@@ -163,6 +199,7 @@ class EDKKrigingPlugin:
             "source_arity": 1,
             "min_sources": 1,
             "requires_observations": True,
+            "optional_resources": ["edk_independent_station_observations"],
             "parameter_domains": {
                 "bounded_variogram_fit": [True, False],
                 "minimum_drift_cv_r2": [0.05, 0.1, 0.25],
@@ -171,6 +208,43 @@ class EDKKrigingPlugin:
         output_contract={"kind": "rectilinear_grid", "preserves_crs": True, "preserves_unit": True},
     )
 
+    @staticmethod
+    def _pressure_drift_context(context, drift, name):
+        """Scope only when the actual A pressure values supply the numeric drift."""
+        from ecodata.algorithms.open_source_stations import _epoch_for_targets
+        from ecodata.algorithms.pressure_plane import scoped_pressure_observations
+
+        if not context.sources or drift is not context.sources[0].dataset or name != context.variable:
+            return context,None
+        context,pressure=scoped_pressure_observations(context,purpose="Selected-pressure EDK")
+        if pressure is None:
+            return context,None
+        ds=context.sources[0].dataset
+        field=ds[context.variable]
+        if field.attrs.get("spatial_semantics") not in {"point","point_sample","point_estimate","grid_estimate","cell_mean"}:
+            raise SchemaError("Selected-pressure EDK needs an intensive pressure drift field")
+        verified_crs=CRS.from_user_input(ds.attrs["crs"])
+        if (context.parameters.get("observation_crs")
+                and not verified_crs.equals(CRS.from_user_input(context.parameters["observation_crs"]),ignore_axis_order=True)):
+            raise SchemaError("Selected-pressure EDK observation CRS conflicts with verified measurements")
+        if (context.target_lat is None) != (context.target_lon is None):
+            raise SchemaError("Selected-pressure EDK requires both explicit target axes, or neither")
+        for axis,requested in (("lat",context.target_lat),("lon",context.target_lon)):
+            native=np.asarray(ds[axis].values)
+            target=np.asarray(requested) if requested is not None else native
+            if (native.ndim != 1 or native.size < 2 or len(np.unique(native)) != native.size
+                    or not np.isfinite(native).all() or target.ndim != 1 or not target.size
+                    or len(np.unique(target)) != target.size or not np.isfinite(target).all()
+                    or target.min()<native.min() or target.max()>native.max()):
+                raise SchemaError("Selected-pressure EDK needs finite unique target coordinates inside the actual drift footprint")
+        if not np.isfinite(field).all():
+            raise SchemaError("Selected-pressure EDK needs complete nonfabricated drift values")
+        target_grid=context.parameters.get("target_grid")
+        if isinstance(target_grid,xr.Dataset) and "time" in target_grid.coords:
+            if _epoch_for_targets(ds.time.values,target_grid,label="Selected-pressure EDK") is None:
+                raise SchemaError("Selected-pressure EDK needs a verifiable UTC epoch on declared dated target geometry")
+        return replace(context,parameters=dict(context.parameters,observation_crs=ds.attrs["crs"])),pressure
+
     def compatibility(self, context: AlgorithmContext) -> Compatibility:
         reasons = []
         if context.semantic_type != "continuous":
@@ -178,9 +252,28 @@ class EDKKrigingPlugin:
         if not context.sources:
             reasons.append("缺少目标坐标场或背景场")
         try:
-            _extract_training_observations(context)
-            _resolve_drift_dataset(context)
-        except SchemaError as exc:
+            from .dqm_edk_epoch import scoped
+
+            from .native_nearest_edk import scope as nearest_scope
+
+            context, _ = scoped(context)
+            context, _ = nearest_scope(context)
+            from .native_recovered_edk import scope as interior_scope
+            context, _, _ = interior_scope(context)
+            from .station_rf_edk_epoch import edk_forest_scope as rf_scope
+            context, _ = rf_scope(context)
+            from .station_rf_surface_edk import KEY as EDK_JOINT, prepare_edk
+            if context.parameters.get(EDK_JOINT) is True:
+                context, _, _ = prepare_edk(context)
+            drift, name = _resolve_drift_dataset(context)
+            context, pressure = self._pressure_drift_context(context, drift, name)
+            if pressure is not None:
+                drift = context.sources[0].dataset
+            _extract_training_observations(context, verify_edk_response=True)
+            axes = set(drift[name].dims) - {"time"}
+            if axes not in ({"lat", "lon"}, {"y", "x"}, {"point"}):
+                reasons.append("EDK 辅助漂移场必须是二维网格或点序列；多层数据需要明确选层")
+        except (SchemaError,ValueError,TypeError,KeyError) as exc:
             reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons))
 
@@ -192,9 +285,26 @@ class EDKKrigingPlugin:
             raise SchemaError("; ".join(check.reasons))
         started = perf_counter()
 
-        ox, oy, ovals = _extract_training_observations(context)
+        from .dqm_edk_epoch import scoped
+
+        from .native_nearest_edk import scope as nearest_scope
+
+        context, dqm_epoch = scoped(context)
+        context, nearest_epoch = nearest_scope(context)
+        from .native_recovered_edk import scope as interior_scope
+        context, interior_epoch, repair_receipt = interior_scope(context)
+        from .station_rf_edk_epoch import edk_forest_scope as rf_scope
+        context, rf_epoch = rf_scope(context)
+        from .station_rf_surface_edk import KEY as EDK_JOINT, prepare_edk, finish_edk
+        forest_native=forest_fit=None
+        if context.parameters.get(EDK_JOINT) is True:
+            context,forest_native,forest_fit=prepare_edk(context)
         drift_ds, drift_var = _resolve_drift_dataset(context)
+        context,pressure = self._pressure_drift_context(context,drift_ds,drift_var)
+        ox, oy, ovals = _extract_training_observations(context, verify_edk_response=True)
         src_ds = context.sources[0].dataset
+        if pressure is not None:
+            drift_ds = src_ds
 
         bounded = bool(context.parameters.get("bounded_variogram_fit", True))
         min_r2 = float(context.parameters.get("minimum_drift_cv_r2", 0.05))
@@ -274,15 +384,67 @@ class EDKKrigingPlugin:
 
         attrs = dict(src_ds[context.variable].attrs) if context.variable in src_ds else {}
         attrs.setdefault("data_kind", "continuous")
+        # This EDK evaluates a predictive value at each query coordinate.
+        # A cell-area drift covariate supplies information, not areal support
+        # for the prediction itself (no destination-area integration occurs).
+        spatial_support = "point" if out_dims == ("point",) else "grid_estimate"
+        attrs.update(spatial_semantics=spatial_support, source_role="model_estimate",
+                     ecodata_resource_provenance="model_estimate",
+                     spatial_support_basis="point predictions at query coordinates; no destination-area integration")
+        if "spatial_statistic" in attrs:
+            attrs["source_spatial_statistic"] = attrs.pop("spatial_statistic")
         out_ds = xr.Dataset(
             {
                 context.variable: (out_dims, grid_field, attrs),
                 "uncertainty": (out_dims, np.sqrt(grid_var), {"units": attrs.get("units", "1")}),
             },
             coords=out_coords,
-            attrs=dict(src_ds.attrs, fusion_method="external_drift_kriging"),
+            attrs=dict(src_ds.attrs, fusion_method="external_drift_kriging", spatial_semantics=spatial_support,
+                       source_role="model_estimate", ecodata_resource_provenance="model_estimate"),
         )
+        diag=dict(diag,parent_input_role="numeric_external_drift" if drift_ds is src_ds and drift_var==context.variable else "target_geometry",
+                  parent_numeric_values_used=drift_ds is src_ds and drift_var==context.variable)
+        if dqm_epoch is not None:
+            out_ds = out_ds.assign_coords(time=dqm_epoch)
+            out_ds.attrs["time_basis"] = "UTC"
+            out_ds[context.variable].attrs["temporal_semantics"] = "instantaneous"
+            if src_ds.attrs.get("bias_adjustment_applied") == "bias.xsdba_eqm":
+                diag.update(measured_epoch=str(dqm_epoch.values), actual_verified_eqm_drift=True,
+                            conditional_kriging_uncertainty_not_published=True)
+                # The conditional variogram error does not include the
+                # estimated quantile fit or uncertainty of the model drift.
+                out_ds = out_ds.drop_vars("uncertainty")
+            else:
+                diag.update(measured_epoch=str(dqm_epoch.values), actual_verified_dqm_drift=True)
+        if nearest_epoch is not None:
+            out_ds = out_ds.assign_coords(time=nearest_epoch)
+            out_ds.attrs["time_basis"] = "UTC"
+            diag.update(measured_epoch=str(nearest_epoch.values),actual_verified_nearest_drift=True)
+        if rf_epoch is not None:
+            out_ds = out_ds.assign_coords(time=rf_epoch).drop_vars("uncertainty")
+            out_ds.attrs.update(time_basis="UTC", algorithm_id=self.spec.id, data_role="external_drift_model_estimate")
+            out_ds[context.variable].attrs["temporal_semantics"] = "instantaneous"
+            diag.update(measured_epoch=str(rf_epoch.values), actual_verified_rf_drift=True,
+                        disjoint_original_surface_fit=True, conditional_kriging_uncertainty_not_published=True)
+        if interior_epoch is not None:
+            out_ds = out_ds.assign_coords(time=interior_epoch)
+            out_ds.attrs["time_basis"] = "UTC"
+            diag.update(repair_receipt, measured_epoch=str(interior_epoch.values))
+        if pressure is not None:
+            out_ds=out_ds.assign_coords({pressure.name:pressure,"time":src_ds.time})
+            out_ds.attrs["time_basis"]="UTC"
+            diag.update(selected_pressure=dict(coordinate=pressure.name,value=float(pressure.item()),unit=pressure.attrs["units"]),
+                        measured_epoch=str(src_ds.time.values))
+        if forest_native is not None:
+            out_ds=finish_edk(out_ds,diag,forest_native,forest_fit)
         rec = TransformRecord(self.spec.id, diag, len(ovals), int(grid_field.size), perf_counter() - started)
+        if pressure is not None:
+            # Keep only pseudonymous identities in the live record; the
+            # downstream correction must not recycle a fitter's measurements.
+            from .gp_pressure_parent import cohort_receipt
+
+            rec = replace(rec, parameters={**diag, "_verified_pressure_training_cohort":
+                cohort_receipt(context, context.observations.iloc[uniq_idx])})
         return AlgorithmResult(EcoDataBundle(out_ds, context.sources[0].history + (rec,)), self.spec.id, diag)
 
 
@@ -315,11 +477,38 @@ class DynamicRegimeCalibrationPlugin:
         output_contract={"kind": "grid", "preserves_structure": True, "regime_calibrated": True},
     )
 
+    @staticmethod
+    def _pressure_context(context):
+        from ecodata.algorithms.pressure_plane import scoped_pressure_observations
+
+        return scoped_pressure_observations(context, purpose="Selected-pressure dynamic calibration")
+
     def compatibility(self, context: AlgorithmContext) -> Compatibility:
         reasons = []
         if not context.sources or context.variable not in context.sources[0].dataset:
             reasons.append(f"缺少待校准变量 {context.variable}")
+        else:
+            field = context.sources[0].dataset[context.variable]
+            if (context.semantic_type == "multidimensional_array" or
+                    ("feature" in field.dims and context.sources[0].dataset.attrs.get("processing_stage")
+                     == "semantic_cross_scale_feature_preparation")):
+                return Compatibility(False, (
+                    "动态订正需要明确且单一物理量的背景场；多单位的标准化特征栈 (mixed feature stack) 不能直接交给标量订正",
+                ))
+            if "category" in field.dims and field.attrs.get("spatial_semantics") == "category_fraction":
+                return Compatibility(False, (
+                    "动态订正需要一个可定位的标量；不能把完整的组成比例 (compositional category fractions) 当成单项订正，类别之和须保持 1",
+                ))
+            from .prior_graph_replay import DOUBLE_CORRECTION
+
+            attrs = context.sources[0].dataset.attrs
+            if attrs.get("calibration_signature") or attrs.get("bias_adjustment_applied"):
+                return Compatibility(False, (DOUBLE_CORRECTION,))
         try:
+            from .s2_dynamic_sample_clock import scope as s2_clock
+
+            s2_clock(context)
+            context,_=self._pressure_context(context)
             ox, oy, observed = _extract_training_observations(context)
             if context.sources and context.variable in context.sources[0].dataset:
                 ds = context.sources[0].dataset
@@ -334,7 +523,7 @@ class DynamicRegimeCalibrationPlugin:
                 valid = np.isfinite(background) & np.isfinite(observed)
                 if valid.sum() < 12 or np.std(background[valid]) < 1e-9:
                     reasons.append('有效训练配对样本不足或背景场恒定，无法执行动态状态选择')
-        except SchemaError as exc:
+        except (SchemaError,ValueError,TypeError,KeyError) as exc:
             reasons.append(str(exc))
         return Compatibility(not reasons, tuple(reasons))
 
@@ -346,6 +535,10 @@ class DynamicRegimeCalibrationPlugin:
             raise SchemaError("; ".join(check.reasons))
         started = perf_counter()
 
+        from .s2_dynamic_sample_clock import scope as s2_clock, verify_output as validate_s2_output
+
+        optical=s2_clock(context)
+        context,pressure=self._pressure_context(context)
         ox, oy, ovals = _extract_training_observations(context)
         ds = context.sources[0].dataset.copy(deep=True)
         field = ds[context.variable]
@@ -390,11 +583,19 @@ class DynamicRegimeCalibrationPlugin:
 
         sl_g, ic_g = np.polyfit(bg_tr, y_tr, 1)
 
+        def _checked_slope(slope):
+            if optical is not None and optical.toa and (not np.isfinite(slope) or not .1<=slope<=10.):
+                raise SchemaError("Dynamic L1C TOA fit has an invalid radiometric slope; no automatic clipping")
+            return np.clip(slope,.1,10.)
+
+        if optical is not None and optical.toa:
+            _checked_slope(sl_g)
+
         def _fit_sub(mask: np.ndarray) -> np.ndarray:
             idx = np.where(disc_mask & mask)[0]
             if len(idx) >= 5 and np.std(bg_tr[idx]) > 1e-9:
                 sl, ic = np.polyfit(bg_tr[idx], y_tr[idx], 1)
-                return np.clip(sl, 0.1, 10.0) * bg_tr + ic
+                return _checked_slope(sl) * bg_tr + ic
             return sl_g * bg_tr + ic_g
 
         preds_tr = {
@@ -427,7 +628,7 @@ class DynamicRegimeCalibrationPlugin:
             idx = np.where(disc_mask & mask)[0]
             if len(idx) >= 5 and np.std(bg_tr[idx]) > 1e-9:
                 sl, ic = np.polyfit(bg_tr[idx], y_tr[idx], 1)
-                return float(np.clip(sl, 0.1, 10.0)), float(ic)
+                return float(_checked_slope(sl)), float(ic)
             return float(sl_g), float(ic_g)
 
         p_hi, p_lo = _fit_params(bg_tr >= thr_bg), _fit_params(bg_tr < thr_bg)
@@ -443,15 +644,39 @@ class DynamicRegimeCalibrationPlugin:
             spatial_shape = tuple(ds.sizes[d] for d in dims if d != "time")
             cal_2d = cal_spatial.reshape(spatial_shape)
             base_2d = np.where(np.abs(all_bg.reshape(spatial_shape)) > 1e-9, all_bg.reshape(spatial_shape), np.nan)
-            ratio_2d = np.where(np.isfinite(base_2d), np.clip(cal_2d / base_2d, 0.1, 10.0), 1.0)
+            if optical is not None and optical.toa:
+                raw_factor=cal_2d/base_2d
+                if not np.isfinite(raw_factor).all() or np.any((raw_factor<.1)|(raw_factor>10.)):
+                    raise SchemaError("Dynamic L1C TOA fit cannot apply an undefined or clipped optical adjustment")
+                ratio_2d=raw_factor
+            else:
+                ratio_2d = np.where(np.isfinite(base_2d), np.clip(cal_2d / base_2d, 0.1, 10.0), 1.0)
             out_arr = np.asarray(field.values, dtype=float) * ratio_2d[None, ...]
         else:
             out_arr = cal_spatial.reshape(arr.shape)
-        if context.model_constraints.get("nonnegative"):
+        if optical is not None:
+            validate_s2_output(out_arr,optical)
+        elif context.model_constraints.get("nonnegative"):
             out_arr = np.maximum(0.0, out_arr)
 
         ds[context.variable] = xr.DataArray(out_arr, dims=dims, coords=field.coords, attrs=dict(field.attrs))
-        report = {"decision": res.get("decision"), "verdict": res.get("verdict"), "threshold": thr_bg}
+        if optical is not None:
+            role=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            ds.attrs.update(role)
+            ds[context.variable].attrs.update(role)
+        ds.attrs["bias_adjustment_applied"] = self.spec.id
+        report = {"decision": res.get("decision"), "verdict": res.get("verdict"), "threshold": thr_bg,
+                  "bias_adjustment_applied": self.spec.id}
+        if optical is not None:
+            report.update(verified_same_band_S2_native_sample_UTC=list(optical.native_utc),S2_output_is_modeled_reflectance=True)
+            if optical.toa:
+                report.update(verified_S2_harmonized_L1C_TOA_sample_clock=True,
+                              independent_toa_measurement_fingerprint=optical.measured_source_fingerprint,
+                              optical_calibration_scope="development_only",
+                              test_used_for_fitting_or_scoring=False,physical_optical_clipping_used=False)
+        if pressure is not None:
+            report.update(selected_pressure=dict(coordinate=pressure.name,value=float(pressure.item()),unit=pressure.attrs["units"]),
+                          independently_bound_measured_snapshot=True,observed_pressure_fit_scope="train_only")
         rec = TransformRecord(self.spec.id, report, len(bg_tr), int(out_arr.size), perf_counter() - started)
         return AlgorithmResult(EcoDataBundle(ds, context.sources[0].history + (rec,)), self.spec.id, report)
 

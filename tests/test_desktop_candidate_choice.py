@@ -77,12 +77,11 @@ def test_explanation_toggle_and_candidate_choice_are_real_widgets(tmp_path,compl
     assert window.candidate_export.isEnabled() and window.candidate_select.count()>1
     for i in range(window.candidate_select.count()):
         row=window.candidate_select.itemData(i)
-        selected=' · 本次选中' if row['selected'] else ''
-        phase='变异候选' if row['phase']=='mutation' else '推荐起点' if row['phase']=='recommended_graph' else '已评价对照'
+        selected=' · 默认交付' if row['selected'] else ''
         assert window.candidate_select.itemText(i)==(
-            f"{phase} · {recommendations.recipe_name(row['steps'])} · RMSE {row['metrics']['RMSE']:.4g}{selected}")
+            f"第 {row['rank']} 名 · {row['title']} · {row['source_type']} · RMSE {row['metrics']['RMSE']:.4g}{selected}")
     window.candidate_select.setCurrentIndex(1)
-    assert 'MAE' in window.candidate_note.text() and '不替换默认工程包' in window.candidate_note.text()
+    assert 'MAE' in window.candidate_note.text() and '样本' in window.candidate_note.text()
     window.set_candidate_options(None);assert not window.candidate_export.isEnabled()
     window.batch_timer.stop();window.close();app.processEvents()
 
@@ -105,6 +104,40 @@ def test_page_export_handler_uses_actual_user_choice(tmp_path,completed,monkeypa
     with zipfile.ZipFile(destination) as archive:assert json.loads(archive.read('selection.json'))['chosen_key']==chosen
     assert source.read_text()=='read-only input fixture'
     window.batch_timer.stop();window.close();app.processEvents()
+
+
+def test_result_cards_and_alternative_export_use_actual_algorithm_and_sources(tmp_path, completed):
+    from ecodata.desktop.output_review import cards, selection_summaries
+    from ecodata.desktop.result_summary import export_station_candidate
+
+    _, _, display = completed
+    check = dict(source_formats=["NetCDF", "CSV"], target_format="NetCDF", conversion_reason="")
+    items = cards(display, check)
+    assert {row["source_type"] for row in items} == {"单源", "融合"}
+    summaries = selection_summaries(items, [], [], result=display)
+    assert any(row.get("source_type") in {"单源", "融合"} for row in summaries)
+
+    baseline, fusion = tmp_path / "baseline.nc", tmp_path / "fusion.nc"
+    xr.Dataset({"temperature": ("time", [280., 281.])}, coords={"time": [0, 1]}).to_netcdf(baseline)
+    xr.Dataset({"temperature": ("time", [282., 283.])}, coords={"time": [0, 1]}).to_netcdf(fusion)
+    score = dict(RMSE=1.0, MAE=.5, denominator=2)
+    trace = [dict(operation="source"), dict(operation="resource.state"),
+             dict(operation="bias.prior_series_affine")]
+    run = dict(station="ABE", paired_protocol={"source": "observations"}, product=str(baseline),
+               candidate_product=str(fusion), independent_evaluation=score,
+               recommendation_review=dict(status="TRIAL_AVAILABLE", recommended=False),
+               best=dict(key="trial", quality=dict(status="PASS"), metrics=score, trace=trace))
+    display["original_report"] = [dict(task="C1:fusion", report=[dict(mutation_search=run)])]
+    chosen = next(row for row in candidate_options(display) if row.get("product"))
+    assert not chosen["selected"] and chosen["source_type"] == "融合"
+    assert chosen["title"] == "历史实测线性偏差订正"
+    with zipfile.ZipFile(export_station_candidate(chosen, tmp_path / "selected.zip")) as archive:
+        assert archive.read("selected-product.nc") == fusion.read_bytes()
+        assert json.loads(archive.read("selection.json"))["chosen_key"] == "trial"
+    run["recommendation_review"]["status"] = "QUALITY_FAILED"
+    assert not any(row.get("product") for row in candidate_options(display))
+
+
 def test_shared_registry_algorithms_can_be_recommended_without_adding_execution_steps():
     from ecodata.algorithms.platform_search import platform_registry
 

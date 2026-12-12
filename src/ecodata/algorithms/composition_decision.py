@@ -19,6 +19,7 @@ import xarray as xr
 from pyproj import CRS
 
 from ecodata.core.schemas import EcoDataBundle
+from ecodata.core.exceptions import SchemaError, SemanticError
 from ecodata.algorithms.attribute_registry import digest
 from ecodata.algorithms.contracts import AlgorithmContext, AlgorithmSpec, AlgorithmResult, Compatibility
 from ecodata.algorithms.portrait_state import measure, risk
@@ -38,12 +39,166 @@ class PrimaryWeightedMean:
         output_contract=dict(uncertainty_estimated=False))
 
     def parameter_proposals(self,context,rng):
-        if len(context.sources)<2:return []
+        if len(context.sources)<2 or any(context.variable not in s.dataset for s in context.sources):return []
         try:xr.align(*(s.dataset[context.variable] for s in context.sources),join='exact')
         except ValueError:return []
         return [dict(primary_index=i,primary_share=float(rng.uniform(.5,1))) for i in range(len(context.sources))]
 
+    @staticmethod
+    def _verified_kriging_peers(context):
+        from ecodata.algorithms.station_level_plane import selected_kriging_plane
+
+        selected=[]
+        for bundle in context.sources:
+            _,height=selected_kriging_plane(replace(context,sources=(bundle,)))
+            if height is not None:
+                selected.append(height)
+        if not selected:
+            return None
+        chosen=selected[0]
+        ids=set()
+        times=[]
+        for bundle in context.sources:
+            ds=bundle.dataset
+            field=ds[context.variable]
+            z=field.coords.get("z")
+            if (z is None or z.size != 1 or z.dims not in ((),("z",)) or z.dtype.kind not in "iuf"
+                    or not np.isfinite(z).all() or float(np.asarray(z).ravel()[0]) != chosen
+                    or z.attrs.get("units") != "m" or z.attrs.get("standard_name") == "air_pressure"
+                    or z.attrs.get("bounds") or z.encoding.get("bounds")):
+                raise SemanticError("Selected-height fusion peers need the same explicit metre height without pressure or layer pooling")
+            stamp=field.coords.get("time")
+            if stamp is None or stamp.dims != () or stamp.dtype.kind != "M" or np.isnat(stamp.values):
+                raise SemanticError("Selected-height fusion peers need the same actual scalar time with explicit UTC")
+            clocks={str(v).strip().casefold() for group in (ds.attrs,field.attrs,stamp.attrs)
+                    for key in ("time_basis","timezone") if (v:=group.get(key)) is not None and str(v).strip()}
+            if not clocks or not clocks <= {"utc","etc/utc","z","+00:00"}:
+                raise SemanticError("Selected-height fusion peers need the same actual scalar time with explicit UTC")
+            times.append(stamp.values)
+            identity=ds.attrs.get("source_id")
+            if not isinstance(identity,str) or not identity.strip() or identity.strip() in ids:
+                raise SemanticError("Selected-height fusion requires distinct source identities")
+            ids.add(identity.strip())
+        if any(t != times[0] for t in times):
+            raise SemanticError("Selected-height fusion peers need the same actual scalar time with explicit UTC")
+        return chosen
+
+    @staticmethod
+    def _verified_extreme_station_peers(context):
+        """A calibrated point series needs actual scalar geometry and distinct peers."""
+        bundles = context.sources
+        v = context.variable
+        if not any(bundle.history and bundle.history[-1].method == "bias.xsdba_extreme"
+                   and v in bundle.dataset
+                   and bundle.dataset[v].attrs.get("physical_variable") == "precipitation_amount"
+                   and bundle.dataset[v].attrs.get("spatial_semantics") in {"point", "point_estimate"}
+                   for bundle in bundles):
+            return False
+        from ecodata.algorithms.station_series import _intervals, _regular_times, _same_station, _station_location
+
+        day = np.timedelta64(1, "D")
+        common_station = None
+        common_bounds = None
+        identities = set()
+        for bundle in bundles:
+            ds = bundle.dataset
+            if v not in ds or ds[v].dims != ("time",):
+                raise SchemaError("Extreme station blending needs an actual series on one surveyed site")
+            field = ds[v]
+            actual = _station_location(ds, v)
+            identity = actual["source_id"].strip()
+            if not identity or identity in identities:
+                raise SchemaError("Extreme station blending needs distinct model source identities")
+            identities.add(identity)
+            roles = {str(a.get("source_role")).strip().casefold() for a in (ds.attrs, field.attrs)
+                     if a.get("source_role")}
+            if not roles or not roles <= {"model", "simulation", "model_estimate", "forecast"}:
+                raise SchemaError("Extreme station blending needs independently identified model estimates")
+            if (field.attrs.get("physical_variable") != "precipitation_amount"
+                    or field.attrs.get("temporal_semantics") not in {"interval_total", "accumulation", "total"}
+                    or field.attrs.get("spatial_semantics") not in {"point", "point_estimate"}):
+                raise SchemaError("Extreme station blending needs the same actual daily precipitation total")
+            times = _regular_times(ds, field, day)
+            _, actual_bounds, _ = _intervals(ds, times, day, required=True)
+            if common_station is None:
+                common_station, common_bounds = actual, actual_bounds
+            else:
+                _same_station(actual, common_station)
+                if not np.array_equal(actual_bounds.values, common_bounds.values):
+                    raise SchemaError("Extreme station blending needs matching verified UTC day intervals")
+        return True
+
+    @staticmethod
+    def _verified_calendar_peers(context):
+        """Track actual earlier-calendar estimates, never pool different sites or scored days."""
+        from .calendar_site_fallback import CALENDAR, verified_calendar_fallback
+
+        selected = [i for i, source in enumerate(context.sources)
+                    if source.history and source.history[-1].method == CALENDAR]
+        if not selected:
+            return None
+        if len(context.sources) != 2 or len(selected) != 1:
+            raise SchemaError("Calendar weighting requires one verified live calendar result and one independent original modeled peer")
+        donor, = selected
+        peer = context.sources[1-donor]
+        v = context.variable
+        field = peer.dataset.get(v)
+        time = peer.dataset.coords.get("time")
+        if (peer.history or field is None or time is None or field.attrs.get("recovery_mask")
+                or field.attrs.get("spatial_semantics") != "point" or not np.isfinite(field).all()):
+            raise SchemaError("Calendar weighting needs a complete independent original modeled station peer, not another filled product")
+        if any(str(a[key]).strip().casefold() not in {"utc", "etc/utc", "z", "+00:00"}
+               for a in (peer.dataset.attrs, field.attrs, time.attrs)
+               for key in ("timezone", "time_basis") if a.get(key)):
+            raise SchemaError("Calendar weighting needs the same explicit UTC clock on both original daily sources")
+        # This common guard checks true same-site IDs/position, paired daily
+        # edges, independent source identities and the earlier measured fit.
+        scope = verified_calendar_fallback(context, 1-donor)
+        return donor, scope
+
+    @staticmethod
+    def _verified_live_rf_model_peer(context):
+        """A declared RF+peer mix uses independent unscored original roles."""
+        from .native_nearest_edk import _identity, _protected, _ROLE_LABELS
+        from .station_rf_native_roles import A, BACKGROUND, CLOCK, INPUT_IDS, _is_surface
+
+        if len(context.sources)!=2:
+            return None
+        live=[(i,bundle.history[-1]) for i,bundle in enumerate(context.sources)
+              if bundle.history and bundle.history[-1].method in {A,BACKGROUND}]
+        if len(live)!=1:
+            return None
+        i,event=live[0]
+        rf=context.sources[i].dataset
+        raw=context.sources[1-i]
+        peer=raw.dataset
+        rf_field,pf=rf.get(context.variable),peer.get(context.variable)
+        ids=event.parameters.get(INPUT_IDS)
+        if (rf_field is None or not _is_surface(rf,rf_field)
+                or event.parameters.get(CLOCK)!=str(rf_field.time.values)
+                or event.parameters.get("verified_distinct_same_utc_model_covariates") is not True
+                or event.parameters.get("estimated_at_grid_centres_not_measured") is not True
+                or rf_field.attrs.get("source_role")!="model_estimate"
+                or rf_field.attrs.get("spatial_semantics")!="grid_estimate"
+                or not isinstance(ids,(list,tuple)) or len(ids)!=3 or len(set(ids))!=3
+                or not all(ids) or ids[0]!=_identity(rf) or _protected(rf.attrs,rf_field.attrs)):
+            raise SemanticError("Verified RF weighting needs the live same-UTC fitted prediction and its independent original inputs")
+        if (raw.history or pf is None or not _identity(peer) or _identity(peer) in ids
+                or peer.attrs.get("source_role") not in {"simulation","forecast","model_estimate"}
+                or pf.attrs.get("source_role",peer.attrs["source_role"]) not in {"simulation","forecast","model_estimate"}
+                or _protected(peer.attrs,pf.attrs) or any(label in peer.data_vars for label in _ROLE_LABELS)):
+            raise SemanticError("Verified RF weighting needs a distinct unscored original model peer, not a reused fit input or held data")
+        if (not _is_surface(peer,pf) or pf.time.values!=rf_field.time.values
+                or not pf.attrs.get("units") or not pf.attrs.get("physical_variable")
+                or pf.attrs.get("spatial_semantics")!="grid_estimate"
+                or not np.isfinite(pf.values).all()):
+            raise SemanticError("Verified RF weighting needs a complete original peer of the same actual UTC and compatible grid support")
+        return dict(verified_independent_RF_model_peer=True, verified_RF_peer_utc=str(rf_field.time.values),
+                    verified_RF_original_roles_distinct_from_peer=True)
+
     def compatibility(self, context):
+        from ecodata.fusion.weighted import aligned_fields
+
         index = context.parameters.get("primary_index");share = context.parameters.get("primary_share")
         reasons = []
         if context.semantic_type!="continuous":reasons.append("Primary/support averaging requires continuous variables")
@@ -51,10 +206,30 @@ class PrimaryWeightedMean:
             reasons.append("At least two sources and an explicit primary index required")
         if not isinstance(share,(int,float)) or not .5<share<1:
             reasons.append("A dominant primary share in (.5,1) required")
+        station_grid_products = {"station_grid_prior_" + method for method in ("ratio", "monthly_ratio", "affine")}
+        if any(str(source.dataset.attrs.get(key, "")) in station_grid_products
+                for source in context.sources for key in ("fusion_method", "calibration_signature")):
+            # This product intentionally retains real gauge observations beside
+            # estimates. Averaging the entire field would change those records
+            # and can erase their recovery mask. A separate estimate channel
+            # needs its own physical contract; do not just drop that provenance.
+            reasons.append("Station-grid products protect retained observations; a separate modeled estimate field is required for averaging")
+        if not reasons:
+            try:
+                self._verified_kriging_peers(context)
+                self._verified_extreme_station_peers(context)
+                self._verified_calendar_peers(context)
+                self._verified_live_rf_model_peer(context)
+                fields = aligned_fields(context.sources, context.variable)
+                for attribute in ("spatial_semantics", "temporal_semantics"):
+                    if len({field.attrs.get(attribute) for field in fields}) != 1:
+                        reasons.append("Incompatible source semantics: " + attribute)
+            except (SchemaError, SemanticError, ValueError) as exc:
+                reasons.append(str(exc))
         return Compatibility(not reasons,tuple(reasons))
 
     def run(self, context):
-        from ecodata.fusion.weighted import UncertaintyWeightedFusion, WeightedFusionConfig
+        from ecodata.fusion.weighted import UncertaintyWeightedFusion, WeightedFusionConfig, support_names
         check = self.compatibility(context)
         if not check.eligible:raise ValueError(str(check.reasons))
         n=len(context.sources);index=context.parameters["primary_index"];share=context.parameters["primary_share"]
@@ -64,7 +239,9 @@ class PrimaryWeightedMean:
             if len({s.dataset[context.variable].attrs.get(attr) for s in context.sources})!=1:
                 raise ValueError("Incompatible source semantics: "+attr)
         for source,weight in zip(context.sources,weights):
-            ds=source.dataset[[context.variable]].copy()
+            original = source.dataset
+            supports = sorted(name for name in support_names(original[context.variable]) if name in original)
+            ds=original[[context.variable, *supports]].copy()
             ds["_mix_scale"]=xr.full_like(ds[context.variable],1/np.sqrt(weight))
             ds["_mix_scale"].attrs["units"]="declared coefficient scale; not observational uncertainty"
             sources.append(EcoDataBundle(ds))
@@ -75,7 +252,41 @@ class PrimaryWeightedMean:
                 raise ValueError("Source interval supports differ")
             ds["time_bounds"]=context.sources[0].dataset.time_bounds
         ds.attrs.update(fusion_method="declared_primary_weighted_mean",uncertainty_estimated=False)
-        return AlgorithmResult(EcoDataBundle(ds,result.history),self.spec.id,dict(primary_index=index,weights=weights,uncertainty_estimated=False))
+        detail=dict(primary_index=index,weights=weights,uncertainty_estimated=False)
+        if rf_peer := self._verified_live_rf_model_peer(context):
+            detail.update(rf_peer)
+        if (calendar := self._verified_calendar_peers(context)) is not None:
+            donor, scope = calendar
+            origin = context.sources[donor].dataset
+            old_name = origin[context.variable].attrs["recovery_mask"]
+            name = context.variable + "__calendar_estimated_contributor"
+            ds[name] = origin[old_name].assign_attrs(
+                provenance="independent earlier calendar site-day estimate contributes to weighted model; not a new observation or output repair mask")
+            attrs = dict(ds[context.variable].attrs)
+            attrs.pop("recovery_mask", None)
+            attrs.update(source_role="model_estimate", ecodata_resource_provenance="model_estimate",
+                         modeled_calendar_contributor_mask=name)
+            ds[context.variable].attrs = attrs
+            ds.attrs.update(source_role="model_estimate", ecodata_resource_provenance="model_estimate")
+            ds.attrs.pop("uncertainty_covariance_assumption", None)
+            detail.update(calendar_station_pair=scope, calendar_donor_weight=weights[donor],
+                          earlier_calendar_contributor_mask=name)
+        height=self._verified_kriging_peers(context)
+        if self._verified_extreme_station_peers(context):
+            detail.update(daily_station_support_verified=True, distinct_sources_verified=True)
+        if height is not None:
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
+            detail.update(selected_height_m=height,distinct_sources_verified=True)
+        from .quality_declared_primary import RECEIPT, native_primary_model_ids
+
+        history = result.history
+        if identities := native_primary_model_ids(context):
+            # The inverse-variance implementation is only reused as a
+            # linear-combination kernel; its record is not this estimator.
+            detail[RECEIPT] = identities
+            ds.attrs.pop("uncertainty_covariance_assumption", None)
+            history = (replace(history[-1], method=self.spec.id, parameters={**detail}),)
+        return AlgorithmResult(EcoDataBundle(ds,history),self.spec.id,detail)
 
 
 def chains(stages, registry):
@@ -154,6 +365,7 @@ class Composition:
     def __init__(self, parsed, request, registry):
         from ecodata.algorithms.profile_matching import prepare_model_request, validate_model_context
         self.registry = registry
+        self.search_deadline = None
         self.request = deepcopy(request)
         self.config = request["composition"]
         allowed = {"source_stages", "post_stages", "windows", "fusion_options", "search", "coordination", "fields","reconstruction","response_profile","parallel_scoring"}
@@ -292,6 +504,8 @@ class Composition:
     def preflight(self,genome):
         """Cheap structural legality, not a claim of numerical success."""
         from ecodata.algorithms.portrait_rules import algorithm_properties
+        from .graph_bridges import needs_aligned_parents
+        needs_trial = False
         chosen={slot:self.axes[i][g] for i,(slot,g) in enumerate(zip(self.slots,genome))}
         for field in self.fields:
             req=field["request"];var=field["variable"]
@@ -326,14 +540,21 @@ class Composition:
                     grids.append(grid)
                 option=chosen[var,window["id"],"fusion"]
                 known=[g for g in grids if g is not None]
-                if known and any(g!=known[0] for g in known):return dict(status="REJECT",reason="fusion input grids differ")
-                if option.get("join_grid","target")=="target" and any(g is not None and g!=target for g in grids):return dict(status="REJECT",reason="fusion requires target grid")
+                differing = any(g != known[0] for g in known)
+                off_target = option.get("join_grid","target") == "target" and any(g != target for g in known)
+                adapt_join = ((differing or off_target) and option.get("join_grid","target") == "target"
+                              and needs_aligned_parents(option['algorithm']))
+                if differing and not adapt_join:return dict(status="REJECT",reason="fusion input grids differ")
+                if off_target and not adapt_join:return dict(status="REJECT",reason="fusion requires target grid")
                 output=known[0] if len(known)==len(grids) else None
+                if adapt_join:
+                    needs_trial = True
+                    output = None
                 for step in chosen[var,window["id"],"post"]:
                     plugin=self.registry.get(step["algorithm"])
                     if algorithm_properties(plugin)["transfer"] in {"nearest","bilinear","pchip","cubic"}:output=target
                 if output is not None and output!=target:return dict(status="REJECT",reason="terminal grid differs from requested target")
-        return dict(status="CONTRACT_COMPATIBLE",numerical_success="NOT_YET_ASSESSED")
+        return dict(status="NEEDS_BRIDGE_TRIAL" if needs_trial else "CONTRACT_COMPATIBLE",numerical_success="NOT_YET_ASSESSED")
 
     def axis(self, slot, alternatives):
         self.slots.append(slot)
@@ -488,6 +709,62 @@ class Composition:
             raise ValueError("Source has no observations in the required time window")
         return output.copy(deep=True)
 
+    def _check_planning_budget(self):
+        if self.search_deadline is not None and perf_counter() >= self.search_deadline:
+            raise TimeoutError("Composition search wall-time budget exhausted")
+
+    def _adapt_parents(self, local, algorithm, parameters, validate, original_error, trace, owner):
+        """Retry a rejected profile edge with real products from the common planner."""
+        from .autonomous_decision import Executor, canonical
+        from .graph_bridges import planned_record_bindings
+        from ecodata.core.exceptions import EcoDataError
+
+        local = replace(local, validation_reference=None)
+        executor = Executor(local, self.registry)
+        parents = [f'source:{i}' for i in range(len(local.sources))]
+        records = {p: dict(operation='source', parents=[], parameters={'source': f'source{i}'})
+                   for i, p in enumerate(parents)}
+
+        def intern(operation, inputs, values):
+            self._check_planning_budget()
+            if self.registry.get(operation).spec.requires_training and not local.parameters.get("composition_allow_training"):
+                raise ValueError("Training stage requires explicit training permission/resources")
+            row = dict(operation=operation, parents=inputs, parameters=values)
+            key = canonical(row)
+            records[key] = row
+            return key
+
+        rejected = []
+        errors = []
+        receipt = dict(planner='APE', initial_failure=str(original_error), attempts=[], rejected=rejected)
+        event = dict(owner=owner, algorithm=algorithm, adaptation=receipt, kernel_calls=0)
+        trace.append(event)
+        self._check_planning_budget()
+        for bound, steps in planned_record_bindings(self.registry, local, algorithm, parameters,
+                                                    parents, intern, rejected):
+            attempt = dict(steps=steps, inputs=bound)
+            receipt['attempts'].append(attempt)
+            try:
+                datasets = []
+                for key in bound:
+                    self._check_planning_budget()
+                    datasets.append(executor.execute(records, key)[0])
+                self._check_planning_budget()
+                result = validate(datasets)
+            except (TypeError, KeyError, ValueError, EcoDataError) as exc:
+                attempt.update(status='REJECTED', reason=str(exc))
+                errors.append(str(exc))
+                continue
+            finally:
+                event['kernel_calls'] = executor.calls
+            attempt['status'] = 'EXECUTED'
+            receipt.update(steps=steps, inputs=bound, records=records.copy())
+            return result
+        details = [*errors, *(r['reason'] for r in rejected)]
+        if details:
+            raise ValueError(f"{original_error}; APE: {'; '.join(dict.fromkeys(details))}") from original_error
+        raise original_error
+
     def run_chain(self, ds, chain, ctx, trace, owner):
         from ecodata.algorithms.dag import Artifact
         cache_key=(tuple(owner),digest(chain),Artifact("composition_stage_input",ds).fingerprint())
@@ -518,12 +795,21 @@ class Composition:
                             a=a.sel(time=stamp.to_datetime64())
                         auxiliaries.append(a)
                     local=replace(local,observations=observations,auxiliaries=tuple(auxiliaries))
-                if plugin.spec.category == "raster_constraint":
+                if plugin.spec.category == "raster_constraint" and {"lat","lon"}.issubset(part.coords):
                     local = replace(local,target_lat=tuple(part.lat.values),target_lon=tuple(part.lon.values))
-                check = plugin.compatibility(local)
-                if not check.eligible:
-                    raise ValueError(plugin.spec.id+": "+str(check.reasons))
-                result = plugin.run(local).data.dataset
+                from ecodata.core.exceptions import EcoDataError
+
+                def run_adapted(datasets):
+                    adapted = replace(local, sources=tuple(EcoDataBundle(ds) for ds in datasets))
+                    eligibility = plugin.compatibility(adapted)
+                    if not eligibility.eligible:
+                        raise ValueError(plugin.spec.id+": "+str(eligibility.reasons))
+                    return plugin.run(adapted).data.dataset
+                try:
+                    result = run_adapted([part])
+                except (ValueError, KeyError, TypeError, EcoDataError) as error:
+                    result = self._adapt_parents(local, plugin.spec.id, step["parameters"], run_adapted, error,
+                                                 trace, owner)
                 kernel_calls += 1
                 for name,coordinate in part.coords.items():
                     if coordinate.ndim==0 and name not in result.coords:result=result.assign_coords({name:coordinate})
@@ -684,9 +970,23 @@ class Composition:
                 for key in self.ids:
                     ctx = field["contexts"][key]
                     ds = self.run_chain(self.slice(self.sources[key],window),chosen[variable,window["id"],key],ctx,trace,[variable,window["id"],key])
-                    branches[key] = self.check_source(ds,field,window,require_target=fusion_option.get("join_grid","target")=="target")
-                checks.append(dict(field=variable,window=window["id"],**self.coordination_check(branches,field)))
-                fused,roles = self.fuse(branches,field,fusion_option)
+                    branches[key] = ds
+                def check_and_fuse(datasets):
+                    checked = {k:self.check_source(ds, field, window, require_target=fusion_option.get("join_grid","target")=="target")
+                               for k, ds in zip(self.ids, datasets)}
+                    coordination = self.coordination_check(checked, field)
+                    return self.fuse(checked, field, fusion_option), coordination
+                from ecodata.core.exceptions import EcoDataError
+                try:
+                    (fused, roles), coordination = check_and_fuse(branches.values())
+                except (ValueError, KeyError, TypeError, EcoDataError) as exc:
+                    # Source controls and native-common experiments prescribe the join support.
+                    if fusion_option['algorithm'].startswith('prepare.') or fusion_option.get('join_grid') == 'native_common':
+                        raise
+                    local = replace(field['contexts'][self.ids[0]], sources=tuple(EcoDataBundle(branches[k]) for k in self.ids))
+                    (fused, roles), coordination = self._adapt_parents(local, fusion_option['algorithm'], {},
+                        check_and_fuse, exc, trace, [variable,window["id"],'fusion'])
+                checks.append(dict(field=variable,window=window["id"],**coordination))
                 trace.append(dict(owner=[variable,window["id"],"fusion"],roles=roles,parents=self.ids,join_grid=fusion_option.get("join_grid","target")))
                 ctx = field["contexts"][self.ids[0]]
                 final = self.run_chain(fused,chosen[variable,window["id"],"post"],ctx,trace,[variable,window["id"],"post"])
@@ -852,7 +1152,11 @@ def submit(inputs, request, evaluation, folder, *, budget, seed, progress=None,v
         genome = engine.decode(index); key = digest(engine.plan(genome)); local = folder/"executions"/key
         execution_started=perf_counter()
         try:
-            ds,matching,trace,checks = engine.execute(genome)
+            engine.search_deadline = started + seconds
+            try:
+                ds,matching,trace,checks = engine.execute(genome)
+            finally:
+                engine.search_deadline = None
             local.mkdir(parents=True,exist_ok=True)
             product_path = local/"product.nc"
             for obj in [ds,*ds.variables.values()]:

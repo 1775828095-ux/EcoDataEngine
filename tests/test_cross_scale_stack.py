@@ -3,6 +3,7 @@ import xarray as xr
 
 from ecodata.algorithms.contracts import AlgorithmContext
 from ecodata.algorithms.cross_scale import SemanticCrossScaleStackPlugin
+from ecodata.algorithms.registered_graph import proposal_request
 from ecodata.algorithms.registry import create_default_registry
 from ecodata.algorithms.router import AlgorithmSelector
 from ecodata.core.schemas import EcoDataBundle
@@ -47,3 +48,7 @@ def test_semantic_cross_scale_stack_uses_category_fractions_and_preserves_raw_un
     assert methods["temperature"] == "bilinear"
     assert result.report["physical_detail_claim"] is False
     assert "scale.semantic_stack" in {plan.id for plan in AlgorithmSelector(create_default_registry()).recommend(context)}
+    payload = proposal_request(create_default_registry(), context, {"task": "multisource"})
+    assert payload["requirements"]["matches"]["scale.semantic_stack"]["eligible"]
+    assert not payload["sources"][0]["features"]["requested_variable_present"]
+    assert payload["sources"][0]["features"]["variables"]["landuse"]["unit"] == "1"

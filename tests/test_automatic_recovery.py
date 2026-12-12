@@ -19,6 +19,25 @@ def data(n=20):
         attrs=dict(source_id='one',crs='EPSG:4326',time_basis='UTC'))
 
 
+def test_recover_unchanged_field_without_copying_a_conflicting_or_transformed_axis():
+    from ecodata.core.recovery import restore_unchanged_field
+
+    original = data()
+    stripped = original.drop_vars("time").assign_attrs(crs=None, time_basis=None)
+    stripped.attrs.clear()
+    stripped.v.attrs.pop("units")
+    restored, fields = restore_unchanged_field(original, stripped, "v")
+    assert set(fields) == {"time", "units", "crs", "time_basis"}
+    xr.testing.assert_identical(restored.time, original.time)
+    assert restored.v.attrs["units"] == "K"
+    assert "time" not in stripped.coords and "units" not in stripped.v.attrs
+    for changed in (stripped.isel(time=slice(1, None)),
+                    stripped.assign(v=stripped.v[::-1]),
+                    stripped.assign_attrs(crs="EPSG:3857")):
+        _, recovered = restore_unchanged_field(original, changed, "v")
+        assert recovered == []
+
+
 def test_ds_evidence_is_applied_and_input_stays_readonly():
     ds=data();del ds.v.attrs['units'];before=ds.copy(deep=True)
     seen=[]

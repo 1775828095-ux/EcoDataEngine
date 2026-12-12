@@ -25,7 +25,7 @@ from ecodata.temporal.semantic import (
     recommend_time_frequency,
 )
 
-from .scan import read_selected
+from .scan import AUTOMATIC_DEEP_READ_BYTES, read_selected
 
 SPACE = {
     "raster_task.spatial.nearest": "nearest",
@@ -41,7 +41,7 @@ SPATIAL_SEEDS = ("spatial.blend", "spatial.residual_idw", "spatial.idw")
 def fields(scan, task):
     from ecodata.recognition import recognise_file
 
-    payloads = [read_selected(scan["rows"][i], limit=64*1024**2) for i, _ in task["fields"]]
+    payloads = [read_selected(scan["rows"][i], limit=AUTOMATIC_DEEP_READ_BYTES) for i, _ in task["fields"]]
     datasets = [recognise_file(scan["rows"][i]["name"], raw, record_read_source=False)[0]
                 for (i, _), raw in zip(task["fields"], payloads)]
     from ecodata.core.recovery import scan_dataset,coordinate_conflicts
@@ -520,10 +520,17 @@ def apply_time(datasets, variable, method, *, target_frequency=None, physical_qu
 
 
 def artifact(ds, name, variable):
-    raw = bytes(ds.to_netcdf(engine="h5netcdf"))
+    from ecodata.algorithms.autonomous_decision import clean
+
+    cleaned = clean(ds)
+    if "time_bounds" in ds and np.issubdtype(ds.time.dtype, np.datetime64):
+        encoding = "seconds since 1970-01-01"
+        cleaned.time.encoding["units"] = encoding
+        cleaned.time_bounds.encoding["units"] = encoding
+    raw = bytes(cleaned.to_netcdf(engine="h5netcdf"))
     with xr.open_dataset(io.BytesIO(raw)) as opened:
         xr.testing.assert_allclose(ds[variable], opened[variable])
-        for key in ("uncertainty","time_bounds","time_qc"):
+        for key in ("uncertainty", "time_bounds", "time_qc", "ecodata_gap_donor", "ecodata_gap_interpolated"):
             if key in ds:
                 xr.testing.assert_allclose(ds[key],opened[key])
     return (name,raw), dict(name=name,dimensions=dict(ds.sizes),fields=list(ds.data_vars),
@@ -551,7 +558,31 @@ def alignment_mutations(graphs,registry,components,allow_interpolation=False):
             if edits>=4:break
 
 
-def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
+def graph_trial_error(error):
+    """Carry edge diagnostics into the existing desktop trial report."""
+    report = getattr(error, "report", None) or getattr(error, "details", None) or {}
+    from ecodata.algorithms.registered_graph import failure_feedback
+    result = {"reason": str(error), "failure": failure_feedback(error)}
+    if report.get("connection_attempts"):
+        result["connection_attempts"] = report["connection_attempts"]
+    return result
+
+
+def revise_alignment(task_id, registry, context, folder, failed, evaluate):
+    from ecodata.algorithms.registered_graph import apply_prepared_recommendation
+
+    def trial(proposal):
+        result = evaluate(proposal["graph"], "deepseek_repair")
+        return {key: value for key, value in result.items() if key in {"graph", "status", "reason", "failure"}}
+
+    request = dict(task=task_id, operation="alignment")
+    if context.parameters.get("target_time_frequency"):
+        request["target_time_frequency"] = context.parameters["target_time_frequency"]
+    feedback = {key: value for key, value in failed.items() if key in {"graph", "status", "reason", "failure"}}
+    apply_prepared_recommendation(registry, context, request, folder, trial=trial, initial_failure=feedback)
+
+
+def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline,folder=None):
     from ecodata.core.exceptions import EcoDataError
     from ecodata.algorithms.contracts import AlgorithmContext
     from .recommendations import alignment_graph_components, validate_graph_option
@@ -562,20 +593,24 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
     baseline,_=apply_time(datasets,variable,methods[0],target_frequency=frequency,physical_quantity=variable)
     times=clock(baseline[0])
     components=alignment_graph_components(pipeline.registry,per_source_time=True)
-    protocol=dict(components=components,source_count=1,variable=variable)
+    protocol=dict(source_count=1,variable=variable)
     trials=[]; best=None; best_score=-1.
     def evaluate(graph,origin):
         nonlocal best,best_score
         try:
             checked=validate_graph_option(dict(graph=graph),protocol)['graph']
-            products=[];traces=[]
+            products=[];traces=[];resolved=[]
             for source,target in zip(datasets,baseline,strict=True):
                 ctx=AlgorithmContext((EcoDataBundle(source),),variable,'continuous',
                     model_constraints=dict(unit=task['unit']),parameters=dict(target_time_frequency=frequency))
-                result=pipeline.run_graph(ctx,checked)
+                result=pipeline.run_graph(ctx,checked,auto_bridge=True)
                 ds=result.data.dataset
                 if not clock(ds.sel(time=slice(times[0],times[-1]))).equals(times):
-                    raise ValueError('Output timestamps differ from required target grid')
+                    from ecodata.algorithms.dag import DAGError
+                    raise DAGError("Output timestamps differ from required target time axis",
+                                   details=dict(kind="output_contract", step=checked["output"],
+                                                actual_inputs=dict(time_count=ds.sizes.get("time")),
+                                                expected_inputs=dict(time_count=len(times), frequency=frequency)))
                 ds=ds.sel(time=times)
                 reference=target[variable]
                 xr.align(ds[variable],reference,join='exact')
@@ -584,13 +619,20 @@ def run_time_graphs(scan,task_id,task,datasets,graphs,pipeline):
                     raise ValueError('Output field conflicts with alignment contract')
                 if 'time_bounds' in target and ('time_bounds' not in ds or not ds.time_bounds.equals(target.time_bounds)):
                     raise ValueError('Output interval bounds differ from alignment contract')
-                products.append(ds);traces.append(result.report['trace'])
+                products.append(ds);traces.append(result.report['trace']);resolved.append(result.report['graph'])
             score=sum(int(np.isfinite(ds[variable]).sum()) for ds in products)
-            trials.append(dict(origin=origin,graph=checked,status='PASS',finite_values=score,traces=traces))
+            trials.append(dict(origin=origin,graph=checked,executed_graphs=resolved,status='PASS',finite_values=score,traces=traces))
             if score>best_score:best_score=score;best=products
         except (EcoDataError,ValueError,KeyError,TypeError,RuntimeError) as exc:
-            trials.append(dict(origin=origin,graph=graph,status='REJECTED',reason=str(exc)))
-    for item in graphs:evaluate(item['graph'],'recommendation')
+            trials.append(dict(origin=origin,graph=graph,status='REJECTED',**graph_trial_error(exc)))
+        return trials[-1]
+    for item in graphs:
+        evaluate(item.get('requested_graph', item['graph']), 'recommendation')
+    if best is None and folder is not None and trials:
+        context = AlgorithmContext((EcoDataBundle(datasets[0]),), variable, 'continuous',
+                                   parameters=dict(target_time_frequency=frequency),
+                                   model_constraints=dict(unit=task['unit']))
+        revise_alignment(task_id, pipeline.registry, context, folder, trials[-1], evaluate)
     for child in alignment_mutations(graphs,pipeline.registry,components,len(methods)>1):evaluate(child,'mutation')
     if best is None:raise ValueError('No valid time alignment graph: '+str([row.get('reason') for row in trials]))
     files=[];artifacts=[]
@@ -615,6 +657,15 @@ def run(scan, task_id, task, folder, model_id, progress):
     if task["action"] == "fusion" and len(set(hashes)) != len(hashes):
         raise ValueError("同一内容不能作为多个独立来源")
     target_grid = task.get("target_grid")
+    from .gap_comparison import MODEL_IDS
+    if model_id in MODEL_IDS and task["action"] == "fusion" and len(datasets) == 2:
+        from .wrf_grid_gaps import run as run_grid_gaps, static_references
+
+        if all(set(ds[variable].dims) == {"lat", "lon"} for ds in datasets):
+            task = dict(task, **static_references(scan, task, datasets[0], variable))
+        if (task.get("dual_source_gap_recovery") or not np.isfinite(datasets[0][variable]).all()) and all(
+                set(ds[variable].dims) in ({"lat", "lon"}, {"lat", "lon", "time"}) for ds in datasets):
+            return run_grid_gaps(scan, task_id, task, datasets, folder, progress, model_id=model_id)
     if target_grid is not None or (task["action"] == "fusion" and any(not _is_epsg4326(d) and {"y", "x"} <= set(d[variable].dims) for d in datasets)):
         datasets = _ensure_4326_rectilinear(datasets, variable)
     raw_prepared = datasets
@@ -643,7 +694,7 @@ def run(scan, task_id, task, folder, model_id, progress):
                 parents=['source:0'],parameters=dict(temporal_interpolation=TIME[method]))],output='aligned'))
                 for recipe in recipes for method in recipe if method in TIME]
         if graphs:
-            return run_time_graphs(scan,task_id,task,datasets,graphs,UnifiedAlgorithmPipeline(platform_registry()))
+            return run_time_graphs(scan,task_id,task,datasets,graphs,UnifiedAlgorithmPipeline(platform_registry()),folder=folder)
     if graphs:
         if task['action'] in {'align_space','align_time','convert_units'}:
             from ecodata.algorithms.contracts import AlgorithmContext
@@ -678,11 +729,12 @@ def run(scan, task_id, task, folder, model_id, progress):
                 from ecodata.core.exceptions import EcoDataError
                 from .recommendations import alignment_graph_components,validate_graph_option
                 components=alignment_graph_components(registry)
-                protocol=dict(components=components,source_count=len(bundles),variable=variable)
-                candidates=[('recommendation',item['graph'])]
+                protocol=dict(source_count=len(bundles),variable=variable)
+                candidates=[('recommendation', item.get('requested_graph', item['graph']))]
                 candidates.extend(('mutation',child) for child in alignment_mutations([item],registry,components))
                 trials=[]; best_score=-1; res=None
-                for origin,graph in candidates:
+                def evaluate(graph, origin):
+                    nonlocal res, best_score
                     try:
                         checked=validate_graph_option(dict(graph=graph),protocol)['graph']
                         harmonized_targets = [n.get('parameters', {}).get('target_unit') for n in checked.get('nodes', ())
@@ -697,14 +749,28 @@ def run(scan, task_id, task, folder, model_id, progress):
                         out=candidate.data.dataset
                         if task['action']=='align_space' and tlat is not None and (
                             not np.array_equal(out.lat,tlat) or not np.array_equal(out.lon,tlon)):
-                            raise ValueError('Output differs from target spatial grid')
+                            from ecodata.algorithms.dag import DAGError
+                            raise DAGError("Output differs from target spatial grid",
+                                           details=dict(kind="output_contract", step=checked["output"],
+                                               actual_inputs=dict(dimensions=dict(out[variable].sizes), crs=out.attrs.get("crs")),
+                                               expected_inputs=dict(grid_shape=[len(tlat), len(tlon)])))
                         if effective_unit and out[variable].attrs.get('units')!=effective_unit:
-                            raise ValueError('Output unit differs from target unit')
+                            from ecodata.algorithms.dag import DAGError
+                            raise DAGError("Output unit differs from target unit",
+                                           details=dict(kind="output_contract", step=checked["output"],
+                                               actual_inputs=dict(unit=out[variable].attrs.get("units")),
+                                               expected_inputs=dict(unit=effective_unit)))
                         score=float(np.isfinite(out[variable]).mean())
-                        trials.append(dict(origin=origin,graph=checked,status='PASS',coverage=score))
+                        trials.append(dict(origin=origin,graph=checked,executed_graph=candidate.report['graph'],
+                                           status='PASS',coverage=score,connection=candidate.report["connection"]))
                         if score>best_score:res=candidate;best_score=score
                     except (EcoDataError,ValueError,TypeError,KeyError,RuntimeError) as exc:
-                        trials.append(dict(origin=origin,graph=graph,status='REJECTED',reason=str(exc)))
+                        trials.append(dict(origin=origin,graph=graph,status='REJECTED',**graph_trial_error(exc)))
+                    return trials[-1]
+                for origin, graph in candidates:
+                    evaluate(graph, origin)
+                if res is None:
+                    revise_alignment(task_id, registry, ctx, folder/f"alignment-{index}", trials[0], evaluate)
                 if res is None:raise ValueError('No valid alignment graph: '+str(trials))
                 ds = res.data.dataset.copy()
                 ds.attrs = {k: int(v) if isinstance(v, (bool, np.bool_)) else v for k, v in ds.attrs.items()}
@@ -851,13 +917,18 @@ def run(scan, task_id, task, folder, model_id, progress):
                 request.pop("initial_algorithms")
             request=with_frozen_graphs(request,graphs)
             search_folder = folder/f"method-{index}"
-            search = submit(inputs,request,search_folder,model_id=model_id,progress=progress)
+            static_selection = task.get("static_selection_reference") if static_pair else None
+            static_confirmation = task.get("static_independent_reference") if static_pair else None
+            references = dict(validation=static_selection, evaluation=static_confirmation) if (
+                static_selection is not None or static_confirmation is not None) else {}
+            search = submit(inputs,request,search_folder,model_id=model_id,progress=progress,**references)
             if search.get("status") != "PASS" or not search.get("product"):
                 raise ValueError("原版变异寻优未生成合格产物")
             rankings = ranked_candidates(search_folder,search)
-            searches[f"{task_id} · {index}"] = dict(best=search["best"],
+            searches[f"{task_id} · {index}"] = dict(best=search.get("delivered_best") or search["best"],
+                search_folder=str(search_folder),
                 recommendation_validation=search.get('recommendation_validation',[]),
-                selected_graph=search["selected_graph"],evidence=fusion_evidence(search),
+                selected_graph=search.get("delivered_graph") or search["selected_graph"],evidence=fusion_evidence(search),
                 confirmed_initial=search["confirmed_initial"],rankings=rankings,
                 pareto_comparison=pareto_comparison(rankings),alignment_method=method,alignment_steps=alignments,
                 portrait_strategy=search.get("portrait_strategy"),soft_guidance=search.get("soft_guidance",False))

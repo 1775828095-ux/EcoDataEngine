@@ -42,6 +42,36 @@ Current scope is intentionally limited to rectilinear latitude/longitude grids.
 Native CMAQ I/O API export is not implemented; only the explicitly scoped PM2.5
 auxiliary-preparation scenario is available.
 
+## Windows 上的 V5 网格与排放后端
+
+在 D 盘仓库根目录用 **64 位 CPython 3.12** 执行以下命令。已实测版本为 3.12.10；如果 Python 启动器没有登记 3.12，可以直接使用该版本的 python.exe。桌面验收需要先配置项目主环境 `.venv` 和 pytest。
+
+```powershell
+py -3.12 tools/setup_v5_runtime.py --verify
+```
+
+安装器从 PyPI 下载 Windows wheel 到当前仓库所在盘，在 `.venv-capability-v5` 中安装 pyresample 1.35.0、emiproc 2.10.0、h5netcdf 1.8.3 和 h5py 3.16.0。完整版本清单见 `requirements-v5-grid-win-py312.txt`。已安装的电脑可运行 `py -3.12 tools/setup_v5_runtime.py --check-only --verify` 离线核对版本、导入数值内核并执行桌面回归。
+
+验收使用仓库中的 USGS 高程与 GEOS-CF 目标网格，以及欧盟 JRC EDGAR 的 CO 年均排放数据。EDGAR 案例根据年均通量推导代表日总量，再用本地确认的曲线分配到小时。测试会检查开发样本试跑、选中后的完整计算、NetCDF 回读、空间和时间分配的质量守恒，并运行两步排放组合。CMAQ/CAMx 的排放预处理需要在原生模型任务中确认。另行运行 LIIF 需要与训练记录相符的权重、固定版本的源码和深度学习依赖。
+
+## ForDs 的地形气温和气压校正
+
+在 D 盘仓库根目录使用项目主环境安装固定版本的 [ForDs 官方实现](https://github.com/leelew/ForDs/tree/c533dfa4aa65089da2dcc0035aeda536094bfe53)。
+
+```powershell
+.\.venv\Scripts\python.exe tools/setup_fords_runtime.py
+.\.venv\Scripts\python.exe tools/setup_fords_runtime.py --check-only
+.\.venv\Scripts\python.exe -m pytest tests/test_fords_runtime.py tests/test_field_workflow_fords.py
+```
+
+安装器从固定提交获取两个官方源文件及 MIT 许可证，逐文件校验 SHA-256。第二条命令可离线检查。两项内核使用项目主环境中的 NumPy、SciPy、scikit-learn、netCDF4 和 xarray。气温算法使用官方递减率拟合与地形订正，在 Windows 通过 xarray 实现其双线性插值接口。气压算法使用官方海拔与气温校正函数。任务需要提供同一时空范围内的地面气象场、参考和目标高程，气压校正还需要参考与目标温度。完整 ForDs 降水模型与 CoLM 联动各有独立的资源和验证要求。
+
+桌面真实数据测试默认从仓库上一级的 `outputs/fords-real` 读取已经准备好的 WRF 初始场和 USGS 高程，可用 `ECODATA_FORDS_INPUTS` 指向相同结构的数据目录。缺少这些文件或固定版本的后端时，pytest 会将真实案例标为跳过。验收时请检查两项真实案例均通过，并核对 NetCDF 输出的坐标、单位和气压公式。
+
+## Galileo Nano 遥感特征
+
+在已配置 PyTorch 的项目主环境中运行 `.\.venv\Scripts\python.exe tools\setup_galileo_runtime.py`，即可恢复固定版本的官方编码器、配置和许可证。安装器逐个校验文件的 SHA-256，已有且内容一致的文件可离线复核。验收命令为 `.\.venv\Scripts\python.exe -m pytest tests/test_galileo_plugin.py`。
+
 ## EcoData Engine 1.0 统一转换平台
 
 Windows 用户双击 `start_ecodata_1_0.bat`，浏览器将打开 Streamlit。界面保留

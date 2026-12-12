@@ -1,5 +1,5 @@
 """DeepSeek chooses read-only inspections; existing local gates own execution."""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from ecodata.core.temporary import TemporaryDirectory
 import json
 import base64
@@ -190,7 +190,50 @@ class FileTools:
             local_raster_references=self.local_references)
 
 
-def complete_pair_headers(tools,calls,completion,progress):
+def complete_declared_headers(tools, model, calls, completion):
+    """Read exact task-relative input headers before counting unrelated tables."""
+    from .research_dispatch import discover, input_paths
+    from .scan import safe
+
+    entries = {}
+    for display in tools.directory_members:
+        entries.setdefault(display.casefold(), []).append(display)
+    attempted = set()
+    for task in discover(tools.scan(), model, include_implicit=False):
+        parent = PurePosixPath(task["file"]).parent
+        for name in input_paths(task["request"]):
+            if not isinstance(name, str) or not safe(name) or "!/" in name or "\x00" in name:
+                continue
+            target = (parent / name).as_posix()
+            matches = entries.get(target.casefold(), [])
+            if len(matches) == 1:
+                target = matches[0]
+            if target in attempted:
+                continue
+            attempted.add(target)
+            locator = target.removeprefix(tools.root.name + "!/") if tools.root.is_file() else target
+            if len(matches) > 1:
+                error = "同一任务路径匹配到多个成员"
+            elif tools.rows.get(target, {}).get("fields") or tools.rows.get(target, {}).get("original_probe_payload"):
+                continue
+            elif calls >= 48:
+                error = "文件检查预算已用尽，该输入尚未核验"
+            else:
+                calls += 1
+                try:
+                    response = tools.call("read_header", {"path": locator})
+                    error = response.get("error") if not response["ok"] else None
+                    if not error and not tools.rows.get(target, {}).get("fields"):
+                        error = "输入文件没有可读取的科学字段"
+                except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                    error = str(exc)
+            completion.append(dict(source="declared task input", declaration=task["file"],
+                                   path=locator, target=target, ok=error is None,
+                                   **({"error": error} if error else {})))
+    return calls
+
+
+def complete_pair_headers(tools,calls,completion,progress, *, model=None):
     """Enforce the existing minimum inspection rule; headers only, not values.
 
     Names locate files and never establish physical identity. Stop at two
@@ -211,7 +254,37 @@ def complete_pair_headers(tools,calls,completion,progress):
         if response['ok'] and response.get('result',{}).get('row',{}).get('fields'):
             row = tools.rows[response['result']['row']['name']]
             inspected.add(shard_family(row) or row['name'])
+    if calls < 48 and len(completion) < 4:
+        from .research_dispatch import discover
+        if not discover(tools.scan(), model, include_implicit=False):
+            calls = complete_station_grid_header(tools, calls, completion)
     return calls
+
+
+def complete_station_grid_header(tools, calls, completion, *, eligible_paths=None):
+    """A pair of station tables can still be missing its only possible grid."""
+    data = [row for row in tools.rows.values() if row.get("fields")]
+    if len(data) < 2 or any(row["format"] not in {"CSV", "Excel", "Parquet", "TSV"} for row in data):
+        return calls
+    for row in data:
+        names = {field["name"].strip().casefold() for field in row["fields"]}
+        if not (names & {"station", "station_id", "site_no", "site_id"} and
+                names & {"lon", "longitude"} and names & {"lat", "latitude"}):
+            return calls
+    candidates = [entry["path"] for display, entry in tools.directory_members.items()
+                  if Path(display).suffix.casefold() in {".nc", ".nc4", ".netcdf", ".tif", ".tiff"}]
+    if len(candidates) != 1 or any(record.get("path") == candidates[0] for record in completion):
+        return calls
+    if eligible_paths is not None and candidates[0] not in eligible_paths:
+        return calls
+    try:
+        response = tools.call("read_header", {"path": candidates[0]})
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        response = {"ok": False, "error": str(exc)}
+    completion.append(dict(source="station tables with one grid-format candidate",
+                           path=candidates[0], ok=response["ok"],
+                           **({"error": response["error"]} if not response["ok"] else {})))
+    return calls + 1
 
 
 def complete_calpuff_controls(tools, calls, completion, progress):
@@ -270,9 +343,10 @@ def prepare_daily_shards(scan):
         scan["warnings"].append(f"同产品分片留出准备失败：{error}")
 
 
-def inspect_locally(scan, summary, reason, progress, tools):
+def inspect_locally(scan, summary, reason, progress, tools, *, bind_verified=True):
     """Continue with bounded local evidence when optional online help fails."""
     from . import discovery
+    from .research_dispatch import discover as research_tasks
     from .document_evidence import cross_check
     from .native_dependencies import CONTROL_BYTES
     assert_current(scan)
@@ -304,8 +378,14 @@ def inspect_locally(scan, summary, reason, progress, tools):
         action_required='已继续核验可读取的本地资料；只有依赖线上判断的步骤待核实。')]
     controls.sort(key=lambda card: (Path(card['path'] or tools.root.name).suffix.casefold() in {'.json','.md'},
                                     card['path'].casefold()))
+    completion = []
+    eligible_headers = {card["path"] for card in headers}
     for operation, candidates in [('read_text', controls), ('read_header', headers)]:
+        look_for_grid = operation == "read_header" and not research_tasks(
+            tools.scan(), summary["target_model"]["id"], include_implicit=False)
         for card in candidates[:4]:
+            if look_for_grid and complete_station_grid_header(tools, 0, completion, eligible_paths=eligible_headers):
+                continue
             try:
                 response = tools.call(operation, dict(path=card['path']))
                 while operation == 'read_text' and card['bytes'] <= CONTROL_BYTES and response['ok']:
@@ -318,12 +398,16 @@ def inspect_locally(scan, summary, reason, progress, tools):
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 failures.append(dict(stage='本地资料',task=card['path'] or scan['path'].name,
                                      reason=str(exc)))
+    complete_declared_headers(tools, summary["target_model"]["id"], len(tools.events), completion)
+    from .asos_station import complete_asos_documents
+    complete_asos_documents(tools, len(tools.events), completion)
     assert_current(scan)
     full = tools.scan()
     full['file_cards'] = cards
     full['document_evidence_checks'] = cross_check(full)
     full['file_agent_audit'] = dict(status='LOCAL_FALLBACK',events=tools.events,
         failures=failures,api_receipts=tools.api_receipts,inspected_files=len(full['rows']),
+        dependency_completion=completion,
         deferred_files=max(0,len(cards)-len(full['rows'])),all_files_deep_read=False,
         local_budget=dict(controls=4,headers=4,complete_control_bytes=CONTROL_BYTES,archive_controls_staging_bytes=256*1024,
             archive_header_staging_bytes=512*1024**2,members_deferred_for_staging=archive_deferred))
@@ -335,6 +419,15 @@ def inspect_locally(scan, summary, reason, progress, tools):
     approved['task_requirements'] = summary.get('task_requirements', {})
     reply = dict(mode='本地检查',failures=failures,batch_count=len(tools.api_receipts),local_checks=[],
                  api_receipts=tools.api_receipts,reused_batches=0,decisions=[],file_agent=full['file_agent_audit'])
+    if bind_verified and approved.get("task_goal") == "evaluate_gain":
+        from .catalog_decision import local_fields, materialize
+        originals, details = local_fields(full, approved)
+        bound, paired_summary, dialogue = materialize(
+            full, approved, originals, details, [(set(originals), {})], ask_implicit=False)
+        if bound:
+            reply["decisions"] = [row for item in dialogue.values() for row in item["decisions"]]
+            checked, gated = discovery.check(full, bound, reply, paired_summary, sampled_workflow=True)
+            return reply, checked, gated, bound, paired_summary, full
     return reply, [], {}, candidates, approved, full
 
 
@@ -349,7 +442,8 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
 
     structural_cards = scan.get("file_cards", [])
     files = [dict(id=f"F{number}", format=card["format"], member_bytes=card["bytes"],
-                  structure_hint=card["basis"], columns=card.get("columns"))
+                  structure_hint=card["basis"], columns=card.get("columns"),
+                  data_profile=card.get("data_profile"))
              for number, card in enumerate(structural_cards, 1)]
     receipts = tools.api_receipts
     classifications = dict(api_receipts=receipts, failures=[], reused_batches=0)
@@ -425,6 +519,7 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
             feedback(dict(batch=1, phase='file_tools', failure=None, rows=response,
                           notice=request['function']['name']))
     completion=[]
+    calls=complete_declared_headers(tools,summary["target_model"]["id"],calls,completion)
     for name,content in list(tools.documents.items()):
         locator=tools.document_locators.get(name,'')
         if not locator.endswith('.receipt.json'):continue
@@ -438,7 +533,9 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
         progress('平台补核已读取下载回执对应的数据表头，不读取完整观测数组…')
         response=tools.call('read_header',dict(path=target));calls+=1
         completion.append(dict(source='observed acquisition receipt dependency',receipt=name,path=target,ok=response['ok']))
-    calls=complete_pair_headers(tools,calls,completion,progress)
+    calls=complete_pair_headers(tools,calls,completion,progress,model=summary["target_model"]["id"])
+    from .asos_station import complete_asos_documents
+    calls=complete_asos_documents(tools,calls,completion)
     from .precipitation_partitions import shard_family
     has_daily_source = any(shard_family(row) for row in tools.rows.values())
     for display, entry in sorted(tools.directory_members.items()):
@@ -508,7 +605,8 @@ def _mock_scoped(scan, summary, tools):
     from . import catalog_decision, discovery
 
     reply, _, _, _, _, full = inspect_locally(
-        scan, summary, '模拟模式：未调用线上 DeepSeek API，使用本地检查与模拟判断。', tools.progress, tools
+        scan, summary, '模拟模式：未调用线上 DeepSeek API，使用本地检查与模拟判断。', tools.progress, tools,
+        bind_verified=False
     )
     catalogue, _ = discovery.discover(full, summary['target_model']['id'], task_goal=summary.get('task_goal', 'auto'))
     catalogue['task_requirements'] = summary.get('task_requirements', {})

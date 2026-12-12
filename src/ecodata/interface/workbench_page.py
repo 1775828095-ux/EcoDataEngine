@@ -12,10 +12,17 @@ MODELS = {"SWAT+": "swat_plus", "WRF": "wrf", "CMAQ": "cmaq",
 
 
 def input_identity(uploads, model):
+    from ecodata.interface.engineering_upload import LocalUpload
+
     digest = hashlib.sha256(model.encode())
     for upload in uploads or []:
         digest.update(upload.name.encode())
-        digest.update(hashlib.sha256(upload.getvalue()).digest())
+        if isinstance(upload, LocalUpload):
+            with upload.path.open('rb') as stream:
+                content = hashlib.file_digest(stream, 'sha256').digest()
+        else:
+            content = hashlib.sha256(upload.getvalue()).digest()
+        digest.update(content)
     return digest.hexdigest()
 
 

@@ -21,10 +21,19 @@ def _prepare_with_context(uploads, model_id, folder, progress=None, *, task=None
     uploads,saved_context=augment(uploads,model_id,progress)
     active,roles=partition_uploads(uploads,folder)
     from ecodata.models.archive_inputs import normalized_archive_scope
+    from ecodata.algorithms.uploaded_resources import resource_scope
     keep=[]
     with normalized_archive_scope(active,folder,keep=keep,progress=progress) as (active,intake,cleanup):
-        result=_prepare_uploads(active,model_id,folder,progress,task=task,request_builder=request_builder,
-                                **({'admission':admission} if admission is not None else {}))
+        with resource_scope(active) as (sources, resource_bindings):
+            try:
+                if not sources and resource_bindings:
+                    raise ValueError("已上传算法资源，但缺少对应的主数据文件")
+                result=_prepare_uploads(sources,model_id,folder,progress,task=task,request_builder=request_builder,
+                                        **({'admission':admission} if admission is not None else {}))
+            finally:
+                if resource_bindings:
+                    (folder/'uploaded_algorithm_resources.json').write_text(
+                        json.dumps(resource_bindings,ensure_ascii=False,indent=2),encoding='utf8')
         if saved_context:
             result['manifest']['saved_input_context']=saved_context
             with zipfile.ZipFile(result['archive'],'a',zipfile.ZIP_DEFLATED) as archive:
@@ -44,6 +53,11 @@ def _prepare_with_context(uploads, model_id, folder, progress=None, *, task=None
     with zipfile.ZipFile(result['archive'],'a',zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('_ecodata/temporary_cleanup.json',json.dumps(cleanup,ensure_ascii=False,indent=2))
         if intake:archive.writestr('_ecodata/archive_intake.json',json.dumps(intake,ensure_ascii=False,indent=2))
+        if resource_bindings:
+            result['uploaded_algorithm_resources']=resource_bindings
+            result['manifest']['uploaded_algorithm_resources']=resource_bindings
+            archive.writestr('_ecodata/uploaded_algorithm_resources.json',
+                             json.dumps(resource_bindings,ensure_ascii=False,indent=2))
     from ecodata.models.final_check import attach_final_check
     if progress:progress('最终检查：核对原生格式、工程引用与版本，调用已登记程序进行有界试读')
     final=attach_final_check(result,model_id,folder/'final_check')

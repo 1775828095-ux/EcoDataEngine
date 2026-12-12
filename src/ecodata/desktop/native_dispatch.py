@@ -89,7 +89,20 @@ def inspect(scan, model):
     registered = capabilities(model)
     allowed = {r["task"] for r in registered}
     single = False
-    scientific=[r for r in scan['rows'] if any(f.get('unit') and not f.get('axis') for f in r.get('fields',[]))]
+    # A station table with an unresolved unit is still a possible data input.
+    # Dropping it here makes the other grid look like a standalone component.
+    def scientific_input(row):
+        fields = row.get("fields", [])
+        if any(f.get("unit") and not f.get("axis") for f in fields):
+            return True
+        names = {f["name"].casefold() for f in fields}
+        return (bool(names & {"station", "station_id", "site_id", "site_no"})
+                and bool(names & {"latitude", "lat"}) and bool(names & {"longitude", "lon"})
+                and any(not f.get("axis") and f.get("type") in {"number", "integer", "float"}
+                        and f["name"].casefold() not in {"station", "station_id", "site_id", "site_no"}
+                        for f in fields))
+
+    scientific=[row for row in scan['rows'] if scientific_input(row)]
     if not (declared or controls) and len(scientific)==1:
         from ecodata.algorithms.profile_matching import model_table
         from ecodata.models.scientific_schema import identity

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, create_model
 
 from ecodata.algorithms.contracts import AlgorithmContext, AlgorithmSpec
 
@@ -25,6 +25,18 @@ SERIES_KINDS = (KIND_TIME_SERIES, KIND_STATION_TABLE, KIND_POINT_TABLE)
 FIELD_KINDS = (*GRID_KINDS, KIND_TIME_SERIES, KIND_POINT_TABLE, KIND_PAIRED_ESTIMATE)
 
 
+def field_geometry(dims: tuple[str, ...]) -> tuple[str, tuple[str, str] | None]:
+    """Classify the same named dimensions at preview and numerical execution."""
+    for axes in (("lat", "lon"), ("y", "x")):
+        if all(axis in dims for axis in axes):
+            return (KIND_TIMED_GRID if "time" in dims else KIND_RECTILINEAR), axes
+    if {"station", "station_id", "point"}.intersection(dims):
+        return KIND_POINT_TABLE, None
+    if "time" in dims:
+        return KIND_TIME_SERIES, None
+    return KIND_GRID, None
+
+
 class PortState(BaseModel):
     """Runtime or statically propagated data morphology flowing along a DAG edge."""
 
@@ -40,6 +52,9 @@ class PortState(BaseModel):
     unit: str | None = None
     crs: str | None = None
     has_time: bool | None = None
+    grid_identity: str | None = None
+    time_frequency: str | None = None
+    variable_present: bool | None = None
     has_uncertainty: bool = False
     source_id: str | None = None
     uses_future: bool = False
@@ -48,29 +63,21 @@ class PortState(BaseModel):
     @classmethod
     def from_dataset(cls, dataset: Any, variable: str, *, semantic_type: str = "continuous") -> "PortState":
         if dataset is None or variable not in dataset:
-            return cls(semantic_type=semantic_type)
+            return cls(semantic_type=semantic_type, variable_present=False)
         import numpy as np
 
+        from ecodata.spatial.regridding import requires_total_conservation
+
         field = dataset[variable]
+        spatial_support = field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics"))
+        if requires_total_conservation(dataset, variable, semantic_type):
+            spatial_support = "cell_total"
         dims = tuple(str(d) for d in field.dims)
-        has_time = "time" in dims
+        has_time = "time" in dims and "time" in field.coords and field.time.dims == ("time",)
         grid_shape: tuple[int, ...] = ()
         resolution: tuple[float, float] | None = None
-        if {"lat", "lon"}.issubset(dims):
-            kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
-            y_ax, x_ax = "lat", "lon"
-        elif {"y", "x"}.issubset(dims):
-            kind = KIND_TIMED_GRID if has_time else KIND_RECTILINEAR
-            y_ax, x_ax = "y", "x"
-        elif "station" in dims or "station_id" in dims or "point" in dims:
-            kind = KIND_POINT_TABLE
-            y_ax = x_ax = None
-        elif has_time:
-            kind = KIND_TIME_SERIES
-            y_ax = x_ax = None
-        else:
-            kind = KIND_GRID
-            y_ax = x_ax = None
+        kind, axes = field_geometry(dims)
+        y_ax, x_ax = axes or (None, None)
         if y_ax and x_ax and y_ax in dataset.coords and x_ax in dataset.coords:
             ny, nx = int(dataset.coords[y_ax].size), int(dataset.coords[x_ax].size)
             grid_shape = (ny, nx)
@@ -78,13 +85,29 @@ class PortState(BaseModel):
                 dy = float(abs(np.median(np.diff(np.asarray(dataset.coords[y_ax].values, dtype=float)))))
                 dx = float(abs(np.median(np.diff(np.asarray(dataset.coords[x_ax].values, dtype=float)))))
                 resolution = (round(dy, 8), round(dx, 8))
+        from hashlib import sha256
+        grid_identity = None
+        if y_ax and x_ax and y_ax in dataset.coords and x_ax in dataset.coords:
+            digest = sha256()
+            for axis in (y_ax, x_ax):
+                values = np.asarray(dataset.coords[axis].values, dtype="<f8")
+                digest.update(repr(values.shape).encode())
+                digest.update(values.tobytes())
+            grid_identity = digest.hexdigest()
+        frequency = None
+        if has_time and "time" in field.coords:
+            time = np.asarray(field.time.values)
+            if time.size >= 2 and time.ndim == 1 and np.issubdtype(time.dtype, np.datetime64):
+                steps = np.diff(time.astype("datetime64[ns]").astype("int64"))
+                if not np.isnat(time).any() and (steps > 0).all():
+                    frequency = str(int(steps[0])) + "ns" if (steps == steps[0]).all() else "irregular"
         return cls(
-            kind=kind,
+            kind=kind, grid_identity=grid_identity, time_frequency=frequency, variable_present=True,
             dims=dims,
             grid_shape=grid_shape,
             resolution=resolution,
             semantic_type=str(field.attrs.get("data_kind", semantic_type)),
-            spatial_semantics=field.attrs.get("spatial_semantics", dataset.attrs.get("spatial_semantics")),
+            spatial_semantics=spatial_support,
             temporal_semantics=field.attrs.get("temporal_semantics", dataset.attrs.get("temporal_semantics")),
             unit=field.attrs.get("units"),
             crs=dataset.attrs.get("crs"),
@@ -110,6 +133,7 @@ class PortSpec(BaseModel):
     requires_crs: bool = False
     requires_unit: bool = False
     requires_uncertainty: bool = False
+    time_frequencies: tuple[str, ...] = ()
     role: str = "input"
 
 
@@ -137,7 +161,7 @@ def is_executable_plugin(spec: AlgorithmSpec, plugin: Any = None) -> bool:
     """True only when the plugin is runtime-available and backed by real execution code."""
     if spec.status != "available":
         return False
-    if plugin is not None and type(plugin).__name__ == "CatalogOnlyPlugin":
+    if plugin is not None and not getattr(plugin, "implements_execution", True):
         return False
     return True
 
@@ -228,13 +252,14 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
         "target_levels": _param_entry(list[float], [850.0, 500.0], {"type": "array", "items": {"type": "number"}}, "Target vertical levels"),
         "log_vertical": _param_entry(bool, True, [False, True], "Interpolate in log-pressure space"),
         "vertical_coordinate": _param_entry(str | None, None, {"type": "string"}, "Vertical coordinate name"),
+        "target_vertical_unit": _param_entry(str | None, None, {"type": "string"}, "Explicit target pressure unit"),
     },
     "units.harmonize": {
         "target_unit": _param_entry(str | None, None, {"type": "unit"}, "Target physical unit (or inferred from target/sibling stream)"),
     },
     "bridge.reproject_crs": {
         "target_crs": _param_entry(str, "EPSG:4326", ["EPSG:4326", "EPSG:3857"], "Target CRS identifier"),
-        "resampling": _param_entry(Literal["nearest", "bilinear", "conservative"], "bilinear", ["nearest", "bilinear", "conservative"], "Warping resampling kernel"),
+        "resampling": _param_entry(Literal["nearest", "bilinear"], "bilinear", ["nearest", "bilinear"], "Warping resampling kernel for intensive fields"),
     },
     "bridge.grid_to_points": {
         "method": _param_entry(Literal["linear", "nearest"], "linear", ["linear", "nearest"], "Grid sampling kernel at target coordinates"),
@@ -275,14 +300,38 @@ def _family_parameter_specs(algorithm_id: str, input_contract: dict[str, Any]) -
         if algorithm_id.endswith("3d"):
             specs["vertical_unit"] = _param_entry(str, "m", ["m", "hPa"], "Vertical coordinate unit")
         return specs
+    if algorithm_id.startswith("v5.pyresample_"):
+        return {"radius_m": _param_entry(float, None, {"type": "number", "exclusiveMinimum": 0},
+                                         "Maximum search radius in metres on the declared geographic grid")}
     if algorithm_id.startswith("station.metpy_"):
         return {
             "minimum_neighbors": _param_entry(int, 3, [1, 3, 5], "Minimum neighbors for Barnes/Cressman"),
             "gamma": _param_entry(float, 0.5, [0.25, 0.5, 0.75], "Barnes smoothing parameter"),
             "search_radius": _param_entry(float | None, None, {"type": "number", "exclusiveMinimum": 0}, "Optional search radius"),
         }
+    if algorithm_id.startswith("bias.prior_series_"):
+        return {"replay_training_prefix": _param_entry(
+            bool, False, [True, False],
+            "Refit the requested prior calibration on exact earlier pairs through the resolved upstream steps",
+        )}
     if algorithm_id.startswith("bias.xsdba_"):
+        replay = {"replay_training_prefix": _param_entry(
+            bool, False, [True, False],
+            "Replay the resolved upstream simulation steps on separately bound earlier training data",
+        )} if algorithm_id in {"bias.xsdba_scaling", "bias.xsdba_dqm", "bias.xsdba_eqm", "bias.xsdba_qdm", "bias.xsdba_extreme"} else {}
+        extreme = {
+            "cluster_thresh": _param_entry(str | None, None, {"type": "string", "minLength": 1},
+                  "Explicit unit-bearing threshold on the actual source, not inferred from held data"),
+            "q_thresh": _param_entry(float, .95, {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                   "Conditional quantile among large values"),
+            "frac": _param_entry(float, .25, {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                   "Fraction used by the official extreme transition"),
+            "power": _param_entry(float, 1., {"type": "number", "exclusiveMinimum": 0},
+                   "Power used by the official extreme transition"),
+        } if algorithm_id == "bias.xsdba_extreme" else {}
         return {
+            **replay,
+            **extreme,
             "nquantiles": _param_entry(int, 20, [10, 20, 50], "Number of quantile bins"),
             "adjustment_kind": _param_entry(Literal["+", "*"], "+", ["+", "*"], "Additive or multiplicative scaling"),
         }
@@ -292,7 +341,9 @@ def _family_parameter_specs(algorithm_id: str, input_contract: dict[str, Any]) -
         }
     if algorithm_id.startswith("fusion.station_grid_"):
         return {
-            "sampling": _param_entry(Literal["nearest", "bilinear"], "nearest", ["nearest", "bilinear"], "Grid-to-station sampling mode"),
+            "sampling": _param_entry(Literal["nearest", "bilinear", "linear", "extracted"], "nearest",
+                                     ["nearest", "bilinear", "linear", "extracted"],
+                                     "Use nearest/linear on rectilinear grids; extracted on documented sampled cells"),
         }
     existing = dict(input_contract.get("parameter_domains") or {})
     out: dict[str, tuple[Any, Any, Any, str]] = {}
@@ -385,7 +436,11 @@ def _infer_ports_and_transform(spec: AlgorithmSpec, input_contract: dict[str, An
         return in_ports, out_port, xform
 
     if cat == "multi_source_fusion" or aid.startswith("fusion."):
-        if aid == "fusion.residual":
+        if aid == "fusion.spatiotemporal_detail":
+            in_ports = {name: PortSpec(name=name, accepted_kinds=(KIND_TIMED_GRID,),
+                        required_dims=("time","lat","lon"), semantic_types=sem, role=name)
+                        for name in ("first_field","second_field")}
+        elif aid == "fusion.residual":
             in_ports = {
                 "background_field": PortSpec(name="background_field", accepted_kinds=GRID_KINDS, semantic_types=sem, role="background_field"),
                 "observation_bundle": PortSpec(name="observation_bundle", accepted_kinds=(*GRID_KINDS, KIND_POINT_TABLE, KIND_STATION_TABLE), semantic_types=sem, role="observation_bundle"),
@@ -395,10 +450,17 @@ def _infer_ports_and_transform(spec: AlgorithmSpec, input_contract: dict[str, An
                 "grid": PortSpec(name="grid", accepted_kinds=(KIND_GRID, KIND_TIMED_GRID, KIND_RECTILINEAR), semantic_types=sem, role="primary"),
                 "observations": PortSpec(name="observations", accepted_kinds=(KIND_TIME_SERIES, KIND_POINT_TABLE, KIND_STATION_TABLE), semantic_types=sem, role="observations"),
             }
-        elif aid in {"fusion.uncertainty_weighted", "fusion.quality_aware"}:
+        elif aid == "fusion.uncertainty_weighted":
+            # Sigma can be present on the input or bound to the actual output
+            # support from separately approved evidence at execution.
             in_ports = {
-                "source_0": PortSpec(name="source_0", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, requires_uncertainty=(aid == "fusion.uncertainty_weighted"), role="primary"),
-                "source_1": PortSpec(name="source_1", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, requires_uncertainty=(aid == "fusion.uncertainty_weighted"), role="background"),
+                "source_0": PortSpec(name="source_0", accepted_kinds=(*GRID_KINDS, KIND_TIME_SERIES), semantic_types=sem, requires_unit=True, role="primary"),
+                "source_1": PortSpec(name="source_1", accepted_kinds=(*GRID_KINDS, KIND_TIME_SERIES), semantic_types=sem, requires_unit=True, role="background"),
+            }
+        elif aid == "fusion.quality_aware":
+            in_ports = {
+                "source_0": PortSpec(name="source_0", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, role="primary"),
+                "source_1": PortSpec(name="source_1", accepted_kinds=GRID_KINDS, semantic_types=sem, requires_crs=True, requires_unit=True, role="background"),
             }
         elif aid == "fusion.kriging_edk":
             in_ports = {"background": PortSpec(name="background", accepted_kinds=FIELD_KINDS, semantic_types=sem, role="background")}
@@ -435,6 +497,11 @@ def contract_for_spec(spec: AlgorithmSpec, plugin: Any = None) -> NodeContractSc
     ic = dict(spec.input_contract or {})
     domains, json_schema = _build_parameter_model_and_domains(spec.id, ic)
     in_ports, out_port, xform = _infer_ports_and_transform(spec, ic)
+    if "ports" in ic:
+        in_ports = {name: PortSpec(name=name, **declaration) for name, declaration in ic["ports"].items()}
+    if "port" in spec.output_contract:
+        out_port = PortSpec(name="output", **spec.output_contract["port"])
+        xform = dict(spec.output_contract.get("transform", {}))
     min_sources = int(ic.get("min_sources") or ic.get("source_arity") or len(in_ports) or 1)
     arity = ic.get("source_arity")
     return NodeContractSchema(
@@ -443,7 +510,7 @@ def contract_for_spec(spec: AlgorithmSpec, plugin: Any = None) -> NodeContractSc
         category=spec.category,
         source_arity=int(arity) if isinstance(arity, int) else None,
         min_sources=min_sources,
-        max_sources=int(arity) if isinstance(arity, int) else None,
+        max_sources=int(arity) if isinstance(arity, int) else ic.get("max_sources"),
         input_ports=in_ports,
         output_port=out_port,
         parameter_domains=domains,
@@ -452,6 +519,30 @@ def contract_for_spec(spec: AlgorithmSpec, plugin: Any = None) -> NodeContractSc
         parameter_json_schema=json_schema,
         output_transform=xform,
     )
+
+
+def validate_parameter_values(spec, parameters):
+    import math
+    for name, (annotation, _, domain, _) in _family_parameter_specs(spec.id, spec.input_contract).items():
+        if name not in parameters:
+            continue
+        try:
+            value = TypeAdapter(annotation).validate_python(parameters[name], strict=True)
+        except ValidationError as exc:
+            raise ValueError(f"Invalid parameter value for {spec.id}.{name}: {exc.errors()[0]['msg']}") from exc
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(value):
+            raise ValueError(f"Non-finite parameter for {spec.id}.{name}")
+        if not isinstance(domain, dict) or value is None:
+            continue
+        for keyword, compare in (('minimum', lambda a,b:a>=b), ('maximum', lambda a,b:a<=b),
+                                 ('exclusiveMinimum', lambda a,b:a>b), ('exclusiveMaximum', lambda a,b:a<b)):
+            if keyword in domain and not compare(value, domain[keyword]):
+                raise ValueError(f"Invalid parameter range for {spec.id}.{name}: {keyword} {domain[keyword]}")
+        if isinstance(value, (list, str)):
+            for keyword, compare in (('minItems', lambda a,b:a>=b), ('maxItems', lambda a,b:a<=b),
+                                     ('minLength', lambda a,b:a>=b), ('maxLength', lambda a,b:a<=b)):
+                if keyword in domain and not compare(len(value), domain[keyword]):
+                    raise ValueError(f"Invalid parameter length for {spec.id}.{name}: {keyword} {domain[keyword]}")
 
 
 def executable_catalog(registry) -> dict[str, NodeContractSchema]:
@@ -464,7 +555,15 @@ def port_compatible(upstream: PortState, port: PortSpec) -> tuple[bool, tuple[st
     reasons: list[str] = []
     if KIND_ANY not in port.accepted_kinds and upstream.kind not in port.accepted_kinds:
         reasons.append(f"port {port.name} expects {port.accepted_kinds}, got {upstream.kind}")
-    if port.required_dims and upstream.dims and not set(port.required_dims).issubset(upstream.dims):
+    if upstream.variable_present is False:
+        reasons.append(f"port {port.name} requires the requested field")
+    if port.requires_unit and not upstream.unit:
+        reasons.append(f"port {port.name} requires a declared unit")
+    if port.requires_crs and not upstream.crs:
+        reasons.append(f"port {port.name} requires a declared CRS")
+    if port.time_frequencies and upstream.time_frequency not in port.time_frequencies:
+        reasons.append(f"port {port.name} requires frequency {port.time_frequencies}, got {upstream.time_frequency}")
+    if port.required_dims and not set(port.required_dims).issubset(upstream.dims):
         reasons.append(f"port {port.name} missing required dims {port.required_dims} in {upstream.dims}")
     if port.semantic_types and upstream.semantic_type not in port.semantic_types:
         reasons.append(f"port {port.name} expects semantic_type in {port.semantic_types}, got {upstream.semantic_type}")
@@ -487,12 +586,18 @@ def _units_convertible(left: str, right: str) -> bool:
 def _grids_misaligned(left: PortState, right: PortState) -> bool:
     """True when two grid streams differ in CRS, shape, or spatial resolution."""
     if left.crs and right.crs and left.crs != right.crs:
-        return True
+        from pyproj import CRS
+        from pyproj.exceptions import CRSError
+        try:
+            if not CRS.from_user_input(left.crs).equals(CRS.from_user_input(right.crs)):
+                return True
+        except CRSError:
+            return True
     if left.grid_shape and right.grid_shape and left.grid_shape != right.grid_shape:
         return True
     if left.resolution and right.resolution and left.resolution != right.resolution:
         return True
-    return False
+    return bool(left.grid_identity and right.grid_identity and left.grid_identity != right.grid_identity)
 
 
 def suggest_bridge_sequence(
@@ -510,7 +615,8 @@ def suggest_bridge_sequence(
     want_unit = target_unit or obs_unit
     if want_unit and upstream.unit and upstream.unit != want_unit and _units_convertible(upstream.unit, want_unit):
         bridges.append({"algorithm": "units.harmonize", "parameters": {"target_unit": want_unit}, "reason": f"unit {upstream.unit} -> {want_unit}"})
-    if upstream.kind in GRID_KINDS and set(GRID_KINDS) & set(port.accepted_kinds):
+    permits_warp = upstream.spatial_semantics != "cell_total" and upstream.semantic_type not in {"integer_count", "cell_total"}
+    if permits_warp and upstream.kind in GRID_KINDS and set(GRID_KINDS) & set(port.accepted_kinds):
         if ref_state is not None and ref_state.kind in GRID_KINDS and _grids_misaligned(upstream, ref_state):
             bridges.append({
                 "algorithm": "bridge.reproject_crs",
@@ -666,6 +772,7 @@ def propagate_graph_states(
                     ref_parent=ref_parent,
                     obs_unit=obs_unit,
                 )
-                diagnostics.append({"node": nid, "parent": node["parents"][idx], "reasons": list(reasons), "suggested_bridges": bridges})
+                diagnostics.append({"node": nid, "port": target_port.name, "parent": node["parents"][idx],
+                                    "reasons": list(reasons), "suggested_bridges": bridges})
         states[nid] = apply_output_transform(parents, contract, node.get("parameters"))
     return states, diagnostics
