@@ -120,7 +120,7 @@ def test_product_quality_flag_bound_only_to_another_field():
 
 def test_selected_operations_keep_success_and_research_failure(tmp_path,monkeypatch):
     from ecodata.desktop import selected_processing as service, pair_processing, research_dispatch
-    monkeypatch.setattr(service,'assert_current',lambda scan:None)
+    monkeypatch.setattr(service,'assert_current',lambda scan, **kwargs:None)
     def process(scan,key,task,folder,model,progress):
         if key=='bad':raise ValueError('missing unit')
         return dict(files=[('actual.txt',b'actual product')],source_formats=['CSV'],target_format='Text',
@@ -139,7 +139,7 @@ def test_selected_operations_keep_success_and_research_failure(tmp_path,monkeypa
 
 def test_no_viable_operation_exports_diagnostic_not_fake_product(tmp_path,monkeypatch):
     from ecodata.desktop import selected_processing as service, pair_processing
-    monkeypatch.setattr(service,'assert_current',lambda scan:None)
+    monkeypatch.setattr(service,'assert_current',lambda scan, **kwargs:None)
     monkeypatch.setattr(pair_processing,'run',lambda *args:(_ for _ in ()).throw(ValueError('unit UNKNOWN')))
     result=service.run({},[('bad',dict(recipes=[],route='pair_processing'))],tmp_path,model_id='data_only')
     assert not result['processing_completed'] and result['files']==[]
@@ -306,3 +306,31 @@ def test_data_dispatch_attempts_independent_tasks_and_preserves_reasons(tmp_path
     with zipfile.ZipFile(result['archive']) as z:
         handoff=json.loads(z.read('handoff.json'))
         assert len(handoff['continuation']['decisions'])==2 and z.testzip() is None
+
+
+@pytest.mark.parametrize(("task_id", "research_runs"), [("C1:convert_units", True), ("manual:native", False)])
+def test_field_workflow_keeps_declared_research_and_failure_separate(tmp_path, monkeypatch, task_id, research_runs):
+    from ecodata.desktop import selected_processing, research_dispatch, field_workflows
+
+    monkeypatch.setattr(selected_processing, "assert_current", lambda *args, **kwargs: None)
+    monkeypatch.setattr(field_workflows, "selected_result", lambda *args, **kwargs: dict(
+        files=[("converted.nc", b"lake")], source_formats=["NetCDF"], target_format="NetCDF",
+        original_report={}, local=dict(artifacts=[], reason="conversion executed")))
+    calls = []
+    def run(scan, tasks, folder, progress, **kwargs):
+        calls.append(tasks)
+        return dict(original_archive=tmp_path / "research.zip", archive_members=[],
+                    research_records=[dict(task="task-1", tool="platform_search", label="fusion",
+                                           status="BLOCKED", reason="incomplete final field")])
+    monkeypatch.setattr(research_dispatch, "run", run)
+    scan = dict(research_tasks={"cmaq": [{"tool": "platform_search"}]})
+    tasks = [(task_id, dict(route="field_workflow", recipes=[], workflow={}))]
+    result = selected_processing.run(scan, tasks, tmp_path, model_id="cmaq")
+    assert result["files"][0][0] == "group-1-converted.nc"
+    assert bool(calls) is research_runs
+    if research_runs:
+        assert result["continuation"]["status"] == "PARTIAL"
+        assert result["research_records"][0]["status"] == "BLOCKED"
+        assert result["failed_tasks"][0]["reason"] == "incomplete final field"
+    else:
+        assert not result["failed_tasks"] and "research_records" not in result

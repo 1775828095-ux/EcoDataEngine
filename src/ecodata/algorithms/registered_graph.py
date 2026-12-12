@@ -40,9 +40,10 @@ def apply_prepared_recommendation(registry,context,request,folder,*,components=N
     if session['variables'] is not None and context.variable not in session['variables']:return request,0.
     from ecodata.algorithms.numerical_search import save
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
-    started=perf_counter();payload=proposal_request(registry,context,request)
+    started=perf_counter();payload=proposal_request(registry,context,request,include_root_probe=False)
     if components is not None:
-        payload['components']=components
+        for identifier, contract in components.items():
+            payload["algorithms"].setdefault(identifier, dict(contract, id=identifier))
         payload['resources']['named_ports']=list(resources)
         payload['graph_schema']['parents']='source:N, declared named resource, or preceding node'
         payload['binding_scope']='Native task ports are execution hints. Other Registry algorithms may be proposed and checked locally.'
@@ -184,7 +185,8 @@ def graph_signature(graph):
     return identities.get(output, output)
 
 
-def run_evidence_agent(registry, context, request, folder, *, evidence, trial, baseline, components, resources, on_wait):
+def run_evidence_agent(registry, context, request, folder, *, evidence, trial, baseline, components, resources, on_wait,
+                       public_operations=None):
     """Run only while development data are available. The caller owns final assessment."""
     from ecodata.algorithms.numerical_search import save
     from ecodata.algorithms.fusion_agent_evidence import CHECK_LIMIT
@@ -193,9 +195,14 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
     if session is None or (session['variables'] is not None and context.variable not in session['variables']):
         return None
     started = perf_counter()
-    payload = proposal_request(registry, context, request)
+    payload = proposal_request(registry, context, request, include_root_probe=False)
+    if public_operations is None:
+        for identifier, contract in (components or {}).items():
+            payload["algorithms"].setdefault(identifier, dict(contract, id=identifier))
+    else:
+        payload["algorithms"].update(public_operations)
     budget = dict(model_calls=5, checks=CHECK_LIMIT, trials=4)
-    payload.update(agent_mode='development_evidence_v1', components=components,
+    payload.update(agent_mode='development_evidence_v1',
                    evidence_tools=evidence.spec(), retained_samples=evidence.sample(), development_baseline=baseline,
                    development_input_summary=evidence.inventory(), budget=budget)
     payload['target'].pop('paired_positions', None)
@@ -267,6 +274,8 @@ def run_evidence_agent(registry, context, request, folder, *, evidence, trial, b
             trials.append(dict(id=proposal['id'], graph=proposal['graph'], **outcome))
             record['trial'] = trials[-1]
             previous_feedback = dict(status=outcome['status'], trial_id=proposal['id'])
+            if outcome.get('bound_algorithms'):
+                previous_feedback['bound_algorithms'] = outcome['bound_algorithms']
             if outcome.get('error'):
                 previous_feedback['reason'] = str(outcome['error'])[:800]
             if outcome.get('failure'):
@@ -1157,9 +1166,9 @@ def profile_sample(dataset, *, limit=4096):
     return dataset.isel(indexers) if indexers else dataset
 
 
-def proposal_request(registry, context, request):
+def proposal_request(registry, context, request, *, include_root_probe=True):
     """Reference-free public decision payload for any recommendation transport."""
-    from ecodata.algorithms.semantic_requirements import DataSemantics, EvidenceValue, SemanticFeatureExtractor, UNKNOWN
+    from ecodata.algorithms.semantic_requirements import DataSemantics, EvidenceValue, RequirementMapper, SemanticFeatureExtractor, UNKNOWN
     from ecodata.algorithms.router import AlgorithmSelector
     from ecodata.algorithms.contracts import Compatibility
     context=replace(context,validation_reference=None,
@@ -1207,20 +1216,23 @@ def proposal_request(registry, context, request):
                                   EvidenceValue(confirmed, evidence, UNKNOWN), unknown_axes, context.variable)
     else:
         raise ValueError('No actual data for a recommendation context')
-    discovery_context = replace(context, sources=tuple(EcoDataBundle(sample) for sample in samples)) if any(sampled) else context
-    discovery = discover(registry, discovery_context)
-    if any(sampled):
-        discovery["evidence_scope"] = "sampled_root_probe; full execution decides compatibility and coverage"
-    root_matches = {}
-    if not context.input_quality or context.input_quality.get('status') != 'BLOCK':
-        for row in discovery['algorithms']:
-            if row['root_eligible']:
-                root_matches[row['id']] = Compatibility(True)
-            elif row.get('missing_resources'):
-                root_matches[row['id']] = Compatibility(False, (row['reason'],))
-    decision=AlgorithmSelector(registry).decide(context,target,adapter_compatibility=root_matches,
-        semantics=semantics).as_dict()
-    decision.pop('seconds',None)
+    if include_root_probe:
+        discovery_context = replace(context, sources=tuple(EcoDataBundle(sample) for sample in samples)) if any(sampled) else context
+        discovery = discover(registry, discovery_context)
+        if any(sampled):
+            discovery["evidence_scope"] = "sampled_root_probe; full execution decides compatibility and coverage"
+        root_matches = {}
+        if not context.input_quality or context.input_quality.get('status') != 'BLOCK':
+            for row in discovery['algorithms']:
+                if row['root_eligible']:
+                    root_matches[row['id']] = Compatibility(True)
+                elif row.get('missing_resources'):
+                    root_matches[row['id']] = Compatibility(False, (row['reason'],))
+        decision = AlgorithmSelector(registry).decide(context, target, adapter_compatibility=root_matches,
+                                                      semantics=semantics).as_dict()
+        decision.pop('seconds', None)
+    else:
+        decision = dict(semantics=semantics.as_dict(), requirements=RequirementMapper().map(semantics, target).as_dict())
     for value, sample_only in zip(features, sampled):
         if sample_only:
             value["evidence_scope"] = "bounded_sample; counts, quality and inferred resolution describe the sample"
@@ -1241,8 +1253,9 @@ def proposal_request(registry, context, request):
             port_state=PortState.from_dataset(source.dataset,context.variable,semantic_type=context.semantic_type).model_dump(),
             provenance=source.dataset.attrs.get('feature_scope','Actual parsed/isolated input'))
             for i,(source,value) in enumerate(zip(context.sources, features))],
-        requirements=decision,discovery=discovery,algorithms=catalogue(registry),
-        recommendation_scope=dict(selection='full_registry', components_are='native execution hints',
+        requirements=decision, **({"discovery": discovery} if include_root_probe else {}), algorithms=catalogue(registry),
+        recommendation_scope=dict(selection='full_registry',
+                                  **({"components_are": "native execution hints"} if include_root_probe else {}),
                                   conditional_candidates='Allowed to propose; local execution verifies prerequisites'),
         target=dict(latitude=list(context.target_lat) if context.target_lat is not None else None,
             longitude=list(context.target_lon) if context.target_lon is not None else None,

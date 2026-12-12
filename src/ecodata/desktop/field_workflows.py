@@ -135,6 +135,7 @@ def _validated_run(scan, row, registry, provider, progress, trials, *, selected=
             break
         seen.add(key)
         phase = "full" if selected else "sample_preflight"
+        failed_window = None
         try:
             if selected:
                 if attempt:
@@ -179,14 +180,15 @@ def _validated_run(scan, row, registry, provider, progress, trials, *, selected=
                             diagnostic = failure_feedback(error)
                             if diagnostic["category"] in _NO_NEW_INFORMATION:
                                 raise
-                            trials.append(dict(status="FAILED", phase=phase, graph=graph, window=window.receipt(),
-                                               failure=diagnostic))
                             # Expand only for plausible data shortages, not a quality or science mismatch.
                             reason = str(error).casefold()
                             shortage = ("insufficient", "too few", "at least", "no overlap", "does not overlap",
                                         "no usable", "not enough", "time labels", "样本", "数据量")
                             if window == plan.windows[-1] or not any(item in reason for item in shortage):
+                                failed_window = window.receipt()
                                 raise
+                            trials.append(dict(status="FAILED", phase=phase, graph=graph, window=window.receipt(),
+                                               failure=diagnostic))
                         else:
                             resolved = product[2]["public_executed_graph"]
                             variant = (graph_signature(resolved), tuple(sorted(row.get("resource_bindings", {}).items())))
@@ -205,7 +207,8 @@ def _validated_run(scan, row, registry, provider, progress, trials, *, selected=
             if failure["category"] in _NO_NEW_INFORMATION:
                 trials.append(dict(status="SKIPPED_NO_NEW_INFORMATION", phase=phase, graph=graph, failure=failure))
                 return None
-            trials.append(dict(status="FAILED", phase=phase, graph=graph, failure=failure))
+            trials.append(dict(status="FAILED", phase=phase, graph=graph, failure=failure,
+                               **({"window": failed_window} if failed_window is not None else {})))
         else:
             trials.append(dict(status="PASS", phase=phase, **product[2]))
             return product
@@ -330,11 +333,20 @@ def selected_result(scan, row, *, provider=None, progress=None):
         if progress:
             progress("正在执行已锁定的整链验收；不改样本和算法图…")
         scan.setdefault("_workflow_acceptance_started", set()).add(lock.signature)
-        _, _, formal = execute(scan, row, registry=registry, plan=plan, window=lock.window, frozen_graph=frozen["graph"])
-        product = execute(scan, row, registry=registry, full=True, frozen_graph=frozen["graph"])
+        phase = "acceptance"
+        try:
+            _, _, formal = execute(scan, row, registry=registry, plan=plan, window=lock.window, frozen_graph=frozen["graph"])
+            trials.append(dict(status="PASS", phase=phase, graph=formal["public_executed_graph"]))
+            phase = "full"
+            product = execute(scan, row, registry=registry, full=True, frozen_graph=frozen["graph"])
+        except TRIAL_ERRORS as cause:
+            # Keep the frozen graph and held data local, even if production fails.
+            trials.append(dict(status="FAILED", phase=phase, graph=frozen["graph"], failure=failure_feedback(cause)))
+            error = ValueError(_reason(trials))
+            error.workflow_trials = trials
+            raise error from cause
         product[2]["formal_acceptance"] = dict(lock=lock.receipt(), score=formal["acceptance_score"],
                                                graph=formal["public_executed_graph"])
-        trials.append(dict(status="PASS", phase="acceptance", graph=formal["public_executed_graph"]))
     elif snapshot := row.get("_workflow_snapshot_graph"):
         if snapshot["original_graph"] != row["graph"] or snapshot["resources"] != row.get("resource_bindings", {}):
             raise ValueError("站点快照的算法图或资源已变化，请先重新试跑")

@@ -506,15 +506,20 @@ def run(scan, task, stage, progress=None, *, api_key=None, mock=False):
     """Compatibility task name, now a client of PlatformSearch, never a local search."""
     import xarray as xr
     from ecodata.algorithms.platform_search import submit_search
-    from .service import dump
+    from contextlib import nullcontext
+    from ecodata.algorithms.registered_graph import recommendation_session
+    from .service import dump, prepared_graph_provider
+
     inputs,request,rows,roles,inventory=public_inputs(scan,task)
     if task.get('input_sha256') and task['input_sha256']!=inventory['input_sha256']:
         raise ValueError('WRF 输入已改变，请重新准备搜索起点')
     request['recommended_graphs']=task.get('recommended_graphs',[])
     request['recommendations_frozen']=bool(request['recommended_graphs'])
     stage=Path(stage);stage.mkdir(parents=True,exist_ok=True)
-    search=submit_search(inputs,request,None,stage/'search',budget=task.get('budget',dict(
-        objective_limit=32,total_call_limit=1200,proposal_limit=80,wall_seconds=120,kernel_seconds=10)),seed=SEED,progress=progress)
+    provider = prepared_graph_provider(api_key, progress) if api_key and not mock and not request["recommendations_frozen"] else None
+    with recommendation_session(provider) if provider else nullcontext():
+        search=submit_search(inputs,request,None,stage/'search',budget=task.get('budget',dict(
+            objective_limit=32,total_call_limit=1200,proposal_limit=80,wall_seconds=120,kernel_seconds=10)),seed=SEED,progress=progress)
     if task.get('development_agent_audit'):
         from ecodata.algorithms.spatial_fusion_task import attach_agent_audit
         attach_agent_audit(search,task['development_agent_audit'],stage/'search')

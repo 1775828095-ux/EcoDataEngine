@@ -926,6 +926,7 @@ def run(scan, task_id, task, folder, model_id, progress):
                 raise ValueError("原版变异寻优未生成合格产物")
             rankings = ranked_candidates(search_folder,search)
             searches[f"{task_id} · {index}"] = dict(best=search.get("delivered_best") or search["best"],
+                search_folder=str(search_folder),
                 recommendation_validation=search.get('recommendation_validation',[]),
                 selected_graph=search.get("delivered_graph") or search["selected_graph"],evidence=fusion_evidence(search),
                 confirmed_initial=search["confirmed_initial"],rankings=rankings,

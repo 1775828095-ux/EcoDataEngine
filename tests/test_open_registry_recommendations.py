@@ -55,8 +55,7 @@ def test_catalogue_proposal_keeps_unavailable_operation_as_pending(tmp_path):
 def test_desktop_accepts_registered_graph_beyond_native_alignment_list():
     proposal = graph(("units.harmonize", {"target_unit": "mm"}))
     protocol = {"source_count": 1, "components": {"temporal.semantic": {}}, "variable": "p"}
-    with pytest.raises(ValueError, match="matching output ports"):
-        validate_graph_option({"graph": proposal}, protocol)
+    assert validate_graph_option({"graph": proposal}, protocol)["graph"] == proposal
     option = validate_graph_option({"graph": proposal}, protocol, for_recommendation=True)
     data, _ = execute_field_graph(option["graph"], platform_registry(), context(), auto_bridge=True)
     np.testing.assert_array_equal(data.p, [1., 2., 3.])
@@ -71,7 +70,8 @@ class EmptyEvidence:
         return {}
 
 
-def test_development_trial_executes_non_native_steps_and_returns_failure_evidence(tmp_path):
+@pytest.mark.parametrize("full_catalogue_only", [False, True])
+def test_development_trial_executes_non_native_steps_and_returns_failure_evidence(tmp_path, full_catalogue_only):
     runtime = SpatialGraph(dict(variable="p", unit="mm", registry_expansion=False, nonnegative=True,
                                 temporal_semantics="instantaneous", allow_training=True,
                                 physical_variable="precipitation_amount"),
@@ -89,7 +89,9 @@ def test_development_trial_executes_non_native_steps_and_returns_failure_evidenc
         turn = payload["turn"]
         if turn == 1:
             assert "constraint.series_nonnegative" in payload["algorithms"]
-            assert "constraint.series_nonnegative" not in payload["components"]
+            assert "components" not in payload and "discovery" not in payload
+            assert {spec.id for spec in runtime.registry.specs()} <= payload["algorithms"].keys()
+            assert "spatial.idw" in payload["algorithms"]
             return {"action": "propose", "graph": conditional, "reason": "Try the retained fitted model"}
         if turn == 2:
             assert "fitted coefficients" in payload["previous_feedback"]["reason"]
@@ -107,7 +109,9 @@ def test_development_trial_executes_non_native_steps_and_returns_failure_evidenc
     with recommendation_session(provider):
         receipt = run_evidence_agent(runtime.registry, context(), {"task": "spatial"}, tmp_path,
                                      evidence=EmptyEvidence(), trial=trial, baseline=[],
-                                     components=components, resources=resources, on_wait=lambda _: None)
+                                     components=components, resources=resources, on_wait=lambda _: None,
+                                     public_operations={"spatial.idw": components["spatial.idw"]}
+                                     if full_catalogue_only else None)
     assert [row["status"] for row in receipt["development_trials"]] == ["REJECTED", "PASS"]
     assert len(seen) == 3
 
@@ -195,3 +199,53 @@ def test_feedback_replans_real_graph_and_does_not_run_duplicate(tmp_path):
         reply, _ = apply_prepared_recommendation(registry, ctx, {"task": "temporal"}, tmp_path, trial=trial)
     assert executed == [first, fixed]
     assert reply["recommended_graphs"][0]["graph"] == fixed
+
+
+@pytest.mark.parametrize("stage", [
+    "plan", "algorithm", "recommendation", "station_proposal", "bayesian_revision",
+    "registered_graph", "wrf_station_gap_recommendation",
+])
+def test_all_algorithm_proposal_payloads_use_full_catalogue(stage):
+    import json
+    from ecodata.desktop import service
+
+    native = {"units.harmonize": {}}
+    task = dict(id="test", operation="fusion", field_workflow_protocol={
+        "sources": [{"id": "source:0", "field_id": "D1.F1", "field_profile": {"unit": "K"},
+                     "perturbed_samples": [280.0, 281.0]}]},
+        graph_protocol={"components": native, "source_count": 1, "sources": [{"id": "source:0"}],
+                        "legacy_recipes": "PRIVATE_SHORTCUT"},
+        allowed_recipes=[{"id": "private", "steps": ["units.harmonize"]}],
+        executable_components={"time_matching": {"station.time.exact": "exact"}},
+        pretrial_evidence={"distinguishing_steps": {"private": ["units.harmonize"]}})
+    if stage == "algorithm":
+        task["methods"] = ["units.harmonize"]
+    profile = {"variable": "air_temperature", "unit": "K"}
+    preview = service.preview(dict(stage=stage, tasks=[task], data_profiles={"D1": profile},
+                                   allowed_algorithms=[{"id": "units.harmonize"}],
+                                   allowed_recipes=task["allowed_recipes"], discovery={"root_eligible": [1]}))
+    payload = json.loads(json.loads(preview.body)["messages"][1]["content"])
+    algorithms = payload.get("algorithms") or payload["shared_algorithm_catalogue"]
+    assert {spec.id for spec in platform_registry().specs()} <= algorithms.keys()
+    assert "input_ports" in algorithms["fusion.series_missing_fallback"]
+    assert payload["data_profiles"]["D1"] == profile
+    source = payload["tasks"][0]["field_workflow_protocol"]["sources"][0]
+    assert source["perturbed_samples"] == [280.0, 281.0]
+    assert payload["tasks"][0]["time_matching_rules"] == {"station.time.exact": "exact"}
+    encoded = json.dumps(payload)
+    assert not any('"' + key + '"' in encoded for key in (
+        "allowed_algorithms", "allowed_recipes", "legacy_recipes", "components",
+        "executable_components", "distinguishing_steps", "methods"))
+    assert json.loads(preview.summary)["tasks"][0]["graph_protocol"]["components"] == native
+
+
+def test_final_selection_only_exposes_measured_results():
+    import json
+    from ecodata.desktop import service
+
+    task = dict(id="confirmation", allowed_recipes=[dict(id="R1", description="已完成独立复核")])
+    preview = service.preview(dict(stage="recommendation", final_verified_recommendation=True, tasks=[task]))
+    payload = json.loads(json.loads(preview.body)["messages"][1]["content"])
+    assert payload["tasks"][0]["verified_results"] == task["allowed_recipes"]
+    assert "allowed_recipes" not in payload["tasks"][0]
+    assert json.loads(preview.summary)["tasks"][0]["allowed_recipes"] == task["allowed_recipes"]

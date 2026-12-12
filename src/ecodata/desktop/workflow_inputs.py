@@ -92,6 +92,9 @@ def _table_field(frame, field, metadata=None):
         frame = frame.loc[retained_rows(frame.split)].reset_index(drop=True)
         if frame.empty:
             raise ValueError("No retained records in the selected table")
+    from .scan import check_station_table_labels
+
+    check_station_table_labels(frame, field)
     column = field.get("source_column") or field.get("original_header") or field["name"]
     if column not in frame or not frame.columns.is_unique:
         raise ValueError(f"Table field cannot be uniquely bound: {column}")

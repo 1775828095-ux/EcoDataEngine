@@ -115,6 +115,135 @@ def test_minimum_header_completion_is_bounded_and_does_not_infer_science(tmp_pat
     assert complete_pair_headers(tools,calls,records,lambda _:None)==calls
 
 
+@pytest.mark.parametrize("archived", [False, True])
+def test_declared_grid_is_read_after_two_unrelated_headers(tmp_path, archived):
+    from ecodata.desktop.file_agent import FileTools, complete_declared_headers
+    from ecodata.desktop.research_dispatch import Resources
+
+    data = rain().to_netcdf()
+    decl = {"schema":"ecodata.research-task.v1", "model_id":"cmaq", "tool":"platform_search",
+            "inputs":[{"role":"primary","path":"grid.nc"},{"role":"observations","path":"obs.csv"},
+                      {"role":"auxiliary","path":"missing.nc"}]}
+    members = {"case/task.json":json.dumps(decl).encode(), "case/grid.nc":data,
+               "case/obs.csv":b"station,tmpc\nA,23\n", "other/obs.csv":b"station,tmpc\nB,12\n",
+               "other/missing.nc":data}
+    if archived:
+        source = tmp_path / "dataset.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            for name, raw in members.items():
+                archive.writestr(name, raw)
+    else:
+        source = tmp_path
+        for name, raw in members.items():
+            path = source / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(raw)
+    tools = FileTools(source)
+    try:
+        for name in ("case/obs.csv", "other/obs.csv"):
+            assert tools.call("read_header", {"path":name})["ok"]
+        assert tools.call("read_text", {"path":"case/task.json"})["ok"]
+        reports = []
+        calls = complete_declared_headers(tools, "cmaq", 3, reports)
+        assert calls == 5
+        assert [(r["path"], r["ok"]) for r in reports] == [("case/grid.nc", True), ("case/missing.nc", False)]
+        scan = dict(tools.scan(), file_agent_audit={"dependency_completion":reports})
+        resources = Resources(scan, reports[0]["declaration"])
+        assert resources.get("grid.nc")[1] == data
+        with pytest.raises(ValueError, match="任务输入核验失败"):
+            resources.get("missing.nc")
+    finally:
+        tools.close()
+
+
+def test_station_tables_prompt_only_a_unique_grid_header(tmp_path):
+    from ecodata.desktop.file_agent import FileTools, complete_pair_headers
+
+    for name in ("stations.csv", "source.csv"):
+        (tmp_path/name).write_text("station,lat,lon,tmpc\nABE,41,-75,12\n")
+    (tmp_path/"grid.nc").write_bytes(rain().to_netcdf())
+    tools = FileTools(tmp_path)
+    try:
+        tools.call("list_directory", {"path":""})
+        for name in ("stations.csv", "source.csv"):
+            assert tools.call("read_header", {"path":name})["ok"]
+        completions = []
+        tools.directory_members["alternate.nc"] = {"path":"alternate.nc"}
+        assert complete_pair_headers(tools, 3, completions, lambda _:None) == 3
+        del tools.directory_members["alternate.nc"]
+        assert complete_pair_headers(tools, 3, completions, lambda _:None) == 4
+        assert [row["path"] for row in completions] == ["grid.nc"]
+        assert tools.rows["grid.nc"]["fields"]
+        assert complete_pair_headers(tools, 4, completions, lambda _:None) == 4
+    finally:
+        tools.close()
+
+
+def test_research_reference_read_is_scoped_and_local(tmp_path):
+    from ecodata.desktop.research_dispatch import Resources
+    from ecodata.desktop.scan import inventory
+
+    path = tmp_path / "fusion.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("case/test.nc", b"reference")
+        archive.writestr("other/test.nc", b"different")
+    scan = dict(path=path, signature=tuple(inventory(path)), rows=[])
+    resources = Resources(scan, "fusion.zip!/case/task.json")
+    assert resources.get_reference("test.nc") == ("test.nc", b"reference")
+    assert resources.get_reference("test.nc")[1] == b"reference"
+    assert scan["rows"] == [] and resources.remaining == 128*1024**2 - len(b"reference")
+    with pytest.raises(ValueError, match="缺失或重名"):
+        resources.get("test.nc")
+    with pytest.raises(ValueError, match="越界"):
+        resources.get_reference("../other/test.nc")
+    resources = Resources(scan, "fusion.zip!/case/task.json")
+    resources.remaining = 1
+    with pytest.raises(ValueError, match="预算"):
+        resources.get_reference("test.nc")
+
+
+@pytest.mark.parametrize("policy_scope", ["task", "request"])
+def test_current_input_refuses_external_labels_before_loading_them(tmp_path, policy_scope):
+    from ecodata.desktop.research_dispatch import platform_search
+
+    config = dict(request={}, inputs=[], evaluation={"kind":"reference_error","path":"forbidden.nc"},
+                  search_validation={"path":"forbidden.nc"})
+    (config if policy_scope == "task" else config["request"])["decision_policy"] = "current_input"
+    with pytest.raises(ValueError, match="不接收外部选择标签"):
+        platform_search(config, {}, tmp_path, None)
+
+
+@pytest.mark.parametrize("comparison", [False, True])
+def test_neural_reference_reaches_only_evaluation_port(tmp_path, monkeypatch, comparison):
+    from ecodata.desktop.research_dispatch import Resources, neural
+    from ecodata.desktop.scan import inventory
+    from ecodata.fusion import neural_experiment, neural_reconstruction
+
+    for name, value in [("background.nc", 280.), ("truth.nc", 285.)]:
+        ds = xr.Dataset({"temp":(("lat","lon"),np.full((2,2),value))},
+                        coords={"lat":[35.,36.],"lon":[-76.,-75.]}, attrs={"crs":"EPSG:4326"})
+        ds.temp.attrs["units"] = "K"
+        ds.to_netcdf(tmp_path/name)
+    (tmp_path/"stations.csv").write_text("station_id,value\nA,280\n")
+    rows = [{"name":name, "bytes":(tmp_path/name).stat().st_size, "ref":(tmp_path/name,"",None,None)}
+            for name in ("background.nc","stations.csv")]
+    scan = dict(path=tmp_path, signature=tuple(inventory(tmp_path)), rows=rows)
+    config = dict(stations={"path":"stations.csv"}, background={"path":"background.nc"},
+                  reference={"path":"truth.nc"})
+
+    def check_inputs(background, stations, **kw):
+        assert np.all(background.temp.values == 280.) and np.all(kw["evaluation_truth"].temp.values == 285.)
+        assert stations["value"].tolist() == [280] and not kw["auxiliaries"]
+        raise RuntimeError("evaluation ports verified")
+
+    module = neural_experiment if comparison else neural_reconstruction
+    method = "run_reconstruction_comparison" if comparison else "run_neural_reconstruction"
+    monkeypatch.setattr(module, method, check_inputs)
+    with pytest.raises(RuntimeError, match="evaluation ports verified"):
+        neural(config, Resources(scan, "task.json"), tmp_path, comparison=comparison)
+    assert [row["name"] for row in scan["rows"]] == ["background.nc","stations.csv"]
+
+
 def test_shared_online_recommendation_uses_checked_catalog_and_marks_fallback(monkeypatch):
     from ecodata.desktop import recommendations,service
     plan=dict(stage='recommendation',target_model={'id':'swat_plus','name':'SWAT+'},tasks=[dict(

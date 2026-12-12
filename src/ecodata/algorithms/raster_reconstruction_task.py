@@ -945,8 +945,12 @@ class CoarseObservationProjection:
         values=np.maximum(z.value,0);error=float(np.max(np.abs(operator@values-coarse)))
         if error>1e-5:raise ValueError("Coarse observation consistency tolerance exceeded")
         output=field.copy(data=values.reshape(a.shape)).sel(lat=list(context.target_lat),lon=list(context.target_lon))
+        operator_receipt = dict(
+            status="VERIFIED" if context.parameters.get("degradation_operator") is not None else "DERIVED",
+            coarse_cells=operator.shape[0], target_cells=operator.shape[1])
         out=result(context,self.spec.id,output.values,dict(solver="OSQP",solver_status=problem.status,
-            coarse_max_abs_error=error,physical_total_conservation_asserted=False))
+            coarse_max_abs_error=error,physical_total_conservation_asserted=False,
+            resource_preparation=dict(degradation_operator=operator_receipt)))
         if _selected_detail_coarse(context,context.parameters["coarse_reference"]):
             out.report["selected_live_detail_and_independent_original_coarse"]=True
             out.data.dataset.attrs["source_role"]="model_estimate"

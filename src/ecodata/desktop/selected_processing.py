@@ -150,12 +150,21 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
     research = None
     research_tasks = scan.get("research_tasks",{}).get(model_id,[])
     only_field_workflows = bool(tasks) and all(task.get("route") == "field_workflow" for _, task in tasks)
-    if research_tasks and not only_field_workflows:
+    manual_only = only_field_workflows and all(task_id.startswith("manual:") for task_id, _ in tasks)
+    research_completed = []
+    if research_tasks and not manual_only:
         from .research_dispatch import run as run_research
         try:
             research = run_research(scan,research_tasks,folder/"research",progress,api_key=api_key,mock=mock)
         except (EcoDataError,ValueError,OSError,RuntimeError,KeyError) as exc:
             failures.append(dict(task='研究附加步骤',reason=str(exc)))
+        else:
+            for record in research.get("research_records", ()):
+                task_name = f"科研任务 {record['task']} · {record['label']}"
+                if record["status"] in {"BLOCKED", "FAILED"}:
+                    failures.append(dict(task=task_name, reason=record["reason"]))
+                elif record["status"] in {"PASS", "PARTIAL"} or record.get("readback"):
+                    research_completed.append(task_name)
     original = None
     native = scan.get("native_model_probes",{}).get(model_id,{})
     if native.get("status")=="declared" and not only_field_workflows:
@@ -177,7 +186,7 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 prior=original.get('manifest',{}).get('continuation',{})
                 original['continuation']=receipt([*prior.get('decisions',[]),
                     *[decision('operation',f['task'],f['reason']) for f in failures]],
-                    [*prior.get('completed_steps',[]),'原版模型组件'])
+                    [*prior.get('completed_steps',[]),'原版模型组件',*research_completed])
                 if research:
                     original["research_archive"] = research["original_archive"]
                     original["research_records"] = research["research_records"]
@@ -185,10 +194,10 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
     assert_current(scan, exclude=folder)
     if not files and research:
         research["failed_tasks"] = failures
-        research['continuation']=receipt([decision('operation',f['task'],f['reason']) for f in failures],['研究附加步骤'])
+        research['continuation']=receipt([decision('operation',f['task'],f['reason']) for f in failures], research_completed)
         return research
     continuation=receipt([decision('operation',f['task'],f['reason']) for f in failures],
-        [r['task'] for r in reports if r['task'] not in score_only_tasks])
+        [r['task'] for r in reports if r['task'] not in score_only_tasks] + research_completed)
     if not files and not failures:
         continuation=receipt([decision('operation','processing','未找到满足契约的可执行步骤；未制造数据产品')])
     notes.extend(f"{item['task']} 处理失败：{item['reason']}" for item in failures)

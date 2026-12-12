@@ -27,7 +27,7 @@ def toolkit_request(document):
         isinstance(request,dict) and {"task","variable","unit","semantic_type"}<=request.keys())
 
 
-def discover(scan, model=None):
+def discover(scan, model=None, *, include_implicit=True):
     tasks = []
     for row in scan["rows"]:
         raw = row.get("original_probe_payload")
@@ -46,7 +46,7 @@ def discover(scan, model=None):
         tool = task.get("tool")
         label = LABELS.get(tool,"未知科研工具") if isinstance(tool,str) else "未知科研工具"
         tasks.append(dict(file=row["name"],tool=tool,label=label,request=task))
-    if model == "wrf" and not any(task["tool"] == "wrf_station_gap" for task in tasks):
+    if include_implicit and model == "wrf" and not any(task["tool"] == "wrf_station_gap" for task in tasks):
         from .wrf_station_gap import LABEL, TOOL, discover as discover_wrf_gap
         task = discover_wrf_gap(scan)
         if task:
@@ -54,22 +54,56 @@ def discover(scan, model=None):
     return tasks
 
 
+def input_paths(task):
+    """Development inputs. Evaluation references are resolved only by their local consumers."""
+    tool = task.get("tool")
+    if not isinstance(tool, str):
+        return
+    if tool == "raster_reconstruction":
+        yield task.get("input")
+    if tool == "platform_search":
+        specs = task.get("inputs", [])
+    elif tool in {"neural_reconstruction", "neural_comparison"}:
+        specs = task.get("auxiliaries", [])
+        for key in ("background", "stations"):
+            spec = task.get(key)
+            if isinstance(spec, dict):
+                yield spec.get("path")
+    else:
+        return
+    if isinstance(specs, list):
+        for spec in specs:
+            if isinstance(spec, dict):
+                yield spec.get("path")
+
+
 class Resources:
     def __init__(self, scan, declaration):
+        self.scan = scan
         self.parent = PurePosixPath(declaration).parent
         self.source = {}
         self.remaining = 128*1024**2
+        self.failed_inputs = {
+            check["target"].casefold(): check["error"]
+            for check in scan.get("file_agent_audit", {}).get("dependency_completion", [])
+            if check.get("source") == "declared task input" and not check["ok"]
+        }
         for row in scan["rows"]:
             self.source.setdefault(row["name"].replace("\\","/").casefold(),[]).append(row)
         self.cache = {}
 
-    def get(self, value):
-        if not isinstance(value,str) or not value or "\\" in value or ":" in value or "\x00" in value:
+    def _relative(self, value):
+        if not isinstance(value,str) or not value or "\\" in value or ":" in value or "\x00" in value or "!/" in value:
             raise ValueError("科研资料引用须为相对于任务 JSON 的包内路径")
         path = PurePosixPath(value)
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("科研资料引用越界")
-        key = (self.parent/path).as_posix().casefold()
+        return (self.parent/path).as_posix()
+
+    def get(self, value):
+        key = self._relative(value).casefold()
+        if key in self.failed_inputs:
+            raise ValueError(f"任务输入核验失败：{value} · {self.failed_inputs[key]}")
         rows = self.source.get(key,[])
         if len(rows)!=1:
             raise ValueError(f"科研资料缺失或重名：{value}")
@@ -81,7 +115,32 @@ class Resources:
             if len(raw)!=row["bytes"]:
                 raise ValueError("科研资料读取不完整，请重新扫描")
             self.remaining -= len(raw)
-            self.cache[key] = (path.name, raw)
+            self.cache[key] = (PurePosixPath(value).name, raw)
+        return self.cache[key]
+
+    def get_reference(self, value):
+        """Read an explicit validation asset locally, without promoting it to a candidate source."""
+        from .file_tools import selected
+
+        display = self._relative(value)
+        key = display.casefold()
+        if key in self.source or key in self.failed_inputs:
+            return self.get(value)
+        if key not in self.cache:
+            root = self.scan["path"]
+            locator = display.removeprefix(root.name + "!/") if root.is_file() else display
+            assert_current(self.scan)
+            with selected(root, locator, max_leaf_bytes=self.remaining) as (path, _, _):
+                size = path.stat().st_size
+                if size > self.remaining:
+                    raise ValueError("科研任务资料超过 128 MiB 读取预算")
+                with path.open("rb") as source:
+                    raw = source.read(size + 1)
+            assert_current(self.scan)
+            if len(raw) != size:
+                raise ValueError("科研验证资料读取不完整，请重新扫描")
+            self.remaining -= size
+            self.cache[key] = (PurePosixPath(value).name, raw)
         return self.cache[key]
 
 
@@ -118,11 +177,16 @@ def platform_search(task, resources, stage, progress):
         metadata = item.get("metadata")
         ensure_portable(metadata)
         inputs.append(SearchInput(name,item["role"],raw,metadata))
-    budget = {k:min(v,200 if k!="wall_seconds" else 120) for k,v in task.get("budget",CURRENT_INPUT_BUDGET).items()
-              if k in {"objective_limit","proposal_limit","wall_seconds","total_call_limit","probe_call_limit"}
-              and type(v) in (int,float) and v>=0}
+    limits = dict(objective_limit=200, proposal_limit=200, wall_seconds=120,
+                  total_call_limit=200, probe_call_limit=200)
+    if (request.get("processing_goal") == "spatial_fusion" and request.get("task") in {"spatial", "multisource"}
+            and not request.get("adapter")):
+        limits["total_call_limit"] = 300
+    budget = {key: min(value, limits[key]) for key, value in task.get("budget", CURRENT_INPUT_BUDGET).items()
+              if key in limits and type(value) in (int, float) and value >= 0}
     def reference(spec):
-        name,raw = resources.get(spec["path"])
+        reader = getattr(resources, "get_reference", resources.get)
+        name,raw = reader(spec["path"])
         return recognise_file(name,raw,record_read_source=False)[0]
 
     spec = task.get("evaluation",{})
@@ -179,8 +243,9 @@ def neural(task, resources, stage, *, comparison):
     if (set(config)-options or type(config.get("epochs",40)) is not int or not 1 <= config.get("epochs",40) <= 200
             or not 1 <= config.get("hidden_channels",16) <= 128 or not 1 <= config.get("n_layers",3) <= 12):
         raise ValueError("神经重构参数不支持外部模型文件，训练轮数须在 1–200")
-    def grid(spec):
-        name,raw = resources.get(spec["path"])
+    def grid(spec, *, reference=False):
+        read = getattr(resources, "get_reference", resources.get) if reference else resources.get
+        name,raw = read(spec["path"])
         confirmations = {k:spec[k] for k in ("variable","unit","timestamp","categorical") if k in spec}
         return read_experiment_grid(name,raw,**confirmations)
 
@@ -188,7 +253,7 @@ def neural(task, resources, stage, *, comparison):
     name,raw = resources.get(stations["path"])
     stations = read_experiment_stations(name,raw,value_column=stations.get("value_column","value"),unit=stations.get("unit"))
     kwargs = dict(auxiliaries=[grid(s) for s in task.get("auxiliaries",[])],
-                  evaluation_truth=grid(task["reference"]) if task.get("reference") else None,
+                  evaluation_truth=grid(task["reference"], reference=True) if task.get("reference") else None,
                   config=NeuralReconstructionConfig(**config))
     if comparison:
         report = run_reconstruction_comparison(grid(task["background"]),stations,**kwargs)
@@ -220,9 +285,16 @@ def run(scan, tasks, folder, progress=None, *, api_key=None, mock=False):
         if progress:
             progress(f"正在后台调用 · {entry['label']}")
         try:
-            data = Resources(scan,entry["file"])
+            data = Resources(scan, entry["file"])
             if tool=="platform_search":
-                outcome = platform_search(task,data,stage,progress)
+                if api_key and not mock:
+                    from ecodata.algorithms.registered_graph import recommendation_session
+                    from .service import prepared_graph_provider
+
+                    with recommendation_session(prepared_graph_provider(api_key, progress)):
+                        outcome = platform_search(task,data,stage,progress)
+                else:
+                    outcome = platform_search(task,data,stage,progress)
             elif tool=="raster_reconstruction":
                 outcome = raster(task,data,stage)
             elif tool in ("neural_reconstruction","neural_comparison"):
@@ -250,6 +322,22 @@ def run(scan, tasks, folder, progress=None, *, api_key=None, mock=False):
             record.update(status=outcome.get("status","UNKNOWN"),outcome=outcome,readback=outputs)
         except Exception as exc:
             record.update(status="BLOCKED",reason=str(exc))
+        if tool == "platform_search":
+            selection = stage / "selection_freeze.json"
+            if record["status"] == "BLOCKED" and selection.is_file():
+                try:
+                    evidence = json.loads(selection.read_text(encoding="utf-8")).get("development_scores")
+                except (OSError, ValueError):
+                    evidence = None
+                if evidence:
+                    record["development_scores"] = evidence
+            receipt = stage / "prepared_recommendation.json"
+            if receipt.is_file():
+                recommendation = json.loads(receipt.read_text(encoding="utf-8"))
+                record["recommendation"] = dict(status=recommendation["status"],
+                    attempts=len(recommendation.get("attempts", ())), audit_file=receipt.relative_to(folder).as_posix())
+            else:
+                record["recommendation"] = dict(status="NOT_REACHED" if api_key and not mock else "LOCAL_ONLY")
         record["seconds"] = round(perf_counter()-started,3)
         records.append(record)
     manifest = folder/"research_report.json"

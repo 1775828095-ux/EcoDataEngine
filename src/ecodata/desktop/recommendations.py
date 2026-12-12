@@ -97,12 +97,16 @@ def display_record(row):
 def attach_samples(scan, pairs):
     from .holdout_plan import export_field
     from .sample_values import RECOMMENDATION_SAMPLE_LIMIT
+    from .workflow_resources import protected_metadata
 
     samples={}
     for pair in pairs:
         for field in pair.get("pair_details",[]):
             fid=field.get("id","")
             if fid not in pair["fields"]:
+                continue
+            if protected_metadata(field):
+                field.update(perturbed_samples=[], recommendation_sample_basis="protected_input")
                 continue
             if fid not in samples:
                 try:
@@ -113,7 +117,10 @@ def attach_samples(scan, pairs):
                         raise ValueError("invalid field")
                     row=scan["rows"][index]
                     selected=row["fields"][offset]
-                    payload=export_field(scan,index,selected,phase="recommendation",limit=RECOMMENDATION_SAMPLE_LIMIT)
+                    if any(protected_metadata(item) for item in (row, row.get("metadata", {}), selected)):
+                        payload = dict(basis="protected_input", perturbed_samples=[])
+                    else:
+                        payload=export_field(scan,index,selected,phase="recommendation",limit=RECOMMENDATION_SAMPLE_LIMIT)
                     samples[fid]=(
                         payload.get("perturbed_samples",[]),
                         (payload.get("sampling") or {}).get("basis") or payload.get("basis"),
@@ -253,13 +260,14 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
         raise ValueError("没有通过首页核验的任务")
     # Samples are added only to the candidate-specific recommendation request.
     if sampled_workflow:
-        joint = [task for task in tasks if task["operation"] == "fusion" and task["allowed_recipes"]
-                 and not task["advisory_only"]]
+        joint = [task for task in tasks if task["operation"] == "fusion" and not task["advisory_only"]]
         if scan.get("on_demand"):
             from .holdout_plan import reserve_station_fields
 
             reserve_station_fields(scan, gated, joint)
-        attach_samples(scan, [task["context"] for task in joint if not task['context'].get('station_group')])
+        if include_samples:
+            attach_samples(scan, [task["context"] for task in tasks if not task['context'].get('station_group')
+                                  and not task.get("advisory_only")])
         if scan.get("on_demand"):
             from .holdout_plan import freeze
             from .shared_samples import attach_shared_samples, mark_shared_consumers
@@ -277,17 +285,18 @@ def make_request(scan, approved, checked, gated, *, local_checks=(), include_sam
                     sample_counts[field["id"]] = len(field.get("perturbed_samples", ()))
             task["sample_complete"] = bool(sample_counts) and all(sample_counts.values())
             options = task["allowed_recipes"]
-            shared_steps = set(options[0]["steps"]).intersection(*(option["steps"] for option in options[1:]))
+            shared_steps = (set(options[0]["steps"]).intersection(*(option["steps"] for option in options[1:]))
+                            if options else set())
             task["pretrial_evidence"] = dict(
                 source_sample_counts=sample_counts,
                 sample_comparison="unpaired_perturbed_examples",
-                shared_steps=[step for step in options[0]["steps"] if step in shared_steps],
+                shared_steps=[step for step in options[0]["steps"] if step in shared_steps] if options else [],
                 distinguishing_steps={option["id"]: [step for step in option["steps"] if step not in shared_steps]
                                       for option in options},
                 comparison_baseline="preserve_primary_source",
             )
         # A prerequisite is already included in the fixed recipe for this pair.
-        covered = {task["candidate"] for task in joint if task["route"] in {
+        covered = {task["candidate"] for task in joint if task["allowed_recipes"] and task["route"] in {
             "indexed_table_recipe", "windowed_grid_recipe", "station_grid", "independent_grid_search"}}
         tasks = [task for task in tasks if task["candidate"] not in covered or task["operation"] not in {
             "align_space", "align_time", "compare_station_grid"}]
@@ -800,7 +809,7 @@ def recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, 
 
 
 def _recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None, on_request=None, scan=None, gated=None):
-    """One shared online recommendation protocol over the checked recipe catalog."""
+    """One online protocol over the full registry and task-scoped evidence."""
     from . import service
     station_tasks = [task for task in plan["tasks"] if task.get("route") == "station_grid"
                      and task["operation"] == "fusion" and task.get("requires_sample_acceptance")
@@ -827,7 +836,7 @@ def _recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None,
     receipts=[]
     followup = {}
     try:
-        if progress:progress('DeepSeek正在从已核验的具体算法组合中推荐；推荐仍须真实数值验证')
+        if progress:progress('DeepSeek 正在根据完整算法目录和任务证据构图，候选由平台本地试跑')
         may_request = bool(scan and scan.get("on_demand") and not plan.get("final_verified_recommendation"))
         outbound = dict(plan, can_request_recommendation_evidence=True) if may_request else plan
         approved=service.preview(outbound)
@@ -1136,7 +1145,13 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
     receipts = []
 
     def send(payload):
-        preview = service.preview(payload)
+        task = tasks[payload["task"]]
+        scoped_ids = {item["field_id"] for item in task.get("field_workflow_protocol", {}).get("sources", ())}
+        scopes = {item.split(".", 1)[0] for item in scoped_ids}
+        context = task.get("context", {})
+        preview = service.preview(dict(payload, context=context,
+                                       data_profiles={key: value for key, value in plan.get("data_profiles", {}).items()
+                                                      if key in scopes}))
         return service.send(preview, preview.digest, mock, api_key=api_key, on_progress=progress,
                             on_receipt=receipts.append)
 
@@ -1222,10 +1237,14 @@ def finalize_recipes(plan, rows, *, mock, api_key, progress):
                 text = f"{option['description']}。{evidence}"
                 recipes.append(dict(option, description=text))
         if recipes:
-            tasks.append(dict(id=task["id"], candidate=task["id"], operation=task["operation"], context={},
-                              allowed_recipes=recipes, engineering_note="仅从通过本地验收的完整方案中确认"))
+            tasks.append(dict(id=task["id"], candidate=task["id"], operation=task["operation"],
+                              context=task.get("context", {}), allowed_recipes=recipes,
+                              engineering_note="仅确认通过本地验收的结果"))
+    reviewed_sources = {fid.split(".", 1)[0] for task in tasks for fid in task["context"].get("fields", ())
+                        if isinstance(fid, str)}
     reviewed = dict(stage="recommendation", target_model=plan["target_model"], tasks=tasks,
-                    final_verified_recommendation=True)
+                    data_profiles={key: value for key, value in plan.get("data_profiles", {}).items()
+                                   if key in reviewed_sources}, final_verified_recommendation=True)
     selected, receipt = recommend_plan(reviewed, [], mock=mock, api_key=api_key, progress=progress)
     if receipt["status"] == "PLATFORM_FALLBACK":
         return receipt

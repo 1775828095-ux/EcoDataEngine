@@ -3,7 +3,7 @@ from math import isfinite
 from pathlib import PurePosixPath
 
 
-FAMILY_NAMES = {"SINGLE_SOURCE": "单源", "MULTISOURCE": "多源"}
+FAMILY_NAMES = {"SINGLE_SOURCE": "单源", "MULTISOURCE": "融合"}
 SELECTION_REFERENCES = {
     'OBSERVATION_HOLDOUT': '留出的观测样本',
     'HELD_STATION_OBSERVATIONS': '留出的站点观测',
@@ -34,6 +34,17 @@ PUBLIC_AXES = {
 }
 
 
+def plan_name(steps, family=None):
+    from .recommendations import ALGORITHM_NAMES
+
+    single_names = {
+        "spatial.residual_idw": "残差反距离权重校正",
+        "spatial.blend": "同源估计加权组合",
+    } if family == "SINGLE_SOURCE" else {}
+    return " + ".join(single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
+                      for step in steps)
+
+
 def collect_steps(key, graphs):
     operations = []
     seen = set()
@@ -45,20 +56,32 @@ def collect_steps(key, graphs):
         row = graphs[node]
         for parent in row.get("parents", []):
             visit(parent)
-        if row["operation"] in METHODS:
+        if row["operation"] not in {"source", "spatial.source", "spatial.observations",
+                                    "spatial.auxiliary", "resource.state"}:
             operations.append(row["operation"])
 
     visit(key)
     # Source nodes are inputs when a numerical operation is present.
-    return [op for op in operations if op != "spatial.source"] or ["spatial.source"]
+    return operations or ["spatial.source"]
 
 
 def searches(result):
     if result.get("search"):
         return {"本次任务": dict(rankings=result["rankings"], evidence=result["fusion_evidence"],
+                                search_folder=result.get("search_folder"),
                                 confirmed_initial=result["search"].get("confirmed_initial", []),
                                 seed_usage=result.get('seed_usage'))}
     return result.get("grid_searches") or result.get("batch_searches") or {}
+
+
+def search_alignment(result, search):
+    if search.get("alignment_steps"):
+        return search["alignment_steps"]
+    if result.get("mode") == "independent_grid_search" or search.get("backend") == "independent_grid_search":
+        return ("spatial.regrid.conservative",)
+    if search.get("backend") == "native_reference_search":
+        return ("reference.native_grid_support",)
+    return ()
 
 
 def conversion_reason(result, output, axes):
@@ -297,14 +320,14 @@ def station_gap_parameters(params):
 
 
 def station_gap_card(row, format_line):
-    from .wrf_station_gap import CATALOG
+    from .wrf_station_gap import CATALOG, SINGLE
 
     data = row["outcome"]
     state = data["status"]
     candidate = data.get("candidate")
     delivered = data["delivered_recipe"]
     selection = data["recommended"]
-    title = CATALOG[(candidate or delivered)["method"]][0]
+    title = CATALOG[delivered["method"]][0]
     baseline = data["best_single"]
     baseline_name = CATALOG[baseline["method"]][0]
     final_scores = {(entry["method"], tuple(sorted(entry["parameters"].items()))): entry["metrics"]
@@ -313,7 +336,7 @@ def station_gap_card(row, format_line):
     def metrics(recipe):
         return final_scores.get((recipe["method"], tuple(sorted(recipe["parameters"].items())))) or {}
 
-    parameters = station_gap_parameters((candidate or delivered)["parameters"])
+    parameters = station_gap_parameters(delivered["parameters"])
     rounds = data["recommendation_rounds"]
     reason = f"本地比较 {len(final_scores)} 套冻结方案。"
     if candidate:
@@ -342,7 +365,8 @@ def station_gap_card(row, format_line):
                    "PUBLISHED_REPLAY_ONLY": "旧版历史批次记录，请重新运行以生成融合结果"}.get(state, state)
         reason = f"{outcome}。本批实际输出采用{CATALOG[delivered['method']][0]}。{reason}"
     selection_label = "本批推荐" if state == "BATCH_RECOMMENDED" else "融合通过留出验收"
-    return dict(task=row["label"], title=title, selected=selection,
+    family = "单源" if delivered["method"] in SINGLE else "融合"
+    return dict(task=row["label"], title=title, selected=selection, source_type=family,
                 metrics=metrics(delivered) if selection else {}, methods=[], performed=True,
                 parameters=parameters, proxy=False, format_line=format_line, reason=reason,
                 selection_reason=reason, selection_label=selection_label, summary_label=selection_label,
@@ -357,18 +381,10 @@ def cards(result, check):
     items = []
     for task, search in searches(result).items():
         proxy = search["evidence"].get("reference_basis") in {'PRIMARY_GRID_RECONSTRUCTION_PROXY','REDUCED_SCALE_PRODUCT_RECONSTRUCTION','COARSE_PRODUCT_RECONSTRUCTION_ONLY'}
+        alignment = search_alignment(result, search)
         for row in search["rankings"]:
             methods = row.get("steps") or [row["algorithm"]]
-            labels = [METHODS.get(op, (op, ""))[0] for op in methods]
-            alignment = search.get("alignment_steps") or ()
-            if alignment:
-                labels.insert(0,recipe_name(alignment))
-            elif result.get("mode") == "independent_grid_search" or search.get("backend")=="independent_grid_search":
-                alignment = ('spatial.regrid.conservative',)
-                labels.insert(0, "保守重网格")
-            elif search.get("backend")=="native_reference_search":
-                alignment = ('reference.native_grid_support',)
-                labels.insert(0, "卫星质量筛选与网格聚合")
+            title = plan_name([*alignment, *methods], row["family"])
             benefit = "，再".join(dict.fromkeys(METHODS.get(op, ("", ""))[1] for op in methods
                                                if op in METHODS))
             params = " · ".join(f"{name}={value:g}" for name, value in (row.get("parameters") or {}).items()
@@ -411,7 +427,7 @@ def cards(result, check):
             if row['selected']:
                 alternative=next((candidate['metrics'] for candidate in search['rankings']
                                   if not candidate['selected'] and candidate.get('metrics')),None)
-            items.append(dict(task=task, title=" → ".join(labels), family=FAMILY_NAMES.get(row["family"], ""),
+            items.append(dict(task=task, title=title, source_type=FAMILY_NAMES.get(row["family"], ""),
                               rank=row["rank"], selected=row["selected"], metrics=row["metrics"], audit=audit,
                               methods=methods, parameters=params, proxy=proxy, format_line=format_line,
                               selection_label=('默认保留' if search['evidence'].get('delivery_status')=='BASELINE_RETAINED' else '探索候选' if review and not review['recommended'] else '本次最优'),
@@ -438,7 +454,8 @@ def cards(result, check):
                 coverage_note = (f"单源覆盖率 {one_coverage:.1%}，双源覆盖率 {two_coverage:.1%}"
                                  if one_coverage is not None and two_coverage is not None else "没有可用遮点评分样本")
                 fused_default = gap.get("fused_default", gap["independent_accuracy_confirmed"])
-                items.append(dict(task=entry['task'], title="原始缺口恢复对照", family="补缺试跑",
+                items.append(dict(task=entry['task'], title="第二源优先补缺与剩余插值",
+                                  source_type="融合" if gap["donor_cells"] else "单源",
                                   rank=1, selected=fused_default,
                                   proxy=not gap["independent_accuracy_confirmed"], metrics={},
                                   audit=[gap_status, f"第二源贡献 {metrics['donor_cells']} 点，后续插值 {metrics['interpolated_cells']} 点",
@@ -448,7 +465,7 @@ def cards(result, check):
                                   reason=("融合通过独立参考复检" if gap["independent_accuracy_confirmed"] else
                                           "融合通过预留日期的恢复复检") if fused_default else "独立精度待确认"))
                 if not fused_default:
-                    items.append(dict(task=entry['task'], title="单源插值", family="补缺对照", rank=2,
+                    items.append(dict(task=entry['task'], title="主源插值", source_type="单源", rank=2,
                                       selected=True, proxy=True, metrics={}, audit=["默认文件 " + gap["default_file"]],
                                       selection_label="默认交付", reason="融合候选可单独下载试用"))
             if grid_coverage := report.get('joint_grid_coverage'):
@@ -517,9 +534,11 @@ def cards(result, check):
                 title=recipe_name(methods)
                 mutation=report.get('mutation_search')
                 if mutation is not None:
+                    from .result_summary import station_method
+
                     best=mutation.get('best') or {};metrics=dict(best.get('metrics') or {})
-                    if metrics:metrics['count']=metrics['denominator']
-                    operations=[t['operation'] for t in best.get('trace',[]) if t.get('operation') not in {None,'source','resource.state'}]
+                    if metrics:metrics['count']=metrics.get('count') or metrics['denominator']
+                    operations, source_family = station_method(best, paired=bool(mutation.get("paired_protocol")))
                     final=mutation.get('independent_evaluation') or {}
                     baseline=mutation.get('baseline_final') or {}
                     review=mutation.get('recommendation_review')
@@ -556,7 +575,10 @@ def cards(result, check):
                         reason='本次增强候选未获推荐。'
                     else:
                         reason='精度改善以独立复核记录为准。'
-                    items.append(dict(task=entry['task'],title='公共变异选型 · '+str(mutation.get('station','')),
+                    source_type = FAMILY_NAMES.get(source_family, "来源待核验")
+                    algorithm = plan_name(operations, source_family) if operations else "未取得算法记录"
+                    items.append(dict(task=entry['task'],title=f"{algorithm} · {mutation.get('station', '')}".strip(' ·'),
+                        source_type=source_type if best else "",
                         family='实际数值变异',rank=1,selected=recommended,metrics=metrics,methods=operations,steps=operations,
                         parameters='',proxy=False,format_line=format_line,performed=bool(mutation.get('product')),audit=audit,
                         selection_reason='从已注册且契约相容的算法生成图，以真实验证误差选型；不是全局最优保证。',
@@ -564,7 +586,7 @@ def cards(result, check):
                     if review is not None and not recommended and retained:
                         score=mutation.get('baseline_selection') or {}
                         raw=dict(score,count=score['denominator']) if {'RMSE','MAE','denominator'} <= score.keys() else {}
-                        items.append(dict(task=entry['task'],title='默认背景 · 候选可试用但未确认' if review.get('candidate_trial_available') else '背景保留 · 增强方案未通过推荐关卡',family='保守交付',rank=2,
+                        items.append(dict(task=entry['task'],title="保留原始背景",source_type="单源",rank=2,
                             selected=True,metrics=raw,methods=['source'],steps=['source'],parameters='',proxy=False,
                             selection_label='默认保留',selection_reason='增强方案未通过预先固定的分块复检关卡；不重新选图、不重抽样，默认保留背景。',
                             selection_reference='相同队列背景对照',
@@ -573,7 +595,7 @@ def cards(result, check):
                             reason='按预定规则保留原始背景。' if raw else '已保留原始背景，本次未记录完整的中段背景评分。'))
                     elif mutation.get('baseline_score_status')=='SCORED':
                         score=mutation['baseline_selection']
-                        items.append(dict(task=entry['task'],title='背景评分 · '+str(mutation['station']),
+                        items.append(dict(task=entry['task'],title='保留原始背景 · '+str(mutation['station']),source_type="单源",
                             selected=False,metrics=dict(score,count=score['denominator']),methods=['source'],
                             parameters='',proxy=False,format_line=format_line,performed=True,
                             reason='在该站点的中段配对观测上计算，用作候选融合方案的对照。'))
@@ -589,7 +611,7 @@ def cards(result, check):
                 for rank,(name,metrics) in enumerate(sorted(
                         [("background",baseline),("corrected",score)],key=lambda item:(report['selection_baseline' if item[0]=='background' else 'selection_correction']['rmse'] if report.get('protocol')=='station_grid_chronological_v2' else item[1]['rmse'])),1):
                     items.append(dict(task=entry["task"],title=title if name=="corrected" else "原始格点单源基线",
-                        family="订正试跑" if name=="corrected" else "单源",rank=rank,selected=name==selected,
+                        source_type="融合" if name=="corrected" else "单源",rank=rank,selected=name==selected,
                         metrics=dict(RMSE=metrics["rmse"],MAE=metrics["mae"],count=metrics["count"]),
                         audit=([f"中段验证选型：背景RMSE {report['selection_baseline']['rmse']:.4g}，订正RMSE {report['selection_correction']['rmse']:.4g}",
                                 '后段复核：'+report.get('effect_confirmation','未确认')+'；不参与选型；不代表区域空间泛化'] if report.get('protocol')=='station_grid_chronological_v2' else []),
@@ -623,8 +645,52 @@ def cards(result, check):
         if row.get("tool") == "wrf_station_gap" and row.get("outcome"):
             items.append(station_gap_card(row, format_line))
             continue
+        if trial := row.get("development_scores"):
+            baseline = trial.get("baseline")
+            comparison = [f"同一开发样本的单源 RMSE {baseline['RMSE']:.5g}"] if baseline and baseline.get("RMSE") is not None else []
+            items.append(dict(task=row["label"], title="开发试跑 · 有评分，整幅产物未通过",
+                              selected=False, performed=True, metrics=trial["selected"]["metrics"],
+                              methods=[], parameters="", proxy=False, format_line=format_line,
+                              reason=f"{trial['evaluated']} 条图已试跑，{trial['scored']} 条有评分。独立确认尚未完成。",
+                              audit=comparison))
         status = {"PASS":"已执行","PARTIAL":"部分方案完成","BLOCKED":"条件不足"}.get(row["status"],row["status"])
         reason = row.get("reason") or f"原版服务返回 {row['status']}，已读回 {len(row.get('readback',[]))} 份 NetCDF。"
+        outcome = row.get("outcome", {})
+        deployment = outcome.get("current_input_deployment", {})
+        fallback = deployment.get("candidate_background_fallback") or {}
+        records = (outcome.get("selected_graph") or {}).get("records", {})
+        review = outcome.get("recommendation_review") or {}
+        baseline_retained = outcome.get("delivery_status") == "BASELINE_RETAINED"
+        candidate = outcome.get("candidate_product") or outcome.get("product")
+        best = outcome.get("best") or {}
+        all_background = bool(fallback) and fallback["time_count"] == fallback.get("total_time_count")
+        if (row.get("tool") == "platform_search" and best.get("source_family") == "MULTISOURCE"
+                and candidate and records and not all_background):
+            steps = [record["operation"] for record in records.values()]
+            methods = [step for step in steps if step not in {"spatial.source", "spatial.observations", "spatial.auxiliary"}]
+            file = str(candidate).replace(chr(92), "/").rsplit("/", 1)[-1]
+            if review.get("recommended"):
+                delivery = "已通过推荐验收，作为默认产物"
+            elif review.get("status") == "TRIAL_AVAILABLE":
+                delivery = "可试用，独立验收尚未推荐"
+            else:
+                delivery = "已生成，独立验收尚未推荐"
+            detail = f"下载包内 {file}。{delivery}。"
+            if fallback:
+                count = fallback["time_count"]
+                total = fallback.get("total_time_count")
+                coverage = f"共 {total} 个时刻，{total - count} 个采用融合计算。" if total else "具备条件的时刻采用融合计算。"
+                detail += f" {coverage}{count} 个时刻缺同期站点观测，使用原背景，逐时标记。"
+            items.append(dict(task=row["label"], title=plan_name(methods or steps, "MULTISOURCE"), source_type="融合",
+                              selected=False, performed=True, metrics={}, methods=steps,
+                              parameters="", proxy=False, format_line=format_line, reason=detail))
+            if baseline_retained:
+                reason = "独立验收尚未推荐融合产物，默认交付单源背景 product.nc。融合产物已单独保留。"
+                status = "默认交付 · 单源背景"
+            else:
+                continue
+        elif all_background:
+            reason += " 所有时刻均保留原背景，未产生有效融合时段。"
         items.append(dict(task=row["label"],title=status,selected=False,metrics={},methods=[],
                           performed=row['status'] in {'PASS','PARTIAL'},
                           parameters="",proxy=False,format_line=format_line,reason=reason))
@@ -686,13 +752,13 @@ def selection_summaries(items, failures, recommendations, *, result=None):
     summaries = []
     for row in items:
         if row['selected'] and row['metrics']:
-            summaries.append(dict(task=row['task'], title=row['title'], metrics=row['metrics'],
+            summaries.append(dict(task=row['task'], title=row['title'], source_type=row.get("source_type"), metrics=row['metrics'],
                 reason=row['selection_reason'], reference=row.get('selection_reference'),
                 parameters=row['parameters'],seed_usage=row.get('seed_usage'),
                 **({'selection_label': row['summary_label']} if 'summary_label' in row else {}),
                 steps=row.get('steps',row.get('methods',[])),alternative=row.get('alternative'),proxy=row['proxy']))
         elif row.get('performed'):
-            summary=dict(task=row['task'],title=row['title'],reason=row['reason'],performed=True,
+            summary=dict(task=row['task'],title=row['title'],source_type=row.get("source_type"),reason=row['reason'],performed=True,
                          steps=row.get('steps',row.get('methods',[])))
             if summary not in summaries:
                 summaries.append(summary)

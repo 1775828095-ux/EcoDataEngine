@@ -366,7 +366,11 @@ def table(row, field, holdout, *, future=False, capture=None):
                 col = header.index(original)
                 station = next((i for i, name in enumerate(names) if name in IDENTIFIERS - {"id"}), None)
                 station_col = station
-                time = next((i for i, name in enumerate(names) if name in TIME), None)
+                if clock := row.get("station_clock"):
+                    station = station_col = header.index("station")
+                    time = header.index(clock["time_column"])
+                else:
+                    time = next((i for i, name in enumerate(names) if name in TIME), None)
                 indexed = load(row, encoding, header) if row["format"] in {"CSV", "TSV"} else None
                 prefix = [] if indexed else list(islice(rows, PROBE_LIMIT))
                 months = (sorted(indexed.get("month", {})) if indexed else

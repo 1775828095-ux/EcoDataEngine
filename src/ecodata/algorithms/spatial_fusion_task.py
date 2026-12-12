@@ -608,7 +608,7 @@ class SpatialGraph:
             resources[f'aux:{index}'] = self.intern('spatial.auxiliary', [], dict(index=index))
         return components, resources
 
-    def bind_recommendation(self,proposal,sources,components,resources):
+    def bind_recommendation(self,proposal,sources,components,resources,*,measured_observations=True):
         from ecodata.algorithms.registered_graph import validate
         graph=validate(proposal,self.registry,len(sources),components=components,resources=resources,
                        for_recommendation=True)
@@ -618,6 +618,24 @@ class SpatialGraph:
             operation=node['algorithm']
             parents = [bindings[p] for p in node['parents']]
             parameters = node['parameters']
+            observations = resources.get('observations') if measured_observations else None
+            if observations is not None:
+                spec = self.field_operations.get(operation)
+                if (spec is not None and spec.requires_observations
+                        and self.input_names(operation) == ['field', 'observations']
+                        and len(parents) == 1 and parents[0] != observations):
+                    # The spatial task has a unique retained observation resource for this role.
+                    parents.append(observations)
+                elif (operation in {'fusion.primary_weighted_mean', 'fusion.series_missing_fallback'}
+                        and observations in parents and self.request.get('temporal_semantics') == 'instantaneous'):
+                    # The station leaf is a sparse conditioning matrix. The consumer needs
+                    # a field at the very same times and query positions as its grid parent.
+                    # Keep parent order and primary index; this is an estimate from retained stations.
+                    estimate = self.intern('spatial.idw', [observations], dict(power=2.))
+                    parents = [estimate if parent == observations else parent for parent in parents]
+            if operation == 'raster_task.nonnegative' and self.request.get('nonnegative') is True:
+                # The equivalent existing clipping kernel supports named timed axes.
+                operation = 'constraint.series_nonnegative'
             if operation not in components or len(parents) != len(self.input_names(operation)):
                 if operation in COMPONENTS:
                     raise ValueError('Task operation requires its declared resources or training permission: '+operation)
@@ -848,7 +866,8 @@ def predict_cohort_graph(graph,cohort,request):
     runtime=SpatialGraph(request,dict(objective_limit=64,wall_seconds=30,kernel_seconds=10))
     sources=[runtime.intern('spatial.source',[],dict(index=i)) for i in range(len(cohort['sources']))]
     components,resources=runtime.recommendation_ports(len(cohort['aux']))
-    key=runtime.bind_recommendation(graph,sources,components,resources)
+    key=runtime.bind_recommendation(graph,sources,components,resources,
+        measured_observations=cohort.get('conditioning_role') != 'degraded_product')
     result=runtime.executor(cohort,'sample_review').run(runtime.nodes(key),key)
     values=result['outputs']['field'].value[:,:cohort['query_count']]
     if request.get('nonnegative'):values=np.maximum(values,0.)
@@ -1062,9 +1081,14 @@ class SpatialSearch(SpatialGraph):
         def exclude_network_wait(seconds):
             self.account.started += seconds
 
+        # Publish native operators alongside registry entries, without sending a task-specific shortlist.
+        public_operations = {name: dict(contract, id=name, backend=COMPONENTS[name]["backend"],
+                                  requires_training=COMPONENTS[name]["kind"] == "fit",
+                                  **({"requires_auxiliary": True} if name == "spatial.aux_affine" else {}))
+                             for name, contract in graph_components(self.registry).items() if name in COMPONENTS}
         receipt = run_evidence_agent(self.registry,context,proposal_request,self.folder,evidence=evidence,
             trial=trial,baseline=baseline,components=components,resources=resources,
-            on_wait=exclude_network_wait)
+            on_wait=exclude_network_wait,public_operations=public_operations)
         if receipt:
             self.agent_audit = receipt
             if receipt['status'] == 'SEARCH_PROPOSAL':
@@ -1077,6 +1101,7 @@ class SpatialSearch(SpatialGraph):
         metrics = row.get('metrics') or {}
         error = row.get('error')
         result = dict(key=key, status=row['status'], family=row['source_family'],
+                      bound_algorithms=[node.operation for node in self.nodes(key)],
                       metrics={field:metrics[field] for field in ('MAE','RMSE','Bias','count') if field in metrics},
                       objective=metrics.get('objective'),
                       coverage=metrics.get('coverage', row.get('failed_coverage')),
@@ -1110,7 +1135,8 @@ class SpatialSearch(SpatialGraph):
                     raise ValueError('Recommended graph variable scope mismatch')
                 sources=[k for k in self.leaves if self.records[k]['operation']=='spatial.source']
                 components, resources = self.recommendation_ports(len(self.folds[0]['cohort']['aux']))
-                key=self.bind_recommendation(proposal["graph"],sources,components,resources)
+                key=self.bind_recommendation(proposal["graph"],sources,components,resources,
+                                             measured_observations=not self.task.self_reference)
                 self.execute(key,'recommended_graph')
                 row=next((r for r in self.rows if r['key']==key),None)
                 receipt.update(keys=[key],status=row['status'] if row else 'BUDGET_STOP',error=row.get('error') if row else None)
@@ -1577,7 +1603,11 @@ class SpatialSearch(SpatialGraph):
              else task.observations.drop_duplicates('station_id').station_id.tolist())
         cohort=task.cohort(ids,xy,task.times)
         self.account.begin_deployment();executor=self.executor(cohort,'deploy')
-        executed=executor.run(self.nodes(key),key);trace=executed['trace'];a=executed['outputs']['field'].value[:,:len(xy)]
+        graph = self.nodes(key)
+        executed=executor.run(graph,key);trace=executed['trace'];a=executed['outputs']['field'].value[:,:len(xy)]
+        variable = self.request['variable']
+        conditioning_counts = np.isfinite(cohort['y']).sum(axis=1)
+        background_fallback = np.zeros(len(task.times), dtype=bool)
         projected=int(np.sum(a<0)) if self.request.get('nonnegative') else 0
         if self.request.get('nonnegative'):a=np.maximum(a,0.)
         if self.request.get('aligned_joint_support'):
@@ -1590,13 +1620,35 @@ class SpatialSearch(SpatialGraph):
                 raise ValueError('Final field is incomplete on the fixed joint support')
             a = np.where(support,a,np.nan)
         elif not np.isfinite(a).all():
-            raise ValueError('Final field incomplete; no silent source-only substitution')
+            missing = ~np.isfinite(a).all(axis=1)
+            hours_without_stations = missing & (conditioning_counts == 0)
+            if hours_without_stations.any():
+                raw = executed['outputs']['field'].value[hours_without_stations, :len(xy)]
+                hours_without_stations[hours_without_stations] = ~np.isinf(raw).any(axis=1)
+            if (hours_without_stations.any() and not task.self_reference and task.reference_grid is None
+                    and task.native_fields and task.fields):
+                primary = task.native_fields[0]
+                source_id = primary.attrs.get('source_id')
+                source_xy, source_dims, source_shape = positions(primary)
+                times = task.times[hours_without_stations]
+                if ({'conditioning_observations', 'field:' + str(source_id)} <= set(self.candidate_sources(key))
+                        and source_id == task.fields[0].attrs.get('source_id')
+                        and source_dims == dims and source_shape == shape and np.array_equal(source_xy, xy)
+                        and 'time' in primary[variable].dims and times.isin(primary.time.values).all()):
+                    background = _values(primary, variable, times)
+                    if np.isfinite(background).all():
+                        if np.shares_memory(a, executed['outputs']['field'].value):
+                            a = a.copy()
+                        a[hours_without_stations] = background
+                        background_fallback = hours_without_stations
+            if not np.isfinite(a).all():
+                raise ValueError('Final field incomplete; missing values remain after checking exact background support')
         bounds=self.request.get('parameters',{}).get('target_valid_range')
         if bounds is not None and ((a<bounds[0])|(a>bounds[1])).any():
             raise ValueError('Final estimate outside declared application range')
         out=xr.Dataset(coords={n:task.template[n] for n in task.template.coords if n!='time' and 'time' not in task.template[n].dims})
         out=out.assign_coords(time=task.times)
-        variable=self.request['variable'];out[variable]=(('time',*dims),a.reshape(len(task.times),*shape))
+        out[variable]=(('time',*dims),a.reshape(len(task.times),*shape))
         out[variable].attrs.update(units=self.request['unit'],physical_variable=self.request['physical_variable'],
             physical_definition=task.fields[0][variable].attrs['physical_definition'] if task.fields else self.request['physical_variable'],
             temporal_semantics=self.request.get('temporal_semantics','instantaneous'),spatial_semantics='grid_estimate',
@@ -1607,12 +1659,25 @@ class SpatialSearch(SpatialGraph):
             outside=Delaunay(stations).find_simplex(xy)<0
         out['outside_station_hull']=(dims,outside.reshape(shape).astype('int8'))
         out.outside_station_hull.attrs.update(long_name='Outside conditioning-location convex hull; no accuracy guarantee',units='1')
-        out['conditioning_location_count']=('time',np.isfinite(cohort['y']).sum(axis=1).astype('int32'))
+        out['conditioning_location_count']=('time',conditioning_counts.astype('int32'))
         out.conditioning_location_count.attrs.update(units='1',long_name='Available input conditioning locations on each date')
+        if background_fallback.any():
+            out['background_fallback_without_observations'] = ('time', background_fallback.astype('int8'))
+            out.background_fallback_without_observations.attrs.update(
+                long_name='Original background retained because no valid station observations were available',
+                flag_values=np.array([0, 1], dtype='int8'),
+                flag_meanings='candidate_estimate original_background')
+            out.attrs['background_fallback'] = json.dumps(dict(
+                mode='no_valid_station_observations', source_id=task.native_fields[0].attrs['source_id'],
+                time_count=int(background_fallback.sum()), times=[stamp.isoformat() for stamp in task.times[background_fallback]],
+                cells_per_time=len(xy), total_time_count=len(task.times), used_for_selection=False))
         if self.request.get('temporal_semantics')=='accumulation':
             out['time_bounds']=(('time','bounds'),np.stack([task.times.values,(task.times+pd.Timedelta(days=1)).values],axis=1))
         out.attrs.update(crs='EPSG:4326',processing_stage='spatial_estimation',fusion_method=VERSION,
             selected_graph=key,uncertainty_status='UNKNOWN',nonnegative_projection_count=projected,
+            executed_algorithm_chain=json.dumps([node.operation for node in graph]),
+            product_source_family=('SINGLE_SOURCE' if background_fallback.all() or len(self.candidate_sources(key)) == 1
+                                   else 'MULTISOURCE'),
             point_geometry='paired positions' if dims!=('lat','lon') else 'rectilinear analysis grid',
             source_lineage=json.dumps([ds.attrs.get('source_id','UNKNOWN') for ds in task.fields]),
             sampling_operator='Rectilinear linear / nearest supplied paired position inside hull; instantaneous covariates may interpolate time linearly without extrapolation; no interval-total interpolation or native-cell equivalence',
@@ -1721,10 +1786,18 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
     frontier=search.reference_frontier()
     structure_key=frontier.get('minimum_gradient_error_key')
     intermediate_key=frontier.get('minimum_intermediate_error_key')
-    save(folder/'selection_freeze.json',dict(key=best['key'],baseline_key=comparison['families']['SINGLE_SOURCE']['best_key'],
+    baseline_key = comparison['families']['SINGLE_SOURCE']['best_key']
+    baseline = next((row for row in search.rows if row['key'] == baseline_key and row['status'] == 'PASS'), None)
+    development_scores = dict(evaluated=len(search.rows), scored=sum(row['status'] == 'PASS' for row in search.rows),
+                              selected=dict(key=best['key'], metrics={name: best['metrics'][name]
+                                            for name in ('RMSE', 'MAE', 'count', 'objective') if name in best['metrics']}),
+                              baseline=dict(key=baseline_key, RMSE=baseline['metrics']['RMSE']) if baseline else None)
+    save(folder/'selection_freeze.json',dict(key=best['key'],baseline_key=baseline_key, development_scores=development_scores,
         graph=search.records,review_axes=search.review_axes,confirmation_read=False,
         reference_frontier=frontier,structure_key=structure_key,intermediate_key=intermediate_key))
     out,trace=search.product(best['key']);path=folder/'product.nc';out.to_netcdf(path,engine='h5netcdf')
+    candidate_background_fallback = json.loads(out.attrs.get('background_fallback', 'null'))
+    delivered_background_fallback = candidate_background_fallback
     with xr.open_dataset(path,engine='h5netcdf') as readback:xr.testing.assert_equal(out,readback.load())
     recommended_keys=list(dict.fromkeys(key for receipt in search.recommendation_receipts if receipt.get('status')=='PASS' for key in receipt.get('keys',[])))
     assessment=search.post_selection_assessment(dict(selected=best['key'],
@@ -1778,6 +1851,7 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
                 fallback.to_netcdf(path,engine='h5netcdf')
                 with xr.open_dataset(path) as restored:xr.testing.assert_allclose(fallback,restored.load())
                 delivered_graph=dict(key=baseline_key);trace=fallback_trace;delivery_status='BASELINE_RETAINED'
+                delivered_background_fallback = json.loads(fallback.attrs.get('background_fallback', 'null'))
             except (SearchBudgetExceeded,DAGError,ValueError) as exc:
                 path.write_bytes(candidate_product.read_bytes())
                 review['delivery_error']=str(exc);delivery_status='EXPLORATORY_ONLY_NO_SAFE_BASELINE'
@@ -1816,7 +1890,9 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
             untested=sorted(set(search.bridge_field_candidates)-{op for row in search.rows for op in row.get('bridge_field_candidates',())})),
         stop_reason=search.stopper.reason or ('BUDGET_OR_PROPOSAL_LIMIT' if backend=='random' else 'NO_MUTATION_CONTROL'),
         selected_graph=dict(key=best['key'],records={n.id:search.records[n.id] for n in search.nodes(best['key'])}),
-        deployment_trace=trace,current_input_deployment=dict(status='PASS'),total_cost=search.account.receipt(),
+        deployment_trace=trace,current_input_deployment=dict(status='PASS',
+            candidate_background_fallback=candidate_background_fallback,
+            delivered_background_fallback=delivered_background_fallback),total_cost=search.account.receipt(),
         selection_comparison=comparison,post_selection_assessment=assessment,
         self_validation_protocol=dict(tasks=['spatial_block_selection','untouched_location_assessment','date_block_confirmation'],folds=groups,
             search_start=str(search.search_times.min()),search_end=str(search.search_times.max()),

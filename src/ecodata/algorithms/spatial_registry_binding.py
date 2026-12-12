@@ -338,13 +338,19 @@ def execute_registry_field(registry, algorithm, fields, cohort, request, *, para
                 raise ValueError('Frozen bridge graph changed the ordered field bindings')
             origins[node['id']] = origins.get(node['parents'][0])
     acquisition = configured_acquisition(request.get('resource_acquisition'))
+    missing_observation_times = []
     if native_binding and retained is not None and 'auxiliary_drift_fusion' in registry.get(algorithm).spec.capabilities:
         # Spatial drift kriging returns one field per call. Fit each retained frame separately;
         # assigning the same time-mean estimate to every date would change the experiment.
         from dataclasses import replace
 
         slices = []
+        fitted_frames = []
+        frame_labels = labels if labels is not None else pd.RangeIndex(n_times)
         for i in range(n_times):
+            if not np.isfinite(retained[i]).any():
+                missing_observation_times.append(frame_labels[i])
+                continue
             if labels is None and any('time' in ds.dims for ds in context.auxiliaries):
                 raise ValueError('A time-dependent auxiliary needs actual dates on the retained frames')
             snapshot = replace(context,
@@ -353,17 +359,29 @@ def execute_registry_field(registry, algorithm, fields, cohort, request, *, para
                 auxiliaries=tuple(ds.sel(time=labels[i],drop=True) if 'time' in ds.dims else ds
                                   for ds in context.auxiliaries))
             output, trace = execute_field_graph(graph, registry, snapshot,
-                auto_bridge=allow_planning and frozen_graph is None and i == 0,
-                prebridged=frozen_graph is not None or i > 0, resource_acquisition=acquisition, account=account, phase=phase)
+                auto_bridge=allow_planning and frozen_graph is None and not fitted_frames,
+                prebridged=frozen_graph is not None or bool(fitted_frames),
+                resource_acquisition=acquisition, account=account, phase=phase)
             graph = trace[-1].get('resolved_graph', graph)
             slices.append(output)
-        output = xr.concat(slices, dim=pd.Index(labels,name='time') if labels is not None else 'time',
+            fitted_frames.append(i)
+        if not slices:
+            raise DAGError('No valid retained station observations at any target time',
+                           details={'kind': 'missing_resource', 'requirements': ['measured station observations']})
+        # Keep empty frames on their original times. They are still missing if the
+        # scorer has labels there; deployment may retain verified original background.
+        output = xr.concat(slices, dim=pd.Index(frame_labels.take(fitted_frames),name='time'),
                            coords='minimal', compat='equals', join='exact')
+        output = output.reindex(time=frame_labels)
+        if labels is None:
+            output = output.drop_vars('time')
     else:
         output, trace = execute_field_graph(graph, registry, context, auto_bridge=allow_planning and frozen_graph is None,
             prebridged=frozen_graph is not None, resource_acquisition=acquisition, account=account, phase=phase)
     resolved = trace[-1].get('resolved_graph', graph)
     detail = dict(resolved_field_graph=resolved, registry_trace=trace, reference_used=False)
+    if missing_observation_times:
+        detail['no_retained_observations_at'] = [str(time) for time in missing_observation_times]
     return output, detail
 
 

@@ -63,13 +63,15 @@ def test_real_aqmd_measurements_bind_and_drive_idw(tmp_path):
 def test_real_local_catalogue_can_supply_history_and_run_calendar_reconstruction(tmp_path):
     # Generated test series exercise the original historical fitter; check its actual numerical result.
     times = pd.date_range("2020-01-01", periods=24*31, freq="h")
-    history = series(times, 280 + times.hour.to_numpy())
-    history.attrs.update(split="train", ecodata_resource_role="training_reference", ecodata_resource_for="prototype-A",
+    history = series(times, 280 + times.hour.to_numpy()).assign_coords(lat=32.0, lon=110.0)
+    history.attrs.update(crs="EPSG:4326", split="train",
+                         ecodata_resource_role="training_reference", ecodata_resource_for="prototype-A",
                          ecodata_resource_variable="v", ecodata_resource_provenance="measured", source_id="thermometer")
     catalogue = tmp_path / "resources"
     catalogue.mkdir()
     history.to_netcdf(catalogue / "prior.nc")
     current = series(pd.date_range("2020-02-01", periods=4, freq="h"), [280, np.nan, 282, 283])
+    current = current.assign_coords(lat=32.0, lon=110.0).assign_attrs(crs="EPSG:4326")
     rows = [write_field(tmp_path, "model.nc", current, "v")]
     artifact, _, report = execute({"rows": rows, "resource_catalog_directory": catalogue},
                                   trial(rows, "baseline.temporal_hour_median", {}), full=True)
@@ -127,7 +129,8 @@ def test_observed_coarse_reference_supports_real_projection(tmp_path):
     artifact, _, report = execute({"rows": rows}, entry, full=True)
     with xr.open_dataset(io.BytesIO(artifact[1])) as product:
         np.testing.assert_allclose(operator @ product.v.values.ravel(),coarse.v.values.ravel(),atol=1e-6)
-    assert report["resources"]["degradation_operator"]["status"] == "DERIVED"
+    receipt = report["resources"]["degradation_operator"]
+    assert receipt == dict(status="DERIVED", coarse_cells=9, target_cells=36)
     assert report["resources"]["coarse_reference"]["field_id"] == "D2.F1"
 
 

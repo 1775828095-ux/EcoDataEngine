@@ -4,7 +4,7 @@ from io import BytesIO
 
 import numpy as np
 import pandas as pd
-from scipy.spatial import Delaunay, cKDTree
+from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 from .scan import local_member
 
@@ -81,12 +81,32 @@ def wind_variables(grid, names):
     return primary, secondary, scales
 
 
+def grid_geometry_eligible(grid, field):
+    if grid["format"] != "NetCDF":
+        return False
+    dims = field.get("dimensions", ())
+    if len(dims) != 2:
+        return len(dims) >= 3
+    # A time × cell field has paired centres, not two independent axes.
+    semantics = str(field.get("spatial_semantics", "")).casefold()
+    if semantics in {"point", "station", "point_observation"}:
+        return False
+    if dims[1].casefold() not in {"cell", "ncell", "ncells", "gridcell", "face", "nface"} and semantics not in {
+            "grid_estimate", "grid_cell", "gridded"}:
+        return False
+    coords = {str(key).casefold() for item in grid.get("fields", ())
+              if tuple(item.get("dimensions", ())) == (dims[1],)
+              for key in (item["name"], item.get("standard_name", ""))}
+    return bool(coords & {"lat", "latitude"} and coords & {"lon", "longitude"})
+
+
 def eligible(grid,field,table):
     names={value["name"].casefold() for value in table["fields"]}
-    return (grid["format"]=="NetCDF" and len(field.get("dimensions",[]))>=3
+    return (grid_geometry_eligible(grid, field)
             and names & {"station","station_id","site_no","site_id"}
             and names & {"lon","longitude"} and names & {"lat","latitude"}
-            and names & {"time","time_utc","datetime","date","timestamp"})
+            and (names & {"time","time_utc","datetime","date","timestamp"}
+                 or table.get("station_clock", {}).get("time_column") in names))
 
 
 def station_temporal_semantics(fields, quantity):
@@ -110,6 +130,9 @@ def station_temporal_semantics(fields, quantity):
 
 
 def task_for(scan,pair,action,units):
+    for index, _, field in pair[:2]:
+        if field["name"] == "tmpc" and scan["rows"][index].get("asos_pending"):
+            raise ValueError(scan["rows"][index]["asos_pending"])
     if units["status"] not in {"equivalent","convertible"}:
         raise ValueError("需先核对站点与格点的单位")
     left,right=pair[:2]
@@ -134,6 +157,10 @@ def task_for(scan,pair,action,units):
     return dict(action=action,route="station_grid",grid_index=grid[0],table_index=station[0],
                 grid_name=components[0] if components else grid[2]["name"],table_name=station[2]["name"],
                 table_header=station[2].get("original_header",station[2]["name"]),
+                **({"station_clock": rows[station[0]]["station_clock"]} if rows[station[0]].get("station_clock") else {}),
+                **({"observation_metadata_columns": [station[2]["station_table_profile"]["columns"]["variable"],
+                                                     *([station[2]["unit_column"]] if station[2].get("unit_column") else [])]}
+                   if station[2].get("station_table_profile") else {}),
                 unit=WIND_SPEED_UNIT if components else grid[2]["unit"],
                 obs_unit=station[2]["unit"],quantity="wind_speed" if components else units["quantity"],
                 temporal_semantics=station_temporal_semantics((grid[2], station[2]), units["quantity"]),
@@ -142,6 +169,22 @@ def task_for(scan,pair,action,units):
 def xyz(lon,lat):
     lon,lat=np.deg2rad(lon),np.deg2rad(lat)
     return np.column_stack((np.cos(lat)*np.cos(lon),np.cos(lat)*np.sin(lon),np.sin(lat)))
+
+
+def grid_hull(xy):
+    """Test containment in the grid's existing convex extent without triangulating its interior."""
+    if len(xy) <= 4096:
+        return Delaunay(xy)
+    boundaries = []
+    for start in range(0, len(xy), 4096):
+        points = xy[start:start+4096]
+        try:
+            boundaries.append(points[ConvexHull(points).vertices])
+        except QhullError:
+            # Small or collinear chunks still contribute real boundary points.
+            boundaries.append(points)
+    candidates = np.concatenate(boundaries)
+    return Delaunay(candidates[ConvexHull(candidates).vertices])
 
 
 def coordinates(grid,var):
@@ -156,11 +199,15 @@ def coordinates(grid,var):
     axes={}
     for name in ("latitude","longitude","time"):
         aliases={"latitude":{"lat","latitude"},"longitude":{"lon","longitude"},"time":{"time"}}[name]
-        value=next((v for k,v in grid.variables.items() if (k.casefold() in aliases or getattr(v,"standard_name","")==name)
-                    and set(v.dimensions)<=set(var.dimensions)),None)
-        if value is None:
+        matches = [v for k,v in grid.variables.items() if (k.casefold() in aliases or getattr(v,"standard_name","")==name)
+                   and set(v.dimensions)<=set(var.dimensions)]
+        declared = set(getattr(var, "coordinates", "").split()) | set(var.dimensions)
+        matches = [v for v in matches if v.name in declared] or matches
+        if not matches:
             raise ValueError("网格缺少已登记的经纬度或时间坐标")
-        axes[name]=value
+        if len(matches) != 1:
+            raise ValueError(f"网格变量的 {name} 坐标绑定不唯一")
+        axes[name]=matches[0]
     lon,lat,t=axes["longitude"],axes["latitude"],axes["time"]
     if t.ndim!=1 or var.dimensions[0]!=t.dimensions[0]:
         raise ValueError("网格时间轴无法绑定到所选变量")
@@ -168,7 +215,19 @@ def coordinates(grid,var):
                                  only_use_cftime_datetimes=False,only_use_python_datetimes=True))
     lonvalues=np.ma.asarray(lon[:],dtype=float).filled(np.nan)
     latvalues=np.ma.asarray(lat[:],dtype=float).filled(np.nan)
-    if lon.ndim==lat.ndim==1 and lon.dimensions!=lat.dimensions:
+    if (lon.ndim == lat.ndim == 1 and lon.dimensions == lat.dimensions
+            and var.dimensions == t.dimensions + lon.dimensions and t.dimensions != lon.dimensions):
+        for coord, direction in ((lon, "east"), (lat, "north")):
+            unit = str(getattr(coord, "units", "")).lower().strip().replace(" ", "_")
+            if unit not in {"degrees", "degree", "degrees_"+direction, "degree_"+direction,
+                            "degrees_"+direction[0], "degree_"+direction[0], "degrees"+direction[0], "degree"+direction[0]}:
+                raise ValueError("共享格点轴的经纬度必须明确使用角度单位")
+        if np.any(np.abs(latvalues[np.isfinite(latvalues)]) > 90):
+            raise ValueError("共享格点轴含有超出范围的纬度")
+        axes = lon.dimensions
+        # Use the existing pair queue's (y,x) keys: y=0, x=native cell id.
+        lonvalues, latvalues = lonvalues[None, :], latvalues[None, :]
+    elif lon.ndim==lat.ndim==1 and lon.dimensions!=lat.dimensions:
         lonvalues,latvalues=np.meshgrid(lonvalues,latvalues)
         axes=lat.dimensions+lon.dimensions
     elif lon.dimensions==lat.dimensions and lat.ndim==2:
@@ -200,9 +259,14 @@ def read_matched_cells(variable, times, y, x, center):
     for positions in np.split(order, cuts):
         ts, ys, xs = times[positions], y[positions], x[positions]
         t0, y0, x0 = int(ts.min()), int(ys.min()), int(xs.min())
-        chunk = variable[slice(t0, int(ts.max())+1), *center,
-                         slice(y0, int(ys.max())+1), slice(x0, int(xs.max())+1)]
-        values = np.ma.asarray(chunk[ts-t0, ys-y0, xs-x0], dtype=float)
+        bounds = (slice(t0, int(ts.max())+1), *center)
+        cells = (slice(x0, int(xs.max())+1),)
+        indices = (ts-t0, xs-x0)
+        if len(variable.shape) != 2:
+            cells = (slice(y0, int(ys.max())+1), *cells)
+            indices = (ts-t0, ys-y0, xs-x0)
+        chunk = variable[bounds + cells]
+        values = np.ma.asarray(chunk[indices], dtype=float)
         result[positions] = values.filled(np.nan)
     return result
 
@@ -410,23 +474,39 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
             data = table_frame(decoded)
         else:
             data = table_data
+    if task.get("observation_metadata_columns"):
+        from .scan import check_station_table_labels
+
+        field = next(item for item in rows[table_idx]["fields"] if item["name"] == obs_name)
+        check_station_table_labels(data, field)
     names={key.casefold():key for key in data}
     def column(*values):
         return data[next(names[value] for value in values if value in names)]
-    raw_time=column("time_utc","date","time","timestamp","datetime").astype(str)
+    station_clock = task.get("station_clock")
+    time_column = station_clock["time_column"] if station_clock else None
+    raw_time = (data[time_column] if time_column else column("time_utc","date","time","timestamp","datetime")).astype(str)
     # NOAA Global Hourly DATE is UTC. Generic local timestamps must carry an
     # offset or have a column name that explicitly declares UTC.
-    if not obs_name.startswith(("TMP.","WND.","SLP.","VIS.")) and "time_utc" not in names:
+    if not station_clock and not obs_name.startswith(("TMP.","WND.","SLP.","VIS.")) and "time_utc" not in names:
         zoned=raw_time.str.contains(r"(?:Z|[+-][0-9]{2}:?[0-9]{2})$",regex=True)
         raw_time=raw_time.where(zoned)
-    parsed_time = pd.to_datetime(raw_time, format="ISO8601", utc=True, errors="coerce")
-    if parsed_time.isna().all() and not raw_time.empty:
+    if station_clock:
+        local = pd.to_datetime(raw_time, format="%Y-%m-%d %H:%M", errors="coerce")
+        parsed_time = local.dt.tz_localize(station_clock["timezone"], ambiguous="NaT",
+                                           nonexistent="NaT").dt.tz_convert("UTC")
+    else:
+        parsed_time = pd.to_datetime(raw_time, format="ISO8601", utc=True, errors="coerce")
+    if not station_clock and parsed_time.isna().all() and not raw_time.empty:
         parsed_time = pd.to_datetime(raw_time, format="mixed", utc=True, errors="coerce")
-    observation=pd.DataFrame(dict(station=column("station_id","station","site_no","site_id").astype("string").str.strip().replace("",pd.NA),
+    values = data[obs_name if obs_name in data else task["table_header"]]
+    if station_clock and station_clock.get("missing") is not None:
+        values = values.mask(values.astype(str).str.strip().eq(station_clock["missing"]))
+    station_ids = data["station"] if station_clock else column("station_id","station","site_no","site_id")
+    observation=pd.DataFrame(dict(station=station_ids.astype("string").str.strip().replace("",pd.NA),
         time=parsed_time.dt.tz_localize(None),
-        longitude=pd.to_numeric(column("longitude","lon"),errors="coerce"),
-        latitude=pd.to_numeric(column("latitude","lat"),errors="coerce"),
-        observed=pd.to_numeric(data[obs_name if obs_name in data else task["table_header"]],errors="coerce")))
+        longitude=pd.to_numeric(data["lon"] if station_clock else column("longitude","lon"),errors="coerce"),
+        latitude=pd.to_numeric(data["lat"] if station_clock else column("latitude","lat"),errors="coerce"),
+        observed=pd.to_numeric(values,errors="coerce")))
     intervals = task.get('temporal_semantics') in ('mean','accumulation')
     if intervals:
         observation = observation.assign(**observation_intervals(data, names, rows[table_idx]))
@@ -467,7 +547,7 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 station_drops[sid] = '来源质量标记不合格、冲突或未能验证'
         observation = observation.loc[valid_qc].reset_index(drop=True)
     if station_drops is not None:
-        for sid in set(column("station_id","station","site_no","site_id").dropna().astype(str).str.strip()) - set(observation.station):
+        for sid in set(station_ids.dropna().astype(str).str.strip()) - set(observation.station):
             station_drops.setdefault(sid,"站点身份、时刻、坐标或数值缺失，或同站同时记录冲突")
     if observation.empty:
         raise NoStationMatches("站点表无可配对观测：站点身份、时刻、坐标或数值缺失，或同站同时记录冲突")
@@ -493,7 +573,7 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
                 grid_bounds = grid_cache[bound_key]
         if len(time)!=var.shape[0] or not len(time) or time.has_duplicates or not time.is_monotonic_increasing:
             raise ValueError("网格时间轴缺失、重复或未排序")
-        if var.dimensions[-2:]!=dims or any(size!=1 for size in var.shape[1:-2]):
+        if var.dimensions[-len(dims):]!=dims or any(size!=1 for size in var.shape[1:-len(dims)]):
             raise ValueError("多垂直层变量需先定义可和站点比较的层或高度")
         finite=np.isfinite(lon)&np.isfinite(lat)
         flat=np.flatnonzero(finite)
@@ -504,8 +584,8 @@ def load(scan,task, *, table_data=None, keep_missing=False, minimum_grid_index=0
         if np.ptp(xy[:,0])>180:
             raise ValueError("跨日期变更线的空间配对需先统一经度轴")
         if grid_cache is not None and "hull" not in grid_cache:
-            grid_cache.update(hull=Delaunay(xy), tree=cKDTree(xyz(lon[finite],lat[finite])))
-        hull=Delaunay(xy) if grid_cache is None else grid_cache["hull"]
+            grid_cache.update(hull=grid_hull(xy), tree=cKDTree(xyz(lon[finite],lat[finite])))
+        hull=grid_hull(xy) if grid_cache is None else grid_cache["hull"]
         inside=hull.find_simplex(observation[["longitude","latitude"]].to_numpy())>=0
         if station_drops is not None:
             for sid in set(observation.station) - set(observation.loc[inside, "station"]):
@@ -858,7 +938,8 @@ def native_update(scan,task,frame,values,delivery_status,task_id,*,purpose='sele
             digest_cache[key] = digest
     return dict(source_sha256=digest,variable=task['grid_name'],unit=task['unit'],task=task_id,
         delivery_status=delivery_status,purpose=purpose,points=[dict(
-            index=[int(row.native_t),*[0]*(rank-3),int(row.native_y),int(row.native_x)],
+            index=([int(row.native_t), int(row.native_x)] if rank == 2 else
+                   [int(row.native_t),*[0]*(rank-3),int(row.native_y),int(row.native_x)]),
             expected=float(row.background),value=float(value)) for row,value in zip(frame.itertuples(),values)])
 
 

@@ -56,8 +56,9 @@ EXPORTS = ("NetCDF","CSV","TSV","Parquet","GeoTIFF","Excel","JSON","GeoJSON")
 ROLES = ("primary","observations","background","target","auxiliary")
 DEEPSEEK_CONTEXT_LIMIT = 1_000_000
 DEEPSEEK_CHAT_OVERHEAD = 32_768
-RECOMMENDATION_STAGES = {"recommendation", "station_proposal", "registered_graph", "bayesian_revision",
-                         "wrf_station_gap_recommendation", "wrf_station_gap_web_policy",
+ALGORITHM_PROPOSAL_STAGES = {"plan", "algorithm", "recommendation", "station_proposal", "registered_graph",
+                             "bayesian_revision", "wrf_station_gap_recommendation"}
+RECOMMENDATION_STAGES = ALGORITHM_PROPOSAL_STAGES | {"wrf_station_gap_web_policy",
                          "regime_partition"}
 RECOMMENDATION_CAPACITY_MESSAGE = ("推荐请求超过 100 万 token 的安全预算，无法同时保留提示词、算法目录、"
                                    "字段信息和预留输出。请缩小本批任务范围。")
@@ -197,51 +198,49 @@ def recommendation_catalogue_counts(payload):
                 executable=sum(row.get('executable') is True for row in catalogue.values() if isinstance(row,dict)))
 
 def online_graph_request(summary):
-    """Send the library and source contracts. Keep local adapter shortcuts private."""
-    stage = summary['stage']
-    if stage in {'plan','algorithm'} and any(
-            task['field_workflow_protocol']['sources'] for task in summary.get('field_workflow_tasks',())):
-        payload = dict(summary)
-        payload.pop('allowed_algorithms',None)
-        if stage == 'algorithm':
-            payload['tasks'] = [{k:v for k,v in task.items() if k!='methods'} for task in payload['tasks']]
-        return payload, {}
-    if stage not in {'station_proposal','recommendation','bayesian_revision','registered_graph'}:
+    """Keep local executable shortcuts private across all algorithm proposal transports."""
+    stage = summary["stage"]
+    if stage not in ALGORITHM_PROPOSAL_STAGES:
         return summary, {}
     from .recommendations import shared_algorithm_catalogue
 
-    def without_components(protocol):
-        return {k:v for k,v in protocol.items() if k not in {'components','legacy_recipes'}}
+    shortlist_keys = {"allowed_recipes", "legacy_recipes", "allowed_algorithms", "components",
+                      "executable_components", "revision_components", "shared_steps", "distinguishing_steps"}
 
-    payload = dict(summary)
-    payload.pop('components',None)
-    if 'graph_protocol' in payload:
-        payload['graph_protocol'] = without_components(payload['graph_protocol'])
+    def public(value):
+        if isinstance(value, dict):
+            return {key: public(child) for key, child in value.items() if key not in shortlist_keys}
+        if isinstance(value, list):
+            return [public(child) for child in value]
+        return value
+
+    payload = public(summary)
     private_tasks = {}
-    if 'tasks' in payload:
-        tasks = []
-        for task in payload['tasks']:
-            online = dict(task)
-            local = {}
-            if protocol := online.get('graph_protocol'):
-                local['graph_protocol'] = protocol
-                online['graph_protocol'] = without_components(protocol)
-                if 'allowed_recipes' in online and not summary.get('final_verified_recommendation'):
-                    local['allowed_recipes'] = online.pop('allowed_recipes')
-            for name in ('executable_components','revision_components'):
-                if name in online:
-                    local[name] = online.pop(name)
-                    online['time_matching_rules'] = local[name].get('time_matching',{})
-            if local:
-                private_tasks[task['id']] = local
-            tasks.append(online)
-        payload['tasks'] = tasks
-    if stage == 'registered_graph':
-        payload['algorithms'] = {**shared_algorithm_catalogue(), **(summary.get('algorithms') or {})}
-    elif (stage in {'station_proposal','bayesian_revision'} or any(t.get('graph_protocol') for t in payload.get('tasks',()))):
-        payload['shared_algorithm_catalogue'] = summary.get('shared_algorithm_catalogue') or shared_algorithm_catalogue()
-    if stage == 'bayesian_revision' and payload.get('graph_protocol'):
-        payload.pop('allowed_recipes',None)
+    for index, (task, online) in enumerate(zip(summary.get("tasks", ()), payload.get("tasks", ()), strict=True)):
+        local = {key: task[key] for key in shortlist_keys | {"graph_protocol"} if key in task}
+        for key in ("executable_components", "revision_components"):
+            if rules := (task.get(key) or {}).get("time_matching"):
+                online["time_matching_rules"] = rules
+        if stage == "algorithm" and "methods" in task:
+            local["methods"] = task["methods"]
+            online.pop("methods", None)
+        if summary.get("final_verified_recommendation"):
+            online["verified_results"] = public(task.get("allowed_recipes", []))
+        if local:
+            private_tasks[index] = local
+
+    catalogue = shared_algorithm_catalogue()
+    catalogue_key = "algorithms" if stage == "registered_graph" else "shared_algorithm_catalogue"
+    for identifier, metadata in (summary.get(catalogue_key) or {}).items():
+        if isinstance(metadata, dict):
+            catalogue[identifier] = {**catalogue.get(identifier, {}), **metadata}
+    payload[catalogue_key] = catalogue
+    if stage == "registered_graph":
+        payload.pop("discovery", None)
+        for key in ("matches", "capability_matching", "optional_scoring"):
+            if isinstance(payload.get("requirements"), dict):
+                payload["requirements"].pop(key, None)
+        payload.pop("shared_algorithm_catalogue", None)
     return payload, private_tasks
 
 
@@ -262,41 +261,28 @@ def budget_recommendation(summary, body, encode, max_tokens):
     if len(body) <= input_budget:
         return reduced, body
 
-    # Trim heavy JSON-schema blocks on non-executable catalog entries before failing on capacity.
-    cat = reduced.get("shared_algorithm_catalogue")
-    if isinstance(cat, dict):
-        for entry in cat.values():
-            if isinstance(entry, dict) and not entry.get("executable", True):
-                entry.pop("parameter_json_schema", None)
-                entry.pop("input_ports", None)
-                entry.pop("output_port", None)
-        body = encode(reduced)
-        if len(body) <= input_budget:
-            return reduced, body
-        for entry in cat.values():
-            if isinstance(entry, dict):
-                entry.pop("parameter_json_schema", None)
-        body = encode(reduced)
-        if len(body) <= input_budget:
-            return reduced, body
-
     fields = []
-    for task in reduced.get("tasks", ()):
+    scopes = [*reduced.get("tasks", ()), *reduced.get("field_workflow_tasks", ()), reduced]
+    for task in scopes:
         counts = task.get("source_sample_counts", task.get("pretrial_evidence", {}).get("source_sample_counts", {}))
-        for field in task.get("context", {}).get("pair_details", ()):
+        sources = task.get("field_workflow_protocol", {}).get("sources", ())
+        for field in [*task.get("context", {}).get("pair_details", ()), *sources]:
             values = field.get("perturbed_samples", ())
             if len(values) > 1:
-                fields.append((field, values, counts))
+                fields.append((field, values, counts, "perturbed_samples"))
+    if len(retained := reduced.get("retained_samples", ())) > 1:
+        fields.append((reduced, retained, {}, "retained_samples"))
 
     def encode_at(limit):
-        for field, values, counts in fields:
-            field["perturbed_samples"] = values[:limit]
-            if field.get("id") in counts:
-                counts[field["id"]] = len(field["perturbed_samples"])
+        for field, values, counts, key in fields:
+            field[key] = values[:limit]
+            identifier = field.get("field_id", field.get("id"))
+            if identifier in counts:
+                counts[identifier] = len(field[key])
         return encode(reduced)
 
     # Find the largest common per-field allowance with the complete request encoded.
-    lower, upper = 1, max((len(values) for _, values, _ in fields), default=1) - 1
+    lower, upper = 1, max((len(values) for _, values, _, _ in fields), default=1) - 1
     while lower <= upper:
         limit = (lower + upper) // 2
         if len(encode_at(limit)) <= input_budget:
@@ -324,7 +310,7 @@ def preview(summary, file=None, *, local_evidence=None):
             loaded["local_check_results"]=local_evidence
         brief=dump(loaded)
     prompt=("只依据 JSON 结构摘要给出辅助建议。不猜字段名称、单位、值、位置或覆盖。"
-            "按源说明可直接使用、转换、可能融合或条件不足及理由。仅从 allowed_algorithms 提议算法；"
+            "按源说明可直接使用、转换、可能融合或条件不足及理由。从完整 shared_algorithm_catalogue 选择算法和中间步骤；"
             "以 JSON 对象返回 decision、reason、algorithms（字符串 ID 数组）。"
             if stage=="plan" else
             "只依据脱敏输出清单和本地检查复核，说明转换目的、可能的收益和仍缺的验证。"
@@ -403,7 +389,7 @@ def preview(summary, file=None, *, local_evidence=None):
                 "missing_data、missing_information（中文字符串数组）、conversion_benefit（中文一句话）、"
                 "plan_explanations（数组，每项含 id、benefit〔处理收益〕、limits〔评价与适用边界〕；没有方案时返回空数组）。")
     if stage=="algorithm":
-        prompt=("针对已通过本地核验的重采样任务，从 JSON 中各任务列出的可用方法推荐方案。"
+        prompt=("针对已核验的重采样任务，从完整 shared_algorithm_catalogue 自主推荐处理和桥接；"
                 "解释时间语义、目标网格和待确认事项。返回 JSON 对象，含 decision、reason、algorithms 数组。")
     if stage == "regime_partition":
         prompt = ("你是动态条件分区与算法试跑规划员。根据任务数据画像（data_scale、observable_features、feature_summaries、"
@@ -432,8 +418,8 @@ def preview(summary, file=None, *, local_evidence=None):
                        "每个节点包含 id、algorithm、parents 和 parameters，parents 引用来源或前面节点的输出。"
                        "有 alignments 时填写实际支持的 alignment；站点订正沿用已冻结的时间匹配。没有合适的新图时 recipe 填 null。")
         else:
-            prompt += ("从 allowed_recipes 中选择一套尚未试验的完整方案。返回 recipe（方案编号）和 reason（中文）。"
-                       "没有合适方案时 recipe 填 null。")
+            prompt += ("从完整 shared_algorithm_catalogue 提议处理步骤和所需条件；当前任务缺少可绑定的图端口时，"
+                       "只在 reason 说明所缺的绑定，recipe 填 null。")
     field_workflow_prompt = (
         "使用任务 field_workflow_protocol.sources 中真实存在的字段。field_id（如 D2.F1）和同一行的"
         "id（如 source:0）指向同一个数据源；变量和算法请逐字使用目录中的标识。只有该任务 field_workflow_protocol.model_preprocessing.operations 明确列出时才可提议相应排放预处理；日期和分配比例由本地已核验配置绑定。"
@@ -501,10 +487,10 @@ def preview(summary, file=None, *, local_evidence=None):
                 "source_sample_counts 为实际收到的样本数。扰动样本只用于理解量级，各字段样本不保证逐点对应，"
                 "不能用它们相减推断配对偏差或声称已测得收益。某源无样本、前提未经验证或候选只有对齐方式不同时，明确说明剩余不确定性。"
                 "有 graph_protocol 的任务从完整目录自主构图。有 field_workflow_protocol 时可用 field_workflow 提交跨目录试跑图。"
-                "使用固定配方的融合任务优先选出最值得进入遮点恢复验证的融合/订正方案，"
+                "从完整目录自主提出最值得进入遮点恢复试跑的融合或订正图，"
                 "并给 pretrial_assessment（likely_gain、uncertain、prefer_baseline 三选一）。严禁在未经遮点恢复数值对比前主观保守推荐单源或空操作；"
                 "缺乏配对偏差依据时填 uncertain 并提交真实融合候选试跑，只有存在明确硬阻断（如物理量冲突或无共同支撑）时才填 prefer_baseline 并照实写明原因。"
-                "对齐或转换任务可以推荐独立方案，适用时给出最多四个。对于仅使用旧配方入口的任务，按实际提供的编号选择。"
+                "对齐或转换任务也可从完整目录组合步骤，适用时给出最多四个方案。"
                 "融合说明要覆盖时空配对、缺测处理以及共同覆盖区如何融合。若只适合补缺，说明原因。"
                 "平台随后在本地用留出的参考数据核验预期。有独立实测时据其验证，代理参考只能评价对应的代理任务。"
                 "engineering_requires_fusion 为 true 时按任务契约满足对齐、补缺和融合要求。"
@@ -562,7 +548,7 @@ def preview(summary, file=None, *, local_evidence=None):
                            "并解释要解决哪个时间块的问题。recipe 仍填写本轮已评分的首选或 retain_grid。"
                            "修改会先在相同时间块本地重跑再选择。没有合理的调整时省略 revision。")
         elif summary.get("final_verified_recommendation"):
-            prompt = ("仅从每个任务的 allowed_recipes 中确认一个已通过本地验收的完整方案。"
+            prompt = ("从每个任务的 verified_results 中确认一个已通过本地验收的结果。"
                       "说明选择理由，不改算法和步骤，不请求更多数据。"
                       "返回 recommendations 数组，每项含 task、recipe、reason。")
         elif summary.get("can_request_recommendation_evidence"):
@@ -723,7 +709,8 @@ def preview(summary, file=None, *, local_evidence=None):
         bounded, body = budget_recommendation(published, body, encode, max_tokens)
         validation = dict(loaded, **{k:v for k,v in bounded.items() if k!='graph_protocol'})
         if private_tasks:
-            validation['tasks'] = [dict(task,**private_tasks.get(task['id'],{})) for task in bounded['tasks']]
+            validation["tasks"] = [dict(task, **private_tasks.get(index, {}))
+                                   for index, task in enumerate(bounded["tasks"])]
         brief = dump(validation)
         if file is not None:
             Path(file).write_text(dump(bounded),encoding="utf8")
@@ -1051,9 +1038,8 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
     if not isinstance(output,dict) or not isinstance(output.get("algorithms"),list):
         raise ValueError("DeepSeek 返回结构不符合要求")
     summary=json.loads(approved.summary)
-    ids={v["id"] for v in summary.get("allowed_algorithms",[])}
-    if approved.stage=="algorithm":
-        ids={m for task in summary.get("tasks",[]) for m in task["methods"]}
+    ids = (set(summary.get("shared_algorithm_catalogue", {})) if approved.stage in {"plan", "algorithm"}
+           else {item["id"] for item in summary.get("allowed_algorithms", ())})
     workflow_result = {}
     if approved.stage in {"plan", "algorithm"} and summary.get("field_workflow_tasks") and "field_workflows" in output:
         from .manual_workflows import decode
@@ -1286,6 +1272,7 @@ def run(state, folder, confirmed, progress=None, *, model_id=None):
     if search:
         from .local_search import pareto_comparison
         audit["pareto_comparison"]=pareto_comparison(rankings)
+        audit["search_folder"] = str(folder / "search")
     audit["files"]=files
     if mode == "fusion" and fmt and fmt != "NetCDF":
         from .format_export import convert_result_outputs
@@ -1307,6 +1294,7 @@ def run_station_batch(tasks, folder, model_id, progress=None):
         searches[task_id] = dict(best=search["best"], selected_graph=search["selected_graph"],
             evidence=result["fusion_evidence"], confirmed_initial=search["confirmed_initial"],
             portrait_strategy=search.get("portrait_strategy"), rankings=result["rankings"],
+            search_folder=result.get("search_folder"),
             pareto_comparison=result.get("pareto_comparison"))
         for name, raw in result["files"]:
             files.append((f"station-{number}-{name}", raw))

@@ -1276,7 +1276,8 @@ class Executor:
                     uncertainty_value_producer=producer,
                     requires_exact_output_uncertainty=(inherits_uncertainty_guard or qc_replaced or value_clipped or fallback_filled
                                                        or identifier in strict_uncertainty_sources),
-                    task_resources=context.parameters.get('resource_preparation',{})))}
+                    task_resources={**context.parameters.get('resource_preparation',{}),
+                                    **result.report.get('resource_preparation',{})}))}
             self.adapters[identifier,mode]=NodeAdapter(
                 dict({'p'+str(i):Port('working_field',('contract',)) for i in range(arity)},
                     **{'resource_'+name:Port('task_resource',('role',)) for name in resource_names},

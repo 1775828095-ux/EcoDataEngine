@@ -2,7 +2,6 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from ecodata.core.temporary import TemporaryDirectory
-import csv
 import base64
 import json
 import hashlib
@@ -272,12 +271,8 @@ def inspect(root, operation, arguments, cache_folder=None):
             first = table_row(lines[0]) if lines else []
             header = bool(first and not any(scalar_numeric(cell) or DATE.fullmatch(cell) for cell in first))
             if suffix in {'.csv', '.tsv'} and header:
-                delimiter = '\t' if suffix == '.tsv' else ','
-                columns = next(csv.reader([lines[0]], delimiter=delimiter))
-                from io import StringIO
-                header = StringIO()
-                csv.writer(header, delimiter=delimiter).writerow(columns)
-                tabular(row, header.getvalue().encode('utf-8'), False)
+                # Inspect a bounded local prefix; the public reply still contains only schema evidence.
+                tabular(row, raw, len(raw) == row["bytes"])
             if suffix in {'.csv', '.tsv'} and header:
                 header_lines = lines[:1]
             else:
@@ -289,7 +284,7 @@ def inspect(root, operation, arguments, cache_folder=None):
                         token.casefold() in {"time", "date", "year", "day", "jday", "station_id", "日期", "时间"} for token in first):
                     header_lines = [lines[0]]
             answer = dict(header_lines=header_lines, row=row, arrays_read=False,
-                          sample_scope='仅返回可识别的列名、类型和单位；观测记录须经抽样后另行提供')
+                          sample_scope='只返回列名、字段关系及有界数据画像；原始观测记录留在本地')
             if suffix in {'.cio','.cli'} and len(raw)==path.stat().st_size:
                 answer['document']=dict(name=display,text=decode(raw),offset=0,total_bytes=len(raw),
                     raw_base64=base64.b64encode(raw).decode('ascii'),partial=False)
