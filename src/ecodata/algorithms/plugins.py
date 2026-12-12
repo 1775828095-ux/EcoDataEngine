@@ -6,7 +6,6 @@ from time import perf_counter
 
 import numpy as np
 import xarray as xr
-from scipy.spatial.distance import cdist
 
 from ecodata.algorithms.contracts import AlgorithmContext, AlgorithmResult, AlgorithmSpec, Compatibility
 from ecodata.core.exceptions import SchemaError, SemanticError
@@ -191,9 +190,8 @@ class IDWPlugin:
             points[:, 0], points[:, 1], errcheck=True)
         sx, sy = Transformer.from_crs(source_crs, metric_crs, always_xy=True).transform(
             source[:, 0], source[:, 1], errcheck=True)
-        distance = cdist(np.column_stack([px, py]), np.column_stack([sx, sy]))
-        from ecodata.fusion.point_weights import inverse_distance_weights
-        weights = inverse_distance_weights(distance, float(context.parameters.get("power", 2.0)))
+        from ecodata.fusion.point_weights import interpolate_metric_values
+
         values_raw = train.value.to_numpy(float)
         src_ds = context.sources[0].dataset
         src_unit = src_ds[context.variable].attrs.get("units") if context.variable in src_ds else None
@@ -214,7 +212,10 @@ class IDWPlugin:
                 except Exception as exc:
                     raise SchemaError(f"IDW 训练观测单位 {obs_u} 与目标单位 {unit} 不兼容") from exc
                 values_raw = values_raw * scale + offset
-        values = weights @ values_raw / weights.sum(axis=1)
+        values = interpolate_metric_values(values_raw[None, :], np.column_stack([sx, sy]),
+                                           np.column_stack([px, py]),
+                                           float(context.parameters.get("power", 2.0)),
+                                           mask_missing=False)[0]
         output = target.copy(deep=True)
         output[context.variable] = (('point',) if paired else ("lat", "lon"), values.reshape(lon.shape))
         output[context.variable].attrs.update(units=unit, data_kind="continuous", physical_variable=context.variable)

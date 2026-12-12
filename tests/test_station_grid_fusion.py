@@ -62,6 +62,17 @@ def test_real_sampling_prior_mapping_and_fallback_preserve_raw_support(method,re
     assert not SeriesMissingFallback().compatibility(replace(ctx,parameters=dict(primary_index=0))).eligible
 
 
+def test_named_station_affine_graph_uses_grid_and_station_sources():
+    from ecodata.algorithms.registered_graph import execute_field_graph
+
+    ctx, truth = fixture()
+    graph = dict(nodes=[dict(id='fit', algorithm='fusion.station_grid_affine',
+                             parents=dict(observations='source:0', grid='source:1'),
+                             parameters=dict(sampling='extracted'))], output='fit')
+    output, _ = execute_field_graph(graph, api.platform_registry(), ctx)
+    xr.testing.assert_allclose(output.precipitation, truth.precipitation)
+
+
 def test_current_values_cannot_refit_prior_model_and_both_live_sources_affect_output():
     ctx,truth=fixture();plugin=StationGridFusion('affine');base=plugin.run(ctx)
     point=ctx.sources[0].dataset.copy(deep=True);grid=ctx.sources[1].dataset.copy(deep=True)

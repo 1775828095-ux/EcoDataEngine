@@ -73,8 +73,8 @@ def test_dynamic_station_graph_receives_training_observations_only(monkeypatch):
     trial = Trial(train.iloc[:4],development,frame.iloc[20:],{},fitting_history={method:train})
     _, issue = trial.score(dict(graph=graph,correction='generated_graph',time_matching=method),
                            development,dict(variable='air_temperature',unit='K'))
-    assert '背景场恒定' in issue
-    assert captured==[14,12]
+    assert '需要多个真实位置' in issue
+    assert captured==[14]
 
 
 def test_six_times_per_stage_before_mutation_with_same_baseline_and_final_reference():

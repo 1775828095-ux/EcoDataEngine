@@ -73,7 +73,7 @@ class PortState(BaseModel):
         if requires_total_conservation(dataset, variable, semantic_type):
             spatial_support = "cell_total"
         dims = tuple(str(d) for d in field.dims)
-        has_time = "time" in dims
+        has_time = "time" in dims and "time" in field.coords and field.time.dims == ("time",)
         grid_shape: tuple[int, ...] = ()
         resolution: tuple[float, float] | None = None
         kind, axes = field_geometry(dims)
@@ -320,7 +320,9 @@ def _family_parameter_specs(algorithm_id: str, input_contract: dict[str, Any]) -
         }
     if algorithm_id.startswith("fusion.station_grid_"):
         return {
-            "sampling": _param_entry(Literal["nearest", "bilinear"], "nearest", ["nearest", "bilinear"], "Grid-to-station sampling mode"),
+            "sampling": _param_entry(Literal["nearest", "linear", "extracted"], "nearest",
+                                     ["nearest", "linear", "extracted"],
+                                     "Use nearest/linear on rectilinear grids; extracted on documented sampled cells"),
         }
     existing = dict(input_contract.get("parameter_domains") or {})
     out: dict[str, tuple[Any, Any, Any, str]] = {}
@@ -742,6 +744,7 @@ def propagate_graph_states(
                     ref_parent=ref_parent,
                     obs_unit=obs_unit,
                 )
-                diagnostics.append({"node": nid, "parent": node["parents"][idx], "reasons": list(reasons), "suggested_bridges": bridges})
+                diagnostics.append({"node": nid, "port": target_port.name, "parent": node["parents"][idx],
+                                    "reasons": list(reasons), "suggested_bridges": bridges})
         states[nid] = apply_output_transform(parents, contract, node.get("parameters"))
     return states, diagnostics

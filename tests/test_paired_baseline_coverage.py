@@ -74,4 +74,12 @@ def test_search_error_keeps_already_scored_baseline(tmp_path, monkeypatch):
     assert row["baseline_selection"]["RMSE"] == pytest.approx(2.)
     assert row["baseline_selection"]["denominator"] == 6
     assert "station backend unavailable" in row["error"]
-    assert not row.get("product") and not row.get("best")
+    assert row["delivery_status"] == "BASELINE_RETAINED"
+    assert not row.get("best")
+    assert "fail_station_search" in row["enhancement_failure"]["traceback"]
+    import xarray as xr
+
+    with xr.open_dataset(row["product"]) as output:
+        assert output.attrs["enhancement_recommended"] == "false"
+        np.testing.assert_array_equal(output.time, pd.date_range("2020-01-13", periods=12))
+        np.testing.assert_array_equal(output.precipitation.values.ravel(), np.arange(12, 24.))

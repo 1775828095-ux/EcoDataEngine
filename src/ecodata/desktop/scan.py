@@ -1117,6 +1117,10 @@ def open_tabular_member(row):
             yield stack.enter_context(local.open("rb"))
 
 
+AUTOMATIC_DEEP_READ_MIB = 100
+AUTOMATIC_DEEP_READ_BYTES = AUTOMATIC_DEEP_READ_MIB * 1024**2
+
+
 def read_selected(row, limit=256*1024**2):
     path,k,name,offset=row["ref"]
     if row["bytes"]>limit: raise ValueError(f"单成员深读超过 {limit//1024**2} MiB；请先准备所需字段或数据块")

@@ -89,6 +89,26 @@ def test_pydantic_contracts_and_executable_catalogue():
     assert "primary_share" in cat["fusion.primary_weighted_mean"]["input_contract"]["parameter_domains"]
 
 
+def test_registered_station_affine_binding_reports_count_and_wrong_port():
+    import pytest
+
+    from ecodata.algorithms.platform_search import platform_registry
+    from ecodata.algorithms.port_contracts import KIND_RECTILINEAR, KIND_STATION_TABLE, PortState
+
+    registry = platform_registry()
+    algorithm = "fusion.station_grid_affine"
+    binding = catalogue(registry)[algorithm]["parent_bindings"]
+    assert binding == dict(minimum=2, maximum=2, port_order=["grid", "observations"], named_bindings=True)
+    node = dict(id="fit", algorithm=algorithm, parameters={}, parents=["source:0", "source:1", "source:2"])
+    graph = dict(nodes=[node], output="fit")
+    with pytest.raises(ValueError, match=r"requires 2 input.*received 3"):
+        validate(graph, registry, 3, for_recommendation=True)
+    node["parents"] = {"grid": "source:1", "observations": "source:0"}
+    states = [PortState(kind=KIND_RECTILINEAR), PortState(kind=KIND_STATION_TABLE)]
+    with pytest.raises(ValueError, match=r"Port contract mismatch at fit.grid<-source:1"):
+        validate(graph, registry, 2, source_states=states, strict_ports=True, for_recommendation=True)
+
+
 def test_cross_library_bridges_and_unified_pipeline_dag():
     registry = api.platform_registry()
     pipeline = UnifiedAlgorithmPipeline(registry)

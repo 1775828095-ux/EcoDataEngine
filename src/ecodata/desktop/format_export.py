@@ -198,6 +198,11 @@ def convert_result_outputs(result: dict, target_format: str, variable: str | Non
     result = dict(result)
     result["files"] = new_files
     result["target_format"] = target_format
+    if isinstance(result.get("original_report"), list):
+        from .gap_comparison import rename_default_file
+
+        result["original_report"] = rename_default_file(
+            result["original_report"], lambda name: converted_map.get(name, name))
     local = dict(result.get("local", {}))
     local["artifacts"] = [*converted_artifacts, *existing_artifacts]
     local["reason"] = f"{local.get('reason', '')} 已按用户指定输出为 {target_format}。".strip()

@@ -502,6 +502,8 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     with ExitStack() as stack:
         a, b, window, times = pair(stack, scan, task)
         variable = task["quantity"]
+        from .gap_comparison import MODEL_IDS
+        gap_requested = model_id in MODEL_IDS and task.get("dual_source_gap_recovery")
         from ecodata.algorithms.registered_graph import has_recommender
         graphs=task.get('recommended_graphs',[])
         if graphs:
@@ -521,8 +523,9 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                  and (continuation or recipe_trials.BLEND in steps))
         if continuation and (not a.physical_definition or a.physical_definition != b.physical_definition):
             raise ValueError("双源物理定义缺失或冲突，不能冒充同变量融合")
-        if continuation and not seeds:
+        if continuation and not seeds and not gap_requested:
             raise ValueError("当前网格变异支持EPSG:4326静态栅格，或至少三个真实共同时间的已声明瞬时量/带日区间累计量；未执行被拒方案")
+        gap_inputs = []
         results, shared_times, shared_fields, valid_times, coverage = [], [], [], [], []
         locked = task.get('locked_holdout', {}).get('times')
         search_times = {repr(tuple(time)) for time in locked} if continuation and locked is not None else None
@@ -533,6 +536,9 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
         xslice = slice(col, col+int(search_window.width))
         for time in times:
             left, right, affine = read_pair(a, b, window, time, method)
+            if gap_requested:
+                gap_inputs.append((left, right))
+                continue
             support = np.isfinite(left) & np.isfinite(right)
             count = int(support.sum())
             coverage.append(dict(time=str(a.times[time[0]]) if a.times is not None else None,
@@ -547,6 +553,27 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                 valid_times.append(time)
         axes = dict(x=affine.c + (np.arange(int(window.width))+.5)*affine.a,
                     y=affine.f + (np.arange(int(window.height))+.5)*affine.e)
+        if gap_requested:
+            from .wrf_grid_gaps import run as compare_grid_gaps
+
+            coords = dict(lat=axes["y"], lon=axes["x"])
+            dims = ("lat", "lon")
+            if a.times is not None:
+                dims = ("time", *dims)
+                coords["time"] = a.times[[i for i, _ in times]]
+            inputs = []
+            for idx, samples in enumerate(zip(*gap_inputs)):
+                src = (a,b)[idx]
+                values = samples[0] if a.times is None else np.stack(samples)
+                attrs = dict(units=task["unit"], temporal_semantics=src.temporal, physical_variable=variable,
+                             spatial_semantics=src.support, physical_definition=src.physical_definition,
+                             data_kind="continuous")
+                dataset = xr.Dataset({variable:(dims,values,attrs)},coords=coords,attrs=dict(crs=a.crs.to_string()))
+                if a.interval is not None:
+                    dataset["time_bounds"] = (("time","bounds"),a.interval[[i for i, _ in times]])
+                inputs.append(dataset)
+            return compare_grid_gaps(scan,task_id,task,inputs,folder,progress,model_id=model_id,
+                                    prepared_alignment=dict(method=str(method), source_order=[a.source_index,b.source_index]))
         if a.times is None:
             dims, values = ("y", "x"), results[0]
         else:

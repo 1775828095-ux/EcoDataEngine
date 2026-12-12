@@ -343,7 +343,7 @@ def trial_comparison(blocks, *, phase, unit=None, risk_limits=None, sufficient=F
 
 
 def review(selection,selection_baseline,confirmation,confirmation_baseline,*,quality_pass,
-           risk_limits=None,policy_version=None):
+           risk_limits=None,policy_version=None,require_stable_gain=True):
     if policy_version==LEGACY_VERSION:
         return review_legacy(selection,selection_baseline,confirmation,confirmation_baseline,quality_pass=quality_pass)
     if policy_version not in {None,VERSION}:raise ValueError('Unknown review policy version')
@@ -356,7 +356,7 @@ def review(selection,selection_baseline,confirmation,confirmation_baseline,*,qua
     elif not second['aggregate_gain']:status='CONFIRMATION_FAILED'
     elif any(r['local_risk']['status']=='LIMIT_EXCEEDED' for r in (first,second)):status='LOCAL_RISK_FAILED'
     elif (not first['sufficient'] or not second['sufficient']
-          or not first['stable_gain'] or not second['stable_gain']
+          or (require_stable_gain and (not first['stable_gain'] or not second['stable_gain']))
           or any(r['local_risk']['status']=='UNASSESSED_TOLERANCE' for r in (first,second))):status='TRIAL_AVAILABLE'
     else:status='RECOMMENDED_WITHIN_OBSERVED_WINDOWS'
     recommended=status=='RECOMMENDED_WITHIN_OBSERVED_WINDOWS'
@@ -433,7 +433,9 @@ def review_spatial(search,comparison,assessment,best):
             locations=outer['locations'],times=outer['times'],phase='confirmation',**kwargs)
         d=spatial_metrics(schemes['single_source_baseline']['blocked_validation'],reference_key=outer['reference_key'],
             locations=outer['locations'],times=outer['times'],phase='confirmation',**kwargs)
-        result=review(a,b,c,d,quality_pass=True,risk_limits=search.request.get("review_risk_limits"))
+        result=review(a,b,c,d,quality_pass=True,risk_limits=search.request.get("review_risk_limits"),
+            require_stable_gain=not (search.request.get("accept_declared_block_risk") is True
+                                     and search.request.get("review_risk_limits")))
     except (KeyError,ValueError) as exc:
         return unavailable(str(exc),basis=basis,axes=axes)
     proxy=basis!='OBSERVATION_HOLDOUT'

@@ -64,7 +64,8 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
     if not child.get('model_profile') and not child.get('application_contract'):
         child['application_contract']=dict(id='static-raster',version='1',field=variable,unit=request['unit'],
             semantic_type='continuous',valid_range=None,issues=[],evidence='Explicit static raster unit, geometry and physical variable; no observation time inferred')
-    reference=None;prepared=[];operators={}
+    selection_reference = validation
+    prepared=[];operators={}
     if validation is None:
         if not request.get('bound_grid_alignment'):
             for axis in ('lat','lon'):
@@ -102,12 +103,23 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
                             bound_grid_alignment=request['bound_grid_alignment'])
             protocol.pop('operators')
     else:
+        from ecodata.algorithms.platform_search import BlockedSearchValidation, BlockedReference
+        from ecodata.evaluation.blocked_confirmation import validate_partition_support
+
         prepared=list(inputs)
-        validation=RasterSearchValidation(validation.reference,variable)
-        protocol=dict(kind='explicit_static_validation',synthetic_timestamp=False,independent_confirmation=False)
+        if isinstance(evaluation, BlockedReference):
+            if not isinstance(selection_reference, BlockedSearchValidation):
+                selection_reference = BlockedSearchValidation(selection_reference.reference, variable, axes=['space'])
+            validate_partition_support(selection_reference.blocks, evaluation.blocks)
+            validation = selection_reference
+        else:
+            validation = RasterSearchValidation(selection_reference.reference,variable)
+        protocol=dict(kind='explicit_static_validation',synthetic_timestamp=False,
+                      independent_confirmation=isinstance(evaluation, BlockedReference))
     protocol.update(primary_key=primary_key,source_order=source_roles)
     save(folder/'static_protocol.json',dict(protocol,inputs=audit,quality=quality,budget=budget,seed=seed))
-    result=search(prepared,child,evaluation,folder/'search',budget=budget,seed=seed,progress=progress,validation=validation)
+    backend_metric = None if getattr(evaluation, 'protocol', {}).get('kind') == 'reference_error' else evaluation
+    result=search(prepared,child,backend_metric,folder/'search',budget=budget,seed=seed,progress=progress,validation=validation)
     result['static_protocol']=protocol
     result['confirmed_initial']=[]
     if result.get('best'):
@@ -143,11 +155,25 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
                 attempt.update(status='PASS',quality=checks,
                     identical_to_primary_values=bool(np.array_equal(actual.transpose(*target.dims).values,
                                                                     target.values,equal_nan=True)))
+                used = {str(k) for k, value in graph.items() if value.get('operation') == 'source'}
+                attempt['source_inputs'] = sorted(used)
                 result.update(transfer_graph=dict(key=key,records=graph),transfer_trace=trace)
                 if key!=primary_key:
                     path=folder/'candidate.nc';clean(candidate).to_netcdf(path,engine='h5netcdf')
                     with xr.open_dataset(path) as restored:xr.testing.assert_allclose(candidate,restored.load())
                     result.update(candidate_product=str(path),candidate_trial_available=True)
+                    if (protocol['independent_confirmation'] and key == record['key'] and len(used) > 1):
+                        from ecodata.evaluation.blocked_confirmation import review
+
+                        gate = review(validation(candidate), validation(primary), evaluation(candidate),
+                                      evaluation(primary), quality_pass=True,
+                                      risk_limits=request.get('review_risk_limits'))
+                        gate.update(reference_basis='EXPLICIT_DISJOINT_STATIC_REFERENCE',
+                                    axes=['space'], accuracy_recommended=gate['recommended'])
+                        result['recommendation_review'] = gate
+                        if gate['recommended']:
+                            result.update(delivered_graph=result['transfer_graph'], delivered_best=result['best'],
+                                          final_validation_best_delivered=True, candidate_trial_available=False)
                 break
             except (ValueError,RuntimeError,KeyError) as exc:
                 attempt.update(status='REJECTED',reason=str(exc),trace=getattr(exc,'trace',[]))
@@ -155,13 +181,25 @@ def submit(inputs,request,evaluation,folder,*,budget,seed,progress=None,validati
         result.update(transfer_attempts=attempts,transfer_kernel_calls=transfer['used'],transfer_cost=transfer,
             transfer_stop='COMPATIBLE_FROZEN_GRAPH' if result.get('transfer_graph') else
                 'BUDGET_STOP' if len(attempts)<len(ranked) else 'NO_COMPATIBLE_FROZEN_GRAPH',
-            delivered_graph=dict(key=primary_key,records={primary_key:records[primary_key]}),
-            final_validation_best_delivered=record['key']==primary_key)
-        baseline=folder/'product.nc';clean(primary).to_netcdf(baseline,engine='h5netcdf')
-        with xr.open_dataset(baseline) as restored:xr.testing.assert_allclose(primary,restored.load())
-        result.update(search_status=result['status'],status='PASS',product=str(baseline),delivery_status='BASELINE_RETAINED',
-            post_mutation_acceptance=dict(status='PROXY_ONLY_NO_INDEPENDENT_CONFIRMATION',recommended=False,
-                reason='Static product reconstruction is not independent environmental accuracy evidence'))
+        )
+        recommended = result.get('recommendation_review', {}).get('recommended', False)
+        product=folder/'product.nc'
+        if recommended:
+            clean(candidate).to_netcdf(product,engine='h5netcdf')
+            with xr.open_dataset(product) as restored:xr.testing.assert_allclose(candidate,restored.load())
+        else:
+            result.update(delivered_graph=dict(key=primary_key,records={primary_key:records[primary_key]}),
+                          final_validation_best_delivered=record['key']==primary_key)
+            clean(primary).to_netcdf(product,engine='h5netcdf')
+            with xr.open_dataset(product) as restored:xr.testing.assert_allclose(primary,restored.load())
+        result.update(search_status=result['status'],status='PASS',product=str(product),
+                      delivery_status='ENHANCEMENT_RECOMMENDED' if recommended else 'BASELINE_RETAINED')
+        if 'recommendation_review' not in result:
+            from ecodata.evaluation.blocked_confirmation import unavailable
+            reason = ('Static product reconstruction is not independent environmental accuracy evidence'
+                      if not protocol['independent_confirmation'] else 'Frozen fusion did not reach independent assessment')
+            result['recommendation_review'] = unavailable(reason, basis=protocol['kind'], axes=['space'])
+        result['post_mutation_acceptance'] = result['recommendation_review']
         result['end_to_end_cost']=dict(kernel_calls=costs['used']+transfer['used'],kernel_limit=kernel_limit,
             remaining_kernel_calls=remaining-transfer['used'],transfer_seconds_available=seconds,
             remaining_numerical_seconds=max(0.,seconds-transfer['service_seconds']),wall_seconds=perf_counter()-started)

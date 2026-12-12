@@ -52,7 +52,7 @@ def test_selected_alignment_replans_against_bound_data(window, monkeypatch):
     selected = []
     monkeypatch.setattr(desktop, "assert_current", lambda scan: None)
     monkeypatch.setattr(selected_processing, "run", lambda scan, tasks, *args, **kwargs: selected.extend(tasks))
-    monkeypatch.setattr(window, "work", lambda run, finish: run(lambda message: None))
+    monkeypatch.setattr(window, "work", lambda run, finish, **kwargs: run(lambda message: None))
     window.execute_selected()
 
     graph = selected[0][1]["recommended_graphs"][0]["graph"]

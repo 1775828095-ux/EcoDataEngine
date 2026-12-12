@@ -429,6 +429,28 @@ def cards(result, check):
         if entry.get('backend')=='statistical_preprocessing' and isinstance(reports,dict):
             reports=[reports]
         for report in reports if isinstance(reports,list) else []:
+            if gap := report.get("dual_source_gap_trial") or report.get("wrf_gap_trial"):
+                gap_status = ("第二源参与恢复" if gap["donor_cells"] else "第二源未参与恢复")
+                metrics = {k: gap[k] for k in ("single_rmse", "dual_rmse", "single_coverage", "dual_coverage",
+                                               "common_cells", "common_rmse_change", "donor_cells", "interpolated_cells")}
+                one_coverage = metrics["single_coverage"]
+                two_coverage = metrics["dual_coverage"]
+                coverage_note = (f"单源覆盖率 {one_coverage:.1%}，双源覆盖率 {two_coverage:.1%}"
+                                 if one_coverage is not None and two_coverage is not None else "没有可用遮点评分样本")
+                fused_default = gap.get("fused_default", gap["independent_accuracy_confirmed"])
+                items.append(dict(task=entry['task'], title="原始缺口恢复对照", family="补缺试跑",
+                                  rank=1, selected=fused_default,
+                                  proxy=not gap["independent_accuracy_confirmed"], metrics={},
+                                  audit=[gap_status, f"第二源贡献 {metrics['donor_cells']} 点，后续插值 {metrics['interpolated_cells']} 点",
+                                         f"共同评分点 {metrics['common_cells']} 个，双源相对单源 RMSE 变化 {metrics['common_rmse_change']}",
+                                         coverage_note, "默认文件 " + gap["default_file"]],
+                                  selection_label="默认交付" if fused_default else "候选供试用",
+                                  reason=("融合通过独立参考复检" if gap["independent_accuracy_confirmed"] else
+                                          "融合通过预留日期的恢复复检") if fused_default else "独立精度待确认"))
+                if not fused_default:
+                    items.append(dict(task=entry['task'], title="单源插值", family="补缺对照", rank=2,
+                                      selected=True, proxy=True, metrics={}, audit=["默认文件 " + gap["default_file"]],
+                                      selection_label="默认交付", reason="融合候选可单独下载试用"))
             if grid_coverage := report.get('joint_grid_coverage'):
                 possible = sum(row['window_cells'] for row in grid_coverage)
                 valid = sum(row['joint_cells'] for row in grid_coverage)
@@ -527,7 +549,9 @@ def cards(result, check):
                         if detail := mutation.get('baseline_score_reason') or mutation.get('error') or mutation.get('stop_reason') or mutation.get('reason'):
                             reason += ' 停止原因：' + ('搜索预算已用完' if detail=='RESOURCE_BUDGET_EXHAUSTED' else str(detail))
                     elif retained:
-                        reason='增强方案未获推荐，本次交付原始背景。'
+                        failure = mutation.get("enhancement_failure")
+                        reason = ("增强执行失败，已交付核验后的原始背景。原因：" + failure["error"]
+                                  if failure else "增强方案未获推荐，本次交付原始背景。")
                     elif review is not None and not recommended:
                         reason='本次增强候选未获推荐。'
                     else:
