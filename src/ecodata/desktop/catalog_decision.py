@@ -139,6 +139,75 @@ def local_fields(scan,summary):
     return originals,approved
 
 
+def send_fields(draft, mock, key, progress, current, on_receipt, failures):
+    """Split the requested *answer*, not the set of possible source combinations."""
+    def ask(request):
+        return service.send(request, request.digest, mock, api_key=key,
+                            on_receipt=on_receipt, on_progress=progress)
+
+    current()
+    try:
+        return ask(draft)
+    except service.ReplyTruncated:
+        sent = json.loads(draft.summary)
+        order = {field["id"]: i for i, field in enumerate(fields(sent["sources"]))}
+        if not order:
+            raise
+
+    # Preserve the exact approved evidence across retries. Never resample or
+    # feed truncated JSON back to the model. At most 2 + 4 additional sends.
+    evidence = sent.get("local_check_results")
+    stage = "field_followup" if evidence is not None else "decision"
+    pending = deque()
+    def split(ids, depth):
+        middle = (len(ids) + 1) // 2
+        pending.append((ids[:middle], depth))
+        if ids[middle:]:
+            pending.append((ids[middle:], depth))
+
+    split(list(order), 1)
+    merged = dict(decisions=[], questions=[], field_uses=[])
+    incomplete = []
+    last_error = None
+    completed = 0
+    while pending:
+        focus, depth = pending.popleft()
+        progress(f"DeepSeek 字段判断回复达到输出长度上限，保留已核验资料，分批重试 {len(focus)} 个字段…")
+        retry = service.preview(dict(sent, decision_focus=focus), local_evidence=evidence)
+        current()
+        try:
+            answer = ask(retry)
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, service.ReplyTruncated) and depth < 2 and len(focus) > 1:
+                split(focus, depth + 1)
+                continue
+            last_error = exc
+            incomplete.append(dict(stage="线上识别", request_stage=stage, ids=focus,
+                                   reason=f"{exc}，分批后仍有 {len(focus)} 个字段待核实",
+                                   action_required="已保留其他批次的完整判断。请查看未完成的字段编号，重新核验该批。"))
+            continue
+        owners = set(focus)
+        for name in merged:
+            rows = answer.get(name)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                refs = [row.get("field")] if name == "field_uses" else row.get("fields")
+                if (isinstance(refs, list) and refs and all(isinstance(fid, str) and fid in order for fid in refs)
+                        and min(refs, key=order.get) in owners):
+                    merged[name].append(row)
+        completed += 1
+    if not completed:
+        if not isinstance(last_error, service.ReplyTruncated):
+            raise last_error
+        raise service.ReplyTruncated("DeepSeek 回复达到输出长度上限，分批重试后仍未取得完整字段判断")
+    failures.extend(incomplete)
+    progress(f"DeepSeek 字段判断已完成 {completed} 批，仍有 {len(incomplete)} 批待核实。")
+    return merged
+
+
 def read_catalogue(batches,cache,mock,key,progress,feedback,current,reply,*,sample_field=None):
     responses=[]
 
@@ -169,14 +238,20 @@ def read_catalogue(batches,cache,mock,key,progress,feedback,current,reply,*,samp
                 reply["reused_batches"]+=1
                 cached=True
             else:
-                answer=service.send(draft,draft.digest,mock,api_key=key,on_receipt=markers.append,on_progress=progress)
+                before=len(reply["failures"])
+                answer=send_fields(draft,mock,key,progress,current,markers.append,reply["failures"])
                 if sample_field is not None:
                     answer=answer_single_field_questions(sent,allowed,answer,sample_field,
-                                                        mock,key,progress,current,markers.append)
-                cache[draft.digest]=answer
+                                                        mock,key,progress,current,markers.append,reply["failures"])
+                if len(reply["failures"]) == before:
+                    cache[draft.digest]=answer
             reply.setdefault("local_checks",[]).extend(answer.get("field_checks",[]))
             rows=answer.get("decisions",[]) or answer.get("questions",[])
             responses.append((allowed,answer))
+        except service.ReplyTruncated as exc:
+            failure=dict(batch=index,ids=list(batch.ids),reason=str(exc),blocked=True,
+                         stage="线上识别",request_stage="decision")
+            reply["failures"].append(failure)
         except service.RequestCapacityError as exc:
             if request_batches.enqueue_smaller(pending,batch,attempted):
                 progress("DeepSeek 确认请求超限，正在自动分批重试…")
@@ -196,7 +271,7 @@ def read_catalogue(batches,cache,mock,key,progress,feedback,current,reply,*,samp
     return responses
 
 
-def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,progress,current,on_receipt):
+def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,progress,current,on_receipt,failures):
     from .decision_checks import MAX_QUESTIONS, MAX_ROUNDS
     from .sampling_strata import choose
     evidence={}
@@ -223,18 +298,23 @@ def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,prog
                      final_round=turn+1==MAX_ROUNDS or len(evidence)>=MAX_QUESTIONS,
                      previous_decisions=answer.get("decisions",[]))
         continuation=service.preview(sent,local_evidence=context)
+        prior_failures=len(failures)
         try:
-            followup=service.send(continuation,continuation.digest,mock,api_key=key,on_receipt=on_receipt,on_progress=progress)
+            followup=send_fields(continuation,mock,key,progress,current,on_receipt,failures)
+        except service.ReplyTruncated:
+            raise
         except service.RequestCapacityError:
             lean=dict(sent,engineering_documents=[
                 {k:v for k,v in doc.items() if k!="text"} for doc in sent.get("engineering_documents",[])])
             if lean["engineering_documents"]==sent.get("engineering_documents",[]):
                 raise
             continuation=service.preview(lean,local_evidence=context)
-            followup=service.send(continuation,continuation.digest,mock,api_key=key,on_receipt=on_receipt,on_progress=progress)
+            followup=send_fields(continuation,mock,key,progress,current,on_receipt,failures)
         previous=[row for row in answer.get("questions",[]) if isinstance(row,dict)
                   and isinstance(row.get("fields"),list) and len(row["fields"])==2]
-        answer=dict(followup,decisions=followup.get("decisions") or answer.get("decisions",[]),
+        # Never revive provisional decisions for fields whose follow-up failed.
+        fallback=answer.get("decisions",[]) if len(failures)==prior_failures else []
+        answer=dict(followup,decisions=followup.get("decisions") or fallback,
                     questions=[*previous,*followup.get("questions",[])])
     return dict(answer,field_checks=list(evidence.values()))
 

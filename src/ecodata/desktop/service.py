@@ -680,11 +680,18 @@ def preview(summary, file=None, *, local_evidence=None):
     if stage=="decision":
         prompt+=" 已识别到两边共同物理量时，用英文标准标识填 physical_quantity（如 air_temperature），平台将用原版单位引擎实测换算。可以推荐单位、格式、时间、空间及站点配对的独立处理或融合前置组合。"
     if stage=="decision" and loaded.get("catalog_first"):
-        output_tokens=8192
+        # Reasoning and JSON share one completion budget. Keep the algorithm
+        # catalogue intact, even when only part of the answer is requested.
+        output_tokens=24576
+        prompt+=" 只输出判断结果，不重复输入或算法目录。相同字段组合和动作只列一次，理由简明，保留关键证据。"
+        if loaded.get("decision_focus"):
+            prompt+=(" 本轮是输出分批。所有来源和算法仍可使用。按 sources 及其 fields 的出现顺序，"
+                     "只报告组合中最靠前的字段属于 decision_focus 的 decisions 和 questions，其他字段可跨批参与组合。"
+                     "field_uses 只写本批字段。如无对应结果，返回空数组。")
     if stage=="station_proposal" and loaded.get('repair_feedback'):
         output_tokens=max(output_tokens,6144)
     if stage=="file_classification":
-        output_tokens=max(4096,min(65536,len(loaded.get("files",[]))*42))
+        output_tokens=max(8192,min(65536,len(loaded.get("files",[]))*42))
     effort="high" if stage in {"decision","recommendation","station_proposal","fusion_review","bayesian_revision","regime_partition"} else "low"
     reasoning_tokens=8192 if effort=="high" else 4096
     max_tokens = min(384*1024, output_tokens+reasoning_tokens)
@@ -748,7 +755,7 @@ def tool_turn(messages, tools, api_key=None, progress=None, *, attempts=None,tot
     if not key:
         raise ValueError('缺少DeepSeek API密钥')
     body = json.dumps(dict(model='deepseek-flash', messages=messages, **({"tools": tools} if tools else {}),
-        thinking=dict(type='disabled'), max_tokens=8192, stream=True,
+        thinking=dict(type='disabled'), max_tokens=16384, stream=True,
         response_format=dict(type='json_object'),
         stream_options=dict(include_usage=True)), ensure_ascii=False).encode('utf8')
     request = urllib.request.Request('https://api.deepseek.com/chat/completions', data=body,
@@ -759,12 +766,16 @@ def tool_turn(messages, tools, api_key=None, progress=None, *, attempts=None,tot
     reply = fetch(request, opener, 'file_tools', hashlib.sha256(body).hexdigest(), progress or (lambda _:None),**options)
     choice = reply['choices'][0]
     if choice.get('finish_reason') == 'length':
-        raise ValueError('工具调用回复不完整')
+        raise ReplyTruncated('DeepSeek 工具调用回复达到输出长度上限，未执行不完整的工具请求')
     return choice['message'], dict(model=reply.get('model'), id=reply.get('id'), usage=reply.get('usage'))
 
 
 class RequestCapacityError(ValueError):
     """The request exceeds the local or remote context or size limit."""
+
+
+class ReplyTruncated(RequestCapacityError):
+    """The request was accepted, but its response was cut off."""
 
 
 def retry_capacity_hint(approved, rejected):
@@ -937,12 +948,13 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
         usage=reply.get("usage")
         counts={name:value for name,value in (usage.items() if isinstance(usage,dict) else ())
                 if name in {"prompt_tokens","completion_tokens","total_tokens"} and type(value) is int and value>=0}
-        on_receipt(dict(stage=approved.stage,id=reply.get("id"),model=reply.get("model"),usage=counts,**context_budget))
+        on_receipt(dict(stage=approved.stage,id=reply.get("id"),model=reply.get("model"),usage=counts,
+                        finish_reason=reply["choices"][0].get("finish_reason"),**context_budget))
     choice=reply["choices"][0]
     if choice.get("finish_reason")=="length":
         error="DeepSeek 回复达到输出长度上限，未按完整判断处理"
         if approved.stage=="file_classification" or approved.stage=="decision" and json.loads(approved.summary).get("catalog_first"):
-            raise RequestCapacityError(error)
+            raise ReplyTruncated(error)
         raise ValueError(error)
     message=choice["message"]
     if approved.stage == "wrf_station_gap_web_policy":

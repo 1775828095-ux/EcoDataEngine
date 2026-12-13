@@ -42,16 +42,55 @@ def credential(repository):
     return None
 
 
+_IDENTIFICATION_STAGES = {
+    "file_classification": "文件分类",
+    "file_tools": "按需检查文件",
+    "decision": "资料判断",
+    "field_followup": "字段补查",
+}
+
+
+def _identification_reason(error):
+    """Only fixed categories leave the device, never exception text or model replies."""
+    message = str(error)
+    if "输出长度上限" in message or "工具调用回复不完整" in message:
+        return "DeepSeek 回复达到输出长度上限"
+    if "拒绝了请求体" in message or "超过模型上下文容量" in message:
+        return "DeepSeek 请求超出容量"
+    if "DeepSeek HTTP 429" in message:
+        return "DeepSeek 请求过于频繁"
+    if "DeepSeek HTTP 401" in message or "DeepSeek HTTP 403" in message:
+        return "DeepSeek 授权失败"
+    if "DeepSeek HTTP 402" in message:
+        return "DeepSeek 账户余额不足"
+    if isinstance(error, TimeoutError) or "超时" in message or "回复总等待超过" in message:
+        return "识别请求超时"
+    if "网络连接失败" in message or "连接中途断开" in message or "连接被拒绝" in message:
+        return "识别请求连接失败"
+    if "JSON" in message or "格式无效" in message:
+        return "识别结果格式无效"
+    return "文件识别未完成，详见本地检查记录"
+
+
 def summary(result, model, *, error=None):
     time = datetime.now().astimezone()
+    mode = result.get("mode")
+    identification = []
+    if mode == "file_identification" and error is not None:
+        # A failed online step can coexist with a later, separate local run.
+        # Do not attribute any local products or scores to this receipt.
+        stage = result.get("stage")
+        stage_name = _IDENTIFICATION_STAGES.get(stage) if isinstance(stage, str) else None
+        label = f"{stage}（{stage_name}）" if stage_name else "线上识别"
+        identification = [f"- 识别阶段：{label}", f"- 失败原因：{_identification_reason(error)}"]
+        result = {}
+    elif mode not in {"selected_operations", "native_reference_search", "independent_grid_search",
+                      "independent_alignment", "component_conversion", "native_project", "data_only",
+                      "fusion", "conversion", "research", "upload_smoke_test"}:
+        mode = "desktop"
     continuation = result.get("continuation") or (result.get("manifest") or {}).get("continuation", {})
     local = result.get("local") or {}
-    mode = result.get("mode")
-    if mode not in {"selected_operations", "native_reference_search", "independent_grid_search",
-                    "independent_alignment", "component_conversion", "native_project", "data_only",
-                    "fusion", "conversion", "research", "upload_smoke_test"}:
-        mode = "desktop"
-    status = "FAILED" if error else continuation.get("status") or ("PARTIAL" if result.get("failed_tasks") else "PROCESSED")
+    status = "FAILED" if error is not None else continuation.get("status") or ("PARTIAL" if result.get("failed_tasks") else "PROCESSED")
     if status not in {"FAILED", "PARTIAL", "PASS", "BLOCKED", "COMPLETE", "PROCESSED"}:
         status = "PROCESSED"
     station_coverage = []
@@ -65,7 +104,8 @@ def summary(result, model, *, error=None):
         f"- 运行入口：{mode}", f"- 处理状态：{status}", f"- 交付产物数：{len(local.get('artifacts', ())) }",
         f"- 完成步骤数：{len(continuation.get('completed_steps', ())) }",
         f"- 阻塞步骤数：{len(continuation.get('blocked_steps', ())) }",
-        f"- 失败任务数：{len(result.get('failed_tasks', ())) if not error else 1}",
+        f"- 失败任务数：{len(result.get('failed_tasks', ())) if error is None else 1}",
+        *identification,
     ]
     for item in station_coverage[:10]:
         total, scored, products = (item.get(key, 0) for key in ("total", "scored", "products"))
