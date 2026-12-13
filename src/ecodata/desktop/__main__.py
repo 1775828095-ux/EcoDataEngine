@@ -2956,6 +2956,7 @@ class Window(QMainWindow):
             return
         from .selected_processing import run
         from .release_gate import blocked_inputs, require, record_scoped_blocks, scoped_blocks
+        from .station_recommendation import incompatible_search_seed
         assert_current(self.scan)
         require(self.selected_recommendations, allow_search=True)
         blocks=scoped_blocks(self.recommendation_rows)
@@ -2987,7 +2988,9 @@ class Window(QMainWindow):
                                  if r['task']==task_id and r.get('graph') is not None and r.get('time_matching'))),
                              recommended_graphs=[dict(id=r['id'],graph=r.get('requested_graph', r['graph']),scope=r.get('scope') or {'variable':self.gated[tuple(task_id.split(":",1))]['quantity']},reason=r.get('reason',''),
                                                       **({'alignment':r['alignment']} if r.get('alignment') else {}))
-                                 for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None and not r.get('field_workflow')],
+                                 for r in self.selected_recommendations if r['task']==task_id and r.get('graph') is not None
+                                 and not r.get('field_workflow')
+                                 and not incompatible_search_seed(r, self.gated[tuple(task_id.split(":",1))])],
                              recommendation_origin=next((r.get("recommendation_origin","confirmed_registered_recipe") for r in self.selected_recommendations if r["task"]==task_id),"confirmed_registered_recipe"),
                              verified_recipe_alignment=verified_alignments.get(task_id),
                              enable_dynamic_regime=self.dynamic_regime_check.isChecked(),

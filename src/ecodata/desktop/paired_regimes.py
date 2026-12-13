@@ -80,25 +80,40 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         if not any(np.array_equal(vals, v) for v in predictions.values()):
             predictions[correction] = vals
             descriptions[correction] = dict(groups=option["proposed_groups"],steps=option["steps"])
-    if request.get("temporal_semantics", "instantaneous") == "instantaneous":
+    options = [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]
+    candidate_graphs = {}
+    if options:
         from ecodata.algorithms.paired_station_search import predict_partition
         from ecodata.algorithms.registered_graph import graph_signature
         from ecodata.core.exceptions import EcoDataError
         columns = ["station","grid_time","background"] + [c for c in ("latitude","longitude") if c in rows]
+        semantics = request.get("temporal_semantics", "instantaneous")
+        if semantics != "instantaneous":
+            if not protocol.get("intervals_verified") or protocol.get("temporal_semantics") != semantics:
+                raise ValueError("Grouped interval predictions require verified matching time support")
+            columns.extend(["interval_start", "interval_end"])
+            if "temporal_semantics" in rows:
+                columns.append("temporal_semantics")
         query = rows.set_index("grid_time").loc[clock].rename_axis("grid_time").reset_index()[columns]
         keys = pd.MultiIndex.from_frame(query[["station","grid_time"]])
-        for option in [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]:
+        seen = set()
+        for option in options:
             graph = option["graph"]
             key = graph_signature(graph)
+            if key in seen:
+                continue
+            seen.add(key)
             try:
                 values = predict_partition(graph, training, query, variable,
-                                           request["unit"]).reindex(keys).to_numpy(float)
+                                           request["unit"], temporal_semantics=semantics,
+                                           nonnegative=request.get("nonnegative")).reindex(keys).to_numpy(float)
                 if request.get("nonnegative") and np.any(values < 0):
                     raise ValueError("Negative output violates declared contract")
                 if not np.isfinite(values).all():
                     raise ValueError("Incomplete application coverage")
                 if not any(np.array_equal(values, old) for old in predictions.values()):
                     predictions[key] = values
+                    candidate_graphs[key] = graph
                     descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
             except (ValueError, KeyError, EcoDataError) as exc:
                 rejected[key] = str(exc)
@@ -113,6 +128,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         initial_classification=request.get("initial_classification"),
         baseline_id="original_background", refine_groups=True, api_key=api_key, progress=progress)
     report["candidate_graph_key"] = cid
+    report["candidate_graphs"] = candidate_graphs
     report["excluded_graphs"] = rejected
     report["reference_basis"] = request.get("reference_basis", "held_out_station_measurements")
     report["deployment_scope"] = "observed station locations and application timestamps only"

@@ -775,6 +775,23 @@ def advisory(task, report):
                 advisory_only=True, reason=report["reason"], station_two_stage=True, station_report=report)
 
 
+def incompatible_search_seed(row, task):
+    """Do not bind an unexecutable station graph's fit contract to every alternative."""
+    report = row.get("station_report") or {}
+    failures = report.get("acceptance_sampling", {}).get("failures", ())
+    plans = task.get("station_acceptance_plans")
+    if not (plans and row.get("allow_grouped_regime_mutation")
+            and (row.get("search_admission") or {}).get("status") == "SEARCH_ONLY"
+            and report.get("status") == "failed" and not report.get("sampled_scores")
+            and failures and all(str(f.get("rule")).startswith("station_graph_incompatible:") for f in failures)):
+        return False
+    from ecodata.algorithms.paired_station_search import station_training_minimum
+    request = dict(recommended_graphs=[row])
+    return all(plan.get("times") is not None and plan.get("split", {}).get("train_end") is not None
+               and station_training_minimum(request, plan["times"]) > plan["split"]["train_end"]
+               for plan in plans.values())
+
+
 def revise_formal_selection(row, report, trial, request, available, send, progress, *, protocol=None):
     if row["id"] == RETAIN or not recipe_trials.needs_revision(report):
         return row, report, []
@@ -827,7 +844,7 @@ def review_revisions(rows, selection_tasks, trials, requests, target, send, prog
 
 
 def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections):
-    """Ask separately for each local class and keep its validated algorithm bindings."""
+    """Share the task context while retaining per-group validation and repair."""
     from . import recommendations
     from ecodata.algorithms.registered_graph import graph_signature
     options = {}
@@ -836,11 +853,24 @@ def grouped_proposals(outbound, tasks, executions, send, scan, plan, rejections)
         profiles = task.get("group_profiles") or {"all": {}}
         by_identity = {}
         group_failures = {}
+        replies = {}
+        if len(profiles) > 1 and outbound.get("stage") == "station_proposal" and task.get("graph_protocol"):
+            try:
+                batch = send("proposal_groups:"+tid, dict(outbound, tasks=[task], proposal_groups=list(profiles)))
+                if isinstance(batch.get("group_replies"), dict):
+                    replies = batch["group_replies"]
+            except ValueError as exc:
+                if "DeepSeek HTTP" in str(exc):
+                    raise
+                # A capacity error or malformed batch can still be retried per group.
+                rejections.setdefault(tid, []).append(str(exc))
         for label, profile in profiles.items():
             local_task = dict(task, group_profiles={label:profile}, requested_group=label)
             query = dict(outbound, tasks=[local_task])
             try:
-                reply = send("proposal:"+tid+":"+label, query)
+                reply = replies.get(label)
+                if not isinstance(reply, dict) or not (reply.get("proposals") or reply.get("evidence_requests")):
+                    reply = send("proposal:"+tid+":"+label, query)
                 if reply.get("evidence_requests"):
                     requests = [r for r in reply['evidence_requests'] if isinstance(r, dict) and r.get('task') == tid]
                     evidence = recommendations.requested_evidence(scan, plan, requests)
@@ -889,7 +919,6 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     tasks = {task["id"]: task for task in plan["tasks"]}
 
     def send(phase, summary):
-        nonlocal review_retry_used
         import json
         if summary.get('stage') in ('station_proposal','recommendation','bayesian_revision'):
             summary = dict(summary)
@@ -904,6 +933,22 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             on_request(request)
         reply = service.send(request, request.digest, mock, api_key=api_key,
                              on_progress=progress, on_receipt=receipts.append)
+        if summary.get("proposal_groups"):
+            grouped = reply.get("group_replies")
+            task = summary["tasks"][0]
+            for label in summary["proposal_groups"]:
+                answer = grouped.get(label) if isinstance(grouped, dict) else None
+                if isinstance(answer, dict):
+                    single = dict(summary, tasks=[dict(task, requested_group=label,
+                                  group_profiles={label:task["group_profiles"][label]})])
+                    single.pop("proposal_groups")
+                    record_reply("proposal:"+task["id"]+":"+label, single, answer)
+        else:
+            record_reply(phase, summary, reply)
+        return reply
+
+    def record_reply(phase, summary, reply):
+        nonlocal review_retry_used
         if summary.get('stage') == 'station_proposal':
             from ecodata.algorithms.recommendation_contract import review_receipt
             reports = reply.get('task_algorithm_reviews', {}) if isinstance(reply,dict) else {}
@@ -939,8 +984,6 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                     row["recommendation_origin"] = "simulated" if mock else "deepseek"
                     row["id"] = "field_workflow_" + str(len(workflow_rows) + 1)
                     workflow_rows[identity] = row
-        return reply
-
     proposal_tasks, trials = [], {}
     for task_id, task in tasks.items():
         scan.get("station_workflow_views", {}).pop(task_id, None)

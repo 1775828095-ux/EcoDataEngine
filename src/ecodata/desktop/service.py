@@ -189,6 +189,7 @@ class Preview:
     body: bytes
     digest: str
     summary: str
+    catalogue_snapshot: str = ""
 
 
 def recommendation_catalogue_counts(payload):
@@ -245,7 +246,11 @@ def online_graph_request(summary):
 
     catalogue = shared_algorithm_catalogue()
     catalogue_key = "algorithms" if stage == "registered_graph" else "shared_algorithm_catalogue"
-    for identifier, metadata in (summary.get(catalogue_key) or {}).items():
+    supplied = summary.get(catalogue_key) or {}
+    if summary.get("catalogue_sha256") and "contract_definitions" in summary:
+        # Never merge port references from a serialized preview into local contracts.
+        supplied = {}
+    for identifier, metadata in supplied.items():
         if isinstance(metadata, dict):
             catalogue[identifier] = {**catalogue.get(identifier, {}), **metadata}
     payload[catalogue_key] = catalogue
@@ -746,6 +751,23 @@ def preview(summary, file=None, *, local_evidence=None):
         return compact(envelope).encode("utf8")
 
     published, private_tasks = online_graph_request(loaded)
+    snapshot = ""
+    if stage in {"decision", "station_proposal", "recommendation", "bayesian_revision"}:
+        from .catalogue_index import indexed
+        published, snapshot = indexed(published)
+        if snapshot:
+            if loaded.get("catalogue_sha256", published["catalogue_sha256"]) != published["catalogue_sha256"]:
+                raise ValueError("算法目录已变化，请重新预览")
+            prompt += (" shared_algorithm_catalogue 的键是全部可选 ID，契约字段中的 p数字 指向 contract_definitions 同名完整定义。"
+                       "未列的 requires_* 标志默认为假。按能力、样本条件、输入输出及参数域比较，不能按名称猜参数。"
+                       "任何 ID 均可补查说明、参数 schema 和完整约束。需要时只返回 JSON 对象"
+                       '{"catalogue_request":["算法ID"]}，一次列全，补查后再按原格式回答。'
+                       "same_as 指向本次请求中同名字段，比较时须还原。")
+    if stage == "station_proposal" and loaded.get("proposal_groups"):
+        prompt += (' 本轮按 proposal_groups 中的每个标签独立完成以上任务。只返回 {"group_replies":{"标签":{...}}}。'
+                   '每个标签的值为一个完整的原格式回复，含独立的 proposals 和 task_algorithm_reviews 或该组证据请求。'
+                   '分别参考同名 group_profiles，每组均应提出 2 到 4 套图。保持原 task ID，不得将一组结果代入其他组。')
+        max_tokens = min(384*1024, max_tokens * len(loaded["proposal_groups"]))
     body = encode(published)
     if stage in RECOMMENDATION_STAGES:
         bounded, body = budget_recommendation(published, body, encode, max_tokens)
@@ -756,7 +778,7 @@ def preview(summary, file=None, *, local_evidence=None):
         brief = dump(validation)
         if file is not None:
             Path(file).write_text(dump(bounded),encoding="utf8")
-    return Preview(stage,body,hashlib.sha256(body).hexdigest(),brief)
+    return Preview(stage,body,hashlib.sha256(body).hexdigest(),brief,snapshot)
 
 def verify_api_key(key):
     """Authenticate against the official model list without sending task data."""
@@ -852,7 +874,7 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
     if hashlib.sha256(approved.body).hexdigest()!=approved_digest or approved.digest!=approved_digest:
         raise ValueError("待发送内容已改变，须重新审核")
     context_budget = {}
-    if approved.stage in RECOMMENDATION_STAGES:
+    if approved.stage in RECOMMENDATION_STAGES or approved.catalogue_snapshot:
         envelope = json.loads(approved.body)
         output_tokens = envelope["max_tokens"]
         bound = len(approved.body) + DEEPSEEK_CHAT_OVERHEAD + output_tokens
@@ -982,7 +1004,8 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
     if on_receipt is not None:
         usage=reply.get("usage")
         counts={name:value for name,value in (usage.items() if isinstance(usage,dict) else ())
-                if name in {"prompt_tokens","completion_tokens","total_tokens"} and type(value) is int and value>=0}
+                if name in {"prompt_tokens","completion_tokens","total_tokens","prompt_cache_hit_tokens",
+                            "prompt_cache_miss_tokens"} and type(value) is int and value>=0}
         on_receipt(dict(stage=approved.stage,id=reply.get("id"),model=reply.get("model"),usage=counts,
                         finish_reason=reply["choices"][0].get("finish_reason"),**context_budget))
     choice=reply["choices"][0]
@@ -1020,6 +1043,13 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             output = json.loads(cleaned[start : end + 1])
         except json.JSONDecodeError as exc:
             raise ValueError(f"DeepSeek 返回的 JSON 无法解析：{exc}") from exc
+    if isinstance(output, dict) and "catalogue_request" in output and approved.catalogue_snapshot:
+        from .catalogue_index import expand
+        body = expand(approved.body, approved.catalogue_snapshot, output["catalogue_request"])
+        if len(body) + DEEPSEEK_CHAT_OVERHEAD + envelope["max_tokens"] > DEEPSEEK_CONTEXT_LIMIT:
+            raise RequestCapacityError(RECOMMENDATION_CAPACITY_MESSAGE)
+        followup = Preview(approved.stage, body, hashlib.sha256(body).hexdigest(), approved.summary)
+        return send(followup, followup.digest, api_key=key, on_receipt=on_receipt, on_progress=on_progress)
     if approved.stage == "wrf_station_gap_recommendation":
         if not isinstance(output,dict):
             raise ValueError("DeepSeek 未返回 WRF 候选对象。")
