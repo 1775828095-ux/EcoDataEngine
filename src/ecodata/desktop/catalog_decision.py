@@ -347,7 +347,58 @@ def verified_station_pair(scan, originals):
     return match
 
 
-def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
+def verified_local_pairs(scan, originals, model):
+    """Bind independent comparisons only. Never guess among competing observation fields."""
+    from .station_grid import grid_geometry_eligible
+
+    sources = defaultdict(dict)
+    for fid, item in originals.items():
+        if not item[2].get("axis"):
+            sources[item[0]][fid] = item
+    grids = [i for i, group in sources.items()
+             if any(grid_geometry_eligible(scan["rows"][i], f) for _, _, f in group.values())]
+    tables = [i for i in sources if i not in grids]
+    if len(tables) == 1 and len(grids) >= 2:
+        table = tables[0]
+        bindings = []
+        for grid in grids:
+            subset = {**sources[grid], **sources[table]}
+            pair = verified_station_pair(scan, subset)
+            if not pair:
+                return []
+            bindings.append(pair)
+        if len({pair[1] for pair in bindings}) == 1:
+            return [(pair, "verified_station_grid_fields") for pair in bindings]
+    if len(sources) == 2:
+        left, right = sources
+
+        def grid_kind(row, field):
+            # Station eligibility deliberately excludes a static lat × lon raster.
+            # For a grid pair check the axes directly, without inventing a time dimension.
+            dims = [str(d).casefold() for d in field.get("dimensions", ())]
+            if (row["format"] in {"NetCDF", "HDF5-NetCDF"} and len(dims) == 2
+                    and set(dims) & {"lat", "latitude"} and set(dims) & {"lon", "longitude"}):
+                return "static"
+            if model == "data_only" and grid_geometry_eligible(row, field):
+                return "series"
+            return None
+
+        matches = []
+        for aid, (_, _, a) in sources[left].items():
+            for bid, (_, _, b) in sources[right].items():
+                ar, br = scan["rows"][left], scan["rows"][right]
+                if not (grid_kind(ar, a) and grid_kind(ar, a) == grid_kind(br, b)
+                        and a.get("unit") and b.get("unit") and a.get("standard_name")
+                        and a["standard_name"] == b.get("standard_name")):
+                    continue
+                if discovery.pair_units(ar, a, br, b)["status"] in {"equivalent", "convertible"}:
+                    matches.append(((aid, bid), "verified_grid_fields"))
+        if len(matches) == 1:
+            return matches
+    return []
+
+
+def materialize(scan,summary,originals,details,responses,*,ask_implicit=True,local_fallback=False):
     evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     single_evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     field_groups={}
@@ -380,14 +431,22 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
                 if key=="questions" and (not isinstance(item.get("check"),str) or item["check"] not in CHECKS):
                     continue
                 evidence[pair][key].append(item)
-    verified = None
-    if summary.get("task_goal") == "evaluate_gain" and not evidence and not field_groups:
-        verified = verified_station_pair(scan, originals)
-        if (verified and excluded_fields.isdisjoint(verified)
-                and any(set(verified) <= allowed for allowed, _ in responses)):
-            evidence[verified]["decisions"].append(dict(
-                fields=list(verified), action="fusion", goal="evaluate_gain",
-                reason="本地字段核验发现唯一的同物理量站点与网格输入，交给原有试跑流程检查。"))
+    verified = {}
+    goal = summary.get("task_goal")
+    if (goal == "evaluate_gain" or (local_fallback and goal == "gap_fill")) and not evidence and not field_groups:
+        single = verified_station_pair(scan, originals) if goal == "evaluate_gain" else None
+        if single:
+            verified[single] = "verified_station_grid_fields"
+        elif local_fallback and not single_evidence:
+            verified.update(verified_local_pairs(scan, originals, summary["target_model"]["id"]))
+        for binding, basis in verified.items():
+            if goal == "gap_fill" and basis != "verified_grid_fields":
+                continue
+            if excluded_fields.isdisjoint(binding) and any(set(binding) <= allowed for allowed, _ in responses):
+                evidence[binding]["decisions"].append(dict(
+                    fields=list(binding), action="fusion", goal=goal,
+                    reason="本地核对同物理量的网格字段，交给对齐和试跑流程检查。" if basis == "verified_grid_fields"
+                           else "本地核对站点观测与网格字段，交给配对和试跑流程检查。"))
     candidates={}
     pairs=[]
     dialogue={}
@@ -399,10 +458,10 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
             continue
         pair,local=discovery.describe_pair(
             scan,cid,*(originals[fid] for fid in refs),summary["target_model"]["id"],details)
-        if refs == verified:
-            pair["match_basis"] = "verified_station_grid_fields"
+        if refs in verified:
+            pair["match_basis"] = verified[refs]
             for decision in decisions:
-                decision["origin"] = "verified_station_grid_fields"
+                decision["origin"] = verified[refs]
         pairs.append(pair)
         candidates[cid]=local
         actions={row["action"] for row in decisions}

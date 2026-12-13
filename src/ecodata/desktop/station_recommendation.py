@@ -141,7 +141,12 @@ def proposals(reply, tasks, *, mock=False,rejections=None):
             if not isinstance(choice, dict) or choice.get("task") != task["id"]:
                 continue
             time, correction = choice.get("time_matching"), choice.get("correction")
+            if isinstance(time, str):
+                time = {"exact": station_grid.EXACT, "nearest": station_grid.NEAREST}.get(time, time)
             if not isinstance(time,str) or time not in available["time_matching"]:
+                if rejections is not None:
+                    allowed = ", ".join(available["time_matching"])
+                    rejections.setdefault(task["id"], []).append(f"time_matching 无法绑定，当前时刻支持 {allowed}")
                 continue
             if choice.get("graph") is not None and task.get("graph_protocol"):
                 from .recommendations import validate_graph_option,recipe_name
@@ -364,7 +369,8 @@ def matched_rows(scan, execution):
     row = scan["rows"][execution["table_index"]]
     field = execution.get("table_field") or next(item for item in row["fields"] if item["name"] == execution["table_name"])
     with ExitStack() as stack:
-        source = indexed_table_recipe.table(stack, row, field, execution["obs_unit"])
+        source = indexed_table_recipe.table(stack, row, field, execution["obs_unit"], **(
+            {"station_clock": execution["station_clock"]} if execution.get("station_clock") else {}))
         if station_grid.station_holdout(scan, execution, source, field) != definition:
             raise ValueError("锁定的站点留出范围与当前外发记录不一致。")
         groups = definition["groups"]
@@ -856,6 +862,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     receipts, digests, outcomes, round_catalogues = [], {}, {}, []
     workflow_rows = {}
     workflow_errors = []
+    local_only = not mock and not api_key and scan.get("file_agent_audit", {}).get("status") == "LOCAL_FALLBACK"
     tasks = {task["id"]: task for task in plan["tasks"]}
 
     def send(phase, summary):
@@ -982,9 +989,12 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     requests, selection_tasks = {}, {}
     try:
         if progress:
-            progress("DeepSeek 正在根据资料组合站点与网格的试跑方案…")
+            progress("正在本地组装站点与网格的对照方案…" if local_only else
+                     "DeepSeek 正在根据资料组合站点与网格的试跑方案…")
         rejections = {}
-        if not mock and any(t.get("group_profiles") for t in proposal_tasks):
+        if local_only:
+            options = {t["id"]: [] for t in proposal_tasks}
+        elif not mock and any(t.get("group_profiles") for t in proposal_tasks):
             options = grouped_proposals(outbound, proposal_tasks, executions, send, scan, plan, rejections)
         else:
             try:
@@ -994,13 +1004,26 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                     outbound.pop("can_request_recommendation_evidence")
                     reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
                 options = proposals(reply, proposal_tasks, mock=mock, rejections=rejections)
+                # The ungrouped route must also return failed port/clock contracts
+                # to the proposer, even if a local control could score successfully.
+                failed = [t for t in proposal_tasks if not options[t["id"]] and rejections.get(t["id"])]
+                if failed and not mock:
+                    retry = dict(outbound, tasks=failed, can_request_recommendation_evidence=False,
+                                 repair_feedback=dict(errors={t["id"]: rejections[t["id"]] for t in failed},
+                                                      instruction="仅修复这些任务的时间配对或输入绑定，重新返回 proposals。"))
+                    try:
+                        repaired = send("proposal_binding_repair", retry)
+                        options.update(proposals(repaired, failed, rejections=rejections))
+                    except READ_ERRORS as exc:
+                        for task in failed:
+                            rejections[task["id"]].append(str(exc))
             except READ_ERRORS as prop_err:
                 for t in proposal_tasks:
                     rejections.setdefault(t["id"], []).append(str(prop_err))
                 options = {t["id"]: [] for t in proposal_tasks}
         revision_components = {task["id"]: task["executable_components"] for task in proposal_tasks}
         if progress:
-            progress("正在用相同的时间块和可配对站点试跑 DeepSeek 提出的方案…")
+            progress("正在用相同的时间块和可配对站点试跑候选方案…")
         for task_id, trial in trials.items():
             recipes = list(options.get(task_id, ()))
             task_meta = next(t for t in proposal_tasks if t['id'] == task_id)
@@ -1036,7 +1059,7 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 return any(s['status']=='scored' and s['candidate_loss'] < s['baseline_loss'] - s['loss_tolerance']
                            for s in items)
             for revision in range(3):
-                if (mock or not task_meta.get("graph_protocol")
+                if (mock or local_only or not task_meta.get("graph_protocol")
                         or not (any(_repairable_trial(s) for s in latest)
                                 or (not improves(scores) and len(trial.training) >= 12))):
                     break
@@ -1099,29 +1122,34 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                 selection_tasks[task_id]['graph_protocol']=task_meta['graph_protocol']
         if selection_tasks:
             if progress:
-                progress("正在把各时间块的试跑分数发给 DeepSeek，比较收益、退化与修改方案…")
+                progress("正在本地比较各时间块的候选误差与背景误差…" if local_only else
+                         "正在把各时间块的试跑分数发给 DeepSeek，比较收益、退化与修改方案…")
             selection_payload = dict(stage="recommendation", station_trial_selection=True,
                                      target_model=plan["target_model"], tasks=list(selection_tasks.values()))
-            try:
-                choice = send("recommendation", selection_payload)
-            except (ValueError, KeyError, TypeError) as sel_err:
-                scored_summary = {
-                    tid: [s["recipe"] for s in t["development_trials"] if s.get("status") == "scored"]
-                    for tid, t in selection_tasks.items()
-                }
-                repair_payload = dict(selection_payload, repair_feedback=dict(
-                    error=str(sel_err),
-                    scored_recipe_ids=scored_summary,
-                    instruction="每项任务必须返回合法的 recipe：仅可填写 development_trials 中 status 为 scored 的方案编号；若 scored_recipe_ids 为空，请填写 retain_grid（平台将自动触发 local_fusion_challenger 与分组/图变异搜索）。",
-                ))
+            choice = None
+            if not local_only:
                 try:
-                    choice = send("recommendation_repair", repair_payload)
-                except READ_ERRORS:
-                    choice = dict(recommendations=[
-                        dict(task=tid, id=RETAIN, steps=[],
-                             reason="初步全局试跑无直接通过的单一候选，转入平台遮点恢复局部挑战与分组/图变异搜索。")
-                        for tid in selection_tasks
-                    ])
+                    choice = send("recommendation", selection_payload)
+                except (ValueError, KeyError, TypeError) as sel_err:
+                    scored_summary = {
+                        tid: [s["recipe"] for s in t["development_trials"] if s.get("status") == "scored"]
+                        for tid, t in selection_tasks.items()
+                    }
+                    repair_payload = dict(selection_payload, repair_feedback=dict(
+                        error=str(sel_err),
+                        scored_recipe_ids=scored_summary,
+                        instruction="每项任务必须返回合法的 recipe：仅可填写 development_trials 中 status 为 scored 的方案编号；若 scored_recipe_ids 为空，请填写 retain_grid（平台将自动触发 local_fusion_challenger 与分组/图变异搜索）。",
+                    ))
+                    try:
+                        choice = send("recommendation_repair", repair_payload)
+                    except READ_ERRORS:
+                        choice = None
+            if choice is None:
+                choice = dict(recommendations=[
+                    dict(task=tid, id=RETAIN, steps=[], recommendation_origin="platform_fallback",
+                         reason="保留单源对照，在已划分的开发样本上比较本地候选，交付前仍须独立复检。")
+                    for tid in selection_tasks
+                ])
             final_choices = review_revisions(choice["recommendations"], selection_tasks, trials,
                                              requests, plan["target_model"], send, progress,
                                              protocols={tid: tasks[tid].get("graph_protocol") for tid in selection_tasks})
@@ -1146,9 +1174,11 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                                           [{"id": task_id, "executable_components": available}])[task_id]
                     row = {**baseline, **row, "steps": baseline["steps"]}
                 report = formal_review(trial, row, requests[task_id])
-                row, report, history = revise_formal_selection(row, report, trial, requests[task_id],
-                                                               revision_components[task_id], send, progress,
-                                                               protocol=tasks[task_id].get("graph_protocol"))
+                history = []
+                if not local_only:
+                    row, report, history = revise_formal_selection(
+                        row, report, trial, requests[task_id], revision_components[task_id], send, progress,
+                        protocol=tasks[task_id].get("graph_protocol"))
                 if (report["status"] == "failed" and not str(row.get("id", "")).startswith("local-fusion-")
                         and tasks[task_id].get("graph_protocol") and len(trial.training) >= 12):
                     alt_challenger, alt_scores = local_fusion_challenger(
@@ -1225,7 +1255,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                            development_trials=[*selection_tasks[task_id]["development_trials"], *local_scores],
                            proposal_options=selection_tasks[task_id]["allowed_recipes"],
                            recommendation_origin="simulated" if mock else
-                           "platform_local_trial" if row["id"].startswith("local-fusion-") else "deepseek")
+                           "platform_local_trial" if row["id"].startswith(("local-fusion-", "platform_supp_", "single_source_control"))
+                           else row.get("recommendation_origin", "deepseek"))
                 selected.append(row)
     except READ_ERRORS as error:
         if progress:
@@ -1237,5 +1268,5 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
     selected.extend(advisory(tasks[task_id], report) for task_id, report in outcomes.items() if task_id not in chosen)
     selected.extend(workflow_rows.values())
     return selected, dict(field_workflow_rejections=workflow_errors,
-                          status="SIMULATED" if mock else "COMPLETED" if chosen else "STATION_PENDING",
+                          status="SIMULATED" if mock else "PLATFORM_FALLBACK" if local_only else "COMPLETED" if chosen else "STATION_PENDING",
                           api_receipts=receipts, station_request_sha256=digests,station_round_catalogues=round_catalogues)

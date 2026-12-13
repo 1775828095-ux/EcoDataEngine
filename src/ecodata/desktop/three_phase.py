@@ -79,6 +79,10 @@ def classify(scan,summary,cache,mock,key,progress,feedback,reply,*, request=None
                 if isinstance(fid,str) and isinstance(kind,str) and fid in approved and kind in KINDS:
                     kinds[fid]=kind
                     response.append(dict(file=fid,kind=kind))
+        except service.ProviderAccountError as exc:
+            if scan.get('on_demand'):
+                raise
+            failure=dict(batch=index, ids=list(batch.ids), reason=str(exc), blocked=True)
         except service.RequestCapacityError as exc:
             if len(group)>1:
                 middle=len(group)//2

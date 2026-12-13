@@ -691,6 +691,12 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
             part = pd.read_parquet(temp / f"paired-{batch}.parquet", filters=[("station", "=", key)])
             share = {k: (v//len(selected) + int(i < v % len(selected))) for k, v in budget.items() if k != "wall_seconds"}
             share["wall_seconds"] = left / (len(selected)-i)
+            # A fresh process may have to start the scientific worker on its
+            # first call. Borrow only unallocated time, preserving five seconds
+            # per remaining station and the original batch deadline.
+            if i == 0 and len(selected) > 1 and "wall_seconds" not in limits:
+                spare = max(0., left - 5. * (len(selected) - 1))
+                share["wall_seconds"] = max(share["wall_seconds"], min(60., spare))
             station_task = dict(task, mutation_budget=share, seed=task.get("seed", 11)+i)
             station_request = request
             station_queue = queues[batch]

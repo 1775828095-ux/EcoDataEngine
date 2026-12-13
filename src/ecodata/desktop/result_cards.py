@@ -171,7 +171,7 @@ class ResultCards(QWidget):
                 self.cards.addWidget(label(name, "recommendationTitle"))
             card = QFrame()
             card.setObjectName("recommendationCard")
-            if row["selected"] and row["metrics"]:
+            if row["selected"] and (row["metrics"] or row.get("selection_label") == "默认交付"):
                 card.setProperty("winner", True)
             layout = QVBoxLayout(card)
             layout.setContentsMargins(14, 10, 14, 11)
@@ -181,7 +181,7 @@ class ResultCards(QWidget):
                 heading = f"第 {row['rank']} 名 · {heading}"
             if detail := row.get("source_type") or row.get("family"):
                 heading += " · " + detail
-            if row["selected"] and row["metrics"]:
+            if row["selected"] and (row["metrics"] or row.get("selection_label") == "默认交付"):
                 heading += ' · '+row.get('selection_label','本次最优')
             elif row.get("performed"):
                 heading += " · 已执行"

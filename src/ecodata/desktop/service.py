@@ -770,6 +770,13 @@ def tool_turn(messages, tools, api_key=None, progress=None, *, attempts=None,tot
     return choice['message'], dict(model=reply.get('model'), id=reply.get('id'), usage=reply.get('usage'))
 
 
+class ProviderAccountError(ValueError):
+    """This credential cannot serve the current run. Repacking will not help."""
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code = code
+
+
 class RequestCapacityError(ValueError):
     """The request exceeds the local or remote context or size limit."""
 
@@ -941,7 +948,10 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
             reason=capacity_rejection(exc)
         if reason:
             raise RequestCapacityError(reason) from None
-        message={401:"密钥无效",402:"账户余额不足",429:"请求过于频繁"}.get(exc.code,"服务返回错误")
+        if exc.code in (401, 402, 403):
+            problem = {401:"密钥无效",402:"账户余额不足",403:"当前密钥无访问权限"}[exc.code]
+            raise ProviderAccountError(exc.code, f"DeepSeek HTTP {exc.code}：{problem}。") from None
+        message={429:"请求过于频繁"}.get(exc.code,"服务返回错误")
         raise ValueError(f"DeepSeek HTTP {exc.code}：{message}；共尝试 {getattr(exc,'attempt_count',1)} 次，"
                          f"耗时 {getattr(exc,'elapsed_seconds',0):.1f} 秒。") from None
     if on_receipt is not None:

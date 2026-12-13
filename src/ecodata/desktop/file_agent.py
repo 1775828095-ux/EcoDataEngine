@@ -424,7 +424,9 @@ def inspect_locally(scan, summary, reason, progress, tools, *, bind_verified=Tru
         from .catalog_decision import local_fields, materialize
         originals, details = local_fields(full, approved)
         bound, paired_summary, dialogue = materialize(
-            full, approved, originals, details, [(set(originals), {})], ask_implicit=False)
+            full, approved, originals, details, [(set(originals), {})], ask_implicit=False,
+            local_fallback=not (archive_deferred or len(headers) > 4 or
+                                full.get('research_tasks', {}).get(summary["target_model"]["id"])))
         if bound:
             reply["decisions"] = [row for item in dialogue.values() for row in item["decisions"]]
             checked, gated = discovery.check(full, bound, reply, paired_summary, sampled_workflow=True)
@@ -659,7 +661,11 @@ def _run_scoped(scan,summary,cache,mock,key,progress,feedback):
                 result=_run(scan,summary,cache,mock,key,progress,feedback,tools)
             except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
                 if not scan.get('on_demand'):raise
+                from .service import ProviderAccountError
                 result=inspect_locally(scan,summary,str(exc),tools.progress,tools)
+                if isinstance(exc, ProviderAccountError):
+                    result[-1]['file_agent_audit']['account_http_status'] = exc.code
+                    progress(f"{exc} 本轮仅进行本地核验与搜索，重新开始任务时可再次连接。")
     finally:
         tools.close()
     audit=result[-1]['file_agent_audit']

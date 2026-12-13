@@ -658,7 +658,9 @@ def run(scan, task_id, task, folder, model_id, progress):
         raise ValueError("同一内容不能作为多个独立来源")
     target_grid = task.get("target_grid")
     from .gap_comparison import MODEL_IDS
-    if model_id in MODEL_IDS and task["action"] == "fusion" and len(datasets) == 2:
+    static_data_only = model_id == "data_only" and all(
+        set(ds[variable].dims) == {"lat", "lon"} for ds in datasets)
+    if (model_id in MODEL_IDS or static_data_only) and task["action"] == "fusion" and len(datasets) == 2:
         from .wrf_grid_gaps import run as run_grid_gaps, static_references
 
         if all(set(ds[variable].dims) == {"lat", "lon"} for ds in datasets):

@@ -43,6 +43,7 @@ class Grid:
     source_index: int | None = None
     native_x_reversed: bool = False
     native_y_reversed: bool = False
+    source_id: str | None = None
 
     @property
     def whole(self):
@@ -79,7 +80,7 @@ def source(stack, row, field, unit):
         return Grid(ds.crs, ds.transform, ds.width, ds.height, read,
                     held_window(ds.width, ds.height, "y" if ds.height > 1 else "x"), support=support,
                     sampling_axis="row" if ds.height > 1 else "column",
-                    physical_definition=attrs.get("physical_definition"))
+                    physical_definition=attrs.get("physical_definition"), source_id=attrs.get("source_id"))
 
     ds = stack.enter_context(xr.open_dataset(path, cache=False))
     array = ds[field["name"]]
@@ -144,7 +145,8 @@ def source(stack, row, field, unit):
     return Grid(CRS.from_user_input(crs_value), affine, len(xx), len(yy), read, held, times, holdout_time,
                 attrs.get("spatial_semantics") or "grid_estimate", temporal, intervals,
                 "time" if times is not None else held_axis, physical_definition=attrs.get("physical_definition"),
-                native_x_reversed=bool(dx[0] < 0), native_y_reversed=bool(dy[0] > 0))
+                native_x_reversed=bool(dx[0] < 0), native_y_reversed=bool(dy[0] > 0),
+                source_id=attrs.get('source_id'))
 
 
 def intersection(base, other, base_window, other_window, *, contained):
@@ -553,6 +555,15 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
         xslice = slice(col, col+int(search_window.width))
         for time in times:
             left, right, affine = read_pair(a, b, window, time, method)
+            # In the desktop evaluate-gain route the gap flag may not be set.
+            # Check the native primary before intersecting the two validity masks.
+            if (a.times is None and model_id in MODEL_IDS | {"data_only"}
+                    and a.crs == CRS.from_epsg(4326)
+                    and a.support in {"point", "grid_estimate"}
+                    and b.support in {"point", "grid_estimate"}
+                    and a.physical_definition and a.physical_definition == b.physical_definition
+                    and not np.isfinite(left).all()):
+                gap_requested = True
             if gap_requested:
                 gap_inputs.append((left, right))
                 continue
@@ -589,8 +600,15 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                 if a.interval is not None:
                     dataset["time_bounds"] = (("time","bounds"),a.interval[[i for i, _ in times]])
                 inputs.append(dataset)
+            if a.times is None and a.source_id:
+                from .wrf_grid_gaps import static_references
+                inputs[0].attrs["source_id"] = a.source_id
+                task = dict(task, **static_references(scan, task, inputs[0], variable))
             return compare_grid_gaps(scan,task_id,task,inputs,folder,progress,model_id=model_id,
-                                    prepared_alignment=dict(method=str(method), source_order=[a.source_index,b.source_index]))
+                                    prepared_alignment=dict(method=str(method), source_order=[a.source_index,b.source_index],
+                                                            window_origin=[int(window.col_off), int(window.row_off)],
+                                                            source_shape=[a.height, a.width],
+                                                            native_reversed=[a.native_y_reversed, a.native_x_reversed]))
         if a.times is None:
             dims, values = ("y", "x"), results[0]
         else:
@@ -773,7 +791,8 @@ def mutate(task_id, task, template, times, pairs, folder, model_id, progress):
         request['review_risk_limits']=task['review_risk_limits']
     path = folder/"spatial-search"
     try:
-        result = submit(inputs, request, path, model_id=model_id, progress=progress)
+        result = submit(inputs, request, path, model_id=model_id, progress=progress,
+                        grid_cells=template.sizes["y"] * template.sizes["x"])
         if result.get("status") != "PASS" or not result.get("product"):
             raise ValueError("原版搜索未提供可用产物")
         if ((task.get("search_after_rejection") or autonomous)

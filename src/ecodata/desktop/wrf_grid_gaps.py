@@ -121,6 +121,102 @@ def static_references(scan, task, primary, variable):
     return found
 
 
+def _static_holdout(scan, task, base, target, variable, prepared):
+    """Reserve spatial labels before proposing or comparing gap-recovery graphs."""
+    from hashlib import sha256
+
+    if "time" in base.dims or task.get("static_independent_reference") is not None:
+        return None, None
+    def unavailable(reason):
+        return None, dict(status="INSUFFICIENT", reason=reason, axis="space")
+    if (base.attrs["crs"] != target.attrs["crs"]
+            or any(not base[a].equals(target[a]) for a in ("lat", "lon"))):
+        return unavailable("主源需换网格，无法证明原始遮点与目标格点一一对应")
+    if task.get("static_selection_reference") is not None:
+        return unavailable("已有指定选型参考，缺少与之独立的确认参考")
+    field = base[variable]
+    row, col = np.ogrid[:field.shape[0], :field.shape[1]]
+    cells = np.isfinite(field.values) & ((row + 2 * col) % 7 == 3)
+    # Exclude values already disclosed for this exact source, even in another task.
+    index, name = task["fields"][0]
+    if isinstance(name, dict):
+        name = name.get("name")
+    if not name and scan.get("numeric_exposure"):
+        return unavailable("无法定位之前已用的字段")
+    events = [event for key, phases in scan.get("numeric_exposure", {}).items()
+              if key[:2] == (index, name) for event in phases.values()]
+    # Window reader uses north-to-south rows and west-to-east columns.
+    # normalize_grid_axes reverses those rows when passing into this routine.
+    if prepared is not None:
+        if (events or task.get("locked_holdout")) and not all(
+                key in prepared for key in ("window_origin", "native_reversed", "source_shape")):
+            return unavailable("无法核实对齐前已经使用的网格位置")
+        dx, dy = prepared.get("window_origin", (0, 0))
+    for event in events:
+        windows = event.get("windows")
+        if not windows:
+            return unavailable("已用样本缺少可定位的空间窗口")
+        for window in windows:
+            ranges = window.get("index_ranges", {})
+            y = ranges.get("lat") or ranges.get("latitude")
+            x = ranges.get("lon") or ranges.get("longitude")
+            if not y or not x or len(y) != 2 or len(x) != 2:
+                return unavailable("无法核对采样窗口的原始经纬度索引")
+            if prepared is None:
+                for view in (cells, cells[::-1], cells[:, ::-1], cells[::-1, ::-1]):
+                    view[slice(*y), slice(*x)] = False
+            else:
+                ny, nx = prepared["source_shape"]
+                ry, rx = prepared["native_reversed"]
+                if ry:
+                    y = (ny-y[1], ny-y[0])
+                if rx:
+                    x = (nx-x[1], nx-x[0])
+                cells[::-1][max(0, y[0]-dy):max(0, y[1]-dy), max(0, x[0]-dx):max(0, x[1]-dx)] = False
+    locked = task.get("locked_holdout") or {}
+    if locked:
+        if "window" not in locked or prepared is None:
+            return unavailable("无法核对前期试跑窗口与本轮空间位置")
+        x, y, width, height = map(int, locked["window"])
+        cells[::-1][max(0, y-dy):max(0, y+height-dy), max(0, x-dx):max(0, x+width-dx)] = False
+    if not cells.any() or np.isfinite(field.values[~cells]).sum() < 5:
+        return unavailable("未使用的有效主源格点不足以分别用于插值和复检")
+    return xr.DataArray(cells, coords=field.coords, dims=field.dims), dict(
+        status="RESERVED", axis="space", confirmation_cells=int(cells.sum()),
+        rule="(row+2*column) mod 7: development=0, confirmation=3, excluding previous exposures",
+        mask_sha256=sha256(np.packbits(cells).tobytes()).hexdigest())
+
+
+def _review_static(left, right, variable, fixed, held, recover, task):
+    """One test of the frozen winner. No re-selection using these errors."""
+    from ecodata.algorithms.platform_search import BlockedReference, BlockedSearchValidation
+    from ecodata.evaluation.blocked_confirmation import review, unavailable
+    from .gap_comparison import paired_scores
+
+    basis = "HELD_SPATIAL_PRIMARY_RECOVERY"
+    try:
+        if bool((fixed & held).any()):
+            raise ValueError("选型与确认遮点重叠")
+        truth = left[variable]
+        a, b, _, _ = recover(left.assign({variable: truth.where(~(fixed | held))}), right)
+        c, d, used, interpolated = recover(left.assign({variable: truth.where(~held)}), right)
+        scores = paired_scores(truth.values, c[variable].values, d[variable].values,
+                               held.values, used.values, interpolated.values)
+        select = BlockedSearchValidation(truth.where(fixed).assign_attrs(split="search_validation"),
+                                         variable, axes=["space"])
+        final = BlockedReference(truth.where(held).assign_attrs(split="independent_validation"),
+                                 variable, axes=["space"])
+        gate = review(select(b), select(a), final(d), final(c), quality_pass=True,
+                      risk_limits=task.get("review_risk_limits"))
+        if (not scores["donor_scored_cells"] or scores["dual_coverage"] < scores["single_coverage"]
+                or not scores["common_cells"] or scores["dual_rmse"] >= scores["single_rmse"]):
+            gate.update(recommended=False, decision="KEEP_BASELINE", status="CONFIRMATION_FAILED")
+        return dict(gate, reference_basis=basis, confirmation_scores=scores,
+                    accuracy_claim=False, overlap_cells=0)
+    except (ValueError, EcoDataError, KeyError, TypeError, RuntimeError) as exc:
+        return unavailable(str(exc), basis=basis, axes=["space"])
+
+
 def run(scan, task_id, task, datasets, folder, progress=None, *, model_id="wrf", prepared_alignment=None):
     from ecodata.algorithms.platform_search import platform_registry
     from ecodata.evaluation.quality_gates import ResultQualityGate
@@ -170,6 +266,9 @@ def run(scan, task_id, task, datasets, folder, progress=None, *, model_id="wrf",
                                 model_constraints={"unit": task["unit"], "nonnegative": bool(task.get("nonnegative"))})
     ran, attempts = [], []
     fixed_held = None
+    static_final, spatial_reserve = _static_holdout(scan, task, base, target, variable, prepared_alignment)
+    if spatial_reserve:
+        reserve = spatial_reserve
 
     def scoring_mask(field):
         pattern = np.ogrid[tuple(slice(0, size) for size in field.shape)]
@@ -194,6 +293,8 @@ def run(scan, task_id, task, datasets, folder, progress=None, *, model_id="wrf",
         score_left, score_right = left, right
         if development_dates is not None:
             score_left, score_right = (source.sel(time=development_dates) for source in (left, right))
+        if static_final is not None:
+            score_left = score_left.assign({variable: score_left[variable].where(~static_final)})
         reference = score_left[variable]
         if fixed_held is None:
             held = scoring_mask(reference)
@@ -265,6 +366,9 @@ def run(scan, task_id, task, datasets, folder, progress=None, *, model_id="wrf",
                         instruction="Recommend any valid registered donor graph. Use explicit alignment nodes for differing grids. "
                                     "Put any remaining-gap interpolation last; compare against identical primary-only interpolation.")
         profiles = (base, support)
+        if static_final is not None:
+            hidden = static_final | scoring_mask(base[variable])
+            profiles = (base.assign({variable: base[variable].where(~hidden)}), support)
         if development_dates is not None:
             profiles = tuple(source.sel(time=development_dates) for source in profiles)
             protocol["original_primary_missing"] = int((~original.sel(time=development_dates)).sum())
@@ -328,11 +432,28 @@ def run(scan, task_id, task, datasets, folder, progress=None, *, model_id="wrf",
                           evaluation(baseline), quality_pass=True, risk_limits=task.get("review_risk_limits"))
         except ValueError as exc:
             gate = unavailable(str(exc), basis="WRF_STATIC_EXPLICIT_REFERENCE", axes=["space"])
+    if static_final is not None and bool(used.any()):
+        recovery_confirmation = _review_static(left, right, variable, fixed_held, static_final, recover, task)
+        if not improvement or not score["donor_scored_cells"]:
+            recovery_confirmation.update(recommended=False, decision="KEEP_BASELINE",
+                                         status="NO_STABLE_SELECTION_GAIN")
     accuracy_confirmed = bool(gate and gate["recommended"])
     recovery_confirmed = bool(recovery_confirmation and recovery_confirmation["recommended"])
     confirmed = bool(used.any() and (accuracy_confirmed or recovery_confirmed))
+    if accuracy_confirmed:
+        reason = "融合结果通过独立实测参考复检"
+    elif recovery_confirmed and static_final is not None:
+        reason = "融合通过另留空间遮点的恢复复检，独立实测精度待确认"
+    elif recovery_confirmed:
+        reason = "融合通过预留日期的恢复复检，独立实测精度待确认"
+    elif not bool(used.any()):
+        reason = "第二源未对原始缺口产生贡献，默认交付主源插值"
+    elif gate or recovery_confirmation:
+        reason = "融合未通过复检，默认交付主源插值（" + str((gate or recovery_confirmation)["status"]) + "）"
+    else:
+        reason = (reserve or {}).get("reason") or "复检证据不足，默认交付主源插值"
     evidence = dict(
-        **score, donor_cells=int(used.sum()), interpolated_cells=int(interpolated.sum()),
+        delivery_reason=reason, **score, donor_cells=int(used.sum()), interpolated_cells=int(interpolated.sum()),
         original_missing_cells=int((~np.isfinite(left[variable])).sum()), alignment=methods,
         prepared_alignment=prepared_alignment,
         interpolation=interpolation, executed_donor_graph=alignment_nodes(option["graph"])[0],
@@ -351,7 +472,6 @@ def run(scan, task_id, task, datasets, folder, progress=None, *, model_id="wrf",
         ("product.nc", candidate if confirmed else baseline),
         (prefix+"single-source-baseline.nc", baseline) if confirmed else (prefix+"two-source-candidate.nc", candidate))))
     return dict(files=list(files), local=dict(artifacts=list(artifacts), native_ready=False,
-                reason=("融合结果通过独立参考复检" if accuracy_confirmed else "融合结果通过预留日期的恢复复检")
-                       if confirmed else "同一批遮点恢复对照已完成；融合候选独立精度待确认"),
+                reason=reason),
                 original_report=[report], search=None, target_format="NetCDF",
                 source_formats=[scan["rows"][i]["format"] for i,_ in task["fields"]])

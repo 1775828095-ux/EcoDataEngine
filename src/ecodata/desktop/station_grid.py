@@ -859,7 +859,8 @@ def freeze_holdout(scan, task):
         raise ValueError(f"站点留出计划暂不支持 {row['format']} 表格")
     field = task.get("table_field") or next(item for item in row["fields"] if item["name"] == task["table_name"])
     with ExitStack() as stack:
-        source = indexed_table_recipe.table(stack, row, field, task["obs_unit"])
+        source = indexed_table_recipe.table(stack, row, field, task["obs_unit"], **(
+            {"station_clock": task["station_clock"]} if task.get("station_clock") else {}))
         return station_holdout(scan, task, source, field)
 
 
@@ -876,7 +877,8 @@ def review(scan, task, steps, *, independent=False):
         return dict(status="pending", basis="joint_recipe_adapter_unavailable", count=0, checks=[],
                     reason="站点与网格方案缺少已登记的时间配对步骤，无法试跑评分。")
     with ExitStack() as stack:
-        source = indexed_table_recipe.table(stack, row, field, task["obs_unit"])
+        source = indexed_table_recipe.table(stack, row, field, task["obs_unit"], **(
+            {"station_clock": task["station_clock"]} if task.get("station_clock") else {}))
         keys = sorted(source.groups if independent else source.held)
         minimum = 0
         if not independent and (plan := task.get("locked_holdout")) is not None:

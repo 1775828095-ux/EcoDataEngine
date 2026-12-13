@@ -454,20 +454,34 @@ def cards(result, check):
                 coverage_note = (f"单源覆盖率 {one_coverage:.1%}，双源覆盖率 {two_coverage:.1%}"
                                  if one_coverage is not None and two_coverage is not None else "没有可用遮点评分样本")
                 fused_default = gap.get("fused_default", gap["independent_accuracy_confirmed"])
-                items.append(dict(task=entry['task'], title="第二源优先补缺与剩余插值",
+                steps = [n["algorithm"] for n in (gap.get("executed_donor_graph") or {}).get("nodes", [])]
+                method = gap.get("interpolation") or ""
+                info = dict(methods=steps, parameters=f"缺口插值方法 {method}" if method else "",
+                            format_line=format_line, performed=True)
+                checked = (gap.get("recovery_review") or {}).get("confirmation_scores") or {}
+                audit = [gap_status, f"第二源贡献 {metrics['donor_cells']} 点，后续插值 {metrics['interpolated_cells']} 点",
+                         f"开发遮点共同评分 {metrics['common_cells']} 个，双源相对单源 RMSE 变化 {metrics['common_rmse_change']}",
+                         coverage_note]
+                if checked.get("common_cells"):
+                    audit.append(f"另留空间点 {checked['common_cells']} 个，单源 RMSE {checked['single_rmse']:.5g}，"
+                                 f"双源 RMSE {checked['dual_rmse']:.5g}")
+                if fused_default:
+                    audit.append("默认文件 " + gap["default_file"])
+                title = "第二源优先补缺与剩余插值"
+                if steps:
+                    title += " · " + plan_name(steps)
+                items.append(dict(task=entry['task'], title=title,
                                   source_type="融合" if gap["donor_cells"] else "单源",
-                                  rank=1, selected=fused_default,
-                                  proxy=not gap["independent_accuracy_confirmed"], metrics={},
-                                  audit=[gap_status, f"第二源贡献 {metrics['donor_cells']} 点，后续插值 {metrics['interpolated_cells']} 点",
-                                         f"共同评分点 {metrics['common_cells']} 个，双源相对单源 RMSE 变化 {metrics['common_rmse_change']}",
-                                         coverage_note, "默认文件 " + gap["default_file"]],
+                                  rank=1, selected=fused_default, **info,
+                                  proxy=not gap["independent_accuracy_confirmed"], metrics={}, audit=audit,
                                   selection_label="默认交付" if fused_default else "候选供试用",
-                                  reason=("融合通过独立参考复检" if gap["independent_accuracy_confirmed"] else
-                                          "融合通过预留日期的恢复复检") if fused_default else "独立精度待确认"))
+                                  reason=gap.get("delivery_reason") or (("融合通过独立参考复检" if gap["independent_accuracy_confirmed"] else
+                                          "融合通过预留日期的恢复复检") if fused_default else "独立精度待确认")))
                 if not fused_default:
                     items.append(dict(task=entry['task'], title="主源插值", source_type="单源", rank=2,
                                       selected=True, proxy=True, metrics={}, audit=["默认文件 " + gap["default_file"]],
-                                      selection_label="默认交付", reason="融合候选可单独下载试用"))
+                                      methods=[], parameters=info["parameters"], format_line=format_line, performed=True,
+                                      selection_label="默认交付", reason=gap.get("delivery_reason") or "另附补缺候选供试用"))
             if grid_coverage := report.get('joint_grid_coverage'):
                 possible = sum(row['window_cells'] for row in grid_coverage)
                 valid = sum(row['joint_cells'] for row in grid_coverage)

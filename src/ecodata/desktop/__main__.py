@@ -688,6 +688,12 @@ class Window(QMainWindow):
     def open_technical(self):
         self.drawer.open_page('技术记录',self.audit_panel,self.technical_toggle)
 
+    def workflow_api_key(self):
+        # The account failure applies only to the scan that received it.
+        # Key editing, connection checks and a new scan remain available.
+        audit = (self.scan or {}).get("file_agent_audit", {})
+        return "" if audit.get("account_http_status") else self.effective_api_key()
+
     def effective_api_key(self):
         return self.connected_api_key or os.environ.get('DEEPSEEK_API_KEY','').strip() or self.saved_api_key
 
@@ -1428,7 +1434,9 @@ class Window(QMainWindow):
                 action=labels.get(decision["action"],decision["action"])
                 goal=decision.get("goal")
                 purpose=discovery.TASK_GOALS.get(goal,"待定")
-                author="平台（对话状态）" if decision.get("origin")=="platform" else "DeepSeek"
+                author=("平台本地核验" if reply.get("mode") == "本地检查" or
+                        decision.get("origin") in {"verified_station_grid_fields", "verified_grid_fields"} else
+                        "平台（对话状态）" if decision.get("origin")=="platform" else "DeepSeek")
                 result.append(f"{decision['candidate']} · {author}：{action}。任务目标：{purpose}。{decision['reason'] or '未给出理由'}")
             for local in checked:
                 action=labels.get(local["action"],local["action"])
@@ -1539,11 +1547,12 @@ class Window(QMainWindow):
             self.edit_api_key()
             raise ValueError('这里需要本地数据路径。请把密钥粘贴到顶部 DeepSeek API Key 输入框。')
         requirements=self.task_requirements()
+        online=bool(self.effective_api_key()) and not self.mock.isChecked()
         def scan_job(log):
             log("正在列出目录并采集文件结构信息…")
             from .file_agent import scan_index
             scanned,metrics=scan_index(path,progress=log,model=self.decision_model)
-            log("本地结构采集完成，等待 DeepSeek 判断文件类型…")
+            log("本地结构采集完成，等待 DeepSeek 判断文件类型…" if online else "本地结构采集完成，正在核对文件类型…")
             summary,candidates=discovery.discover(scanned,self.decision_model,task_goal='evaluate_gain')
             summary['task_requirements']=requirements
             return scanned,metrics,summary,candidates
@@ -1579,7 +1588,7 @@ class Window(QMainWindow):
         self.scan=scan
         self.record_step('读取输入',f"已采集 {len(scan.get('file_cards', ()))} 个文件的结构信息")
         if not self.wrf_gap_only():
-            self.report_milestone('目录已准备，等待 DeepSeek 判断文件类型。')
+            self.report_milestone('目录已准备，正在核对文件类型。')
         context=scan.get('saved_input_context')
         if context:
             self.log_event('历史上下文 · 原包SHA256匹配\n证据状态 · '+context['status']+'\n'+context.get('explanation',''))
@@ -1672,8 +1681,10 @@ class Window(QMainWindow):
             if eligible:
                 plan=recommendations.make_request(full_scan,approved,checked,gated,
                                                   local_checks=reply.get("local_checks",[]),sampled_workflow=True)
-                feedback(dict(phase=4, notice="正在后台请求 DeepSeek 推荐算法…"))
-                rows,receipt=recommendations.recommend_plan(plan,reply['decisions'],mock=mock,api_key=key,
+                workflow_key = "" if full_scan.get("file_agent_audit", {}).get("account_http_status") else key
+                local_only = not (mock or workflow_key)
+                feedback(dict(phase=4, notice="正在本地生成可核验的候选…" if local_only else "正在后台请求 DeepSeek 推荐算法…"))
+                rows,receipt=recommendations.recommend_plan(plan,reply['decisions'],mock=mock,api_key=workflow_key,
                                                              progress=log,scan=full_scan,gated=gated)
                 notices={'SIMULATED':'模拟推荐，未联网。','COMPLETED':'已收到 DeepSeek 算法推荐。',
                          'STATION_PENDING':'站点融合暂待核验，请查看检查详情。',
@@ -1681,12 +1692,16 @@ class Window(QMainWindow):
                 feedback(dict(phase=4, notice=notices[receipt['status']]))
                 log("正在本地复查留出的数据窗口…")
                 recommendations.review_holdouts(full_scan,approved,plan,rows,gated)
-                revisions = recommendations.retry_bayesian_reviews(full_scan, approved, plan, rows, gated,
-                                                                  mock=mock, api_key=key, progress=log)
+                if local_only:
+                    recommendations.continue_rejected_search(rows, gated, after_revision=True)
+                    revisions = []
+                else:
+                    revisions = recommendations.retry_bayesian_reviews(full_scan, approved, plan, rows, gated,
+                                                                      mock=mock, api_key=key, progress=log)
                 receipt["api_receipts"].extend(revisions)
                 reply['algorithm_recommendation']=receipt
                 reply['api_receipts']=[*reply.get('api_receipts',[]),*receipt['api_receipts']]
-                final_receipt = recommendations.finalize_recipes(plan, rows, mock=mock, api_key=key, progress=log)
+                final_receipt = None if local_only else recommendations.finalize_recipes(plan, rows, mock=mock, api_key=key, progress=log)
                 if final_receipt:
                     reply["final_algorithm_recommendation"] = final_receipt
                     reply["api_receipts"].extend(final_receipt["api_receipts"])
@@ -2027,7 +2042,7 @@ class Window(QMainWindow):
 
         if self.thread is not None:
             return False
-        if not self.scan or not self.effective_api_key() or self.mock.isChecked():
+        if not self.scan or not self.workflow_api_key() or self.mock.isChecked():
             self.recommendation_review_busy=False
             self.refresh_recommendation_action()
             return False
@@ -2923,7 +2938,7 @@ class Window(QMainWindow):
             self.render_recommendations(dict(recommendations=rows))
             self.search_button.setText('以所选起点开始平台变异搜索')
             self.recommendation_status.setText(f'公共平台已评分 {len(rows)} 个起点；请选择后继续。最终留出站点未用于推荐和选型。')
-        key=self.effective_api_key();mock=self.mock.isChecked();scan=self.scan
+        key=self.workflow_api_key();mock=self.mock.isChecked();scan=self.scan
         self.work(lambda log:prepare(scan,task,folder,log,api_key=key,mock=mock),finish)
 
     def run_wrf_public_search(self,selected):
@@ -3004,7 +3019,7 @@ class Window(QMainWindow):
         self.result=self.review_reply=self.approved=None
         self.export_button.setEnabled(False)
         self.set_candidate_options(None)
-        key=self.effective_api_key()
+        key=self.workflow_api_key()
         mock=self.mock.isChecked()
         if self.wrf_gap_only() and not tasks:
             self.wrf_nomination_running=True
@@ -3066,7 +3081,7 @@ class Window(QMainWindow):
         self.record_step('本地处理','正在准备工程数据和输出包')
         self.report_milestone('正在生成工程输出包…')
         self.show_progress('已接收所选方案；正在准备工程数据。推荐能否作为搜索初始图，仍须真实契约检查；结果仅为预算内最佳。')
-        key=self.effective_api_key()
+        key=self.workflow_api_key()
         def perform(log):
             accepted,review,excluded,events=runtime_selection(scan,selected,folder)
             exclusions=[*prior_exclusions,*excluded]
@@ -3264,7 +3279,7 @@ class Window(QMainWindow):
             self.record_step('输出检查', '已核对站点补缺结果与本地评分记录')
             self.report_milestone('请查看站点补缺的本地评分和输出。')
             return
-        key=self.effective_api_key()
+        key=self.workflow_api_key()
         mock=self.mock.isChecked()
         if not key and not mock:
             self.result_cards.update_check(check,notice='在首页连接 DeepSeek 后，可自动补充线上复核。')

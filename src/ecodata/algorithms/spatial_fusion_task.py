@@ -1747,6 +1747,19 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
         if row is None:raise ValueError('Insufficient search budget for confirmed initial candidate')
         seed_receipt.append(dict(algorithm=operation,key=key,status=row['status'],metrics=row.get('metrics'),error=row.get('error')))
     if requested:save(folder/'confirmed_initial.json',seed_receipt)
+    if task.self_reference and request.get("aligned_joint_support"):
+        # Full-grid IDW can consume the clock before even one dual-source comparison.
+        # Preserve primary and donor baselines, then test the registered blend on
+        # their cached fold predictions before expensive interpolation variants.
+        source_leaves = [k for k in leaves if search.records[k]['operation'] == 'spatial.source']
+        if len(source_leaves) > 1:
+            for key in source_leaves:
+                if not search.exhausted():
+                    search.execute(key)
+            for key in search.comparison_seeds():
+                if search.records[key]['operation'] == 'spatial.blend' and not search.exhausted():
+                    search.execute(key, 'family_baseline')
+            leaves = [k for k in leaves if k not in source_leaves]
     for key in leaves:
         if search.exhausted():break
         # New Registry neighbours remain reachable in mutation. Do not consume
@@ -1759,7 +1772,11 @@ def submit(parsed,request,audit,folder,*,budget,seed=11,progress=None):
         if search.exhausted():break
         search.execute(key,'family_baseline')
     initial=search.best()
-    if not initial:raise ValueError('No executable spatial estimator passed every spatial validation fold')
+    if not initial:
+        if search.exhausted() and request.get('aligned_joint_support'):
+            raise ValueError(f'空间搜索预算耗尽，尚无通过全部验证分块的结果。已评估 {len(search.rows)} 个候选，'
+                             f'已用 {len(search.account.events)} 次调用，时间上限 {budget["wall_seconds"]} 秒。')
+        raise ValueError('No executable spatial estimator passed every spatial validation fold')
     initial_key=initial['key'];search.stopper.start(initial)
     backend=request.get('mutation_control','random')
     if backend not in {'random','none'}:raise ValueError('Spatial task supports random mutation or explicit no-mutation control')

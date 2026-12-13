@@ -41,12 +41,19 @@ def model_request(request, model_id, *, daily_amount=False):
 
 
 def submit(inputs, request, folder, *, model_id=None, daily_amount=False, progress=None,
-           validation=None, evaluation=None):
+           validation=None, evaluation=None, grid_cells=0):
     from ecodata.algorithms.platform_search import submit_search
 
     request = model_request(request, model_id, daily_amount=daily_amount)
+    seconds = 45
+    if request.get("aligned_joint_support") and grid_cells > 0:
+        # Reconstruction folds weight pairs of grid locations. Large folds
+        # may otherwise consume the entire desktop allowance before scoring.
+        seconds = min(360, max(45, 45 * ((grid_cells + 15999) // 16000) ** 2))
+        if progress and seconds > 45:
+            progress(f"网格重建共 {grid_cells} 个位置，含留出准备的搜索时间上限为 {seconds} 秒。")
     result = submit_search(inputs, request, evaluation, Path(folder), progress=progress, validation=validation,
-        budget=dict(objective_limit=130, total_call_limit=180, proposal_limit=100, wall_seconds=45))
+        budget=dict(objective_limit=130, total_call_limit=180, proposal_limit=100, wall_seconds=seconds))
     if progress:
         gate=result.get('post_mutation_acceptance',{})
         progress('变异后独立复检 · '+gate.get('status','UNCONFIRMED')+'；未通过不作为增强方案推荐。')

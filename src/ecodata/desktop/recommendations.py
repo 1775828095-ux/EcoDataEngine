@@ -858,6 +858,11 @@ def _recommend_plan(plan, decisions, *, mock=False, api_key=None, progress=None,
         if other_receipt["status"] != "PLATFORM_FALLBACK":
             receipt["status"] = other_receipt["status"]
         return [*rows, *other_rows], receipt
+    if not (mock or api_key) and scan and scan.get("file_agent_audit", {}).get("status") == "LOCAL_FALLBACK":
+        rows = from_decisions(plan, decisions)
+        for row in rows:
+            row["recommendation_origin"] = "platform_fallback"
+        return rows, dict(status="PLATFORM_FALLBACK", api_receipts=[], local_only=True)
     receipts=[]
     followup = {}
     try:
@@ -1103,6 +1108,19 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
         numeric = []
         for row in rejected:
             reports = row.get("local_holdout_review", ())
+            if (after_revision and task.get("route") == "windowed_grid_recipe"
+                    and row.get("recommendation_origin") == "platform_fallback" and reports
+                    and all(r.get("basis") == "external_accuracy_reference_required"
+                            and r.get("diagnostic_sampling", {}).get("inspected_indices")
+                            and (r.get("diagnostic_basis") == "recipe_numeric_rejected" or (
+                                r.get("diagnostic_basis") == "recipe_scoring_reference_insufficient"
+                                and r["diagnostic_sampling"].get("unscored_units")
+                                and all(unit.get("rule") in UNSCORED
+                                        for unit in r["diagnostic_sampling"]["unscored_units"])))
+                            for r in reports)):
+                # Recover only the preparation. No proxy score can release the rejected recipe.
+                numeric.append(row)
+                continue
             if (after_revision and row.get('graph') is not None and reports and
                     all(report.get('diagnostic_basis')=='recipe_numeric_rejected'
                         or report.get('basis')=='joint_grid_holdout_unavailable' for report in reports)):
