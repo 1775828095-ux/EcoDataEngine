@@ -67,3 +67,39 @@ def apply_measured_fallback(context, primary, support):
                      primary_index=context.parameters["primary_index"],
                      independent_measured_fallback=True, fallback_source_id=support.attrs["source_id"],
                      old_grid_estimate_mask_kept=True, new_observed_fallback_mask=mask)
+
+def observed_continuation(actual, primary, donor, variable):
+    """Retain true backup measurements only with exact native daily station evidence."""
+    from .native_nearest_edk import _identity, _protected
+    from .station_grid_workflow import _METADATA
+    from .workflow_station_ports import MEASURED
+
+    if str(donor.attrs.get("source_role","")).strip().casefold() not in MEASURED:
+        return actual,None      # no observed provenance is asserted for other routes
+    raw=check_daily_station_parent(primary,variable)
+    obs=check_daily_station_parent(donor,variable)
+    _same_station(station_target_from_dataset(raw,variable),station_target_from_dataset(obs,variable))
+    source_ids=(_identity(raw),_identity(obs))
+    if (not all(source_ids) or len(set(source_ids))!=2
+            or obs.attrs.get("ecodata_resource_for") not in (None,raw.attrs.get("source_id"))
+            or _protected(obs.attrs,obs[variable].attrs)
+            or any(raw[variable].attrs.get(k)!=obs[variable].attrs.get(k) for k in _METADATA)
+            or any(not np.array_equal(raw[k],obs[k]) for k in ("lat","lon","time","time_bounds"))):
+        raise ValueError("Observed station fallback must be separate original measurements at the exact station and UTC intervals")
+    a,b=raw[variable],obs[variable]
+    if not np.array_equal(actual[variable],xr.where(a.notnull(),a,b),equal_nan=True):
+        raise ValueError("Live fallback does not preserve verified primary and independent backup measurements")
+    mask=a.isnull() & b.notnull()
+    name=variable+"__retained_independent_fallback_measurement"
+    if name in actual:
+        raise ValueError("Unexpected prior station fallback mask")
+    actual=actual.copy(deep=False)
+    actual[name]=mask.astype("uint8").assign_attrs(
+        units="1",long_name="Independently measured backup values retained as station measurements",source_id=source_ids[1])
+    recovered=actual[variable].attrs.get('recovery_mask')
+    if recovered in actual:
+        # A backup measurement is not a model-recovered estimate.
+        actual[recovered]=(actual[recovered].astype(bool)&~mask).astype("uint8")
+    actual[variable].attrs=dict(actual[variable].attrs,verified_observed_station_fallback_mask=name)
+    return actual,dict(parent_kept_as_measurements=True,source_id=source_ids[1],
+                       retained_independent_record_count=int(mask.sum()),mask=name)

@@ -302,7 +302,9 @@ def run_workflow_residual(context, spec):
                          observation_split="train")
     report = {"status": "PASS", "backend": spec.backend,
               "background_parent_used": True, "measured_observation_parent_used": True,
-              "observation_count": sum(counts), "observation_epochs": len(counts)}
+              "observation_count": sum(counts), "observation_epochs": len(counts),
+              "actual_residual_interpolation": plugin.config.interpolation,
+              "actual_residual_outside_hull": plugin.config.outside_hull}
     from .residual_scoped_gp_parent import GP, KEY as GP_RECEIPT
 
     prior = background.history[-1] if background.history else None

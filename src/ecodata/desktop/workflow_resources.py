@@ -16,8 +16,8 @@ _TERRAIN_PORTS = {
     "reference_air_temperature": ("air_temperature", "K", "temperature_reference"),
     "target_air_temperature": ("air_temperature", "K", "temperature"),
 }
-WORKFLOW_RESOURCE_ROLES = ("target_grid", "target_time", "sample_points", "observations", "auxiliary", "coarse_reference",
-                           "training_reference", "historical_simulation", "fitted_state",
+WORKFLOW_RESOURCE_ROLES = ("target_grid", "raster_idw_target_grid", "raster_bilinear_target_grid", "cubic_target_grid", "raster_cubic_target_grid", "centre_intermediate_target_grid", "target_time", "sample_points", "observations", "auxiliary", "coarse_reference",
+                           "training_reference", "historical_simulation", "historical_secondary_station_simulation", "fitted_state",
                            "output_uncertainty", "station_series_target", "calibration_observations", "gp_independent_station_observations",
                            "edk_independent_station_observations", "rf_background_independent_station_observations", *_TERRAIN_PORTS)
 _PROTECTED = {"test", "final_test", "holdout", "heldout", "formal", "validation", "independent_validation"}

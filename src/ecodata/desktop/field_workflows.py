@@ -342,6 +342,9 @@ def selected_result(scan, row, *, provider=None, progress=None):
         except TRIAL_ERRORS as cause:
             # Keep the frozen graph and held data local, even if production fails.
             trials.append(dict(status="FAILED", phase=phase, graph=frozen["graph"], failure=failure_feedback(cause)))
+            if isinstance(cause, sampling.SamplePlanError):
+                cause.workflow_trials = trials
+                raise
             error = ValueError(_reason(trials))
             error.workflow_trials = trials
             raise error from cause

@@ -173,6 +173,8 @@ def _declared_kriging_height_reference(source, target, train, context):
 
 class PyKrigePlugin:
     def __init__(self, method):
+        from .metpy_measured_residual import ORDINARY_RESOURCE, ORDINARY_TARGET
+
         self.method = method
         dimensional = method.endswith("3d")
         auxiliary = method == "regression"
@@ -189,7 +191,8 @@ class PyKrigePlugin:
             source_url="https://github.com/GeoStat-Framework/PyKrige", capabilities=caps,
             preconditions=("training_station_split", "explicit_crs", "same_unit", "z_coordinate" if dimensional else "noncollinear_stations"),
             input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "requires_observations": True,
-                            "spatial_kind": "stations", "requires_auxiliary": auxiliary},
+                            "spatial_kind": "stations", "requires_auxiliary": auxiliary,
+                            **({"optional_resources":[ORDINARY_RESOURCE,ORDINARY_TARGET]} if method=="ordinary" else {})},
             output_contract={"kind": "3d_grid" if dimensional else "grid", "uncertainty": method != "regression"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
@@ -318,6 +321,52 @@ class PyKrigePlugin:
             report["target_elevations_m"] = [float(level) for level in z]
             if datum := output.z.attrs.get("vertical_datum"):
                 report["verified_metre_vertical_datum"] = datum
+        if self.method=="ordinary":
+            from .metpy_measured_residual import BOUND as RESIDUAL_BOUND, TOKEN as RESIDUAL_TOKEN
+
+            scope=context.parameters.get(RESIDUAL_BOUND)
+            if isinstance(scope,tuple) and len(scope)==2 and scope[0] is RESIDUAL_TOKEN:
+                if axes!=("lat","lon") or outside.any() or epoch is None or not np.isfinite(prediction).all():
+                    raise SchemaError("Ordinary measured residual target must be inside the actual measured hull at the verified UTC")
+                background=source[context.variable].interp(lat=target.lat,lon=target.lon)
+                if not np.isfinite(background).all():
+                    raise SchemaError("Ordinary measured residual has incomplete live background coverage")
+                unit=source[context.variable].attrs["units"]
+                output["ordinary_live_background"]=(dims,background.values,dict(units=unit))
+                output["ordinary_measured_residual"]=(dims,output[context.variable].values.copy(),dict(units=unit))
+                output[context.variable].values+=background.values
+                output=output.rename({"kriging_variance":"ordinary_residual_variance"})
+                output.ordinary_residual_variance.attrs.update(
+                    variance_scope="conditional uncertainty of measured residual fit only, not total model uncertainty")
+                from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                for attrs in (output.attrs,output[context.variable].attrs):
+                    attrs.update(areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
+                                 spatial_support_basis="live native centre model and independently measured Ordinary residual")
+                report.update(parent_input_role="live_model_background",parent_numeric_values_used=True,
+                              verified_independent_measured_residual_parent=scope[1],total_uncertainty_estimated=False)
+        if self.method in {"ordinary3d","universal3d"}:
+            from .ordinary3d_native_background import BOUND as OK3_BOUND, TOKEN as OK3_TOKEN
+
+            scope=context.parameters.get(OK3_BOUND)
+            if isinstance(scope,tuple) and len(scope)==4 and scope[0] is OK3_TOKEN:
+                _,bg,datum,op=scope
+                if any(not np.array_equal(output[k],bg[k]) for k in dims) or not np.isfinite(output[context.variable]).all():
+                    raise SchemaError("3D residual output must retain the actual original model geometry and metre levels")
+                unit=source[context.variable].attrs["units"]
+                tag=self.method
+                output[tag+"_live_background"]=(dims,bg.values,dict(units=unit))
+                output[tag+"_measured_residual"]=(dims,output[context.variable].values.copy(),dict(units=unit))
+                output[context.variable].values+=bg.values
+                output=output.rename({"kriging_variance":tag+"_residual_variance"})
+                output[tag+"_residual_variance"].attrs.update(
+                    variance_scope="conditional uncertainty of measured residual fit only, not total model uncertainty")
+                output.z.attrs["vertical_datum"]=datum
+                report.update(independent_measured_3d_residual=True,total_uncertainty_estimated=False)
+                if self.method=="ordinary3d":
+                    report["live_native_nearest_background_used"]=True
+                else:
+                    report["live_native_universal3d_numeric_parent"]=op
         from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
 
         if self.method == "regression" or (self.method == "ordinary" and context.parameters.get(FOREST_FIT_SCOPE) is True):
@@ -420,6 +469,9 @@ def metpy_geometry_context(context):
 
 class MetPyStationPlugin:
     def __init__(self, method):
+        from .metpy_measured_residual import RESOURCE as METPY_MEASURED, RESULT_TARGET as METPY_RESIDUAL_TARGET
+        from .metpy_point_measured_residual import RESOURCE as POINT_METPY_OBS
+
         self.method = method
         self.spec = AlgorithmSpec(
             f"station.metpy_{method}", f"MetPy {method}", installed("metpy") or "not installed",
@@ -429,7 +481,8 @@ class MetPyStationPlugin:
             capabilities=("observation_interpolation", "irregular_spatial_interpolation"),
             preconditions=("training_station_split", "explicit_crs", "same_unit", "noncollinear_stations"),
             input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "spatial_kind": "stations", "requires_observations": True,
-                            "optional_resources": [METPY_TARGET_ROLE]},
+                            "optional_resources": [METPY_TARGET_ROLE, *([METPY_MEASURED,METPY_RESIDUAL_TARGET] if method=="natural_neighbor" else
+                                [POINT_METPY_OBS] if method=="linear" else [])]},
             output_contract={"kind": "grid", "outside_hull": "missing" if method in {"linear", "natural_neighbor"} else "radius_dependent"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
@@ -475,6 +528,12 @@ class MetPyStationPlugin:
         output[context.variable].attrs.update(spatial_semantics="point_estimate",
                                               spatial_support_basis=METPY_CENTRE_SUPPORT)
         output.attrs["spatial_semantics"] = "point_estimate"
+        if self.method=="natural_neighbor":
+            # Retained when exported, even if a receiving geometry declares an area.
+            from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+            for attrs in (output.attrs,output[context.variable].attrs):
+                attrs.update(areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
         if epoch is not None:
             output.attrs["time_basis"] = "UTC"
         report = {"backend": "MetPy", "version": self.spec.version, "method": self.method,
@@ -483,6 +542,34 @@ class MetPyStationPlugin:
                   "nan_fraction": float(np.isnan(values).mean()), "test_used_for_fitting": False,
                   "parent_input_role": "target_geometry", "parent_numeric_values_used": False,
                   "verified_observation_epoch": None if epoch is None else str(epoch)}
+        from .metpy_measured_residual import BOUND as METPY_RESIDUAL_BOUND, TOKEN as METPY_RESIDUAL_TOKEN
+
+        if self.method=="linear":
+            from .metpy_point_measured_residual import finish as finish_point_residual
+
+            scoped=finish_point_residual(context,output,source,epoch,outside,report)
+            if scoped is not None:
+                return finish(context,self.spec,output,scoped,started)
+        prior=context.parameters.get(METPY_RESIDUAL_BOUND)
+        if self.method=="natural_neighbor" and isinstance(prior,tuple) and len(prior)==2 and prior[0] is METPY_RESIDUAL_TOKEN:
+            if (axes!=("lat","lon") or outside.any() or not np.isfinite(values).all() or epoch is None):
+                raise SchemaError("Natural-neighbor residual needs every final centre inside the actual measured station hull")
+            baseline=source[context.variable].interp(lat=target.lat,lon=target.lon)
+            if not np.isfinite(baseline).all():
+                raise SchemaError("Natural-neighbor residual background is not finite at every approved target")
+            unit=source[context.variable].attrs["units"]
+            output["metpy_live_background"]=((axes),baseline.values,dict(units=unit))
+            output["metpy_measured_residual"]=((axes),output[context.variable].values.copy(),dict(units=unit))
+            output[context.variable].values=baseline.values+output[context.variable].values
+            from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+            support=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                areal_support_status=UNVERIFIED_CENTRE_SUPPORT,spatial_support_basis="live model plus natural-neighbor measured residual")
+            output.attrs.update(support)
+            output[context.variable].attrs.update(support)
+            report.update(parent_input_role="live_model_background",parent_numeric_values_used=True,
+                          verified_independent_measured_residual_parent=prior[1])
+            return finish(context,self.spec,output,report,started)
         from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
 
         if self.method in {"natural_neighbor","cressman"} or (
@@ -501,6 +588,10 @@ class MetPyStationPlugin:
             report["training_station_keys"] = training_station_keys(train, context)
         if context.parameters.get(METPY_TARGET_ROLE) is not None:
             report["target_geometry_source"] = "explicit_scoped_station_interpolation_target_grid"
+        if self.method=="natural_neighbor":
+            from .metpy_centre_total_error import attest as attest_total_error_recipe
+
+            report.update(attest_total_error_recipe(context,source,target,output,report))
         return finish(context, self.spec, output, report, started)
 
 

@@ -213,6 +213,10 @@ class DailyRecovery:
         return Compatibility(not reasons,tuple(reasons))
 
     def no_operation(self, context):
+        if self.method=="nearest" and "_workflow_calendar_window" in context.parameters:
+            from .native_preprocessed_ratio import NEAR_PHASE
+            if context.parameters.get(NEAR_PHASE) is True:
+                return None  # A frozen phase without gaps stays unchanged while the earlier ratio can run.
         cutoff = context.parameters.get("max_gap_days")
         if cutoff is not None and (type(cutoff) != int or cutoff < 1):
             return None
@@ -278,6 +282,9 @@ class DailyRecovery:
                 recovered |= previous.values.astype(bool)
             output[mask_name] = (ds[var].dims, recovered.astype("uint8"))
             output[var].attrs["recovery_mask"] = mask_name
+            if self.method=="nearest":
+                from .native_preprocessed_ratio import DAILY_NEAR_MARKER
+                output[var].attrs[DAILY_NEAR_MARKER] = "native_daily_nearest_replacement"
         report = dict(method=self.method,max_gap_days=cutoff,filled=int(np.isfinite(values).sum()-finite.sum()),
             input_spatial_semantics=ds[var].attrs.get("spatial_semantics"), retained_values_unchanged=True,
             remaining_missing=int((~np.isfinite(values)).sum()), no_op=bool(finite.all()),

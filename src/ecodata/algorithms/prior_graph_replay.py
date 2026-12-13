@@ -13,6 +13,12 @@ from . import grid_gap_quantile_prior as grid_gap_qdm
 from . import spike_ratio_replay as spike_ratio
 from . import timed_points_grid_prior as timed_point_grid
 from . import station_interval_ratio_replay as station_interval_ratio
+from . import spatial_quantile_prior
+from . import fallback_quantile_prior
+from . import native_preprocessed_ratio
+from . import inverse_variance_extreme_prior
+from . import fixed_rain_extreme_prior
+from . import primary_dynamic_prior
 from .semantic_quantile_prior import SCOPES as SEMANTIC_QUANTILE_SCOPES
 from .station_spatial_prior_support import MEAN as STATION_SAMPLE_MEAN, WARP as STATION_PROJECTED_WARP
 from ecodata.core.schemas import EcoDataBundle
@@ -41,6 +47,7 @@ DOUBLE_CORRECTION = ("This graph would apply a second bias correction to a calib
                      "compare the two alternatives on the same independent locked acceptance samples instead")
 ROLES = ('training_reference', 'historical_simulation')
 SELECTION_POLICY = 'same_confirmed_utc_calendar_subset'
+MIN_SELECTED_STATION_AFFINE_DAYS = 30
 NONNEGATIVE_SERIES_PROJECTION = 'constraint.series_nonnegative'
 NONNEGATIVE_STATION_SERIES_BIAS = frozenset({
     'bias.prior_series_ratio', 'bias.prior_series_affine', 'bias.prior_series_monthly_ratio',
@@ -50,6 +57,8 @@ NONNEGATIVE_STATION_SERIES_BIAS = frozenset({
 _VERIFIED_NONNEGATIVE_AFFINE_REPLAY = object()
 _VERIFIED_NONNEGATIVE_MONTHLY_REPLAY = object()
 _PROJECTED_DQM = 'bias.xsdba_dqm'
+# Scoped precipitation fitting: Scaling changes only the mean, not quantiles.
+PROJECTED_QUANTILE_METHODS = frozenset({_PROJECTED_DQM,'bias.xsdba_eqm','bias.xsdba_qdm',BIAS_ALGORITHM})
 DAILY_LINEAR_QUANTILE_PREFIX = 'reconstruction.daily_linear'
 _VERIFIED_DAILY_LINEAR_DQM = object()
 _VERIFIED_DAILY_LINEAR_DQM_KEY = '_verified_daily_linear_dqm'
@@ -69,8 +78,13 @@ DAILY_FFILL_QUANTILE_RECEIPTS = {
 }
 DAILY_NEAREST_QUANTILE_PREFIX = 'reconstruction.daily_nearest'
 _VERIFIED_DAILY_NEAREST_DQM = object()
-EXTREME_DAILY_STEPS = frozenset({DAILY_FFILL_QUANTILE_PREFIX, DAILY_NEAREST_QUANTILE_PREFIX})
+EXTREME_NATIVE_LINEAR = 'baseline.temporal_linear'
+EXTREME_NATIVE_FFILL = 'baseline.temporal_ffill'
+EXTREME_DAILY_STEPS = frozenset({DAILY_FFILL_QUANTILE_PREFIX, DAILY_NEAREST_QUANTILE_PREFIX,
+                                EXTREME_NATIVE_LINEAR, EXTREME_NATIVE_FFILL})
 DAILY_QUANTILE_RECEIPTS_BY_PREFIX = {
+    EXTREME_NATIVE_FFILL: {EXTREME_DAILY: ('_verified_baseline_ffill_extreme', object(), 'baseline_ffill_extreme')},
+    EXTREME_NATIVE_LINEAR: {EXTREME_DAILY: ('_verified_baseline_linear_extreme', object(), 'baseline_linear_extreme')},
     DAILY_LINEAR_QUANTILE_PREFIX: DAILY_LINEAR_QUANTILE_RECEIPTS,
     DAILY_FFILL_QUANTILE_PREFIX: {**DAILY_FFILL_QUANTILE_RECEIPTS,
         EXTREME_DAILY: ('_verified_daily_ffill_extreme', object(), 'daily_ffill_extreme')},
@@ -88,7 +102,8 @@ _ALLOWED = {'units.harmonize', 'spatial.regrid.bilinear', 'spatial.regrid.neares
             'baseline.temporal_linear', 'baseline.temporal_nearest', 'baseline.temporal_ffill',
             'reconstruction.daily_linear', 'reconstruction.daily_nearest', 'reconstruction.daily_ffill',
             'constraint.declared_range_projection', 'spatial.regrid.conservative', 'bridge.select_time',
-            *SEMANTIC_QUANTILE_SCOPES, *grid_gap_qdm.REVIEWED_RECIPES, timed_point_grid.OPERATION,
+            *SEMANTIC_QUANTILE_SCOPES, *spatial_quantile_prior.SCOPES,
+            *grid_gap_qdm.REVIEWED_RECIPES, timed_point_grid.OPERATION,
             NONNEGATIVE_SERIES_PROJECTION, CUBIC_SCALING_REPLAY_STEP, STATION_SERIES_BRIDGE, STATION_PROJECTED_WARP}
 _MEASURED = {'measured', 'observation', 'observations', 'station_observations'}
 _RESERVED = {'test', 'final_test', 'holdout', 'heldout', 'formal', 'validation', 'independent_validation',
@@ -108,7 +123,17 @@ def station_series_grid_replay_steps(consumer):
 
 def enabled_graph(graph):
     return any((node['algorithm'] in BIAS_ALGORITHMS and node.get('parameters', {}).get(OPT_IN) is True)
-               or spike_ratio.public_prefix(graph,node) for node in graph['nodes'])
+               or spike_ratio.public_prefix(graph,node) or native_preprocessed_ratio.public(graph,node)
+               for node in graph['nodes'])
+
+
+def selected_station_affine_graph(graph):
+    """One direct selector on original daily rainfall, not arbitrary clock replay."""
+    if len(graph['nodes']) != 2:
+        return False
+    a,b=graph['nodes']
+    return (a['algorithm']=='bridge.select_time' and b['algorithm']==STATION_AFFINE
+            and b['parents']==[a['id']] and graph['output']==b['id'])
 
 
 def _field(dataset, variable):
@@ -270,15 +295,62 @@ def guard_no_double_correction(records, key):
 def compile_prefix(records, key):
     """Keep just B's actual unary application ancestry, as resolved on this attempt."""
     row = records[key]
+    if row['operation'] == primary_dynamic_prior.B:
+        matched = primary_dynamic_prior.compile_exact(records,key)
+        return {'actual_primary_dynamic':matched} if matched is not None else None
     if row['operation'] not in BIAS_ALGORITHMS:
         return None
+    if (fallback := fallback_quantile_prior.compile_exact(records,key)) is not None:
+        return {'actual_paired_fallback':fallback}
+    if (weighting := inverse_variance_extreme_prior.compile_exact(records,key)) is not None:
+        return {'actual_weighted_extreme':weighting}
+    if (rain_total := fixed_rain_extreme_prior.compile_exact(records,key)) is not None:
+        return {'actual_fixed_rain_extreme':rain_total}
+    from . import selected_native_extreme_prior
+
+    if (dates := selected_native_extreme_prior.compile_exact(records,key)) is not None:
+        return {'actual_selected_native_extreme':dates}
+    from .fallback_ratio_replay import recipe as model_fallback_ratio
+
+    if (fallback := model_fallback_ratio(records,key)) is not None:
+        return fallback
+    from . import native_selected_ratio,two_original_station_affine
+
+    if (dual := two_original_station_affine.compile_exact(records,row)) is not None:
+        return {'actual_two_original_station_affine':dual}
+    if (selected := native_selected_ratio.compile_exact(records,row)) is not None:
+        return {'actual_native_selected_ratio':selected}
+    affine_clock = False
+    if row['operation']==STATION_AFFINE and len(row['parents'])==1:
+        a=records[row['parents'][0]]
+        if a['operation']=='bridge.select_time':
+            if (len(a['parents'])!=1 or records[a['parents'][0]]['operation']!='source'
+                    or set(a['parameters'])!={'timestamps'} or row['parameters'].get(OPT_IN) is False):
+                raise ValueError('Selected station affine requires same-prefix replay of one exact original UTC selector')
+            affine_clock=True
+    checked_native_ratio = native_preprocessed_ratio.internal(records,row)
+    if checked_native_ratio and row['parameters'].get(OPT_IN) is False:
+        raise ValueError('Native preprocessed station ratio cannot skip its required same-prefix earlier replay')
     checked_spike_ratio = spike_ratio.internal_prefix(records,key)
     if checked_spike_ratio and row['parameters'].get(OPT_IN) is False:
         raise ValueError('MAD station ratio cannot skip its required same-prefix earlier replay')
     if not checked_spike_ratio and spike_ratio.has_ancestor(records, row['parents'], operation_key="operation"):
         raise ValueError('History replay needs a supported deterministic single-source upstream chain; '
                          'MAD ratio needs the actual reviewed same-prefix earlier replacement and independent measured rain')
-    if not (row['parameters'].get(OPT_IN) is True or checked_spike_ratio):
+    native_ffill_extreme = (row['operation']==EXTREME_DAILY and len(row['parents'])==1
+                           and records[row['parents'][0]]['operation']==EXTREME_NATIVE_FFILL)
+    if native_ffill_extreme and row['parameters'].get(OPT_IN) is False:
+        raise ValueError('Native baseline forward fill before Extreme needs actual earlier same-prefix replay')
+    if not (row['parameters'].get(OPT_IN) is True or checked_spike_ratio or affine_clock or checked_native_ratio or native_ffill_extreme):
+        ancestors = [records[parent]["operation"] for parent in row["parents"]]
+        if row['operation'] in PROJECTED_QUANTILE_METHODS and NONNEGATIVE_SERIES_PROJECTION in ancestors:
+            raise ValueError('This projected precipitation fit requires actual same-operator earlier replay, not a stale or preclipped array')
+        if any(row["operation"] in spatial_quantile_prior.SCOPES.get(op,())
+               and (op,row["operation"]) != (spatial_quantile_prior.AREA,_DAILY_LINEAR_EQM) for op in ancestors):
+            # A legacy regrid's underlying TransformRecord may not use the
+            # graph alias. Trust the actual graph dependency, not a detached
+            # field or direct compatibility check on opaque arrays.
+            raise ValueError("This spatial quantile fit requires actual same-operator earlier replay, not a stale or pre-binned array")
         return None
     if len(row['parents']) != 1:
         raise ValueError('Historical replay requires a bias node with one application parent')
@@ -308,18 +380,21 @@ def compile_prefix(records, key):
         raise ValueError('Station historical replay is restricted to one reviewed grid step, one daily precipitation bridge, and its approved affine or ratio correction')
     if STATION_PROJECTED_WARP in operations:
         op = next(stage for stage in prefix.values() if stage['operation'] == STATION_PROJECTED_WARP)
-        if (row['operation'] not in {STATION_AFFINE,STATION_RATIO} or operations != [STATION_SERIES_BRIDGE,STATION_PROJECTED_WARP]
-                or op['parameters'] != {'target_crs':'EPSG:4326','resampling':'nearest'}):
-            raise ValueError('Station calibration history replay requires one explicit projected-to-EPSG:4326 nearest warp')
+        station_warp = (row['operation'] in {STATION_AFFINE,STATION_RATIO}
+                        and operations == [STATION_SERIES_BRIDGE,STATION_PROJECTED_WARP])
+        grid_warp = row['operation'] in spatial_quantile_prior.SCOPES[STATION_PROJECTED_WARP] and operations == [STATION_PROJECTED_WARP]
+        if (not (station_warp or grid_warp) or op['parameters'] != {'target_crs':'EPSG:4326','resampling':'nearest'}):
+            raise ValueError('Calibration history replay requires one explicit projected-to-EPSG:4326 nearest warp')
     if CUBIC_SCALING_REPLAY_STEP in operations and not (
-            (row['operation'] == BIAS_ALGORITHM and operations == [CUBIC_SCALING_REPLAY_STEP])
+            (row['operation'] in {BIAS_ALGORITHM,'bias.xsdba_qdm'} and operations == [CUBIC_SCALING_REPLAY_STEP]
+             and not prefix[parent]['parameters'])
             or (row['operation'] == STATION_AFFINE and operations == [STATION_SERIES_BRIDGE, CUBIC_SCALING_REPLAY_STEP])):
-        raise ValueError('Cubic historical replay is verified only for one ordinary xarray cubic stage before Scaling, or one cubic then the verified daily station affine bridge')
-    supports_projected_dqm = row['operation'] == _PROJECTED_DQM and operations == [NONNEGATIVE_SERIES_PROJECTION]
-    if NONNEGATIVE_SERIES_PROJECTION in operations and not supports_projected_dqm and (
+        raise ValueError('Cubic historical replay is verified only for one ordinary finite xarray cubic stage before Scaling or QDM, or one cubic then the verified daily station affine bridge')
+    supports_projected_quantile = row['operation'] in PROJECTED_QUANTILE_METHODS and operations == [NONNEGATIVE_SERIES_PROJECTION]
+    if NONNEGATIVE_SERIES_PROJECTION in operations and not supports_projected_quantile and (
             row['operation'] not in NONNEGATIVE_STATION_SERIES_BIAS
             or operations != [NONNEGATIVE_SERIES_PROJECTION]):
-        raise ValueError('Historical replay of clipping is verified only as a single station ratio, monthly ratio or affine prefix, or the exact DQM precipitation projection')
+        raise ValueError('Historical replay of clipping is verified only as a single station ratio, monthly ratio or affine prefix, or the exact DQM precipitation projection and its reviewed EQM/QDM/Scaling siblings')
     semantic = (len(operations) == 1 and row['operation'] in SEMANTIC_QUANTILE_SCOPES.get(operations[0], ()))
     station_aggregate = (len(operations) == 1 and
                          row['operation'] in station_interval_ratio.SCOPES.get(operations[0], ()))
@@ -332,6 +407,11 @@ def compile_prefix(records, key):
     point_grid = (operations == [timed_point_grid.OPERATION] and row['operation'] in timed_point_grid.CONSUMERS)
     if timed_point_grid.OPERATION in operations and not point_grid:
         raise ValueError('Timed point-grid history is only verified for one linear point gridding before Scaling, QDM, EQM or scoped affine')
+    scoped_spatial_quantile = (len(operations) == 1 and
+                              row['operation'] in spatial_quantile_prior.SCOPES.get(operations[0],()))
+    strict_tiles = set(spatial_quantile_prior.TILE_STATISTICS) - {STATION_SAMPLE_MEAN}
+    if (set(operations)&strict_tiles or (STATION_SAMPLE_MEAN in operations and row['operation']==_PROJECTED_DQM)) and not scoped_spatial_quantile:
+        raise ValueError('Native tile statistics require their exact reviewed one-step quantile route')
     if row['operation'] in UNIT_REPLAY_ALGORITHMS:
         supports_unit = operations == ['units.harmonize']
         supports_daily_recovery = (len(operations) == 1 and row['operation'] in
@@ -340,11 +420,14 @@ def compile_prefix(records, key):
                           and operations == ['bridge.select_time'])
         supports_bilinear = (row['operation'] in BILINEAR_QUANTILE_REPLAY_METHODS
                              and len(operations) == 1 and operations[0] in BILINEAR_QUANTILE_REPLAY_STEPS)
-        if not (supports_unit or supports_clock or supports_projected_dqm or supports_bilinear or supports_daily_recovery or semantic or gap_qdm or point_grid):
+        if not (supports_unit or supports_clock or supports_projected_quantile or supports_bilinear or supports_daily_recovery or semantic or gap_qdm or point_grid or scoped_spatial_quantile):
             raise ValueError('Quantile history replay is verified only for one explicit unit conversion, approved UTC selector, verified bilinear grid prefix, or an approved exact precipitation preprocessing prefix (declared DQM projection or the reviewed daily recovery)')
     if row['operation'] == EXTREME_DAILY and (len(operations) != 1 or operations[0] not in EXTREME_DAILY_STEPS):
-        raise ValueError('ExtremeValues only supports earlier replay of one reviewed native daily nearest or forward-fill step')
-    if row['operation'] not in CALENDAR_REPLAY_ALGORITHMS and 'bridge.select_time' in operations:
+        raise ValueError('ExtremeValues only supports earlier replay of one reviewed native daily nearest, forward-fill or bounded dry-gap linear step')
+    if (row['operation']==EXTREME_DAILY and operations in ([EXTREME_NATIVE_LINEAR],[EXTREME_NATIVE_FFILL])
+            and prefix[parent]['parameters']):
+        raise ValueError('ExtremeValues native baseline recovery needs unchanged original UTC dates without alternate targets')
+    if row['operation'] not in CALENDAR_REPLAY_ALGORITHMS and 'bridge.select_time' in operations and not affine_clock:
         raise ValueError('Absolute calendar selection replay is restricted to the reviewed DQM/EQM policy')
     root = records[key]
     name = root['parameters']['source']
@@ -352,7 +435,9 @@ def compile_prefix(records, key):
         raise ValueError('Historical replay cannot identify the actual original application source')
     # Original node keys/parameters are retained; only the input file is switched.
     prefix[key] = dict(root, parameters={**root['parameters'], 'source': 'source0'})
-    return dict(records=prefix, root_index=int(name[6:]), sink=parent, algorithm=row['operation'], station_series=station_series, semantic_aggregate=semantic, bounded_grid_gap_quantile=gap_qdm, station_aggregate_ratio=station_aggregate, timed_point_grid=point_grid, checked_spike_ratio=checked_spike_ratio)
+    return dict(records=prefix, root_index=int(name[6:]), sink=parent, algorithm=row['operation'], station_series=station_series, semantic_aggregate=semantic, bounded_grid_gap_quantile=gap_qdm, station_aggregate_ratio=station_aggregate, timed_point_grid=point_grid, checked_spike_ratio=checked_spike_ratio,
+                scoped_spatial_quantile=scoped_spatial_quantile,selected_station_affine=affine_clock,
+                native_preprocessed_ratio=checked_native_ratio)
 
 
 
@@ -523,7 +608,8 @@ def _calendar_replay(prefix, raw, application, historical, reference, variable, 
     selectors = [key for key, node in prefix['records'].items() if node['operation'] == 'bridge.select_time']
     if not selectors:
         return prefix['records'], raw, historical, reference, None
-    if prefix['algorithm'] not in CALENDAR_REPLAY_ALGORITHMS or len(selectors) != 1:
+    affine=prefix.get('selected_station_affine')
+    if (prefix['algorithm'] not in CALENDAR_REPLAY_ALGORITHMS and not affine) or len(selectors) != 1:
         raise ValueError('Absolute time replay is only verified for one preset DQM/EQM calendar selector')
     if any(dataset.attrs.get('ecodata_training_window_policy') != SELECTION_POLICY for dataset in (historical, reference)):
         raise ValueError('Historical simulation and independent measurements need the same declared UTC calendar subset policy')
@@ -562,10 +648,13 @@ def _calendar_replay(prefix, raw, application, historical, reference, variable, 
         training_time = pd.DatetimeIndex([ready[clock_key(time)] for time in application_time])
     except KeyError as exc:
         raise ValueError('Earlier training has no matching actual calendar label; no leap-day or date filling') from exc
-    if (len(training_time) < max(20,2*nquantiles) or not training_time.is_unique or not training_time.is_monotonic_increasing
+    if (len(training_time) < (MIN_SELECTED_STATION_AFFINE_DAYS if affine else max(20,2*nquantiles))
+            or not training_time.is_unique or not training_time.is_monotonic_increasing
             or not np.all(np.diff(training_time.values) == np.diff(application_time.values))
             or not np.all(np.diff(training_time.values) == (training_time[1] - training_time[0]).to_timedelta64())):
-        raise ValueError('Insufficient calendar samples or unequal cadence: DQM/EQM needs adequate paired dates from this phase')
+        raise ValueError('Insufficient calendar samples or unequal cadence: replay needs adequate paired dates from this phase')
+    if affine:
+        _check_affine_calendar_station(raw,application,historical,reference,variable)
     replay_records = {**prefix['records'], selector: dict(node, parameters={
         **node['parameters'], 'timestamps':[stamp.isoformat() for stamp in training_time]})}
     selection = dict(policy=SELECTION_POLICY, application_dates=len(application_time), training_dates=len(training_time),
@@ -574,6 +663,39 @@ def _calendar_replay(prefix, raw, application, historical, reference, variable, 
                      applications_verified_by_header_only=phase_window is not None,
                      phase_only_history=phase_window is not None)
     return replay_records, raw.sel(time=application_time), historical.sel(time=training_time), reference.sel(time=training_time), selection
+
+
+def _check_affine_calendar_station(raw, application, old, gauge, variable):
+    from .native_nearest_edk import _identity, _protected, _PROTECTED, _ROLE_LABELS
+    from .station_grid_fusion import check_daily_station_parent, declared_utc_day, _daily
+    from .station_series import _same_station, _station_location, station_target_from_dataset
+
+    model={"model", "model_estimate", "forecast", "simulation"}
+    # The checked earlier gauge is independent, never a saved result over a
+    # different station or same file with a differently spelled model label.
+    gauge=check_daily_station_parent(gauge,variable,prior=True)
+    target=station_target_from_dataset(gauge,variable)
+    if not _identity(gauge) or _identity(gauge)==_identity(raw):
+        raise ValueError('Selected station affine needs an independent original measured reference')
+    if not np.array_equal(gauge.time.values,gauge.time_bounds.values[:,0]):
+        raise ValueError('Selected station affine uses original daily UTC interval start labels')
+    if any(_protected(ds.attrs,ds[variable].attrs) or any(np.isin(
+            np.char.lower(np.char.strip(ds[key].values.astype(str))),list(_PROTECTED)).any()
+            for key in _ROLE_LABELS if key in ds) for ds in (raw,application,old,gauge)):
+        raise ValueError('Locked or protected daily rows cannot participate in selected station affine replay')
+    for item in (raw,application,old):
+        _daily(item,variable)
+        declared_utc_day(item,variable)
+        _same_station(_station_location(item,variable),target)
+        field=item[variable]
+        if (field.shape[1:]!=(1,1) or field.attrs.get('spatial_semantics')!='point'
+                or field.attrs.get('temporal_semantics')!='accumulation' or field.attrs.get('units')!='mm/day'
+                or field.attrs.get('physical_variable')!='precipitation_amount'
+                or not _identity(item) or _identity(item)!=_identity(raw)
+                or item.attrs.get('source_role') not in model or field.attrs.get('source_role',item.attrs['source_role']) not in model
+                or not np.isfinite(field).all() or not np.array_equal(item.time.values,item.time_bounds.values[:,0])
+                or np.any(item.time_bounds.values[:,0] != item.time_bounds.values[:,0].astype('datetime64[D]'))):
+            raise ValueError('Selected station affine needs actual matched native daily UTC same-site modeled rain')
 
 
 def _daily_projected_dqm_inputs(original, historical, reference, variable, *, consumer="DQM"):
@@ -622,7 +744,8 @@ def _daily_projected_dqm_inputs(original, historical, reference, variable, *, co
         raise ValueError(f'Projected {consumer} earlier and application clocks/interval labels do not match')
 
 
-def _daily_recovery_quantile_inputs(raw, historical, reference, variable, step_method, *, native_extreme=False):
+def _daily_recovery_quantile_inputs(raw, historical, reference, variable, step_method, *,
+                                    native_extreme=False, allow_complete_phase=False):
     """Reviewed single gauge site, complete daily support, isolated short model gaps."""
     from .daily_reconstruction import gap_lengths
     from .station_series import _intervals, _regular_times, _station_location
@@ -657,7 +780,10 @@ def _daily_recovery_quantile_inputs(raw, historical, reference, variable, step_m
             raise ValueError('Daily recovery quantile correction cannot consume negative or infinite precipitation')
         gaps = gap_lengths(values)
         if model:
-            cap = 1 if step_method == DAILY_FFILL_QUANTILE_PREFIX else 2
+            if allow_complete_phase and dataset is raw and np.isfinite(values).all():
+                counts.append(0)
+                continue
+            cap = 1 if step_method in {DAILY_FFILL_QUANTILE_PREFIX,EXTREME_NATIVE_LINEAR,EXTREME_NATIVE_FFILL} else 2
             if not len(gaps) or gaps.max() > cap or not (np.isfinite(values[0]) and np.isfinite(values[-1])):
                 raise ValueError(f'Daily recovery quantile correction is limited to short interior gaps of at most {cap} day(s) with real neighbors in both model phases')
             missing = int(np.isnan(values).sum())
@@ -734,22 +860,22 @@ def _extreme_recovered_away_from_clusters(raw, recovered, variable, threshold):
     return limit
 
 
-def _verify_linearly_interpolated_model_day(raw, recovered, variable):
+def _verify_linearly_interpolated_model_day(raw, recovered, variable, *, label="Linear QDM"):
     """Preserve both real donor days rather than quietly using a nearest or forward fill."""
-    original = raw[variable].values[:,0,0]
-    actual = recovered[variable].values[:,0,0]
+    original = raw[variable].values.ravel()
+    actual = recovered[variable].values.ravel()
     missing = ~np.isfinite(original)
     hole, donor = np.flatnonzero(missing), np.flatnonzero(~missing)
     mask_name = recovered[variable].attrs.get('recovery_mask')
     if (not len(hole) or hole[0] <= donor[0] or hole[-1] >= donor[-1]
             or mask_name not in recovered or recovered[mask_name].dims != recovered[variable].dims
-            or not np.array_equal(recovered[mask_name].values[:,0,0], missing)
+            or not np.array_equal(recovered[mask_name].values.ravel(), missing)
             or not np.array_equal(actual[~missing], original[~missing])
             # The original daily adapter stores its computed values in the
             # forecast's numeric dtype (often float32 in an uploaded NetCDF).
             or not np.allclose(actual[missing], np.interp(hole, donor, original[donor]),
                                rtol=max(1e-12, 4 * np.finfo(actual.dtype).eps), atol=0)):
-        raise ValueError('Linear QDM replay needs the actual interpolation between original neighbors with unmodified original dates')
+        raise ValueError(f'{label} replay needs the actual interpolation between original neighbors with unmodified original dates')
 
 
 def _verified_center_replay_target(context, raw, application, variable, label='Quantile bilinear'):
@@ -851,7 +977,39 @@ def bind_replayed_prior(context, executor, prefix):
     """Replay resolved operations without app stores, training observations or holdout access."""
     from .autonomous_decision import Executor
 
+    if 'actual_single_affine_then_measured_fallback' in prefix:
+        from . import station_affine_measured_fallback
+
+        return station_affine_measured_fallback.bind(context,executor,prefix['actual_single_affine_then_measured_fallback'])
+    if 'actual_two_original_station_affine' in prefix:
+        from . import two_original_station_affine
+
+        return two_original_station_affine.bind(context,executor,prefix['actual_two_original_station_affine'])
+    if 'actual_native_selected_ratio' in prefix:
+        from . import native_selected_ratio
+
+        return native_selected_ratio.bind(context,executor,prefix['actual_native_selected_ratio'])
+    if 'actual_paired_fallback' in prefix:
+        return fallback_quantile_prior.bind(context,executor,prefix['actual_paired_fallback'])
+    if 'actual_weighted_extreme' in prefix:
+        return inverse_variance_extreme_prior.bind(context,executor,prefix['actual_weighted_extreme'])
+    if 'actual_fixed_rain_extreme' in prefix:
+        return fixed_rain_extreme_prior.bind(context,executor,prefix['actual_fixed_rain_extreme'])
+    if 'actual_selected_native_extreme' in prefix:
+        from . import selected_native_extreme_prior
+
+        return selected_native_extreme_prior.bind(context,executor,prefix['actual_selected_native_extreme'])
+    if 'actual_primary_dynamic' in prefix:
+        return primary_dynamic_prior.bind(context,executor,prefix['actual_primary_dynamic'])
     params = context.parameters
+    if prefix.get('model_fallback_ratio'):
+        from .fallback_ratio_replay import bind as bind_fallback_ratio
+        from ecodata.core.exceptions import SchemaError
+
+        try:
+            return bind_fallback_ratio(context,executor,prefix)
+        except SchemaError as exc:
+            raise ValueError(str(exc)) from exc
     prior = params.get('prior_resources')
     if not isinstance(prior, dict) or any(role not in prior for role in ROLES):
         if 'geometry_index' in prefix:
@@ -928,15 +1086,21 @@ def bind_replayed_prior(context, executor, prefix):
             station_pair.update(sample_means_not_area_integrals=True,center_samples_per_axis={
                 name:len(idx) for name,idx in sample_windows.items()})
     recovery_step = prefix['records'][prefix['sink']]['operation']
+    native_ratio=prefix.get('native_preprocessed_ratio')
+    native_ratio_phase=executor.context.parameters.get('_workflow_calendar_window') is not None
+    if native_ratio is not None:
+        native_preprocessed_ratio.verify_inputs(native_ratio,raw,historical,reference,variable,phase=native_ratio_phase)
     daily_quantile_receipt = DAILY_QUANTILE_RECEIPTS_BY_PREFIX.get(recovery_step, {}).get(prefix['algorithm'])
     daily_quantile = daily_quantile_receipt is not None and len(prefix['records']) == 2
     if (daily_quantile and (prefix['algorithm'] == _DAILY_QDM
-            or recovery_step in {DAILY_FFILL_QUANTILE_PREFIX, DAILY_NEAREST_QUANTILE_PREFIX})
+            or recovery_step in {DAILY_FFILL_QUANTILE_PREFIX, DAILY_NEAREST_QUANTILE_PREFIX, EXTREME_NATIVE_LINEAR, EXTREME_NATIVE_FFILL})
             and params.get('adjustment_kind','+') != '+'):
         raise ValueError('This exact daily fill history replay is verified only for additive quantile adjustment')
     native_extreme = daily_quantile and prefix['algorithm'] == EXTREME_DAILY
     expected_recoveries = (_daily_recovery_quantile_inputs(
-        raw, historical, reference, variable, recovery_step, native_extreme=native_extreme)
+        raw, historical, reference, variable, recovery_step, native_extreme=native_extreme,
+        allow_complete_phase=(native_extreme and recovery_step==EXTREME_NATIVE_FFILL
+                               and params.get('_workflow_calendar_window') is not None))
         if daily_quantile else None)
     survey = None
     survey_station_fit = False
@@ -956,10 +1120,13 @@ def bind_replayed_prior(context, executor, prefix):
         if prefix['algorithm'] in POINT_SERIES_CONSUMERS:
             verify_prior_rain_site_scope(raw,historical,reference,variable,survey[2]['site_count'])
             survey_station_fit = True
-    projected_dqm = (prefix['algorithm'] == _PROJECTED_DQM and len(prefix['records']) == 2
+    projected_quantile = (prefix['algorithm'] in PROJECTED_QUANTILE_METHODS and len(prefix['records']) == 2
                      and prefix['records'][prefix['sink']]['operation'] == NONNEGATIVE_SERIES_PROJECTION)
-    if projected_dqm:
-        _daily_projected_dqm_inputs(raw, historical, reference, variable)
+    if projected_quantile:
+        if prefix['algorithm']!=_PROJECTED_DQM and params.get('adjustment_kind','+')!='+':
+            raise ValueError('Projected EQM/QDM/Scaling only supports additive correction of actual daily precipitation')
+        _daily_projected_dqm_inputs(raw, historical, reference, variable,
+                                   consumer=prefix['algorithm'].rsplit('_',1)[1].upper())
     monthly_point_window = (_confirmed_monthly_point_year(historical, reference, application, variable)
                             if (station_pair is not None or survey_station_fit)
                             and prefix['algorithm'] == STATION_MONTHLY_RATIO else None)
@@ -998,7 +1165,10 @@ def bind_replayed_prior(context, executor, prefix):
     if (application.attrs.get('source_id') != raw.attrs['source_id']
             or any(application.attrs.get(key) for key in ('calibration_signature', 'bias_adjustment_applied', 'fusion_method'))):
         raise ValueError('Application must still describe the identified uncalibrated simulation source')
-    if params.get('observation_state_update') or params.get('fitted_state') is not None:
+    if (params.get('observation_state_update') or params.get('fitted_state') is not None
+            or (prefix.get('scoped_spatial_quantile') and
+                (executor.context.parameters.get('fitted_state') is not None
+                 or executor.context.parameters.get('observation_state_update')))):
         raise ValueError('A pre-fitted state or contemporary observation update cannot substitute independent prior replay')
 
     # Same public global settings + same explicit per-node settings. The raw
@@ -1103,6 +1273,17 @@ def bind_replayed_prior(context, executor, prefix):
             from .point_scaling_replay import verify_qdm_paired_variation
 
             verify_qdm_paired_variation(transformed, reference_window, variable, int(params.get('nquantiles',20)))
+    spatial_quantile_receipt = None
+    if prefix.get('scoped_spatial_quantile'):
+        if params.get('adjustment_kind','+') != '+':
+            raise ValueError('Native spatial temperature quantile replay requires additive correction')
+        if recovery_step==spatial_quantile_prior.WARP:
+            application, transformed, reference_window, spatial_quantile_receipt = spatial_quantile_prior.checked_warp_replay(
+                geometry, raw_window, history_window, reference_window, application, transformed, variable)
+        else:
+            application, transformed, reference_window, spatial_quantile_receipt = spatial_quantile_prior.checked_replay(
+                geometry, raw_window, history_window, reference_window, application, transformed, variable, recovery_step,
+                consumer=prefix['algorithm'])
     _same_support(transformed, application, variable)
     _same_support(reference_window, application, variable, confirmed_station_point_pair=station_pair is not None or survey_station_fit)
     if station_pair is not None:
@@ -1170,6 +1351,9 @@ def bind_replayed_prior(context, executor, prefix):
     if cubic_target is not None:
         receipts['prior_graph_replay']['cubic_geometry'] = cubic_target
     bindings = {key: val for key, val in params.items() if key not in ('fitted_state', 'entity_history')}
+    if spatial_quantile_receipt is not None:
+        bindings[spatial_quantile_prior._KEY] = spatial_quantile_prior._TOKEN
+        receipts['prior_graph_replay']['verified_native_spatial_quantile'] = spatial_quantile_receipt
     if prefix.get('checked_spike_ratio'):
         actual_a = context.sources[0].history[-1]
         prior_report = trace[-1]['outputs']['field']['metadata']['report']
@@ -1182,6 +1366,10 @@ def bind_replayed_prior(context, executor, prefix):
         bindings[spike_ratio.KEY] = spike_ratio.TOKEN
         receipts['prior_graph_replay']['native_spike_ratio'] = dict(application_replaced=app_n,
             earlier_simulation_replaced=hist_n,k_sigma=k,independent_measured_values_unmodified=True)
+    if native_ratio is not None:
+        bindings[native_preprocessed_ratio.KEY]=native_preprocessed_ratio.TOKEN
+        receipts['prior_graph_replay']['native_preprocessed_ratio']=native_preprocessed_ratio.attest(
+            native_ratio,raw_window,application,history_window,transformed,variable,phase=native_ratio_phase)
     if gap_receipt is not None:
         key, token, report_key = grid_gap_qdm.REVIEWED_RECIPES[recovery_step][prefix['algorithm']]
         bindings[key] = token
@@ -1201,8 +1389,11 @@ def bind_replayed_prior(context, executor, prefix):
         bindings[proof_key] = token
         receipts['prior_graph_replay'][evidence_key] = dict(historical_recovered_count=hist_count,
             application_recovered_count=app_count, independent_measurements_unmodified=True)
-        if recovery_step == DAILY_FFILL_QUANTILE_PREFIX:
-            _verify_previous_original_model_day(raw_window, application, variable)
+        if recovery_step in {DAILY_FFILL_QUANTILE_PREFIX,EXTREME_NATIVE_FFILL}:
+            if app_count:
+                _verify_previous_original_model_day(raw_window, application, variable)
+            elif not np.array_equal(raw_window[variable],application[variable]):
+                raise ValueError('Baseline forward fill may not rewrite an already complete application phase')
             _verify_previous_original_model_day(history_window, transformed, variable)
             receipts['prior_graph_replay'][evidence_key]['previous_original_model_day_verified'] = True
         if recovery_step == DAILY_NEAREST_QUANTILE_PREFIX:
@@ -1211,6 +1402,10 @@ def bind_replayed_prior(context, executor, prefix):
             receipts['prior_graph_replay'][evidence_key]['nearest_original_model_day_verified'] = True
         if native_extreme:
             for original, healed in ((raw_window, application), (history_window, transformed)):
+                if recovery_step==EXTREME_NATIVE_FFILL and original is raw_window and app_count==0:
+                    continue  # The verified locked phase retains complete original model values.
+                if recovery_step==EXTREME_NATIVE_LINEAR:
+                    _verify_linearly_interpolated_model_day(original,healed,variable,label="Baseline Linear ExtremeValues")
                 limit = _extreme_recovered_away_from_clusters(
                     original, healed, variable, params.get('cluster_thresh'))
             receipts['prior_graph_replay'][evidence_key].update(
@@ -1220,21 +1415,43 @@ def bind_replayed_prior(context, executor, prefix):
             _verify_linearly_interpolated_model_day(raw_window, application, variable)
             _verify_linearly_interpolated_model_day(history_window, transformed, variable)
             receipts['prior_graph_replay'][evidence_key]['linear_original_bracketing_days_verified'] = True
-    if projected_dqm:
+    if projected_quantile:
         signature = application[variable].attrs.get('distribution_transform')
         if (not signature or hist.attrs.get('distribution_transform') != signature
                 or not hist.attrs.get('series_nonnegative_projected')
                 or not application[variable].attrs.get('series_nonnegative_projected')):
-            raise ValueError('DQM requires matching actual nonnegative projection of earlier and application simulations')
+            raise ValueError('Quantile fit requires matching actual nonnegative projection of earlier and application simulations')
+        if any(not np.array_equal(where[variable].values,np.maximum(native[variable].values,0.))
+               for native,where in ((raw_window,application),(history_window,transformed))):
+            raise ValueError('Quantile fit requires actual nonnegative numerical projection, not a relabeled prior or a dry-day template')
         bindings[_VERIFIED_PROJECTED_DQM_KEY] = _VERIFIED_PROJECTED_DQM_REPLAY
         receipts['prior_graph_replay'].update(
             distribution_transform=signature,
+            actual_projection_verified_from_raw_values=True,calibration_method=prefix['algorithm'],
+            used_application_values_for_historical_model_gauge_fit=False,
+            uses_unlabeled_application_distribution_for_adjustment=prefix['algorithm'] in {_PROJECTED_DQM,'bias.xsdba_qdm'},
+            used_acceptance_labels_for_fitting=False,
             clipped_historical_values=int((history_window[variable].values < 0).sum()),
             clipped_application_values=int((raw_window[variable].values < 0).sum()),
             measured_reference_unmodified=True)
     if prefix['algorithm'] in SERIES_BIAS_ALGORITHMS:
-        state = _fit_series_state(prefix['algorithm'], transformed, reference, application, variable, historical_time, lineage,
+        selected_station=prefix.get('selected_station_affine')
+        state = _fit_series_state(prefix['algorithm'], transformed, reference_window if selected_station else reference,
+                                  application, variable, training_time if selected_station else historical_time, lineage,
                                   confirmed_station_point_pair=station_pair is not None or survey_station_fit)
+        if native_ratio is not None:
+            if native_ratio.get('monthly'):
+                ratio=state.monthly_ratio.values
+                factor=ratio[application.time.dt.month.values-1].reshape((-1,)+(1,)*(application[variable].ndim-1))
+            else:
+                ratio=factor=float(state.mean_ratio)
+            if not np.isfinite(ratio).all() or np.any(np.asarray(ratio)<=0):
+                raise ValueError('Native preprocessed ratio needs positive independent retained precipitation, not a no-signal fit')
+            if ('range' in native_ratio
+                    and np.any(application[variable].values*factor>native_ratio['range'][1]+1e-10)):
+                raise ValueError('Prior ratio would violate the confirmed physical instrument range; no automatic re-clipping')
+        if selected_station and float(state.affine_intercept)<0.:
+            raise ValueError('Selected daily precipitation affine may not predict negative rain at the zero boundary')
         if station_pair is not None:
             receipts['prior_graph_replay']['station_point_pair'] = station_pair
             bindings['_verified_station_grid_series_replay'] = _VERIFIED_STATION_GRID_SERIES_REPLAY

@@ -40,8 +40,14 @@ def station_grid_sources(graph):
     daily = {root for _, _, gauge in roles.values() for root in (gauge,)} | {
         root for background, point, _ in roles.values() for parent in (background, point) for root in _roots(parent, nodes)}
     for node in graph['nodes']:
-        if (node['algorithm'] == 'fusion.series_missing_fallback' and len(node['parents']) == 2
-                and any(p in roles for p in node['parents'])):
+        if len(node['parents']) != 2:
+            continue
+        if (node['algorithm'] == 'fusion.series_missing_fallback' and any(p in roles for p in node['parents'])
+                or node['algorithm'] == 'fusion.primary_weighted_mean'
+                and any(p in roles and nodes[p]['algorithm'] in {'fusion.station_grid_ratio','fusion.station_grid_affine','fusion.station_grid_monthly_ratio'}
+                        for p in node['parents'])):
+            # Compare the original peer over the same native development
+            # day block as the station fit; never blend a generic sparse preview.
             daily.update(p for p in node['parents'] if p.startswith('source:'))
     return daily
 
@@ -153,6 +159,9 @@ def prepare_station_grid_workflow(context, graph, scan, bindings, mapped, stack,
     from ecodata.algorithms import station_grid_spike_replay as spike
     from ecodata.algorithms import station_grid_nearest_day as nearest_day
 
+    from ecodata.algorithms import station_grid_range_replay as declared_range
+
+    scoped_ranges = []
     scoped_projections = []
     scoped_raster_projections = []
     for key, (background, _, _) in roles.items():
@@ -194,6 +203,16 @@ def prepare_station_grid_workflow(context, graph, scan, bindings, mapped, stack,
             if not all(binding):
                 raise ValueError("Nonnegative projection needs one approved original model field and member identity")
             scoped_projections.append(binding)
+        if (node and node['algorithm']==declared_range.OPERATION and nodes[key]['algorithm'] in declared_range.CONSUMERS):
+            if (len(node['parents'])!=1 or not node['parents'][0].startswith('source:')
+                    or nodes[key]['parameters'].get('sampling','nearest')!='nearest'):
+                raise ValueError('Declared station range projection needs one original model member and native nearest site')
+            bounds=declared_range.settings(node['parameters'])
+            source=context.sources[int(node['parents'][0].split(':')[1])].dataset
+            binding=projection_binding(declared_range.verified_original(source,variable,bounds))
+            if not all(binding):
+                raise ValueError('Declared station projection needs one approved original model member identity')
+            scoped_ranges.append((binding,bounds))
         if (node and node['algorithm'] == RASTER_NONNEGATIVE_PROJECTION
                 and nodes[key]['algorithm'] in {'fusion.station_grid_ratio', 'fusion.station_grid_affine',
                                                 'fusion.station_grid_monthly_ratio'}
@@ -208,6 +227,10 @@ def prepare_station_grid_workflow(context, graph, scan, bindings, mapped, stack,
     if scoped_raster_projections and (len(scoped_raster_projections) != 1 or
             sum(node['algorithm'] == RASTER_NONNEGATIVE_PROJECTION for node in graph['nodes']) != 1):
         raise ValueError('Scope daily raster clipping to one checked original model operation')
+    if scoped_ranges and (len(scoped_ranges)!=1 or
+            sum(node['algorithm']==declared_range.OPERATION for node in graph['nodes'])!=1):
+        raise ValueError('Only one checked original station range projection can be replayed')
+    scope[declared_range.BINDING]=tuple(scoped_ranges)
     scope['reviewed_raster_model_projection'] = tuple(scoped_raster_projections)
     if scoped_projections and (len(scoped_projections) != 1 or
             sum(node["algorithm"] == NONNEGATIVE_PROJECTION for node in graph["nodes"]) != 1):

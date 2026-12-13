@@ -458,6 +458,9 @@ class XclimStatisticsPlugin:
             carry_complete_periods(context.sources[0],output,context.variable,periods)
             output, forest_evidence=retain_forest_days(context,output,periods)
             report.update(forest_evidence)
+        from .calibrated_native_fusion import monthly_mean as attest_monthly_mean
+
+        report.update(attest_monthly_mean(context,output,report))
         result = finish(context, self.spec, output, report, started)
         if measured_days is not None:
             result.data.dataset[context.variable].attrs["source_fallback_measured_utc_days"] = "independent_fallback_observed_utc_day"

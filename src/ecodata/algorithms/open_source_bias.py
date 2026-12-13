@@ -173,11 +173,13 @@ class XsdbaPlugin:
                     for event in context.sources[0].history)
                     and context.parameters.get(TOKEN_KEY) is not TOKEN):
                 reasons.append(f"{self.method.upper()} after actual monthly climatology needs verified native earlier same-operator replay; processed arrays cannot bypass it")
-        if self.method == 'dqm' and sim.attrs.get('series_nonnegative_projected'):
-            from .prior_graph_replay import _VERIFIED_PROJECTED_DQM_KEY, _VERIFIED_PROJECTED_DQM_REPLAY
+        from .prior_graph_replay import (PROJECTED_QUANTILE_METHODS,_VERIFIED_PROJECTED_DQM_KEY,
+                                        _VERIFIED_PROJECTED_DQM_REPLAY,NONNEGATIVE_SERIES_PROJECTION)
 
-            if context.parameters.get(_VERIFIED_PROJECTED_DQM_KEY) is not _VERIFIED_PROJECTED_DQM_REPLAY:
-                reasons.append('Nonnegative projected DQM needs approved same-upstream replay rather than a pre-bound or stale pair')
+        if (self.spec.id in PROJECTED_QUANTILE_METHODS and (sim.attrs.get('series_nonnegative_projected')
+                or any(event.method==NONNEGATIVE_SERIES_PROJECTION for event in context.sources[0].history))
+                and context.parameters.get(_VERIFIED_PROJECTED_DQM_KEY) is not _VERIFIED_PROJECTED_DQM_REPLAY):
+            reasons.append(f'Nonnegative projected {self.method.upper()} needs verified real earlier nonnegative projection rather than a pre-bound or stale pair')
         from .semantic_quantile_prior import VERIFIED, VERIFIED_KEY, require_aggregate_replay
 
         try:
@@ -188,6 +190,19 @@ class XsdbaPlugin:
 
         try:
             require_grid_gap_replay(context, self.spec.id)
+        except ValueError as exc:
+            reasons.append(str(exc))
+        if self.method == "qdm":
+            from .fallback_quantile_prior import require_replay as require_same_fallback
+
+            try:
+                require_same_fallback(context)
+            except ValueError as exc:
+                reasons.append(str(exc))
+        from .spatial_quantile_prior import require_replay as require_spatial_quantile_replay
+
+        try:
+            require_spatial_quantile_replay(context, self.spec.id)
         except ValueError as exc:
             reasons.append(str(exc))
         from .timed_points_grid_prior import KEY as GRID_KEY, RECEIPT as GRID_RECEIPT, guard as guard_point_grid
@@ -208,11 +223,21 @@ class XsdbaPlugin:
             from .prior_graph_replay import DOUBLE_CORRECTION
 
             reasons.append(DOUBLE_CORRECTION)
+        from .inverse_variance_extreme_prior import (TOKEN_KEY as WT_KEY,TOKEN as WT_TOKEN,
+            QUANTILE_TOKEN_KEY as WQ_KEY,QUANTILE_TOKEN as WQ_TOKEN)
+
+        verified_weighted_extreme=(self.method=="extreme" and context.parameters.get(WT_KEY) is WT_TOKEN
+                                  and source.attrs.get("fusion_method")=="inverse_variance")
+        verified_weighted_quantile=(self.method in {"eqm","dqm","qdm"}
+                and context.parameters.get(WQ_KEY) is WQ_TOKEN and source.attrs.get("fusion_method")=="inverse_variance")
+        if (self.method in {"eqm","dqm","qdm"} and source.attrs.get("fusion_method")=="inverse_variance"
+                and not verified_weighted_quantile):
+            reasons.append("Weighted quantile fitting needs earlier replay of both actual weighted source contributors")
         bound=context.parameters.get('calibration_source_id')
         if self.method=='scaling' and not bound:reasons.append('Explicit calibration_source_id required for prior mean adjustment')
         if bound is not None:
             source=context.sources[0].dataset
-            if source.attrs.get('source_id')!=bound or source.attrs.get('calibration_signature') or source.attrs.get('bias_adjustment_applied') or source.attrs.get('fusion_method'):
+            if source.attrs.get('source_id')!=bound or source.attrs.get('calibration_signature') or source.attrs.get('bias_adjustment_applied') or (source.attrs.get('fusion_method') and not (verified_weighted_extreme or verified_weighted_quantile)):
                 reasons.append('Training pair does not describe this source/distribution')
         for array in (ref, hist, sim):
             if "time" not in array.coords or not array.attrs.get("units"):
@@ -265,6 +290,24 @@ class XsdbaPlugin:
             except Exception:
                 reasons.append("Units differ; standardize with UnitEngine before fitting")
         if self.method == "extreme" and all("time" in a.coords for a in (ref, hist, sim)):
+            from .fixed_rain_extreme_prior import A as RAIN_SUM, KEY as RAIN_KEY, TOKEN as RAIN_TOKEN
+            from .selected_native_extreme_prior import A as SELECT,KEY as SELECT_KEY,TOKEN as SELECT_TOKEN
+
+            if (any(event.method==SELECT for event in context.sources[0].history)
+                    and context.parameters.get(SELECT_KEY) is not SELECT_TOKEN):
+                reasons.append("ExtremeValues after clock selection needs the actual original native station and independently paired earlier measurements")
+
+            if ((source.attrs.get("algorithm_id") == RAIN_SUM
+                 or any(event.method == RAIN_SUM for event in context.sources[0].history)
+                 or sim.attrs.get("xclim_target_frequency"))
+                    and context.parameters.get(RAIN_KEY) is not RAIN_TOKEN):
+                reasons.append("ExtremeValues needs actual earlier xclim fixed rain-period replay, not a derived or detached statistic")
+            from .prior_graph_replay import EXTREME_NATIVE_FFILL, EXTREME_NATIVE_LINEAR
+
+            for op, recipe in ((EXTREME_NATIVE_LINEAR,"linear"),(EXTREME_NATIVE_FFILL,"ffill")):
+                key,token,_=DAILY_QUANTILE_RECEIPTS_BY_PREFIX[op][self.spec.id]
+                if sim.attrs.get(f"native_baseline_{recipe}_rainfill") and context.parameters.get(key) is not token:
+                    reasons.append(f"ExtremeValues after native {recipe} rainfill needs actual same-prefix earlier replay of unfilled model history")
             from .monthly_extreme_prior import A as MONTHLY, TOKEN, TOKEN_KEY
 
             if (any(event.method==MONTHLY and event.parameters.get("filled",0)
@@ -279,7 +322,8 @@ class XsdbaPlugin:
                 # contributors even when its Dataset still carries the primary
                 # source_id. A pre-bound one-source pair cannot validate it.
                 reasons.append("ExtremeValues needs verified earlier replay of both contributing fallback sources")
-            if source.attrs.get("fusion_method") in {"declared_primary_weighted_mean", "inverse_variance"}:
+            if (source.attrs.get("fusion_method") in {"declared_primary_weighted_mean", "inverse_variance"}
+                    and not verified_weighted_extreme):
                 reasons.append("ExtremeValues requires verified earlier replay of the actual weighted source contributors")
             if not context.parameters.get("cluster_thresh"):
                 reasons.append("INPUT_REQUIREMENT_MISSING: cluster_thresh with explicit units")
@@ -360,7 +404,10 @@ class XsdbaPlugin:
 
         cubic = CUBIC_CONSUMERS.get(self.spec.id)
         verified_cubic_amount = cubic is not None and context.parameters.get(cubic[0]) is cubic[1]
-        if (verified_daily or verified_cubic_amount or (self.method == "dqm" and sim.attrs.get("series_nonnegative_projected"))) and (
+        from .prior_graph_replay import _VERIFIED_PROJECTED_DQM_KEY,_VERIFIED_PROJECTED_DQM_REPLAY
+
+        verified_projection=context.parameters.get(_VERIFIED_PROJECTED_DQM_KEY) is _VERIFIED_PROJECTED_DQM_REPLAY
+        if (verified_daily or verified_cubic_amount or verified_projection) and (
                 not np.isfinite(corrected.values).all() or (corrected.values < 0).any()):
             raise SchemaError(f"{self.method.upper()} would invalidate the verified nonnegative precipitation output; no silent re-projection")
         if self.method == "dqm":
@@ -369,12 +416,26 @@ class XsdbaPlugin:
             if (context.parameters.get(POINT_GRID_KEY) is POINT_GRID_RECEIPT
                     and (not np.isfinite(corrected.values).all() or np.any(corrected.values <= 0.0))):
                 raise SchemaError("Point-grid temperature DQM would invalidate finite positive kelvin output")
+        from .inverse_variance_extreme_prior import QUANTILE_TOKEN_KEY as WQ_KEY,QUANTILE_TOKEN as WQ_TOKEN
+
+        if (context.parameters.get(WQ_KEY) is WQ_TOKEN
+                and (not np.isfinite(corrected.values).all() or np.any(corrected.values < 0))):
+            raise SchemaError("Weighted quantile fit must retain finite nonnegative rain without projecting or propagating old uncertainty")
         if self.method == "qdm":
+            from .fallback_quantile_prior import _KEY as FALLBACK_KEY, _TOKEN as FALLBACK_TOKEN
+            if (context.parameters.get(FALLBACK_KEY) is FALLBACK_TOKEN
+                    and (not np.isfinite(corrected.values).all() or np.any(corrected.values < 0))):
+                raise SchemaError("Two-stream QDM must retain finite nonnegative physical rain")
             from .point_scaling_replay import _VERIFIED_SURVEY_QDM, _VERIFIED_SURVEY_QDM_KEY
 
             if (context.parameters.get(_VERIFIED_SURVEY_QDM_KEY) is _VERIFIED_SURVEY_QDM
                     and (not np.isfinite(corrected.values).all() or np.any(corrected.values <= 0.0))):
                 raise SchemaError("Surveyed temperature QDM would invalidate finite positive kelvin output")
+        from .spatial_quantile_prior import _KEY as SPATIAL_KEY, _TOKEN as SPATIAL_TOKEN
+
+        if (context.parameters.get(SPATIAL_KEY) is SPATIAL_TOKEN
+                and (not np.isfinite(corrected.values).all() or np.any(corrected.values <= 0))):
+            raise SchemaError("Native spatial temperature quantile fit must retain finite positive kelvin values")
         from .monthly_extreme_prior import TOKEN as MONTHLY_TOKEN, TOKEN_KEY as MONTHLY_KEY
 
         verified_monthly_prior=self.method in {"dqm","scaling"} and context.parameters.get(MONTHLY_KEY) is MONTHLY_TOKEN
@@ -445,7 +506,13 @@ class XsdbaPlugin:
                     and hist.attrs.get("source_role") in {"model","model_estimate","forecast","simulation","historical_simulation"}
                     and ref.attrs.get("source_role") in {"measured","observations","observation","station_observations"}):
                 report.update(verified_eqm_historical_model_source=model_id,verified_eqm_training_measurement_source=measured_id)
-        return finish(context, self.spec, output, report, started)
+        result=finish(context,self.spec,output,report,started)
+        if context.parameters.get(WQ_KEY) is WQ_TOKEN:
+            # finish carries the old product attrs for lineage. Neither the
+            # old covariance assumption nor its sigma describes this result.
+            result.data.dataset.attrs.pop("uncertainty_covariance_assumption",None)
+            result.data.dataset.attrs["uncertainty_estimated"]=0
+        return result
 
 
 def bias_plugins():

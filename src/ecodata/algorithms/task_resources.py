@@ -75,8 +75,10 @@ def resolve_context_resources(context, roles=DERIVABLE):
             prior.setdefault(name, params[name])
     derive_prior = bool(missing & {"fitted_state", "entity_history"}) and bool(
         params.get("allow_training") and prior.get("training_reference") is not None)
+    # A scoped coarse solve has its own audited fine geometry, distinct from the
+    # final remap's target. Do not derive its weights from the outer graph target.
     derive_coarse = bool(missing & {"coarse_reference", "degradation_operator"}) and (
-        params.get("coarse_reference") is not None)
+        params.get("coarse_reference") is not None and "measured_area_prior_fine_grid" not in params)
     derive_detail = "reconstruction" in missing and bool(params.get("complementary_observation_operator"))
     if not (derive_prior or derive_coarse or derive_detail):
         return context

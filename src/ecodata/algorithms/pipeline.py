@@ -219,6 +219,13 @@ class UnifiedAlgorithmPipeline:
         started = perf_counter()
         if context.validation_reference is not None and context.validation_role not in {"validation", "independent_validation"}:
             raise ValidationError("精度选型只允许明确 validation 数据；最终 test 继续封存")
+        from .projected_timed_area_mean import check_requested_raw_pair
+        from ecodata.core.exceptions import SchemaError
+
+        try:
+            check_requested_raw_pair(context, graph)
+        except SchemaError as exc:
+            raise ValidationError(str(exc)) from exc
         # Preserve automatic metadata/CRS/unit recovery on caller-owned source copies.
         recovered_sources = []
         recovery_reports = []

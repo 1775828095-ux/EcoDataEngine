@@ -39,7 +39,14 @@ def verified_native_hourly(context, *, for_live_detail_noop=False):
                      and np.isfinite(field.values).all())
         if not live_detail:
             raise DAGError("Treat only live complete Detail as an already finished hourly grid")
-    if ((src.history or ds.attrs.get("data_role")=="spatiotemporal_reconstruction") and not live_detail
+    event=src.history[0] if len(src.history)==1 else None
+    native_subset=(event is not None and event.method=="bridge.select_time"
+                   and event.parameters.get("method")=="exact labelled subset"
+                   and event.parameters.get("interpolated") is False
+                   and event.parameters.get("selected_steps")==field.sizes["time"]
+                   and type(event.parameters.get("original_steps")) is int
+                   and event.parameters["original_steps"]>=field.sizes["time"])
+    if (((src.history and not native_subset) or ds.attrs.get("data_role")=="spatiotemporal_reconstruction") and not live_detail
             or role not in {"measured","observation","simulation","forecast","model_estimate"}
             or not ds.attrs.get("source_id") or ds.attrs.get("processing_stage") in {"spatial_regridded","fused","downscaled"}
             or not field.attrs.get("physical_variable") or not field.attrs.get("units")
@@ -49,6 +56,13 @@ def verified_native_hourly(context, *, for_live_detail_noop=False):
     if any(str(attrs.get(key,"")).strip().casefold() in PROTECTED
            for attrs in (ds.attrs,field.attrs) for key in ("split","source_role","data_role")):
         raise DAGError("Locked scoring fields cannot supply native hourly gap recovery")
+    if native_subset:
+        from .native_nearest_edk import _PROTECTED, _ROLE_LABELS, _protected
+
+        if (_protected(ds.attrs,field.attrs) or any(
+                np.isin(np.char.lower(np.char.strip(ds[key].values.astype(str))),list(_PROTECTED)).any()
+                for key in _ROLE_LABELS if key in ds)):
+            raise DAGError("Protected time rows cannot enter original hourly subset recovery")
     if (field.dtype.kind!="f" or field.size>MAX_NATIVE_VALUES or field.sizes["time"]<3
             or any(field.sizes[a]<2 for a in ("lat","lon"))):
         raise DAGError("Native hourly recovery is limited to bounded floating point grids of at least 3 hours and 2×2 cells")
@@ -129,6 +143,8 @@ def recover_native_hourly(context, method, identifier):
     report=dict(method=method,native_hourly_grid=True,exact_hourly_UTC=True,per_original_cell=True,
         temporal_extrapolation=False,native_spatial_support=field.attrs["spatial_semantics"],
         retained_values_unchanged=True,filled=total,remaining_missing=int(np.isnan(values).sum()))
+    if src.history and src.history[-1].method=="bridge.select_time":
+        report["actual_exact_original_hourly_subset"]=True
     if total:
         import xarray as xr
         now=xr.DataArray(filled.reshape(field.shape),dims=DIMS,coords=field.coords)

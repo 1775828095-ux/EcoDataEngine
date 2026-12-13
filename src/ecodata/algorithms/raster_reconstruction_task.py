@@ -207,6 +207,12 @@ class RasterBaselineAdapter:
             contract = dict(self.spec.input_contract)
             contract["optional_resources"] = [*contract.get("optional_resources", ()), "raster_cubic_target_grid"]
             self.spec = replace(self.spec, input_contract=contract)
+        if upstream.spec.id=="spatial.bilinear":
+            from .raster_bilinear_mean_target import ROLE
+
+            contract=dict(self.spec.input_contract)
+            contract["optional_resources"]=[*contract.get("optional_resources",()),ROLE]
+            self.spec=replace(self.spec,input_contract=contract)
     def _execution_context(self,context):
         if self.upstream.spec.id == "spatial.xarray_cubic":
             from ecodata.algorithms.open_source_spatial import cubic_geometry_context
@@ -459,6 +465,15 @@ class RasterBaselineAdapter:
                            report=dict(output.report,selected_height_m=height))
             return _interpolated_centre_support(output,context,point_kernel=True)
         if self.upstream.spec.id == "spatial.xarray_cubic":
+            # The target may carry a copied CF bounds *name* without the
+            # original cells. Keep real target bounds, never a broken link.
+            ds=output.data.dataset
+            for axis in ("lat","lon"):
+                coord=ds[axis]
+                name=coord.attrs.get("bounds") or coord.encoding.get("bounds")
+                if name and name not in ds:
+                    coord.attrs.pop("bounds",None)
+                    coord.encoding.pop("bounds",None)
             return _interpolated_centre_support(output,context)
         if self.upstream.spec.id in {"spatial.nearest", "spatial.bilinear"}:
             return _interpolated_centre_support(output,context,compare_cell_bounds=True)
@@ -657,6 +672,14 @@ class GridCentreStationAdapter:
             input_contract=dict(source_arity=1,source_roles=["field_values"]),
             capabilities=("continuous_spatial_resampling",),
             notes="Cell averages treated as centre-value proxies, not measured point observations; nearest boundary extension")
+        from .raster_idw_target import OP, ROLE
+        if self.spec.id == OP:
+            self.spec = replace(self.spec, input_contract={**self.spec.input_contract, "optional_resources": [ROLE]})
+
+    def _idw_scope(self, context):
+        from .raster_idw_target import OP, scoped_idw_context
+        return scoped_idw_context(context) if self.spec.id == OP else context
+
     def station_context(self,context):
         import pandas as pd
         source=context.sources[0].dataset
@@ -677,7 +700,13 @@ class GridCentreStationAdapter:
         return replace(context,observations=observations,parameters=parameters)
 
     def no_operation(self, context):
+        from ecodata.core.exceptions import SchemaError
         from .raster_centre_identity import exact_centre_identity
+
+        try:
+            context = self._idw_scope(context)
+        except (ValueError, SchemaError):
+            return None  # Invalid explicit declarations are rejected by compatibility.
         return exact_centre_identity(context, self.spec.id)
 
     def _source_plane(self, context):
@@ -718,6 +747,7 @@ class GridCentreStationAdapter:
         from ecodata.core.exceptions import SchemaError
 
         try:
+            context = self._idw_scope(context)
             if self._daily_centre_station_plan(context) is not None:
                 return Compatibility(True, ())
             context, height, pressure = self._source_plane(context)
@@ -745,10 +775,12 @@ class GridCentreStationAdapter:
             if not check.eligible:reasons.extend(check.reasons)
         return Compatibility(not reasons,tuple(reasons))
     def run(self,context):
+        original_context = context
+        context = self._idw_scope(context)
         if (daily := self._daily_centre_station_plan(context)) is not None:
             from ecodata.algorithms.raster_nearest_daily_station import run_daily_station_nearest
             return run_daily_station_nearest(context,daily,self.run,self.spec.id,centre_method=self.upstream.spec.id)
-        check = self.compatibility(context)
+        check = self.compatibility(original_context)
         if not check.eligible:
             raise ValueError("; ".join(check.reasons))
         original = context.sources[0].dataset[context.variable]
@@ -787,14 +819,18 @@ class GridCentreStationAdapter:
             return _interpolated_centre_support(output,context,point_kernel=True)
         if self.upstream.spec.id == "fusion.idw":
             from .calibrated_area_support import actual_prior_affine
+            from .raster_idw_target import ROLE, mark_scoped_result
 
+            if context.parameters.get(ROLE) is not None:
+                return mark_scoped_result(context, output)
             if height is not None or actual_prior_affine(context.sources[0]):
                 return _interpolated_centre_support(output,context,point_kernel=True)
             return _interpolated_centre_support(output,context)
         if self.upstream.spec.id == "station.metpy_linear":
             return _interpolated_centre_support(output,context,point_kernel=height is not None)
         if self.upstream.spec.id == "station.pykrige_ordinary":
-            return _interpolated_centre_support(output,context,point_kernel=True)
+            from .raster_ordinary_total_error import mark as mark_ordinary
+            return mark_ordinary(context,_interpolated_centre_support(output,context,point_kernel=True))
         return output
 
 
@@ -850,6 +886,13 @@ class CoarseObservationProjection:
                 or coarse.attrs.get("crs") != parent.attrs.get("crs")
                 or not np.isfinite(coarse[var]).all()):
             raise ValueError("Incompatible coarse observation coordinates, CRS or values")
+        from .cubic_coarse_soft_prior import verified as cubic_prior
+        from .coarse_station_affine_restore import verified as affine_restore
+
+        from .coarse_live_range import certified_bounds
+        certified_bounds(context)
+        from .measured_area_centre_prior import bound_coarse
+        soft=bound_coarse(context) or cubic_prior(context)
         attrs, reference_attrs = parent[var].attrs, coarse[var].attrs
         protected = {"test","final_test","holdout","validation","independent_validation","acceptance","evaluation"}
         if any(str(meta.get(key, "")).strip().casefold() in protected
@@ -857,13 +900,17 @@ class CoarseObservationProjection:
             raise ValueError("Locked scoring observations cannot be used as a coarse constraint")
         if coarse[var].size >= parent[var].size or any(coarse.sizes[axis] > parent.sizes[axis] for axis in ("lat","lon")):
             raise ValueError("Coarse constraints need a genuinely coarser resource; equal-grid replacement cannot use upstream values")
-        if any(not attrs.get(key) or attrs[key] != reference_attrs.get(key)
-               for key in ("physical_variable", "units", "spatial_semantics")):
+        keys=("physical_variable","units") if soft else ("physical_variable","units","spatial_semantics")
+        if any(not attrs.get(key) or attrs[key] != reference_attrs.get(key) for key in keys):
             raise ValueError("Target field and coarse observations must have the same declared physical variable, unit and pixel support")
-        if attrs["spatial_semantics"] not in {"cell_mean","flux"}:
+        if not soft and attrs["spatial_semantics"] not in {"cell_mean","flux"}:
             raise ValueError("Coarse area constraints require actual cell-average or areal flux support, not point estimates")
         from ecodata.spatial.regridding import uses_unverified_centre_support
-        if uses_unverified_centre_support(parent, var) or uses_unverified_centre_support(coarse, var):
+        from .live_affine_independent_area import check as exact_affine_area
+
+        affine_area=exact_affine_area(context,coarse) if not affine_restore(context) else False
+        if ((not soft and not affine_area and not affine_restore(context) and uses_unverified_centre_support(parent,var))
+                or uses_unverified_centre_support(coarse,var)):
             raise ValueError("Coarse area constraints require verified areal support; centre-estimated values do not qualify")
         if ("time" in parent.coords) != ("time" in coarse.coords):
             raise ValueError("Target field and coarse observations require the same actual epoch")
@@ -891,8 +938,9 @@ class CoarseObservationProjection:
         checked_coarse_donors(context, coarse)
         _selected_detail_coarse(context, coarse)
         fine, coarse = parent.sortby(["lat","lon"]), coarse.sortby(["lat","lon"])
-        ay = overlap_weights(grid_edges(fine,"lat"), grid_edges(coarse,"lat"), latitude=True)
-        ax = overlap_weights(grid_edges(fine,"lon"), grid_edges(coarse,"lon"))
+        geometry=context.parameters["target_grid"] if soft else fine
+        ay = overlap_weights(grid_edges(geometry,"lat"), grid_edges(coarse,"lat"), latitude=True)
+        ax = overlap_weights(grid_edges(geometry,"lon"), grid_edges(coarse,"lon"))
         operator = sparse.kron(ay, ax, format="csr")
         if supplied is not None:
             declared = sparse.csr_matrix(supplied)
@@ -900,6 +948,9 @@ class CoarseObservationProjection:
                 raise ValueError("Observation operator shape does not match actual coarse and target grids")
             if not np.all(np.abs((declared-operator).data) < 1e-8):
                 raise ValueError("Observation operator does not match actual coarse and target cell bounds")
+        from .qp_independent_coarse import extra_areas
+
+        extra_areas(context,operator)
         return fine[var].transpose("lat","lon"), coarse[var].transpose("lat","lon"), operator
     def compatibility(self,context):
         from .coarse_daily_projection import daily_projection_inputs
@@ -939,7 +990,19 @@ class CoarseObservationProjection:
         if reasons:raise ValueError("; ".join(reasons))
         field, reference, operator = self._inputs(context)
         a=field.values;coarse=reference.values.ravel();z=cp.Variable(a.size)
-        problem=cp.Problem(cp.Minimize(cp.sum_squares(z-a.ravel())),[z>=0,operator@z==coarse])
+        from .coarse_live_range import certified_bounds
+
+        upstream_range=certified_bounds(context)
+        constraints=[z>=0,operator@z==coarse]
+        from .qp_independent_coarse import extra_areas
+
+        extra=extra_areas(context,operator)
+        if extra is not None:
+            first,initial,increase=extra
+            constraints.append(first@z==initial)
+        if upstream_range is not None:
+            constraints.extend((z>=upstream_range[0],z<=upstream_range[1]))
+        problem=cp.Problem(cp.Minimize(cp.sum_squares(z-a.ravel())),constraints)
         problem.solve(solver="OSQP",eps_abs=1e-7,eps_rel=1e-7,max_iter=10000,polishing=True)
         if problem.status not in {"optimal","optimal_inaccurate"} or z.value is None:raise ValueError("Observation-consistency QP failed: "+problem.status)
         values=np.maximum(z.value,0);error=float(np.max(np.abs(operator@values-coarse)))
@@ -951,6 +1014,51 @@ class CoarseObservationProjection:
         out=result(context,self.spec.id,output.values,dict(solver="OSQP",solver_status=problem.status,
             coarse_max_abs_error=error,physical_total_conservation_asserted=False,
             resource_preparation=dict(degradation_operator=operator_receipt)))
+        if extra is not None:
+            original_error=float(np.max(np.abs(first@values-initial)))
+            if original_error>1e-6:
+                raise ValueError("Final QP failed to retain original measured coarse area")
+            out.report.update(original_measured_QP_anchor_preserved=True,
+                              additional_independent_coarse_rows=increase,original_QP_area_error=original_error)
+            for attrs in (out.data.dataset.attrs,out.data.dataset[context.variable].attrs):
+                attrs.update(source_role="model_estimate",coarse_consistency_operator="verified_spherical_cell_area",
+                             coarse_consistency_max_abs_error=max(error,original_error))
+        if upstream_range is not None:
+            if values.min()<upstream_range[0]-1e-7 or values.max()>upstream_range[1]+1e-7:
+                raise ValueError("Coarse solution violates actual upstream physical range")
+            out.report.update(actual_upstream_declared_range_preserved=True,
+                              constrained_live_range=list(upstream_range))
+        from .cubic_coarse_soft_prior import A as CUBIC, BILINEAR, KEY as CUBIC_PRIOR, CORE_BILINEAR, MEDIAN, METPY, NEAREST, RESIDUAL
+        from .coarse_station_affine_restore import verified as affine_restore
+
+        from .measured_area_centre_prior import BOUND as MEASURED_PRIOR, OUT as MEASURED_SOLVE, ESTIMATED as ESTIMATED_SUPPORT
+
+        if (prior:=context.parameters.get(MEASURED_PRIOR)) is not None:
+            meta=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                      spatial_semantics="cell_mean",areal_support_status=ESTIMATED_SUPPORT,
+                      spatial_support_basis="estimated fine cell means constrained by independently measured coarse areas; not fine measurements")
+            out.data.dataset.attrs.update(meta)
+            out.data.dataset[context.variable].attrs.update(meta,spatial_statistic="mean",cell_methods="area: mean")
+            out.report.update({MEASURED_SOLVE: True,"original_coarse_measured_area_used":True,
+                               "actual_soft_centre_algorithm":prior["method"],"coarse_constraint_spherical_area":True})
+        elif (prior:=context.parameters.get(CUBIC_PRIOR)) is not None:
+            algorithm=prior.get("actual_center_method",CUBIC)
+            attrs=dict(source_role="model_estimate",spatial_semantics="cell_mean",
+                areal_support_status="estimated_cell_mean_constrained_to_verified_coarse_area",
+                spatial_support_basis="constrained estimated area mean; live statistic/centre initial field, independent measured coarse cells")
+            out.data.dataset.attrs.update(attrs)
+            out.data.dataset[context.variable].attrs.update(attrs,spatial_statistic="mean")
+            detail={CUBIC:"actual_cubic_only_as_soft_prior",METPY:"actual_metpy_only_as_soft_prior",
+                    BILINEAR:"actual_bilinear_only_as_soft_prior",RESIDUAL:"actual_residual_only_as_soft_prior",MEDIAN:"actual_median_only_as_soft_prior",
+                    CORE_BILINEAR:"actual_core_bilinear_only_as_soft_prior",NEAREST:"actual_raster_nearest_only_as_soft_prior"}[algorithm]
+            out.report.update({detail:True,"original_coarse_measured_area_used":True})
+        if affine_restore(context):
+            attrs=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                       spatial_semantics="cell_mean",areal_support_status="estimated_cell_mean_constrained_to_verified_coarse_area",
+                       spatial_support_basis="actual station affine as soft objective; restored original measured coarse cells")
+            out.data.dataset.attrs.update(attrs)
+            out.data.dataset[context.variable].attrs.update(attrs,spatial_statistic="mean")
+            out.report.update(actual_station_affine_only_as_soft_prior=True,original_coarse_measured_area_used=True)
         if _selected_detail_coarse(context,context.parameters["coarse_reference"]):
             out.report["selected_live_detail_and_independent_original_coarse"]=True
             out.data.dataset.attrs["source_role"]="model_estimate"

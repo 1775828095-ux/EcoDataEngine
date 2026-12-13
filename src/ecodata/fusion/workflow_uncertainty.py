@@ -14,6 +14,17 @@ from rasterio.crs import CRS
 
 from ecodata.algorithms.joint_rf_total_uncertainty import JOINT_RF, CONTRIBUTORS as JOINT_RF_CONTRIBUTORS
 from ecodata.algorithms.detail_total_error import DETAIL, CONTRIBUTORS as DETAIL_CONTRIBUTORS, verified_calibration as detail_calibration
+from ecodata.algorithms.qp_total_error import QP, RECEIPT as QP_RECEIPT, MODELED as QP_MODELED, contributing as qp_contributing
+from ecodata.algorithms.point_grid_total_error import METHOD as ORIGINAL_GRID, source_certification as point_grid_lineage
+from ecodata.algorithms.calibrated_native_fusion import (
+    PRIMARY as CALIBRATED_PRIMARY, MONTHLY as CALIBRATED_MONTHLY, lineage as calibrated_lineage,
+    check_peer as calibrated_peer, check_calibration_identity,
+)
+from ecodata.algorithms.raster_ordinary_total_error import (
+    OP as RASTER_ORDINARY, lineage as ordinary_lineage, verify_external as ordinary_external,
+    protected as ordinary_protected, MODELED as ORDINARY_PEER_ROLES)
+from ecodata.algorithms.metpy_centre_total_error import (
+    NATURAL as METPY_NATURAL, lineage as metpy_lineage, verify_external as metpy_external)
 from ecodata.core.exceptions import SchemaError
 from ecodata.engines.units import UnitEngine
 from ecodata.fusion.weighted import SUPPORT_VARIABLES
@@ -25,7 +36,8 @@ _GRID_SAMPLE = "bridge.grid_to_points"
 _QA = "fusion.quality_aware"
 _IDW = "fusion.idw"
 _RECIPE_SCOPED = {_SPIKE_QC: "Spike QC", _GRID_SAMPLE: "Grid-to-point sampling",
-                  _QA: "Quality-aware fusion", _IDW: "Measured IDW", JOINT_RF: "Joint station forest", DETAIL: "Bounded native Detail"}
+                  _QA: "Quality-aware fusion", _IDW: "Measured IDW", JOINT_RF: "Joint station forest", DETAIL: "Bounded native Detail",
+                  QP: "Spherical QP", RASTER_ORDINARY:"Raster Ordinary", METPY_NATURAL:"Natural Neighbor MetPy"}
 _FALLBACK = "fusion.series_missing_fallback"
 _ORDINARY3D = "station.pykrige_ordinary3d"
 _GP = "fusion.gp_residual"
@@ -251,7 +263,7 @@ def _reject_protected(ds):
 
 
 def _eligible_sidecar(candidate, ds, variable, producer, source_uncertainty, app_start, expected_recipe, recipe_label=None,
-                      *, joint_contributors=(), detail_proof=None, peer_origins=()):
+                      *, joint_contributors=(), detail_proof=None, peer_origins=(), qp_contributors=(), native_contributors=(), metpy_fitter=None):
     _reject_protected(candidate)
     if label := (recipe_label or _RECIPE_SCOPED.get(producer)):
         if not expected_recipe:
@@ -275,7 +287,7 @@ def _eligible_sidecar(candidate, ds, variable, producer, source_uncertainty, app
     if sigma.attrs.get("uncertainty_kind") != "standard_deviation":
         raise SchemaError("Output uncertainty must declare uncertainty_kind=standard_deviation")
     provenance = candidate.attrs.get("ecodata_resource_provenance")
-    if (recipe_label or producer in {_QA,_IDW,JOINT_RF,DETAIL}) and provenance != "independent_calibration":
+    if (recipe_label or producer in {_QA,_IDW,JOINT_RF,DETAIL,QP,RASTER_ORDINARY,METPY_NATURAL}) and provenance != "independent_calibration":
         raise SchemaError("This output needs separately calibrated total error from earlier same-recipe evaluations")
     if provenance == "independent_calibration":
         if producer == JOINT_RF:
@@ -283,6 +295,20 @@ def _eligible_sidecar(candidate, ds, variable, producer, source_uncertainty, app
             if (not isinstance(identity,str) or identity.strip().casefold() in {"","none","nan","unknown",*joint_contributors}
                     or candidate.attrs.get("calibration_reference_role")!="measured"):
                 raise SchemaError("Joint station forest needs a separately identified earlier measured error reference, not an original fit contributor")
+        if producer == RASTER_ORDINARY:
+            ordinary_external(candidate,sigma,peer_origins)
+        if producer == METPY_NATURAL:
+            metpy_external(candidate,sigma,peer_origins,metpy_fitter)
+        if producer == QP:
+            aliases={str(x).strip().casefold() for x in {*qp_contributors,*peer_origins}}
+            reference=str(candidate.attrs.get("calibration_reference_source_id") or "").strip().casefold()
+            archive=str(candidate.attrs.get("source_id") or "").strip().casefold()
+            if (reference in aliases|{"","none","nan","unknown"} or archive in aliases|{"","none","nan","unknown",reference}
+                    or candidate.attrs.get("calibration_reference_role")!="measured"):
+                raise SchemaError("Spherical QP needs a separately identified earlier measured error reference, not a fit contributor or peer")
+        if native_contributors and producer in {CALIBRATED_PRIMARY,CALIBRATED_MONTHLY,ORIGINAL_GRID}:
+            check_calibration_identity(candidate,{str(x).strip().casefold()
+                                                  for x in {*native_contributors,*peer_origins}})
         ends = candidate.attrs.get("calibration_end")
         if not isinstance(ends, str) or not ends.strip():
             raise SchemaError("Independent uncertainty requires a calibration cutoff")
@@ -402,6 +428,20 @@ def prepared_workflow_sources(context):
            or any(record.method in _PROTECTED_STATION_OPERATIONS for record in source.history)
            for source in context.sources):
         raise SchemaError("Station-grid products protect retained observations; weighted fusion requires a separate modeled estimate field")
+    for source in context.sources:
+        ds=source.dataset
+        field=ds.get(variable)
+        event=source.history[-1] if source.history else None
+        for short,label in (("min","minimum"),("max","maximum")):
+            method=f"spatial.xarray_{short}"
+            if (field is not None and field.attrs.get("spatial_semantics")==f"cell_{short}"
+                    and (ds.attrs.get("algorithm_id")==method or event is not None and event.method==method)
+                    and (event is None or event.method!=method
+                        or event.parameters.get(f"actual_destination_{label}_bounds_preserved") is not True
+                        or any(axis not in field.coords or not field[axis].attrs.get("bounds")
+                               or field[axis].attrs["bounds"] not in ds
+                               for axis in ("lat","lon")))):
+                raise SchemaError(f"Derived cell {label} needs actual complete target-bin bounds and live numerical provenance for inverse variance")
     candidates = context.parameters.get("workflow_uncertainty_candidates", ())
     declarations = context.parameters.get("_workflow_weighted_parent_algorithms", ())
     has_gp = any(_has_gp_output(source) for source in context.sources)
@@ -409,12 +449,77 @@ def prepared_workflow_sources(context):
     if has_gp and uncertainty == "residual_gp_std":
         raise SchemaError("Conditional residual GP sigma excludes background and parameter errors; supply separately evidenced total output uncertainty")
     has_quality = any(_has_quality_output(source) for source in context.sources)
+    ordinary=[source.dataset.attrs.get("centre_estimate_algorithm")==RASTER_ORDINARY
+              or any(event.method==RASTER_ORDINARY for event in source.history)
+              or (i<len(declarations) and declarations[i]==RASTER_ORDINARY)
+              for i,source in enumerate(context.sources)]
+    if any(ordinary):
+        if uncertainty=="kriging_variance":
+            raise SchemaError("Conditional Kriging variance is not total output uncertainty")
+        if sum(ordinary)!=1 or len(context.sources)!=2:
+            raise SchemaError("Raster Ordinary uncertainty needs one actual estimate and one independent original model")
+        j=ordinary.index(True)
+        ordinary_lineage(context.sources[j],variable)
+        peer=context.sources[1-j]
+        pf=peer.dataset.get(variable)
+        if (peer.history or pf is None or _metadata(peer.dataset,pf,"source_role") not in ORDINARY_PEER_ROLES
+                or ordinary_protected(peer.dataset,pf)):
+            raise SchemaError("Raster Ordinary peer needs an independent original modeled field, not held or fitted data")
+    metpy=[]
+    for i,source in enumerate(context.sources):
+        producer=_producer(source,declarations[i] if i<len(declarations) else None)
+        archived=producer=="raw" and any(source.dataset.attrs.get(k)==METPY_NATURAL
+                                          for k in ("station_interpolation_origin","algorithm_id"))
+        metpy.append(producer==METPY_NATURAL or archived)
+    fitter=None
+    if any(metpy):
+        from hashlib import sha256
+        from ecodata.algorithms.native_nearest_edk import _identity
+
+        if sum(metpy)!=1 or len(context.sources)!=2:
+            raise SchemaError("Weighted MetPy needs one actual Natural Neighbor estimate and one independent original matched model")
+        i=metpy.index(True)
+        _,receipt=metpy_lineage(context.sources[i],variable)
+        fitter=receipt["source_fingerprint"]
+        peer=context.sources[1-i]; desc=peer.dataset.get(variable)
+        if (peer.history or desc is None or not _identity(peer.dataset) or
+                sha256(_identity(peer.dataset).encode()).hexdigest()==fitter or
+                _metadata(peer.dataset,desc,"source_role") not in ORDINARY_PEER_ROLES or ordinary_protected(peer.dataset,desc)):
+            raise SchemaError("Weighted MetPy peer needs an independent modeled estimate, not the original fitter or protected data")
     joint = [next((r for r in reversed(source.history) if r.method==JOINT_RF),None)
              for source in context.sources]
     if any(record is None and source.dataset.attrs.get("algorithm_id")==JOINT_RF
            for source,record in zip(context.sources,joint)):
         raise SchemaError("Joint station forest needs live recipe and measured contributor evidence, not a detached archive")
     has_joint=any(joint)
+    qp=[source.history[-1] if source.history and source.history[-1].method.startswith("downscale.") else None
+        for source in context.sources]
+    looks_qp=[s.dataset.attrs.get("processing_stage")=="constrained_downscaled" or event is not None
+              for s,event in zip(context.sources,qp)]
+    if any(looks_qp):
+        if sum(looks_qp)!=1 or len(context.sources)!=2:
+            raise SchemaError("Weighted QP needs one live bounded spherical estimate and one independent model")
+        i=looks_qp.index(True)
+        origins=qp_contributing(qp[i],context.sources[i],variable)
+        peer=context.sources[1-i]
+        from ecodata.algorithms.native_nearest_edk import _identity, _protected
+
+        pf=peer.dataset.get(variable)
+        if (peer.history or not _identity(peer.dataset) or _identity(peer.dataset) in origins or pf is None
+                or peer.dataset.attrs.get("source_role") not in QP_MODELED
+                or pf.attrs.get("source_role",peer.dataset.attrs["source_role"]) not in QP_MODELED
+                or _protected(peer.dataset.attrs,pf.attrs)):
+            raise SchemaError("Weighted QP peer needs a distinct original modeled estimate on the same support, not a held or reused contributor")
+    else:
+        origins=()
+    native=[(ids,ORIGINAL_GRID) if (ids:=point_grid_lineage(source,variable)) else calibrated_lineage(source)
+            for source in context.sources]
+    if any(method for _,method in native):
+        live=[i for i,(_,method) in enumerate(native) if method]
+        if len(native)!=2 or len(live)!=1:
+            raise SchemaError("Native calibrated weighting needs exactly one actual derived output and one distinct original model")
+        i,=live
+        calibrated_peer(context.sources[1-i],variable,set(native[i][0]))
     detail=[next((r for r in reversed(source.history) if r.method==DETAIL),None)
             for source in context.sources]
     if any(record is None and source.dataset.attrs.get("data_role")=="spatiotemporal_reconstruction"
@@ -437,8 +542,8 @@ def prepared_workflow_sources(context):
     visible_origins = [bridge_sigma_lineage(source) for source in context.sources]
     if has_quality and uncertainty == "fusion_uncertainty":
         raise SchemaError("Weighted QA source spread is not total output uncertainty; use independently calibrated errors")
-    scoped = bool(declarations or candidates or has_gp or has_quality or has_joint or has_detail
-                  or any(exact_native) or any(visible_origins)
+    scoped = bool(declarations or candidates or has_gp or has_quality or has_joint or has_detail or any(ordinary) or any(metpy)
+                  or any(exact_native) or any(visible_origins) or bool(origins) or any(method for _,method in native)
                   or any(_has_idw_output(source) or _has_actual_grid_recovery(source)
                          for source in context.sources)) or any(
         (variable in source.dataset and (_point(source.dataset, source.dataset[variable])
@@ -508,11 +613,20 @@ def prepared_workflow_sources(context):
                     or str(source_id).strip().casefold() not in members):
                 raise SchemaError("Detail weighting needs the live same-recipe bounded raw fine model and its verified original coarse measurement")
             lineage.update(members)
-        if (identities & lineage or (any(visible_origins) or has_joint or has_detail) and
+        if (identities & lineage or (any(visible_origins) or has_joint or has_detail or any(ordinary) or any(metpy)) and
                 {str(s).strip().casefold() for s in identities} & {str(s).strip().casefold() for s in lineage}):
             raise SchemaError("The same source cannot be counted twice as independent evidence")
         identities.update(lineage)
         producer = _producer(source, declarations[index] if declarations else None)
+        if ordinary[index]:
+            producer=RASTER_ORDINARY
+        if metpy[index]:
+            producer=METPY_NATURAL
+        if looks_qp[index]:
+            producer=QP
+        native_inputs,native_method=native[index]
+        if native_method:
+            producer=native_method
         if detail[index] and (source.history[-1].method!=DETAIL or producer!=DETAIL):
             raise SchemaError("Detail total error binds only the exact direct live Detail output, not a changed successor or producer alias")
         if visible_origins[index] and producer == "raw":
@@ -526,7 +640,7 @@ def prepared_workflow_sources(context):
         # The expected fingerprint comes only from the executed parent's
         # TransformRecord; attributes supplied by the sidecar cannot set it.
         expected_recipe = next((record.parameters.get("uncertainty_recipe_fingerprint")
-                                for record in reversed(source.history) if record.method == producer), None)
+                                for record in reversed(source.history) if record.method == producer or producer==QP and record.parameters.get(QP_RECEIPT)), None)
         matches, invalid = [], []
         available = list(candidates)
         if uncertainty in ds and _matching_declaration(ds, source_id, variable, producer):
@@ -537,10 +651,14 @@ def prepared_workflow_sources(context):
             try:
                 matches.append(_eligible_sidecar(candidate, ds, variable, producer, uncertainty,
                                                  context.parameters.get("workflow_application_start"), expected_recipe,
-                                                 recipe_label="Visible residual transfer" if (visible_origins[index] and producer == "fusion.visible_anchor_residual") else None,
+                                                 recipe_label=("Measured point grid" if native_method==ORIGINAL_GRID else
+                                                               "Native monthly mean" if native_method==CALIBRATED_MONTHLY else
+                                                               "Native fixed primary blend" if native_method==CALIBRATED_PRIMARY else
+                                                               "Visible residual transfer" if visible_origins[index] and producer=="fusion.visible_anchor_residual" else None),
                                                  joint_contributors=tuple(joint[index].parameters.get(JOINT_RF_CONTRIBUTORS,())) if joint[index] else (),
                                                  detail_proof=detail[index].parameters if detail[index] else None,
-                                                 peer_origins=peer_origins))
+                                                 peer_origins=peer_origins,qp_contributors=origins,native_contributors=native_inputs,
+                                                 metpy_fitter=fitter))
             except (SchemaError, ValueError, TypeError, KeyError) as exc:
                 invalid.append(str(exc))
         if len(matches) > 1:

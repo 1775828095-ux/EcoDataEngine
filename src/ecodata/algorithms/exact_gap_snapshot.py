@@ -97,6 +97,14 @@ def complete_gap_snapshot_noop(context, parent_algorithm, parent_report, request
         return None
     ds = context.sources[0].dataset
     field = ds.get(context.variable)
+    if scope == "rf_current_instant" and field is not None and requested.startswith("reconstruction.grid_gap_"):
+        from .dag import DAGError
+        from .raster_gap_prediction import check_station_forest_gap_target
+
+        try:
+            check_station_forest_gap_target(context, ds, field)
+        except ValueError as exc:
+            raise DAGError(str(exc), details={"kind": "input_contract"}) from exc
     if scope=="live_detail_hourly_gap":
         import xarray as xr
         from .dag import DAGError

@@ -145,8 +145,8 @@ def test_real_desktop_replays_original_background_and_uses_only_gauge_gaps(tmp_p
     (53, {"a_state_end": "1999-03-01"}, "predate both"),
     (42, {"bad_bounds": True}, "accumulation intervals"),
     (54, {"omit_second_prior": True}, "Missing checked earlier"),
-    (52, {}, "No scientifically verified same-support"),
-    (57, {}, "No scientifically verified same-support"),
+    (52, {}, "extremum of original modeled cell means"),
+    (57, {}, "extremum of original modeled cell means"),
 ])
 def test_daily_bounds_support_and_measurement_blocks_are_not_bypassed(tmp_path, case, fault, message):
     scan, row, *_ = fixture(tmp_path/"blocked", case, **fault)

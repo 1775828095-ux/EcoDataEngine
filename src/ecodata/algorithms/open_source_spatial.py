@@ -55,6 +55,34 @@ def cubic_geometry_context(context, *, raster=False):
             if (coord.dims != (axis,) or coord.size < 2 or coord.dtype.kind not in "iuf"
                     or not np.isfinite(coord).all() or len(np.unique(coord)) != coord.size):
                 raise SchemaError("Cubic target requires finite unique coordinates on its own axes")
+        if approved.attrs.get("workflow_staged_cubic_target_checked") is True:
+            from .native_nearest_edk import _identity, _protected
+            from .raster_reconstruction_task import _utc_declared
+
+            parent = context.sources[0].dataset
+            field = parent.get(context.variable)
+            clock = field.coords.get("time") if field is not None else None
+            registered_support = {"point_estimate","grid_estimate","cell_mean","cell_min","cell_max","cell_median"}
+            if (set(approved.coords) != {"lat","lon"} or parent.attrs.get("crs") != "EPSG:4326"
+                    or approved.attrs.get("crs") != "EPSG:4326"
+                    or _protected(parent.attrs,approved.attrs)
+                    or not _identity(parent) or not _identity(approved) or _identity(approved)==_identity(parent)
+                    or field is None or _protected(field.attrs)
+                    or field.attrs.get("source_role",parent.attrs.get("source_role")) not in {"forecast","simulation","model_estimate"}
+                    or field.attrs.get("spatial_semantics") not in registered_support
+                    or clock is None or clock.dtype.kind != "M" or clock.size != 1 or np.isnat(clock.values).any()
+                    or not _utc_declared(parent,field)):
+                raise SchemaError("Scoped cubic requires finite situated modeled raster centres and independent geometry at a valid UTC")
+            if (stamp:=approved.attrs.get("workflow_staged_cubic_target_utc")) is not None and (
+                    str(np.asarray(clock.values,dtype="datetime64[ns]").reshape(-1)[0]) != stamp):
+                raise SchemaError("Scoped cubic geometry UTC differs from the actual upstream UTC")
+            for axis in ("lat","lon"):
+                before=field.coords.get(axis)
+                if (before is None or before.dims!=(axis,) or not np.isfinite(before).all()
+                        or approved[axis].min()<before.min() or approved[axis].max()>before.max()):
+                    raise SchemaError("Scoped cubic cannot extrapolate outside the actual upstream centre footprint")
+            if all(np.array_equal(approved[axis],field[axis]) for axis in ("lat","lon")):
+                raise SchemaError("Scoped cubic already has all exact target centres; no new information")
         scope = dict(context.parameters, target_grid=approved)
         if raster_approved is not None:
             # The delegated numerical cubic call must use the exact same
@@ -100,7 +128,12 @@ def _actual_mean_footprint(context, source, target, output, report):
 
     variable = context.variable
     field = source[variable]
-    if (context.parameters.get("coarse_reference") is None or field.dims != ("lat", "lon")
+    from .qp_live_area_mean import KEY as QP_MEAN
+    from ecodata.spatial.regridding import uses_unverified_centre_support
+
+    qp_scope=context.parameters.get(QP_MEAN) is True
+    if (not (context.parameters.get("coarse_reference") is not None or qp_scope) or field.dims != ("lat", "lon")
+            or qp_scope and (uses_unverified_centre_support(source,variable) or context.sources[0].history)
             or source.attrs.get("crs") != "EPSG:4326" or target.attrs.get("crs") != "EPSG:4326"
             or field.attrs.get("spatial_semantics") != "cell_mean" or not np.isfinite(field.values).all()
             or not all(1 < target.sizes[axis] < source.sizes[axis] for axis in ("lat", "lon"))):
@@ -111,8 +144,12 @@ def _actual_mean_footprint(context, source, target, output, report):
     try:
         coarse = {axis:grid_edges(target, axis) for axis in names}
         fine = {axis:grid_edges(source, axis) for axis in names}
-        if not all(np.isclose(coarse[a][:, None], fine[a][None], atol=1e-10, rtol=0).any(axis=1).all() for a in names):
-            raise SchemaError("Aggregation target must consist of complete actual source cells")
+        for axis in names:
+            requested, native=coarse[axis],fine[axis]
+            right=np.clip(np.searchsorted(native,requested),0,len(native)-1)
+            left=np.maximum(right-1,0)
+            if not np.all(np.minimum(abs(native[left]-requested),abs(native[right]-requested))<=1e-10):
+                raise SchemaError("Aggregation target must consist of complete actual source cells")
         lat = overlap_weights(fine["lat"], coarse["lat"], latitude=True)
         lon = overlap_weights(fine["lon"], coarse["lon"])
         predicted = lat @ field.values @ lon.toarray().T
@@ -129,6 +166,8 @@ def _actual_mean_footprint(context, source, target, output, report):
         output[name] = target[name]
         output[axis].attrs["bounds"] = name
     report["verified_area_footprint"] = True
+    if qp_scope:
+        report[QP_MEAN]=True
     return output
 
 
@@ -196,6 +235,67 @@ def _timed_area_mean(context, source, target, output, report):
     return output
 
 
+def _extreme_destination_support(source,target,out,field,report,axes,statistic):
+    """Keep a min/max bin's geometry only when exact original cells verify it."""
+    if axes!=("lat","lon") or out[field.name].attrs.get("spatial_semantics")!=f"cell_{statistic}":
+        return out
+    from .raster_reconstruction_task import grid_edges
+
+    if all(np.array_equal(source[a],out[a]) for a in axes):
+        reference=source
+    else:
+        reference=target
+    bounds={}
+    indices={}
+    if (field.attrs.get("spatial_semantics")=="cell_mean" and field.size<=2_000_000
+            and field.dims in {("lat","lon"),("time","lat","lon")} and np.isfinite(field).all() and source.attrs.get("crs")=="EPSG:4326"
+            and reference.attrs.get("crs")=="EPSG:4326"
+            and all(np.array_equal(reference[a],out[a]) for a in axes)):
+        try:
+            for axis in axes:
+                n=reference[axis].attrs.get("bounds") or reference[axis].encoding.get("bounds")
+                sn=source[axis].attrs.get("bounds") or source[axis].encoding.get("bounds")
+                if not n or n not in reference or not sn or sn not in source:
+                    break
+                coarse,fine=grid_edges(reference,axis),grid_edges(source,axis)
+                right=np.clip(np.searchsorted(fine,coarse),0,len(fine)-1)
+                left=np.maximum(right-1,0)
+                nearest=np.where(abs(fine[left]-coarse)<abs(fine[right]-coarse),left,right)
+                if (not np.allclose(fine[nearest],coarse,rtol=0,atol=1e-10)
+                        or not np.all(np.diff(nearest)>0)):
+                    break
+                indices[axis]=nearest
+                bounds[axis]=n
+        except (ValueError,TypeError,KeyError):
+            bounds={}
+    for axis in axes:
+        out[axis].attrs.pop("bounds",None)
+        out[axis].encoding.pop("bounds",None)
+    if set(bounds)==set(axes) and len(set(bounds.values()))==2:
+        lat,lon=(indices[a] for a in axes)
+        sub=field.values[...,lat[0]:lat[-1],lon[0]:lon[-1]]
+        # This independent comparison certifies that the reported bins
+        # really used exactly those declared edges, not defaults from
+        # equally spaced centres that merely share the same labels.
+        if statistic=="median":
+            if field.dims!=("lat","lon") or len(lat)*len(lon)>4096:
+                return out
+            oracle=np.asarray([[np.median(field.values[y0:y1,x0:x1]) for x0,x1 in zip(lon[:-1],lon[1:])]
+                               for y0,y1 in zip(lat[:-1],lat[1:])])
+        else:
+            reducer=np.minimum if statistic=="min" else np.maximum
+            oracle=reducer.reduceat(reducer.reduceat(sub,lat[:-1]-lat[0],axis=-2),
+                                    lon[:-1]-lon[0],axis=-1)
+        if np.array_equal(oracle,out[field.name].transpose(*field.dims).values):
+            for axis,n in bounds.items():
+                out[n]=reference[n].variable
+                out[axis].attrs["bounds"]=n
+            extreme=statistic if statistic=="median" else f"{statistic}imum"
+            report.update({f"actual_destination_{extreme}_bounds_preserved":True,
+                           "area_statistic_basis":f"{extreme} of represented complete original cell values"})
+    return out
+
+
 def _point_pressure_profile_samples(source, variable):
     field=source[variable]
     if (field.attrs.get("spatial_semantics") not in {"point", "point_sample", "point_estimate"}
@@ -205,6 +305,27 @@ def _point_pressure_profile_samples(source, variable):
     from ecodata.algorithms.pressure_plane import horizontal_pressure_profile
 
     return horizontal_pressure_profile(source,variable,method="Sample statistics") is not None
+
+
+def _median_stat_geometry(source, target, variable):
+    """xarray-regrid distinguishes a time dimension from a geometry's scalar label."""
+    from .raster_reconstruction_task import _utc_declared
+
+    target_time=target.coords.get("time")
+    if target_time is None or target_time.dims:
+        return target
+    field=source[variable]
+    actual=field.coords.get("time")
+    if (actual is None or actual.dims or actual.dtype.kind!="M" or target_time.dtype.kind!="M"
+            or np.isnat(actual.values) or actual.values!=target_time.values
+            or not _utc_declared(source,field) or not _utc_declared(target,target_time)
+            or any(t.attrs.get("bounds") or t.encoding.get("bounds") for t in (actual,target_time))
+            or "time_bounds" in source or "time_bounds" in target
+            or field.attrs.get("temporal_semantics")!="instantaneous"):
+        raise SchemaError("Median target's scalar UTC must equal the actual source instant; geometry does not supply a new clock or interval")
+    # The spatial algorithm works on the approved lat/lon only. finish()
+    # restores the original source clock; never attach the target label.
+    return target.drop_vars("time")
 
 
 class XarrayAggregationPlugin:
@@ -250,7 +371,13 @@ class XarrayAggregationPlugin:
                     return Compatibility(not reasons,tuple(reasons))
             local = cubic_geometry_context(context) if self.method == "cubic" else context
             source, target, axes = grid_target(local)
+            if self.method=="median":
+                target=_median_stat_geometry(source,target,context.variable)
             source_field=source[context.variable]
+            if (self.method=="mean" and context.parameters.get("_executor_mean_before_area_qp") is True
+                    and (source_field.dims!=("lat","lon") or source_field.size>2_000_000
+                         or target.sizes["lat"]*target.sizes["lon"]>131072)):
+                reasons.append("Area-mean QP needs a bounded two-dimensional physical aggregation tile")
             if (self.method=="cubic" and "category" in source_field.dims and
                     source_field.attrs.get("spatial_semantics",source.attrs.get("spatial_semantics"))
                     in {"category_fraction","category_fraction_estimate"}):
@@ -346,7 +473,8 @@ class XarrayAggregationPlugin:
             if context.parameters.get("cubic_target_grid") is not None:
                 report["target_geometry_source"] = "explicit_scoped_cubic_target_grid"
         else:
-            output = field.regrid.stat(target, method=self.method, skipna=True).to_dataset(name=context.variable)
+            geometry=_median_stat_geometry(source,target,context.variable) if self.method=="median" else target
+            output = field.regrid.stat(geometry, method=self.method, skipna=True).to_dataset(name=context.variable)
             if self.method in {"mean","min","max","median"}:
                 from .open_source_stations import METPY_CENTRE_SUPPORT
                 from .calibrated_area_support import actual_prior_affine
@@ -479,7 +607,17 @@ class XarrayAggregationPlugin:
                 elif self.method != "mean":
                     output[context.variable].attrs.update(spatial_semantics="cell_"+self.method,
                                                          spatial_statistic=self.method)
+            if self.method in {"min","max","median"}:
+                output = _extreme_destination_support(source,target,output,source[context.variable],report,axes,self.method)
             if self.method == "mean" and axes == ("lat", "lon"):
+                from .edk_centre_mean import MEAN as EDK_CENTRE_MEAN
+                if local.parameters.get(EDK_CENTRE_MEAN) is True:
+                    support=dict(source_role="model_estimate",spatial_semantics="grid_estimate",spatial_statistic="sample_mean",
+                        areal_support_status="unverified_centre_estimate",
+                        spatial_support_basis="arithmetic mean of actual EDK prediction centres, not a destination area mean")
+                    for attrs in (output.attrs,output[context.variable].attrs):
+                        attrs.update(support)
+                    report.update(actual_EDK_prediction_centre_mean=True,destination_area_statistic_verified=False)
                 output = _actual_mean_footprint(context, source, target, output, report)
                 output = _timed_area_mean(context, source, target, output, report)
         if context.parameters.get("ape_complete_cells"):

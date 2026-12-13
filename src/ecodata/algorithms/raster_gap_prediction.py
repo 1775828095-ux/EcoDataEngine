@@ -11,10 +11,37 @@ from ecodata.algorithms.feature_forest import fit_station_forest
 from ecodata.algorithms.open_source_spatial import finish
 
 
+def check_station_forest_gap_target(context, source, field):
+    """Spatial gap recovery preserves an actual RF snapshot's UTC and native grid."""
+    from .raster_nearest_snapshot import same_rf_snapshot_geometry
+
+    history = context.sources[0].history
+    if not history or history[-1].method not in {
+            "fusion.station_rf_background", "fusion.station_rf_weather", "fusion.station_rf_joint"}:
+        return
+    time = field.coords.get("time")
+    if time is None or time.ndim or field.dims != ("lat", "lon"):
+        return
+    if not same_rf_snapshot_geometry(context, source, time):
+        raise ValueError("Spatial gap recovery cannot replace the actual station RF snapshot grid or UTC")
+    requested = context.parameters.get("raster_target_times")
+    if requested is not None:
+        from pandas import DatetimeIndex
+
+        try:
+            clock = DatetimeIndex(requested)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Spatial gap recovery needs the actual station RF snapshot UTC") from exc
+        if len(clock) != 1 or clock.hasnans or clock.tz is not None or clock.values[0] != time.values:
+            raise ValueError("Spatial gap recovery cannot replace the actual station RF snapshot UTC")
+
+
 def eligible(context,*,allow_complete=False,allow_static=False):
     if not context.parameters.get('grid_gap_recovery'):raise ValueError('Explicit grid-gap task required')
     if len(context.sources)!=1 or context.semantic_type!='continuous':raise ValueError('One continuous parent required')
     source=context.sources[0].dataset;field=source[context.variable]
+    if allow_static:
+        check_station_forest_gap_target(context, source, field)
     supported = {('time','lat','lon'), ('lat','lon')} if allow_static else {('time','lat','lon')}
     if field.dims not in supported or min(field.sizes.get('lat', 0),field.sizes.get('lon', 0))<2:
         raise ValueError('Timed two-dimensional rectilinear fields required')
@@ -471,6 +498,10 @@ class PriorGridForest:
         aux=context.auxiliaries[0];names=context.parameters.get('grid_predictor_features')
         from .native_nearest_edk import _protected, _PROTECTED, _ROLE_LABELS
 
+        from .prior_grid_live_neighbors import FEATURE, INTERNAL, VerifiedNeighbours
+
+        if (names and FEATURE in names and not isinstance(context.parameters.get(INTERNAL), VerifiedNeighbours)):
+            raise ValueError("The reserved live A predictor must be calculated by actual reviewed historical replay")
         target=aux.get("training_target")
         role_arrays=[aux[k] for k in _ROLE_LABELS if k in aux]
         if ((target is not None and _protected(aux.attrs,target.attrs))
@@ -506,6 +537,16 @@ class PriorGridForest:
         # A prior imputer may complement a partially observed feature vector.
         # It is not evidence for a cell with no actual application feature.
         supported = (np.isfinite(query) & trained_features).any(axis=1)
+        from .prior_grid_live_neighbors import FEATURE, INTERNAL
+
+        neighbour_proof = context.parameters[INTERNAL].report if FEATURE in names else None
+        if neighbour_proof:
+            pos = names.index(FEATURE)
+            other = [i for i in range(len(names)) if i != pos]
+            independent = (np.isfinite(query[:,other]) & trained_features[other]).any(axis=1)
+            supported &= np.isfinite(query[:,pos]) & trained_features[pos] & independent
+            if not bool((supported.reshape(source[context.variable].shape) & source[context.variable].isnull().values).any()):
+                raise ValueError("No missing cell has both genuine live A neighbours and an independent covariate")
         prediction = np.full(len(query), np.nan)
         if supported.any():
             prediction[supported] = model.predict(imputer.transform(query[supported]))
@@ -545,7 +586,8 @@ class PriorGridForest:
             spatial_groups=int(len(set(ids))),group_kind='grid cells, not stations',reference_used=False, forest_recovered_cells=int(recovered.sum()),
             application_cells_with_no_real_covariates_retained=int(np.count_nonzero(~supported.reshape(observed.shape) & ~observed.values)),
             imputation='training-only sklearn median on partly observed vectors; no prediction without an actual application feature',
-            visible_values_preserved=True),started)
+            visible_values_preserved=True,
+            **({"verified_live_parent_neighbour_replay":neighbour_proof} if neighbour_proof else {})),started)
 
 
 class DeclaredRangeProjection:

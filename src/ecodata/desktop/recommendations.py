@@ -560,6 +560,11 @@ def field_workflow_option(entry, task):
             continue
         consumers = [(node["algorithm"], pos) for node in option["graph"]["nodes"]
                      for pos, parent in enumerate(node["parents"]) if parent == src["id"]]
+        from ecodata.algorithms.station_affine_measured_fallback import public_pair as affine_backup_pair
+        if ((backup:=affine_backup_pair(option["graph"])) is not None and backup[2]==src["id"]
+                and len(consumers)==1 and is_measured_station_parent(src)
+                and src.get("resource_role")=="observations"):
+            continue  # The exact local affine backup binder checks independent raw source, target, UTC, and QC.
         from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS
         station_consumers = {"fusion.residual"} | STATION_GRID_ALGORITHMS
         verified_station_edge = any(algorithm in STATION_GRID_ALGORITHMS and pos == 1

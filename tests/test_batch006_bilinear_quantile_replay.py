@@ -195,11 +195,11 @@ def test_09_already_adjusted_dqm_cannot_be_adjusted_by_dynamic_regime():
         run(app,g,**params)
 
 
-@pytest.mark.parametrize("consumer,with_extra", [("bias.xsdba_eqm",False),("bias.xsdba_qdm",True)])
-def test_new_proof_does_not_open_eqm_or_unverified_multistage_replay(consumer,with_extra):
+@pytest.mark.parametrize("consumer,with_extra", [("bias.xsdba_dqm",False),("bias.xsdba_qdm",True)])
+def test_new_proof_does_not_open_unrelated_dqm_or_unverified_multistage_replay(consumer,with_extra):
     from ecodata.algorithms.prior_graph_replay import compile_prefix
     records=dict(source=dict(operation="source",parents=[],parameters={"source":"source0"}),
-        regrid=dict(operation="spatial.regrid.bilinear",parents=["source"],parameters={}),
+        regrid=dict(operation="spatial.nearest" if consumer=="bias.xsdba_dqm" else "spatial.regrid.bilinear",parents=["source"],parameters={}),
         adjust=dict(operation=consumer,parents=["regrid"],parameters={"replay_training_prefix":True}))
     if with_extra:
         records["units"]=dict(operation="units.harmonize",parents=["source"],parameters={"target_unit":"K"})

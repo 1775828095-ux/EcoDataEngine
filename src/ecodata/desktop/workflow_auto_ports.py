@@ -5,6 +5,7 @@ from hashlib import sha256
 from ecodata.algorithms.prior_graph_replay import (
     BIAS_ALGORITHMS, BILINEAR_QUANTILE_REPLAY_STEPS, DAILY_QUANTILE_RECEIPTS_BY_PREFIX, OPT_IN, STATION_AFFINE, STATION_MONTHLY_RATIO,
     STATION_SERIES_BRIDGE, EXTREME_DAILY, EXTREME_DAILY_STEPS, _ALLOWED, station_series_grid_replay_steps,
+    PROJECTED_QUANTILE_METHODS, NONNEGATIVE_SERIES_PROJECTION,
 )
 from ecodata.algorithms.grid_gap_quantile_prior import (
     CONSUMERS as GRID_GAP_QUANTILES, OPERATION as GRID_GAP_LINEAR,
@@ -13,6 +14,7 @@ from ecodata.algorithms.grid_gap_quantile_prior import (
 )
 from ecodata.algorithms.timed_points_grid_prior import OPERATION as POINTS_TO_GRID
 from ecodata.algorithms.semantic_quantile_prior import SCOPES as SEMANTIC_QUANTILE_SCOPES
+from ecodata.algorithms.spatial_quantile_prior import SCOPES as SPATIAL_QUANTILE_SCOPES
 from ecodata.algorithms.point_scaling_replay import GRID_TO_POINTS, SURVEY_REPLAY_CONSUMERS, SURVEYED_ROLE
 from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS
 from ecodata.algorithms import spike_ratio_replay
@@ -93,6 +95,59 @@ def complete(graph, sources, resource_bindings):
     nodes = {node["id"]: node for node in graph["nodes"]}
     from .workflow_gp_station_roles import auto_bind as station_gp_roles
     report = list(station_gp_roles(graph,sources,resources))
+    from .workflow_raster_idw_targets import bind_targets
+
+    report.extend(bind_targets(graph,sources,resources))
+    from .workflow_station_centre_targets import bind_targets as bind_ordinary_targets
+
+    report.extend(bind_ordinary_targets(graph,sources,resources))
+    from ecodata.algorithms.prior_affine_weighted import roots as prior_blend_roots
+
+    if (scoped:=prior_blend_roots(graph)) and scoped[1] in bindings and scoped[2] in bindings and "fitted_state" not in resources:
+        root=bindings[scoped[1]]
+        states=[item for item in sources if not item.get("protected") and item.get("resource_role")=="fitted_state"
+                and item.get("variable")=="affine_slope" and _linked(item,(root,)) and _variable_matches(item,(root,))]
+        if len(states)>1:
+            raise ValueError("Earlier areal affine has multiple linked states; no unverified blend resource chosen")
+        if len(states)==1:
+            resources["fitted_state"]=states[0]["field_id"]
+            report.append(dict(node=scoped[0],role="earlier_fixed_areal_affine_for_modeled_blend",field=states[0]["field_id"]))
+    from ecodata.algorithms import station_affine_measured_fallback as affine_backup
+
+    if len(graph["nodes"])==2:
+        out=nodes.get(graph["output"],{})
+        next_nodes=out.get("parents",[])
+        first=nodes.get(next_nodes[0],{}) if len(next_nodes)==1 else {}
+        if (out.get("algorithm")==affine_backup.FALLBACK and first.get("algorithm")==affine_backup.AFFINE
+                and len(first["parents"])==1 and first["parents"][0] in bindings
+                and out["parameters"].get("primary_index",0)==0):
+            original=bindings[first["parents"][0]]
+            options=[x for x in sources if x["id"]!=original["id"] and is_measured_station_parent(x)
+                     and x.get("resource_role")=="observations" and _linked(x,(original,)) and _variable_matches(x,(original,))
+                     and (x.get("field_profile") or {}).get("spatial_semantics")=="point"]
+            if len(options)!=1:
+                raise ValueError("Station affine fallback needs one unambiguous original current measured station backup")
+            out["parents"].append(options[0]["id"])
+            out["parameters"]={**out["parameters"],"primary_index":0}
+            report.append(dict(node=out["id"],role="independent_current_measured_backup",field=options[0]["field_id"]))
+        if (pair:=affine_backup.public_pair(graph)) and all(x in bindings for x in pair[1:]):
+            a,root,backup=pair
+            if nodes[a]["parameters"].get(OPT_IN) is False or "fitted_state" in resources:
+                raise ValueError("Station affine fallback requires independent retained earlier raw model and measurements")
+            main=bindings[root]
+            bound={}
+            for role in HISTORY_ROLES:
+                choices=[x for x in sources if x.get("resource_role")==role and not x.get("protected")
+                         and _linked(x,(main,)) and _variable_matches(x,(main,))
+                         and (role not in resources or x["field_id"]==resources[role])]
+                if len(choices)!=1:
+                    raise ValueError(f"Station affine fallback needs one explicitly matched earlier resource ({role})")
+                bound[role]=choices[0]["field_id"]
+            if len(set(bound.values()))!=2:
+                raise ValueError("Prior original model and independent measured station cannot reuse a file field")
+            resources.update(bound)
+            nodes[a]["parameters"]={**nodes[a]["parameters"],OPT_IN:True}
+            report.append(dict(node=a,role="earlier_affine_before_measured_fallback",fields=bound))
     for node in tuple(graph["nodes"]):
         algorithm = node.get("algorithm")
         if algorithm == "fusion.residual" and len(node["parents"]) == 1:
@@ -161,16 +216,27 @@ def complete(graph, sources, resource_bindings):
                 source, = candidates
                 node["parents"].append(source["id"])
                 report.append(dict(node=node["id"], role="daily_measured_station_parent", field=source["field_id"]))
-                if upstream_algorithm in {"bias.prior_series_ratio", "bias.prior_series_monthly_ratio"} and len(upstream.get("parents", ())) == 1 \
-                        and upstream["parents"][0] in bindings and "fitted_state" not in resources:
+                from ecodata.algorithms.station_grid_area_affine import A as AREA_AFFINE, CONSUMERS as AREA_CONSUMERS
+
+                prior_areal_affine = upstream_algorithm == AREA_AFFINE and algorithm in AREA_CONSUMERS
+                if (upstream_algorithm in {"bias.prior_series_ratio", "bias.prior_series_monthly_ratio"} or prior_areal_affine) \
+                        and len(upstream.get("parents", ())) == 1 and upstream["parents"][0] in bindings and "fitted_state" not in resources:
+                    # A fully checked NetCDF state contains both the numerical
+                    # coefficient and its month axis. They are one resource,
+                    # not two competing fitted models. Another file with a
+                    # real monthly coefficient remains ambiguous and refused.
+                    coefficient = ("affine_slope" if prior_areal_affine else
+                                   "monthly_ratio" if upstream_algorithm == "bias.prior_series_monthly_ratio" else None)
                     states = [item for item in sources if not item.get("protected")
                               and item.get("resource_role") == "fitted_state"
+                              and (coefficient is None or item.get("variable") == coefficient)
                               and _linked(item, numerical_roots) and _variable_matches(item, numerical_roots)]
                     if len(states) > 1:
-                        raise ValueError("待回放的上游比例订正有多份固定历史状态；未自动选用")
+                        raise ValueError("待回放的上游订正有多份固定历史状态；未自动选用")
                     if len(states) == 1:
                         resources["fitted_state"] = states[0]["field_id"]
-                        report.append(dict(node=upstream["id"], role="earlier_fixed_ratio_state",
+                        report.append(dict(node=upstream["id"],
+                                           role="earlier_fixed_areal_affine_state" if prior_areal_affine else "earlier_fixed_ratio_state",
                                            field=states[0]["field_id"]))
         if algorithm not in BIAS_ALGORITHMS or len(node["parents"]) != 1:
             continue
@@ -179,6 +245,29 @@ def complete(graph, sources, resource_bindings):
         if not isinstance(params, dict) or parent not in nodes:
             # A bias correction directly enclosing the raw source uses the
             # existing non-replay protocol. Malformed references are diagnosed later.
+            continue
+        from ecodata.algorithms.two_original_station_affine import PEER, public_pair as two_model_affine
+
+        if (pair := two_model_affine(graph)) and pair[0]==node["id"]:
+            if params.get(OPT_IN) is False or "fitted_state" in resources:
+                raise ValueError("Two-model station calibration requires checked earlier original simulations and independent measurements")
+            _,first,second=pair
+            bound={}
+            for role,ref in (("historical_simulation",first),("training_reference",first),(PEER,second)):
+                raw=bindings[ref]
+                choices=[src for src in sources if src.get("resource_role")==role and not src.get("protected")
+                         and _linked(src,(raw,)) and _variable_matches(src,(raw,))
+                         and (role not in resources or src["field_id"]==resources[role])]
+                if len(choices)!=1:
+                    raise ValueError(f"Two-model station calibration needs one unambiguous earlier resource ({role}) for each original source")
+                bound[role]=choices[0]["field_id"]
+            if len(set(bound.values()))!=3:
+                raise ValueError("Two-model station calibration inputs must be distinct file fields")
+            resources.update(bound)
+            node["parameters"]={**params, OPT_IN:True}
+            evidence=("verified_actual_two_model_station_affine" if algorithm==STATION_AFFINE
+                      else "verified_actual_two_model_station_ratio")
+            report.append(dict(node=node["id"],role=evidence,fields=bound))
             continue
         survey_root = None
         candidate = nodes[parent]
@@ -196,7 +285,7 @@ def complete(graph, sources, resource_bindings):
         if algorithm == EXTREME_DAILY:
             if candidate["algorithm"] not in EXTREME_DAILY_STEPS:
                 if params.get(OPT_IN) is True:
-                    raise ValueError("极值历史重放目前只支持已核验的单步日最近或前向补缺")
+                    raise ValueError("极值历史重放目前只支持已核验的单步日最近、前向或有界干日线性补缺")
                 continue
             if len(candidate["parents"]) != 1 or candidate["parents"][0] not in bindings:
                 raise ValueError("极值历史重放只支持已核验单步和同一个原始模型源")
@@ -214,7 +303,10 @@ def complete(graph, sources, resource_bindings):
                 allowed.add(GRID_GAP_CUBIC)
             if algorithm in GRID_GAP_NEAREST_QUANTILES:
                 allowed.add(GRID_GAP_NEAREST)
+            if algorithm in PROJECTED_QUANTILE_METHODS:
+                allowed.add(NONNEGATIVE_SERIES_PROJECTION)
             allowed.update(op for op, consumers in SEMANTIC_QUANTILE_SCOPES.items() if algorithm in consumers)
+            allowed.update(op for op, consumers in SPATIAL_QUANTILE_SCOPES.items() if algorithm in consumers)
             if step["algorithm"] not in allowed:
                 if params.get(OPT_IN) is True:
                     raise ValueError("当前 EQM/QDM 仅支持各自已核验的单步单位、选时、双线性、完整有界 UTC 聚合或短日缺口历史重放")

@@ -21,6 +21,10 @@ RECEIPT="_verified_original_area_and_QP_fit_before_selected_joint"
 def prepare(context):
     if context.parameters.get(KEY) is not True:
         return context,None
+    return prepare_original_area(context, label="QP before the selected forest")
+
+
+def prepare_original_area(context, *, label):
     from .station_rf_model_feature import _checked_raw_station
 
     bundle,=context.sources
@@ -37,19 +41,19 @@ def prepare(context):
             or context.validation_reference is not None or not isinstance(raw,pd.DataFrame)
             or (f<0).any() or context.parameters.get("solver","OSQP")!="OSQP"
             or any(not isinstance(f.attrs.get(k),str) or not f.attrs[k] for k in ("units","physical_variable"))):
-        raise SchemaError("QP before the selected forest needs separate original supported UTC areas, station fit and bounded fine grid, not a centre substitute")
+        raise SchemaError(f"{label} needs separate original supported UTC areas, station fit and bounded fine grid, not a centre substitute")
     bases={str(raw.attrs.get(k)).strip().casefold() for k in ("time_basis","timezone") if raw.attrs.get(k)}
     if not bases or not bases<={"utc","z","etc/utc","+00:00"}:
-        raise SchemaError("QP before the selected forest needs actual independently declared UTC station anchors")
+        raise SchemaError(f"{label} needs actual independently declared UTC station anchors")
     plan=verified_area(context,{_identity(area)},raw=True)
     clock=pd.to_datetime(raw.time,utc=True,errors="coerce")
     if clock.isna().any() or set(clock.dt.tz_localize(None).to_numpy(dtype="datetime64[ns]"))!=set(f.time.values.astype("datetime64[ns]")):
-        raise SchemaError("QP before the selected forest requires direct original station fits on every native model UTC")
+        raise SchemaError(f"{label} requires direct original station fits on every native model UTC")
     keys=set()
     for t,group in raw.groupby(clock):
         group.attrs.update(raw.attrs)
         if not _checked_raw_station(group,f):
-            raise SchemaError("QP before the selected forest excludes protected or invalid original fitter rows")
+            raise SchemaError(f"{label} excludes protected or invalid original fitter rows")
         keys.update(cohort_receipt(context,group)["station_keys"])
     return replace(context,parameters={**context.parameters,AREA_PLAN:plan}),dict(
         source_identities=sorted(_fingerprint(x) for x in (area,raw,target)), used_station_keys=sorted(keys),

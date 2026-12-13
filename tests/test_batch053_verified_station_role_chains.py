@@ -33,10 +33,19 @@ def test_complete_live_background_skips_only_on_same_exact_UTC_and_grid(consumer
         run(c,graph(a,b))
     assert err.value.details["no_operation"]["executed"] is False
     assert err.value.details["no_operation"]["kept_values"]==x[c.variable].size
+    matched=replace(c,parameters={**p,"raster_target_times":[str(x.time.values)]})
+    with pytest.raises(ValueError) as same:
+        run(matched,graph(a,b))
+    assert same.value.details["kind"]=="no_new_information"
     wrong=replace(c,parameters={**p,"raster_target_times":[str(x.time.values-np.timedelta64(1,"h"))]})
     with pytest.raises(ValueError) as failure:
         run(wrong,graph(a,b))
-    assert failure.value.details["kind"]!="no_new_information"
+    assert failure.value.details["kind"]=="input_contract"
+    assert "snapshot UTC" in str(failure.value)
+    other_grid=x.coords.to_dataset().drop_vars("time").assign_coords(lon=x.lon+0.01).assign_attrs(crs=x.attrs["crs"])
+    with pytest.raises(ValueError) as mismatched:
+        run(replace(c,parameters={**p,"target_grid":other_grid}),graph(a,b))
+    assert mismatched.value.details["kind"]=="input_contract"
     netcdf(x,c.variable)
 
 
