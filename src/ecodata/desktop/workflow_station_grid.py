@@ -79,11 +79,15 @@ def _crop(ds, name, start=None, stop=None, *, subset):
     return subset(ds, {"time": take})
 
 
-def read_station_grid_trial(row, field, stack):
+def read_station_grid_trial(row, field, stack, *, area_quantile=False):
     """Use a bounded native block, not a strided preview of a different day axis."""
     from .workflow_inputs import _subset
 
     ds = _open(row, stack)
+    if area_quantile:
+        from ecodata.algorithms.station_grid_areal_quantile import reject_role
+
+        reject_role(ds,field["name"])
     if row.get("recommendation_cutoff"):
         stop = pd.Timestamp(row["recommendation_cutoff"])
         if stop.tzinfo is not None:
@@ -109,13 +113,21 @@ def _member(row):
     return (str(Path(archive).resolve()), *internal), repr(row.get("containers", ()))
 
 
-def _history(binding, role, grid_or_station, ref, variable, original_member, scan, stack, full):
+def _history(binding, role, grid_or_station, ref, variable, original_member, scan, stack, full, *, check_native_clock=None):
     from .workflow_inputs import _field, _subset
 
     row, field = _field(scan, binding)
     if _member(row) == original_member:
         raise ValueError("Prior station-grid input must be an independent earlier source member")
     ds = _open(row, stack)
+    if check_native_clock=="Areal quantile":
+        from ecodata.algorithms.station_grid_areal_quantile import reject_role
+
+        reject_role(ds,field["name"])
+    elif check_native_clock:
+        from ecodata.algorithms.station_grid_native_cubic import reject_protected_clock
+
+        reject_protected_clock(ds,method=check_native_clock)
     reject_protected(ds[[field["name"]]])
     if ds.attrs.get("ecodata_resource_role") != role or ds.attrs.get("ecodata_resource_for") != grid_or_station:
         raise ValueError("Persisted prior station-grid role or source link disagrees with the catalogue")
@@ -236,6 +248,36 @@ def prepare_station_grid_workflow(context, graph, scan, bindings, mapped, stack,
             sum(node["algorithm"] == NONNEGATIVE_PROJECTION for node in graph["nodes"]) != 1):
         raise ValueError("Scope the station-grid workflow to a single verified original model clipping operation")
     scope["reviewed_model_projection"] = tuple(scoped_projections)
+    from ecodata.algorithms.station_grid_native_cubic import A as CUBIC, B as CUBIC_CONSUMERS
+
+    from ecodata.algorithms.station_grid_workflow import MEDIAN_COVARIATE, WEIGHTED_BACKGROUND
+    from ecodata.algorithms.station_grid_fusion import _MEDIAN_STATION_CONSUMERS
+
+    checked_clock_roots = {}
+    for key,(background,_,_) in roles.items():
+        if background not in nodes:
+            continue
+        stage=nodes[background]
+        if (nodes[key]["algorithm"]=="fusion.station_grid_affine" and stage["algorithm"]==WEIGHTED_BACKGROUND
+                and len(stage["parents"])==2 and all(r.startswith("source:") for r in stage["parents"])):
+            for r in stage["parents"]:
+                checked_clock_roots.setdefault(r,"Weighted")
+        if len(stage["parents"])!=1:
+            continue
+        root=stage["parents"][0]
+        if not root.startswith("source:"):
+            continue
+        if nodes[key]["algorithm"] in CUBIC_CONSUMERS and stage["algorithm"]==CUBIC:
+            checked_clock_roots[root]="Cubic"
+        elif nodes[key]["algorithm"] in _MEDIAN_STATION_CONSUMERS and stage["algorithm"]==MEDIAN_COVARIATE:
+            checked_clock_roots.setdefault(root,"Median")
+    from ecodata.algorithms import station_grid_areal_quantile as distinct_area
+
+    if distinct_route:=distinct_area.public(graph):
+        model_ref=distinct_route[0]
+        if context.sources[int(model_ref.split(":")[1])].dataset[variable].attrs.get("spatial_semantics")=="cell_mean":
+            for root in distinct_route:
+                checked_clock_roots[root]="Areal quantile"
     grid_value_roots = {leaf for background, _, _ in roles.values()
                         for leaf in _roots(background, nodes, numeric=True)}
     fixed = {role: fid for role, fid in (resource_bindings or {}).items()
@@ -266,7 +308,8 @@ def prepare_station_grid_workflow(context, graph, scan, bindings, mapped, stack,
             scope["issues"][i] = f"找到多份与已核验输入 {current['field_id']} 匹配的先期资料（{role}），未自动选用"
         if len(options) == 1:
             try:
-                entry = _history(options[0], role, identity, ref, variable, member, scan, stack, full)
+                entry = _history(options[0], role, identity, ref, variable, member, scan, stack, full,
+                                 check_native_clock=checked_clock_roots.get(ref))
             except (ValueError, KeyError) as error:
                 scope["issues"][i] = str(error)
             else:
@@ -280,4 +323,23 @@ def prepare_station_grid_workflow(context, graph, scan, bindings, mapped, stack,
             raise ValueError("A prior station-grid file cannot also serve as a current application source")
     if len({entry["member"] for entry in histories}) != len(histories):
         raise ValueError("Each history role requires its own checked retained file; roles cannot alias")
+    if route:=distinct_area.public(graph):
+        mi=int(route[0].split(":")[1])
+        original=context.sources[mi].dataset
+        if original[variable].attrs.get("spatial_semantics")=="cell_mean":
+            identity=original.attrs.get("source_id")
+            oldest={}
+            for kind in (distinct_area.MODEL,distinct_area.MEASURED):
+                items=[b for b in bindings if b.get("resource_role")==kind
+                      and b.get("ecodata_resource_for")==identity and b.get("variable")==variable
+                      and b.get("ecodata_resource_variable")==variable and not b.get("protected")]
+                if len(items)!=1:
+                    raise ValueError("Area-to-point calibration needs a unique approved earliest original model and independently measured area file")
+                item=items[0]
+                oldest[kind]=_history(item,kind,identity,route[0],variable,used_members[mi],scan,stack,full,
+                                      check_native_clock="Areal quantile")
+            members=[x["member"] for x in oldest.values()]+[x["member"] for x in histories]+list(used_members.values())
+            if len(members)!=len(set(members)):
+                raise ValueError("Area-to-point calibration cannot reuse source files across its three windows")
+            scope[distinct_area.STORAGE]=oldest
     return replace(context, parameters=dict(context.parameters, **{SCOPE: scope}))

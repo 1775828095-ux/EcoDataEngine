@@ -173,7 +173,7 @@ def _declared_kriging_height_reference(source, target, train, context):
 
 class PyKrigePlugin:
     def __init__(self, method):
-        from .metpy_measured_residual import ORDINARY_RESOURCE, ORDINARY_TARGET
+        from .metpy_measured_residual import ORDINARY_RESOURCE, ORDINARY_TARGET, RESOURCE, RESULT_TARGET
 
         self.method = method
         dimensional = method.endswith("3d")
@@ -192,7 +192,7 @@ class PyKrigePlugin:
             preconditions=("training_station_split", "explicit_crs", "same_unit", "z_coordinate" if dimensional else "noncollinear_stations"),
             input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "requires_observations": True,
                             "spatial_kind": "stations", "requires_auxiliary": auxiliary,
-                            **({"optional_resources":[ORDINARY_RESOURCE,ORDINARY_TARGET]} if method=="ordinary" else {})},
+                            **({"optional_resources":[ORDINARY_RESOURCE,ORDINARY_TARGET]} if method=="ordinary" else ({"optional_resources":[RESOURCE,RESULT_TARGET]} if method in {"universal","regression"} else {}))},
             output_contract={"kind": "3d_grid" if dimensional else "grid", "uncertainty": method != "regression"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
@@ -364,7 +364,19 @@ class PyKrigePlugin:
                 output.z.attrs["vertical_datum"]=datum
                 report.update(independent_measured_3d_residual=True,total_uncertainty_estimated=False)
                 if self.method=="ordinary3d":
-                    report["live_native_nearest_background_used"]=True
+                    if op=="station.pykrige_regression":
+                        from .regression_single_height_ordinary3d import BOUND as SINGLE_HEIGHT
+
+                        from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                        height=context.parameters[SINGLE_HEIGHT]
+                        for attrs in (output.attrs,output[context.variable].attrs):
+                            attrs.update(areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
+                        output.attrs.update(actual_live_regression_plane_m=height,remaining_heights_use_independent_native_profile=True)
+                        report.update(verified_live_regression_metre_plane=height,
+                            remaining_heights_use_independent_native_profile=True,not_pressure=True)
+                    else:
+                        report["live_native_nearest_background_used"]=True
                 else:
                     report["live_native_universal3d_numeric_parent"]=op
         from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
@@ -396,6 +408,9 @@ class PyKrigePlugin:
                 from .gp_pressure_parent import cohort_receipt
 
                 report["_universal_measured_cohort"] = cohort_receipt(context,train)
+        from .station_live_drift import complete as complete_model_drift
+
+        report=complete_model_drift(context,output,source,epoch,outside,report)
         return finish(context, self.spec, output, report, started)
 
 
@@ -481,8 +496,8 @@ class MetPyStationPlugin:
             capabilities=("observation_interpolation", "irregular_spatial_interpolation"),
             preconditions=("training_station_split", "explicit_crs", "same_unit", "noncollinear_stations"),
             input_contract={"source_arity": 1, "source_roles": ["target_geometry"], "semantic_types": ["continuous"], "spatial_kind": "stations", "requires_observations": True,
-                            "optional_resources": [METPY_TARGET_ROLE, *([METPY_MEASURED,METPY_RESIDUAL_TARGET] if method=="natural_neighbor" else
-                                [POINT_METPY_OBS] if method=="linear" else [])]},
+                            "optional_resources": [METPY_TARGET_ROLE, *([METPY_MEASURED,METPY_RESIDUAL_TARGET] if method in {"natural_neighbor","cressman","barnes"} else
+                                [POINT_METPY_OBS,METPY_MEASURED,METPY_RESIDUAL_TARGET] if method=="linear" else [])]},
             output_contract={"kind": "grid", "outside_hull": "missing" if method in {"linear", "natural_neighbor"} else "radius_dependent"},
             verification_evidence=("tests/test_algorithm_library_expansion.py",))
 
@@ -551,20 +566,22 @@ class MetPyStationPlugin:
             if scoped is not None:
                 return finish(context,self.spec,output,scoped,started)
         prior=context.parameters.get(METPY_RESIDUAL_BOUND)
-        if self.method=="natural_neighbor" and isinstance(prior,tuple) and len(prior)==2 and prior[0] is METPY_RESIDUAL_TOKEN:
+        if self.method in {"natural_neighbor","linear","cressman","barnes"} and isinstance(prior,tuple) and len(prior)==2 and prior[0] is METPY_RESIDUAL_TOKEN:
             if (axes!=("lat","lon") or outside.any() or not np.isfinite(values).all() or epoch is None):
-                raise SchemaError("Natural-neighbor residual needs every final centre inside the actual measured station hull")
+                raise SchemaError("Measured residual needs every final centre inside the actual measured station hull")
             baseline=source[context.variable].interp(lat=target.lat,lon=target.lon)
             if not np.isfinite(baseline).all():
-                raise SchemaError("Natural-neighbor residual background is not finite at every approved target")
+                raise SchemaError("Measured residual background is not finite at every approved target")
             unit=source[context.variable].attrs["units"]
             output["metpy_live_background"]=((axes),baseline.values,dict(units=unit))
             output["metpy_measured_residual"]=((axes),output[context.variable].values.copy(),dict(units=unit))
             output[context.variable].values=baseline.values+output[context.variable].values
+            if prior[1]=="constraint.series_nonnegative" and (output[context.variable]<0).any():
+                raise SchemaError(f"Measured {self.method.title()} residual would leave the PM2.5 physical range; did not silently clip")
             from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
 
             support=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
-                areal_support_status=UNVERIFIED_CENTRE_SUPPORT,spatial_support_basis="live model plus natural-neighbor measured residual")
+                areal_support_status=UNVERIFIED_CENTRE_SUPPORT,spatial_support_basis=f"live model plus {self.method} measured residual")
             output.attrs.update(support)
             output[context.variable].attrs.update(support)
             report.update(parent_input_role="live_model_background",parent_numeric_values_used=True,
@@ -572,8 +589,11 @@ class MetPyStationPlugin:
             return finish(context,self.spec,output,report,started)
         from .station_rf_separate_model_fit import FOREST_FIT_SCOPE
 
+        from .station_snapshot_fallback import METPY_DONOR
+
+        fallback_donor=context.parameters.get(METPY_DONOR) is True and self.method in {"barnes","cressman"}
         if self.method in {"natural_neighbor","cressman"} or (
-                self.method in {"linear","barnes"} and context.parameters.get(FOREST_FIT_SCOPE) is True):
+                self.method in {"linear","barnes"} and (context.parameters.get(FOREST_FIT_SCOPE) is True or fallback_donor)):
             from .gp_observation_interpolation_parent import attest, RECEIPT
 
             if site_fit := attest(context,source,self.spec.id,train,epoch,dropped=dropped,axes=axes):
@@ -615,6 +635,10 @@ class MetPyVerticalPlugin:
             candidates = [name for name in field.dims if name in field.coords
                           and field[name].attrs.get("standard_name") == "air_pressure"]
             axis = candidates[0] if len(candidates) == 1 else None
+            if not candidates:
+                from .ordinary3d_live_height_axis import verified_height_axis
+
+                axis = verified_height_axis(context.sources[0],field)
         if not axis or axis not in field.dims or axis not in field.coords or field[axis].dims != (axis,):
             raise SchemaError("INPUT_REQUIREMENT_MISSING: one explicit vertical coordinate on the field")
         coordinate = field[axis]

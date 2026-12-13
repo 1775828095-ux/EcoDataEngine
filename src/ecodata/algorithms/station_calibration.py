@@ -398,6 +398,10 @@ class StationAffineCalibrationPlugin:
         if name in output:
             output[name] = abs(slope) * source[name]
             output[name].attrs = dict(source[name].attrs, uncertainty_scope="scaled input uncertainty only; excludes calibration parameter error")
+        from .fallback_snapshot_affine import confirmed_count
+
+        if (native_count:=confirmed_count(context)):
+            receipt["actual_native_same_utc_fallback"]=native_count
         return finish(context, self.spec, output, dict(slope=slope, intercept=intercept,
             training_count=len(train), fit_split="train", reference_used=False,
             scoped_calibration_observations=context.parameters.get("calibration_observations") is not None,

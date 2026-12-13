@@ -65,8 +65,20 @@ class RegridPlugin:
         from .detail_native_conservative import geometry as detail_area
 
         try:
-            if self.spec.id=="spatial.regrid.conservative" and detail_area(context) is not None:
-                return Compatibility(True,())
+            if self.spec.id=="spatial.conservative":
+                from .legacy_daily_conservative_station import geometry as native_station_area
+                from .monthly_area_conservative import scope as monthly_area
+
+                from .native_hourly_conservative import plan as native_hourly_area
+
+                if (native_station_area(context) is not None or monthly_area(context) is not None
+                        or native_hourly_area(context) is not None):
+                    return Compatibility(True,())
+            if self.spec.id=="spatial.regrid.conservative":
+                from .legacy_daily_conservative_station import geometry as native_station_area
+
+                if native_station_area(context) is not None or detail_area(context) is not None:
+                    return Compatibility(True,())
             if self.spec.id in {"spatial.conservative","spatial.regrid.conservative"} and qp_area(context) is not None:
                 return Compatibility(True,())
             if self.method=="conservative":
@@ -104,6 +116,23 @@ class RegridPlugin:
 
         if verified := galileo_features(context,self.spec.id):
             return derive_galileo(context,self.spec,verified,perf_counter())
+        if self.spec.id=="spatial.conservative":
+            from .legacy_daily_conservative_station import geometry as native_station_area, remap
+            from .monthly_area_conservative import scope as monthly_area, finish as finish_monthly_area
+
+            from .native_hourly_conservative import plan as native_hourly_area,run as hourly_area_remap
+
+            if hourly_grid:=native_hourly_area(context):
+                return hourly_area_remap(context,hourly_grid,perf_counter())
+            if verified_monthly:=monthly_area(context):
+                return finish_monthly_area(context,verified_monthly,perf_counter())
+            if area:=native_station_area(context):
+                return remap(context,area,perf_counter())
+        if self.spec.id=="spatial.regrid.conservative":
+            from .legacy_daily_conservative_station import geometry as native_station_area, remap
+
+            if area:=native_station_area(context):
+                return remap(context,area,perf_counter(),identifier=self.spec.id)
         from .detail_native_conservative import geometry as detail_area, finish as finish_detail_area
 
         if self.spec.id=="spatial.regrid.conservative" and (area:=detail_area(context)):
@@ -857,6 +886,7 @@ class TemporalSemanticPlugin:
         return Compatibility(not reasons, tuple(reasons), result.warnings)
 
     def run(self, context):
+        from dataclasses import replace
         from ecodata.temporal.semantic import SemanticTimeConfig, SemanticTimeResampler
         from .eqm_interval_semantics import verified_earlier_eqm_hourly_windows
 
@@ -870,7 +900,15 @@ class TemporalSemanticPlugin:
         if original=='interval_mean':transformed.data.dataset[context.variable].attrs['temporal_semantics']=original
         output = transformed.data.dataset
         self._retain_located_daily_precipitation(context, output)
+        from .hourly_disjoint_backup import preserve_hourly_site
+
+        from .residual_semantic_clock import finish as finish_residual_clock
+
+        output=preserve_hourly_site(context,output)
+        output,residual_clock=finish_residual_clock(context,output)
+        transformed=replace(transformed,data=replace(transformed.data,dataset=output))
         evidence = semantic_output(context,output,original_rf_extent) if original_rf_extent is not None else {}
+        evidence.update(residual_clock)
         if monthly := self._station_monthly_input(context):
             import numpy as np
             import pandas as pd
@@ -901,7 +939,6 @@ class TemporalSemanticPlugin:
                         "daily_station_contributions": tags}
         # Temporal overlap changes the CF time windows, not the real native
         # spatial geometry that every period uses.
-        from dataclasses import replace
         from .semantic_raster_footprint import copy_bounds
 
         footprint, retained = copy_bounds(context.sources[0].dataset, output, context.variable)

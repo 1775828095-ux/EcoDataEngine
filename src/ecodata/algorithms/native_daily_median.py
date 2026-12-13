@@ -120,7 +120,7 @@ def _check_quantile_daily_pair(context, application, field, method):
         raise SchemaError(f"{method} daily spatial median earlier model and measured daily interval bounds differ")
 
 
-def daily_median_result(context,spec,ds,started):
+def daily_median_result(context,spec,ds,started,*,hourly=False):
     out=ds.copy(deep=True)
     name=context.variable
     o=out[name]
@@ -147,7 +147,8 @@ def daily_median_result(context,spec,ds,started):
         and a.attrs.get("uncertainty_for_variable",name)==name)]
     out=out.drop_vars(remove)
     moment=o.attrs["temporal_semantics"]=="instantaneous"
-    return finish(context,spec,out,dict(source_utc_daily_support=not moment, temporal_mixing=False,
+    return finish(context,spec,out,dict(source_utc_daily_support=not moment and not hourly, temporal_mixing=False,
+                         **({"source_utc_hourly_support":True} if hourly else {}),
                          original_verified_native_utc_instants=moment,
                          destination_area_statistic_verified=False, excluded_uncertainty=remove,
                          native_bounded_daily_model_amount=interval_amount,

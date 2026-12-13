@@ -733,7 +733,9 @@ class DynamicRegimeCalibrationPlugin:
                               optical_calibration_scope="development_only",
                               test_used_for_fitting_or_scoring=False,physical_optical_clipping_used=False)
         if prior is not None:
-            report.update(verified_primary_dynamic=prior.receipt,
+            receipt_key=("verified_native_areal_dynamic" if prior.receipt.get("independent_native_areal_dynamic")
+                         else "verified_primary_dynamic")
+            report.update({receipt_key:prior.receipt},
                           earlier_disjoint_discovery_validation_confirmation=discovery["block_counts"],
                           fit_scope="earlier_development_only",external_acceptance_scored=False)
         if pressure is not None:

@@ -1,18 +1,20 @@
 """Automatically bind two separately declared target stages for exact reviewed routes."""
 from ecodata.algorithms.raster_idw_target import OP, ROLE
 from ecodata.algorithms.raster_bilinear_mean_target import ROLE as RASTER_BILINEAR
+from ecodata.algorithms.raster_nearest_staged import NEAREST_TARGET
 
 CORE_CUBIC="cubic_target_grid"
 RASTER_CUBIC="raster_cubic_target_grid"
-SECONDARY_GEOMETRIES=frozenset({ROLE,CORE_CUBIC,RASTER_CUBIC,RASTER_BILINEAR})
+SECONDARY_GEOMETRIES=frozenset({ROLE,CORE_CUBIC,RASTER_CUBIC,RASTER_BILINEAR,NEAREST_TARGET})
 CUBIC_GEOMETRIES=frozenset({CORE_CUBIC,RASTER_CUBIC})
 _UPSTREAM = {
     OP: (ROLE,{"raster_task.station.metpy_linear","raster_task.spatial.bilinear","spatial.conservative","spatial.regrid.conservative",
                 "spatial.nearest","spatial.xarray_median","raster_task.spatial.xarray_cubic",
                 "raster_task.pchip","spatial.xarray_mean","spatial.xarray_min",
                 "raster_task.spatial.nearest","raster_task.station.pykrige_ordinary"}),
-    "raster_task.spatial.bilinear": (RASTER_BILINEAR,{"spatial.xarray_mean"}),
-    "spatial.xarray_cubic": (CORE_CUBIC,{"spatial.xarray_min","spatial.regrid.nearest"}),
+    "raster_task.spatial.bilinear": (RASTER_BILINEAR,{"spatial.xarray_mean","spatial.nearest"}),
+    "raster_task.spatial.nearest": (NEAREST_TARGET,{"spatial.nearest"}),
+    "spatial.xarray_cubic": (CORE_CUBIC,{"spatial.xarray_min","spatial.xarray_median","spatial.regrid.nearest"}),
     "raster_task.spatial.xarray_cubic": (RASTER_CUBIC,{"raster_task.station.pykrige_ordinary","spatial.regrid.nearest","spatial.xarray_max"}),
 }
 

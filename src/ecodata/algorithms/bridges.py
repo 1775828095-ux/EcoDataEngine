@@ -1045,6 +1045,7 @@ class ExactTimeWindowBridge:
             "station.pykrige_ordinary3d": ("Ordinary3D Kriging", "ORDINARY3D_KRIGING"),
             "fusion.kriging_edk": ("Selected-pressure EDK", "EDK_PRESSURE"),
             "fusion.idw": ("Verified instantaneous IDW", "IDW"),
+            "station.metpy_natural_neighbor": ("Verified instantaneous Natural Neighbor", "METPY_NATURAL_NEIGHBOR"),
             "fusion.gp_residual": ("Verified instantaneous GP residual", "GP_RESIDUAL"),
             "fusion.station_rf_background": ("Verified synchronous background station forest", "BACKGROUND_STATION_RF"),
             "fusion.station_rf_joint": ("Verified synchronous joint station forest", "JOINT_STATION_RF"),
@@ -1100,6 +1101,22 @@ class ExactTimeWindowBridge:
             if record.parameters.get("selected_pressure") != dict(coordinate=level.name,
                     value=float(level.item()), unit=level.attrs["units"]):
                 return None
+        if parent == "station.metpy_natural_neighbor":
+            from .gp_observation_interpolation_parent import RECEIPT
+            from .native_nearest_edk import _protected
+
+            record=source.history[-1] if source.history else None
+            audit=record.parameters if record and record.method==parent else {}
+            fit=audit.get(RECEIPT) or {}
+            if (not fit.get("source_fingerprint") or not fit.get("station_keys")
+                    or ds.attrs.get("station_interpolation_origin")!=parent
+                    or audit.get("verified_observation_epoch")!=str(time.values)
+                    or field.attrs.get("source_role")!="model_estimate"
+                    or field.attrs.get("spatial_semantics")!="point_estimate"
+                    or field.attrs.get("temporal_semantics")!="instantaneous"
+                    or "time_bounds" in ds or time.attrs.get("bounds") or time.encoding.get("bounds")
+                    or _protected(ds.attrs,field.attrs) or audit.get("outside_station_hull_fraction")!=0.):
+                return None
         if parent == "fusion.idw":
             record=next((item for item in reversed(source.history) if item.method==parent),None)
             if (record is None or record.parameters.get("verified_observation_epoch")!=str(time.values)
@@ -1153,7 +1170,7 @@ class ExactTimeWindowBridge:
         desired = context.parameters.get("timestamps")
         if not isinstance(desired, (tuple, list)) or len(desired) != 1:
             return None
-        if parent in {"fusion.gp_residual","fusion.quality_aware","fusion.station_rf_background","fusion.station_rf_joint","fusion.station_rf_weather"}:
+        if parent in {"station.metpy_natural_neighbor","fusion.gp_residual","fusion.quality_aware","fusion.station_rf_background","fusion.station_rf_joint","fusion.station_rf_weather"}:
             import re
 
             if not isinstance(desired[0],str) or not re.search(r"[T ]\d{2}:\d{2}",desired[0]):

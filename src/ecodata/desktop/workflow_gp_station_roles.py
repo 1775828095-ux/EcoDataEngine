@@ -32,6 +32,10 @@ def scoped_route(graph):
     steps=graph.get("nodes", ())
     if len(steps)==2:
         a,b=steps
+        if (a.get("algorithm")==REGRESSION and b.get("algorithm")=="bias.station_affine"
+                and len(a["parents"])==1 and a["parents"][0].startswith("source:")
+                and b["parents"]==[a["id"]] and graph.get("output")==b["id"]):
+            return a,b,("observations",RF_AFFINE_RESOURCE,"auxiliary")
         if (a.get("algorithm")==RF_BACKGROUND and b.get("algorithm")=="fusion.kriging_edk"
                 and len(a["parents"])==1 and a["parents"][0].startswith("source:")
                 and b["parents"]==[a["id"]] and graph.get("output")==b["id"]):
@@ -91,7 +95,7 @@ def auto_bind(graph,sources,resources):
                  for role,resource in zip(roles,picked))
 
 
-def checked_bindings(context, scan, selected, stack, primary, variable, *, full, sample_window, sample_phase):
+def checked_bindings(context, scan, selected, stack, primary, variable, *, full, sample_window, sample_phase, terrain_affine=False):
     from pyproj import CRS
     from ecodata.io.structures import table_frame
     from .workflow_inputs import _workflow_measured_parent, _resource_field
@@ -112,7 +116,7 @@ def checked_bindings(context, scan, selected, stack, primary, variable, *, full,
                 or item.get("resource_role")!=role or item.get("ecodata_resource_variable")!=variable):
             raise ValueError("独立拟合资料与真实原网格的角色、字段或分区不符")
         if role=="auxiliary":
-            if for_edk or for_affine:
+            if for_edk or (for_affine and not terrain_affine):
                 ds=_checked_rf_covariate(scan,item,stack,primary,variable)
             else:
                 ds=_resource_field(scan,item,role,stack,full,list(selected.values()))
@@ -135,7 +139,7 @@ def checked_bindings(context, scan, selected, stack, primary, variable, *, full,
         measured.attrs.update(peer.attrs)
         peer=measured
     params={**context.parameters,independent:peer,"observation_crs":"EPSG:4326"}
-    if for_edk or (for_affine and "auxiliary" in selected):
+    if for_edk or (for_affine and not terrain_affine and "auxiliary" in selected):
         # A consumes the checked named co-variate only. B will use only A's
         # live values as drift and its own independent measured response.
         if (not np.array_equal(primary.lat.values, context.target_lat)

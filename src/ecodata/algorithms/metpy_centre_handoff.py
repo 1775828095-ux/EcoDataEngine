@@ -11,11 +11,13 @@ from .raster_reconstruction_task import _selection_context, _utc_declared
 INTERMEDIATE = "centre_intermediate_target_grid"
 FINAL = "raster_task.station.metpy_linear"
 ORDINARY = "raster_task.station.pykrige_ordinary"
+RASTER_NEAREST = "raster_task.spatial.nearest"
 NATURAL="station.metpy_natural_neighbor"
 AREA=frozenset({"spatial.regrid.conservative","spatial.conservative"})
 ALLOWED = {
     FINAL:frozenset({"spatial.xarray_mean","spatial.regrid.nearest","raster_task.pchip","raster_task.spatial.bilinear",
                      "spatial.regrid.bilinear","raster_task.fusion.idw","spatial.xarray_cubic","spatial.nearest",NATURAL}),
+    RASTER_NEAREST:frozenset({NATURAL}),
     ORDINARY:frozenset({"spatial.bilinear","spatial.regrid.nearest","raster_task.spatial.bilinear",
         "spatial.xarray_cubic","raster_task.spatial.xarray_cubic","spatial.xarray_min","spatial.xarray_max",
         "raster_task.fusion.idw","raster_task.station.metpy_linear","raster_task.pchip",
@@ -228,6 +230,8 @@ def after(result, context, stage):
               source_role="model_estimate",ecodata_resource_provenance="model_estimate")
     ds.attrs.update(meta)
     f.attrs.update(meta)
-    used="used_distinct_actual_intermediate_ordinary_values" if consumer==ORDINARY else "used_distinct_actual_intermediate_metpy_values"
+    used={ORDINARY:"used_distinct_actual_intermediate_ordinary_values",
+          RASTER_NEAREST:"used_distinct_actual_intermediate_nearest_values",
+          FINAL:"used_distinct_actual_intermediate_metpy_values"}[consumer]
     return replace(result,report={**result.report,used:True,
                                   "destination_area_statistic_verified":False})

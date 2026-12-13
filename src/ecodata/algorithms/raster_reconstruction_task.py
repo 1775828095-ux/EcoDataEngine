@@ -106,7 +106,7 @@ def degradation(reference,coarse_size,variable="aod"):
     return coarse,operator
 
 
-def compatible(context,*,on_target=False):
+def compatible(context,*,on_target=False,allow_missing_prior=False):
     reasons=[]
     if context.semantic_type!="continuous":reasons.append("This task requires a continuous variable")
     if not context.sources or context.variable not in context.sources[0].dataset:reasons.append("Missing declared raster variable")
@@ -125,7 +125,8 @@ def compatible(context,*,on_target=False):
             matches=False
         if ds.attrs.get("crs")!="EPSG:4326" or not matches:reasons.append("Explicit WGS84 and matching declared units required")
         valid_axes=set(field.dims)=={"lat","lon"} if on_target else field.dims==("lat","lon")
-        if not valid_axes or not np.isfinite(field.values).all():reasons.append("Finite 2D lat/lon field required")
+        valid_values=np.isfinite(field.values).all() if not allow_missing_prior else not np.isinf(field.values).any()
+        if not valid_axes or not valid_values:reasons.append("Finite 2D lat/lon field required")
         if on_target and valid_axes:
             for axis,target in (("lat",context.target_lat),("lon",context.target_lon)):
                 if target is None:continue
@@ -207,8 +208,10 @@ class RasterBaselineAdapter:
             contract = dict(self.spec.input_contract)
             contract["optional_resources"] = [*contract.get("optional_resources", ()), "raster_cubic_target_grid"]
             self.spec = replace(self.spec, input_contract=contract)
-        if upstream.spec.id=="spatial.bilinear":
-            from .raster_bilinear_mean_target import ROLE
+        if upstream.spec.id in {"spatial.bilinear","spatial.nearest"}:
+            from .raster_nearest_staged import ROLES
+
+            ROLE=ROLES[self.spec.id]
 
             contract=dict(self.spec.input_contract)
             contract["optional_resources"]=[*contract.get("optional_resources",()),ROLE]
@@ -552,7 +555,8 @@ class NonnegativeRaster:
         from .detail_nonnegative_native_snapshot import ready_to_project
 
         try:
-            if (ready_to_project(context) is not None or checked(context) is not None
+            from .hourly_raster_station_successors import original,NONNEG
+            if (original(context,NONNEG) is not None or ready_to_project(context) is not None or checked(context) is not None
                     or self._daily_model_context(context) is not None):
                 return Compatibility(True,())
             context,_ = self._selected_height(context)
@@ -586,6 +590,9 @@ class NonnegativeRaster:
     def no_operation(self,context):
         if not self.compatibility(context).eligible:
             return None
+        from .hourly_raster_station_successors import original,NONNEG
+        if original(context,NONNEG) is not None:
+            return None
         from .station_rf_native_roles import already_nonnegative
 
         if proof := already_nonnegative(context):
@@ -611,6 +618,9 @@ class NonnegativeRaster:
 
         check=self.compatibility(context)
         if not check.eligible:raise ValueError(str(check.reasons))
+        from .hourly_raster_station_successors import original,projection_result,NONNEG
+        if (hourly:=original(context,NONNEG)) is not None:
+            return projection_result(context,hourly,self.spec,started)
         from .detail_nonnegative_native_snapshot import MARKER, ready_to_project
         if (raw:=ready_to_project(context)) is not None:
             field=raw[context.variable]
@@ -705,6 +715,11 @@ class GridCentreStationAdapter:
 
         try:
             context = self._idw_scope(context)
+            if self.spec.id=="raster_task.fusion.idw":
+                from .hourly_raster_station_successors import idw_plan
+
+                if idw_plan(context) is not None:
+                    return None
         except (ValueError, SchemaError):
             return None  # Invalid explicit declarations are rejected by compatibility.
         return exact_centre_identity(context, self.spec.id)
@@ -720,8 +735,39 @@ class GridCentreStationAdapter:
                 context,height = selected_kriging_plane(context)
             return _selection_context(context), height, pressure
         if self.upstream.spec.id == "station.metpy_linear":
+            from ecodata.algorithms.pressure_plane import selected_metpy_pressure
             from ecodata.algorithms.station_level_plane import selected_kriging_plane
 
+            context, pressure=selected_metpy_pressure(context)
+            if pressure is not None:
+                # Real pressure never takes the surveyed metre-height contract.
+                from ecodata.core.exceptions import SchemaError
+                from ecodata.algorithms.native_nearest_edk import _identity,_protected,_PROTECTED
+                from ecodata.algorithms.metpy_centre_handoff import _checked_clock
+
+                d=context.sources[0].dataset;f=d[context.variable];target=context.parameters.get("target_grid")
+                if (not isinstance(target,xr.Dataset) or target.data_vars or set(target.coords)-{"lat","lon","time"}
+                        or not {"lat","lon"}<=set(target.coords) or not _identity(target) or not _identity(d)
+                        or _identity(target)==_identity(d) or target.attrs.get("source_role")!="target_geometry"
+                        or target.attrs.get("crs")!="EPSG:4326" or d.attrs.get("crs")!="EPSG:4326"
+                        or not _utc_declared(d,f) or f.attrs.get("temporal_semantics")!="instantaneous"
+                        or f.attrs.get("source_role",d.attrs.get("source_role")) not in {"simulation","forecast","model_estimate"}
+                        or f.attrs.get("spatial_semantics") not in {"grid_estimate","point_estimate"}
+                        or _protected(d.attrs,f.attrs,target.attrs,*(a.attrs for a in target.coords.values()))
+                        or str(d.attrs.get("dataset_split","")).strip().casefold() in _PROTECTED
+                        or str(target.attrs.get("dataset_split","")).strip().casefold() in _PROTECTED
+                        or any(str(z.get("protected","")).strip().casefold() in {"true","1","yes"} for z in (d.attrs,target.attrs))
+                        or any(k in d for k in ("time_bounds","time_bnds")) or f.time.attrs.get("bounds") or f.time.encoding.get("bounds")
+                        or context.observations is not None or context.auxiliaries or context.validation_reference is not None
+                        or context.parameters.get("require_uncertainty") or context.model_constraints.get("require_uncertainty")
+                        or f.size*target.lat.size*target.lon.size>131072
+                        or any(target[k].dims!=(k,) or target[k].dtype.kind not in "fiu" or not 2<=target[k].size<=64
+                                or not np.isfinite(target[k]).all() or not (np.diff(target[k])>0).all()
+                                or not np.array_equal(target[k],want)
+                                for k,want in (("lat",context.target_lat),("lon",context.target_lon)))):
+                    raise SchemaError("Raster Linear needs a genuine modeled pressure plane and independently approved geometry, not metres, measurements or held data")
+                _checked_clock(target,f)
+                return _selection_context(context),None,pressure
             context, height = selected_kriging_plane(context)
             return _selection_context(context), height, None
         return _selection_context(context), None, None
@@ -748,6 +794,11 @@ class GridCentreStationAdapter:
 
         try:
             context = self._idw_scope(context)
+            if self.spec.id=="raster_task.fusion.idw":
+                from .hourly_raster_station_successors import idw_plan
+
+                if idw_plan(context) is not None:
+                    return Compatibility(True,())
             if self._daily_centre_station_plan(context) is not None:
                 return Compatibility(True, ())
             context, height, pressure = self._source_plane(context)
@@ -777,6 +828,13 @@ class GridCentreStationAdapter:
     def run(self,context):
         original_context = context
         context = self._idw_scope(context)
+        if self.spec.id=="raster_task.fusion.idw":
+            from .hourly_raster_station_successors import idw_plan,idw_result
+            from time import perf_counter
+
+            started=perf_counter()
+            if (native:=idw_plan(context)) is not None:
+                return idw_result(context,native,self.spec,started)
         if (daily := self._daily_centre_station_plan(context)) is not None:
             from ecodata.algorithms.raster_nearest_daily_station import run_daily_station_nearest
             return run_daily_station_nearest(context,daily,self.run,self.spec.id,centre_method=self.upstream.spec.id)
@@ -816,7 +874,18 @@ class GridCentreStationAdapter:
             ds[context.variable].attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
             output=replace(output,data=replace(output.data,dataset=ds),report=dict(output.report,
                 selected_pressure=dict(coordinate=pressure.name,value=float(pressure.item()),unit=pressure.attrs["units"])))
-            return _interpolated_centre_support(output,context,point_kernel=True)
+            output=_interpolated_centre_support(output,context,point_kernel=True)
+            if self.upstream.spec.id=="station.metpy_linear":
+                from ecodata.core.exceptions import SchemaError
+                from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                if output.report.get("boundary_extended_pixels")!=0 or not np.isfinite(ds[context.variable]).all():
+                    raise SchemaError("Raster Linear must use actual in-domain pressure-model centres without nearest boundary fill")
+                ds.attrs["areal_support_status"]=UNVERIFIED_CENTRE_SUPPORT
+                ds[context.variable].attrs["areal_support_status"]=UNVERIFIED_CENTRE_SUPPORT
+                output=replace(output,report={**output.report,"parent_numeric_values_used":True,"actual_live_pressure_centres_used":True,
+                                               "point_measurements_created":False})
+            return output
         if self.upstream.spec.id == "fusion.idw":
             from .calibrated_area_support import actual_prior_affine
             from .raster_idw_target import ROLE, mark_scoped_result
@@ -892,7 +961,8 @@ class CoarseObservationProjection:
         from .coarse_live_range import certified_bounds
         certified_bounds(context)
         from .measured_area_centre_prior import bound_coarse
-        soft=bound_coarse(context) or cubic_prior(context)
+        from .live_raster_measured_coarse import runtime as live_raster_prior
+        soft=bound_coarse(context) or cubic_prior(context) or live_raster_prior(context) is not None
         attrs, reference_attrs = parent[var].attrs, coarse[var].attrs
         protected = {"test","final_test","holdout","validation","independent_validation","acceptance","evaluation"}
         if any(str(meta.get(key, "")).strip().casefold() in protected
@@ -967,7 +1037,12 @@ class CoarseObservationProjection:
             context = _selection_context(context) if context.sources else context
         except (ValueError, TypeError) as exc:
             return Compatibility(False, (str(exc),))
-        reasons=compatible(context,on_target=True)
+        from .live_raster_measured_coarse import runtime as live_raster_prior, SPIKE
+        try:
+            proof=live_raster_prior(context)
+        except (ValueError,TypeError) as exc:
+            return Compatibility(False,(str(exc),))
+        reasons=compatible(context,on_target=True,allow_missing_prior=bool(proof and proof["method"]==SPIKE))
         if not reasons:
             try:
                 self._inputs(context)
@@ -986,10 +1061,14 @@ class CoarseObservationProjection:
         if plan := daily_projection_inputs(context):
             return daily_projection_output(context,self,plan,started)
         context = _selection_context(context) if context.sources else context
-        reasons = compatible(context,on_target=True)
+        from .live_raster_measured_coarse import runtime as live_raster_prior, SPIKE, MASK
+        raster_proof=live_raster_prior(context)
+        masked=bool(raster_proof and raster_proof["method"]==SPIKE)
+        reasons = compatible(context,on_target=True,allow_missing_prior=masked)
         if reasons:raise ValueError("; ".join(reasons))
         field, reference, operator = self._inputs(context)
         a=field.values;coarse=reference.values.ravel();z=cp.Variable(a.size)
+        usable=np.isfinite(a.ravel())
         from .coarse_live_range import certified_bounds
 
         upstream_range=certified_bounds(context)
@@ -1002,7 +1081,8 @@ class CoarseObservationProjection:
             constraints.append(first@z==initial)
         if upstream_range is not None:
             constraints.extend((z>=upstream_range[0],z<=upstream_range[1]))
-        problem=cp.Problem(cp.Minimize(cp.sum_squares(z-a.ravel())),constraints)
+        objective=(cp.sum_squares(z[usable]-a.ravel()[usable]) if masked else cp.sum_squares(z-a.ravel()))
+        problem=cp.Problem(cp.Minimize(objective),constraints)
         problem.solve(solver="OSQP",eps_abs=1e-7,eps_rel=1e-7,max_iter=10000,polishing=True)
         if problem.status not in {"optimal","optimal_inaccurate"} or z.value is None:raise ValueError("Observation-consistency QP failed: "+problem.status)
         values=np.maximum(z.value,0);error=float(np.max(np.abs(operator@values-coarse)))
@@ -1033,7 +1113,31 @@ class CoarseObservationProjection:
 
         from .measured_area_centre_prior import BOUND as MEASURED_PRIOR, OUT as MEASURED_SOLVE, ESTIMATED as ESTIMATED_SUPPORT
 
-        if (prior:=context.parameters.get(MEASURED_PRIOR)) is not None:
+        if raster_proof is not None:
+            meta=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                      spatial_semantics="cell_mean",areal_support_status=ESTIMATED_SUPPORT,
+                      spatial_support_basis="estimated fine cell means constrained by independent measured coarse areas; original numerical prior is not a new area measurement",
+                      spatial_statistic="mean",cell_methods="area: mean",
+                      coarse_consistency_operator="verified_spherical_cell_area")
+            out.data.dataset.attrs.update(meta)
+            out.data.dataset[context.variable].attrs.update(meta)
+            out.report.update(actual_raster_used_only_as_soft_area_prior=raster_proof["method"],
+                              original_coarse_measured_area_used=True,coarse_constraint_spherical_area=True)
+            from .ordinary3d_measured_coarse_area import A as ORDINARY3D_AREA
+
+            if raster_proof["method"]==ORDINARY3D_AREA:
+                ds=out.data.dataset.assign_coords(z=field.z)
+                ds.attrs["vertical_datum"]=raster_proof["vertical_datum"]
+                out.report.update(actual_ordinary3d_height_m=raster_proof["actual_height_m"],
+                                  native_point_kriging_variance_not_area_uncertainty=True)
+                out=replace(out,data=replace(out.data,dataset=ds))
+            if masked:
+                out.data.dataset[MASK]=field.copy(data=usable.reshape(a.shape).astype("int8")).assign_attrs(
+                    units="1",long_name="1 if actually retained A modeled cell used in the least-squares objective; 0 if missing or QC quarantined")
+                out.data.dataset[context.variable].attrs["numerical_prior_mask"]=MASK
+                out.report.update(coarse_quarantined_not_used=raster_proof["quarantined"],
+                                  coarse_originally_missing_not_used=raster_proof["already_missing"])
+        elif (prior:=context.parameters.get(MEASURED_PRIOR)) is not None:
             meta=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
                       spatial_semantics="cell_mean",areal_support_status=ESTIMATED_SUPPORT,
                       spatial_support_basis="estimated fine cell means constrained by independently measured coarse areas; not fine measurements")

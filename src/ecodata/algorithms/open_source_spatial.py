@@ -55,6 +55,13 @@ def cubic_geometry_context(context, *, raster=False):
             if (coord.dims != (axis,) or coord.size < 2 or coord.dtype.kind not in "iuf"
                     or not np.isfinite(coord).all() or len(np.unique(coord)) != coord.size):
                 raise SchemaError("Cubic target requires finite unique coordinates on its own axes")
+        bundle=context.sources[0]
+        if (bundle.history and bundle.history[-1].method=="spatial.xarray_median"
+                and set(approved.coords)=={"lat","lon"}):
+            before=bundle.dataset[context.variable]
+            if any(axis not in before.coords or float(approved[axis].min())<float(before[axis].min())
+                   or float(approved[axis].max())>float(before[axis].max()) for axis in ("lat","lon")):
+                raise SchemaError("Cubic interpolation cannot extrapolate outside actual upstream median centers")
         if approved.attrs.get("workflow_staged_cubic_target_checked") is True:
             from .native_nearest_edk import _identity, _protected
             from .raster_reconstruction_task import _utc_declared
@@ -470,6 +477,14 @@ class XarrayAggregationPlugin:
                     output[context.variable].attrs["source_spatial_semantics"] = previous
                 report.update(source_spatial_support=previous, target_spatial_support="grid_estimate",
                               destination_area_statistic_verified=False)
+                latest=context.sources[0].history
+                if latest and latest[-1].method=="spatial.xarray_median":
+                    from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                    attrs=dict(areal_support_status=UNVERIFIED_CENTRE_SUPPORT,source_role="model_estimate",
+                               ecodata_resource_provenance="model_estimate")
+                    output.attrs.update(attrs)
+                    output[context.variable].attrs.update(attrs)
             if context.parameters.get("cubic_target_grid") is not None:
                 report["target_geometry_source"] = "explicit_scoped_cubic_target_grid"
         else:
@@ -609,6 +624,19 @@ class XarrayAggregationPlugin:
                                                          spatial_statistic=self.method)
             if self.method in {"min","max","median"}:
                 output = _extreme_destination_support(source,target,output,source[context.variable],report,axes,self.method)
+                latest=context.sources[0].history
+                if (self.method=="min" and latest and latest[-1].method=="constraint.series_nonnegative"
+                        and field.attrs.get("series_nonnegative_projected")==1
+                        and field.attrs.get("spatial_semantics") in {"grid_estimate","point_estimate"}):
+                    from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                    supported=dict(spatial_semantics="grid_estimate",spatial_statistic="sample_min",
+                        source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                        areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
+                        spatial_support_basis="actual minimum of original projected centre samples, not destination area minimum")
+                    output.attrs.update(supported)
+                    output[context.variable].attrs.update(supported)
+                    report.update(destination_area_statistic_verified=False,actual_projected_centre_sample_min=True)
             if self.method == "mean" and axes == ("lat", "lon"):
                 from .edk_centre_mean import MEAN as EDK_CENTRE_MEAN
                 if local.parameters.get(EDK_CENTRE_MEAN) is True:
@@ -646,6 +674,14 @@ class XarrayAggregationPlugin:
             if not np.allclose(expected.values, reference.transpose(*expected.dims).values, rtol=1e-6, atol=1e-8):
                 raise SchemaError("The cell aggregation did not preserve the declared equal-area arithmetic mean")
             report["checked_complete_equal_area_cells"] = True
+        if self.method in {"mean","median","min","max"}:
+            from .daily_grid_station_statistics import finish as finish_daily_station_statistic
+
+            output=finish_daily_station_statistic(context,output,report,self.method)
+        if self.method in {"mean","median","max"}:
+            from .hourly_raster_station_successors import finish_statistic
+
+            output=finish_statistic(context,output,report,self.method)
         return finish(context, self.spec, output, report, started)
 
 

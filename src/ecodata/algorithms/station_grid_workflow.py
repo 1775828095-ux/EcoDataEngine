@@ -8,7 +8,7 @@ import xarray as xr
 from ecodata.core.schemas import EcoDataBundle
 from .station_grid_fusion import (GRID_SUPPORTS, STATION_GRID_ALGORITHMS, _daily,
                                   canonical_daily_bounds, check_daily_station_parent, declared_utc_day, station_identity,
-                                  _VERIFIED_MEDIAN_COVARIATE, _VERIFIED_EXTREMA_COVARIATES)
+                                  _VERIFIED_MEDIAN_COVARIATE, _VERIFIED_EXTREMA_COVARIATES, _MEDIAN_STATION_CONSUMERS)
 from .station_grid_weighted_replay import (
     WEIGHTED_BACKGROUND, prove_native_weighted_result, review_native_weighted_pair, validate_weighted_prefix,
 )
@@ -22,7 +22,9 @@ RASTER_NONNEGATIVE_PROJECTION = 'raster_task.nonnegative'
 MEDIAN_COVARIATE = 'spatial.xarray_median'
 MEAN_COVARIATE = 'spatial.xarray_mean'
 _EXTREMA_PAIRS = {('spatial.xarray_min', 'fusion.station_grid_monthly_ratio'): 'min',
-                  ('spatial.xarray_max', 'fusion.station_grid_affine'): 'max'}
+                  ('spatial.xarray_min', 'fusion.station_grid_affine'): 'min',
+                  ('spatial.xarray_max', 'fusion.station_grid_affine'): 'max',
+                  ('spatial.xarray_max', 'fusion.station_grid_monthly_ratio'): 'max'}
 LEGACY_CONSERVATIVE = 'spatial.conservative'
 PROJECT_COVARIATE = 'bridge.reproject_crs'
 _MODEL_PROVENANCE = {'model', 'simulation', 'historical_simulation', 'forecast', 'model_estimate'}
@@ -32,6 +34,30 @@ _CENTRE_REGRID = {'spatial.nearest', 'spatial.bilinear', 'spatial.regrid.nearest
 _REPLAYABLE = _CENTRE_REGRID | {'spatial.regrid.conservative', 'fusion.primary_weighted_mean',
                               'bridge.grid_to_points', 'units.harmonize', WEIGHTED_BACKGROUND} | _FIXED_PRECALIBRATIONS
 _METADATA = ('units', 'physical_variable', 'physical_definition', 'temporal_semantics', 'spatial_semantics')
+
+
+def native_geometry_path(graph):
+    """Only route-specific auto-binding; no geometric resources guessed elsewhere."""
+    from .station_grid_native_cubic import A as CUBIC, B as CUBIC_CONSUMERS
+
+    nodes=graph['nodes']
+    if len(nodes)!=2:
+        return None
+    a,b=nodes
+    pair=(a['algorithm'],b['algorithm'])
+    if (b['id']!=graph['output'] or len(a['parents'])!=1 or not a['parents'][0].startswith('source:')
+            or a['parameters'] or len(b['parents'])!=2 or b['parents'][0]!=a['id']
+            or not b['parents'][1].startswith('source:') or b['parents'][1]==a['parents'][0]
+            or b['parameters'].get('sampling','nearest')!='nearest'):
+        return None
+    if ((pair[0]==CUBIC and pair[1] in CUBIC_CONSUMERS)
+            or (pair[0]==MEDIAN_COVARIATE and pair[1] in _MEDIAN_STATION_CONSUMERS)
+            or pair in {(MEAN_COVARIATE,'fusion.station_grid_ratio'),
+                        (MEAN_COVARIATE,'fusion.station_grid_affine'),
+                        ('spatial.xarray_min','fusion.station_grid_affine'),
+                        ('spatial.xarray_max','fusion.station_grid_monthly_ratio')}):
+        return pair[0]
+    return None
 
 
 def _point_parent(algorithm, params):
@@ -412,16 +438,16 @@ def _checked_modeled_samples(raw, result, geometry, variable, *, center_mean=Fal
             raise ValueError(f'Model {statistic} replay requires complete nested target cells without padding or extrapolation')
         windows[axis] = slice(indices[0], indices[-1])
         factors[axis] = indices[1] - indices[0]
-        if extremum is not None:
+        if gauge is not None:
             loc=float(gauge[axis].item())
             centers=np.asarray(geometry[axis].values)
             inside=np.flatnonzero((target[:,0] + 1e-9 < loc) & (loc < target[:,1] - 1e-9))
             if (loc < centers[0] or loc > centers[-1]):
-                raise ValueError('Station outside known grid centres; no extrema extrapolation')
+                raise ValueError(f'Station outside known grid centres; no {statistic} extrapolation')
             distances=abs(centers-loc)
             nearest=np.flatnonzero(np.isclose(distances,distances.min(),rtol=0,atol=1e-9))
             if not np.array_equal(nearest,inside) or len(inside) != 1:
-                raise ValueError('Extremum station predictor needs an unambiguous inside one native-derived target cell')
+                raise ValueError(f'{statistic.capitalize()} station predictor needs an unambiguous inside one native-derived target cell')
     for first in range(0, src.sizes['time'], 64):
         time = slice(first, first + 64)
         fine = src.isel(time=time, **windows).values
@@ -536,6 +562,17 @@ def bind_station_grid_parent(context, executor, prefix):
     actual_records = prefix['records']
     operators = [row['operation'] for row in actual_records.values() if row['operation'] != 'source']
     from . import station_grid_range_replay as declared_range
+    from . import station_grid_areal_quantile as area_quantile
+
+    joint_quantile=(operators[0] if len(operators)==1 and area_quantile.accepts(operators[0],prefix['consumer'])
+                    and scope.get(area_quantile.STORAGE) else None)
+    if joint_quantile:
+        expected_sampling='bilinear' if joint_quantile==area_quantile.DYNAMIC else 'nearest'
+        if (len(prefix['historical_indices'])!=1 or prefix['derived']
+                or context.parameters.get('sampling','nearest')!=expected_sampling
+                or executor.context.parameters.get('target_grid') is not None):
+            raise ValueError('Areal quantile needs one original native area model and distinct exact original gauge')
+        area_fit,area_proof=area_quantile.inputs(executor.context,prefix['historical_indices'][0],gauge,joint_quantile,prefix['consumer'])
 
     range_projection=(operators==[declared_range.OPERATION] and prefix['consumer'] in declared_range.CONSUMERS)
     range_monthly=range_projection and prefix['consumer']=='fusion.station_grid_monthly_ratio'
@@ -568,15 +605,31 @@ def bind_station_grid_parent(context, executor, prefix):
     median_covariate = operators == [MEDIAN_COVARIATE]
     mean_covariate = operators == [MEAN_COVARIATE]
     legacy_conservative = operators == [LEGACY_CONSERVATIVE]
+    from . import legacy_daily_conservative_station as exact_native_area
+
+    verified_legacy_conservative=(legacy_conservative and
+        executor.context.parameters.get(exact_native_area.KEY) is exact_native_area.TOKEN)
     reproject_covariate = operators == [PROJECT_COVARIATE]
     from .station_grid_nearest_gap import check_route, gap_proof
 
     sampling = context.parameters.get('sampling', 'nearest')
+    scoped_median = median_covariate and prefix['consumer'] in _MEDIAN_STATION_CONSUMERS
+    if scoped_median and (sampling!='nearest' or len(prefix['historical_indices'])!=1 or
+                          actual_records[prefix['sink']]['parameters']):
+        raise ValueError('Native median station needs one original grid, exact nested median and nearest station sampling')
+    median_monthly = scoped_median and prefix['consumer']=='fusion.station_grid_monthly_ratio'
     extremum = _EXTREMA_PAIRS.get((operators[0],prefix['consumer'])) if len(operators) == 1 else None
     if extremum is not None and (sampling != 'nearest' or len(prefix['historical_indices']) != 1 or
                                  actual_records[prefix['sink']]['parameters']):
         raise ValueError('Station model extrema need one original grid, exact reducer and nearest station sampling')
-    extrema_monthly = extremum == 'min'
+    extrema_monthly = extremum is not None and prefix['consumer']=='fusion.station_grid_monthly_ratio'
+    from . import station_grid_native_cubic as native_cubic
+
+    centre_cubic=(operators==[native_cubic.A] and prefix['consumer'] in native_cubic.B)
+    centre_cubic_monthly=centre_cubic and prefix['consumer']=='fusion.station_grid_monthly_ratio'
+    if centre_cubic and (sampling!='nearest' or len(prefix['historical_indices'])!=1 or
+                         actual_records[prefix['sink']]['parameters']):
+        raise ValueError('Native cubic station route needs one unchanged finite kernel, one original grid and the actual station centre')
     nearest_gap = check_route(prefix, operators, sampling)
     from . import station_grid_cubic_gap as cubic
 
@@ -604,7 +657,7 @@ def bind_station_grid_parent(context, executor, prefix):
         raise ValueError('Daily nearest station replay needs one original model, exact UTC labels and a native nearest station sample')
     unsupported = set(operators) - _REPLAYABLE
     if unsupported and not (projection or range_projection or label_selection or areal_affine or median_covariate or mean_covariate or extremum or reproject_covariate
-                            or legacy_conservative or nearest_gap or cubic_gap or linear_gap or daily_aggregation or spike_screen or daily_selection):
+                            or legacy_conservative or centre_cubic or joint_quantile or nearest_gap or cubic_gap or linear_gap or daily_aggregation or spike_screen or daily_selection):
         raise ValueError('No scientifically verified same-support history replay for: ' + ', '.join(sorted(unsupported)))
     if 'bridge.grid_to_points' in operators and actual_records[prefix['sink']]['operation'] != 'bridge.grid_to_points':
         raise ValueError('A sampled grid can enter station fusion only as the explicit model covariate')
@@ -644,6 +697,15 @@ def bind_station_grid_parent(context, executor, prefix):
         if (len(indexes) != 1 or p.get('target_crs') != 'EPSG:4326' or p.get('resampling') != 'nearest'
                 or executor.context.parameters.get('target_grid') is not None or context.parameters.get('sampling','nearest') != 'nearest'):
             raise ValueError('Use one explicit metre-to-EPSG:4326 nearest CRS warp and nearest station sampling on its actual target grid')
+    if (centre_cubic or scoped_median or extremum is not None or mean_covariate
+            or weighted and prefix['consumer']=='fusion.station_grid_affine'):
+        # Before _checked_history inspects numeric arrays, retain any
+        # protected-clock veto even when arriving via a registered context.
+        for i in indexes:
+            clock_method=('Cubic' if centre_cubic else 'Median' if scoped_median else
+                          'Modeled statistic' if extremum is not None or mean_covariate else 'Weighted')
+            native_cubic.reject_protected_clock(raw_sources[i],method=clock_method)
+            native_cubic.reject_protected_clock(scope['historical'][i]['dataset'],method=clock_method)
     if daily_aggregation:
         first, = indexes
         original_12h = semantic_day.check_original(raw_sources[first], v)
@@ -708,7 +770,7 @@ def bind_station_grid_parent(context, executor, prefix):
         cubic.check_native(hs[first], v, method='linear')
     if bounded_nearest:
         cubic.check_native(hs[first], v, method='nearest')
-    if nearest_monthly or (label_selection and prefix['consumer']=='fusion.station_grid_monthly_ratio') or range_monthly or monthly_raster_projection or cubic_monthly or linear_monthly or extrema_monthly:
+    if median_monthly or nearest_monthly or (label_selection and prefix['consumer']=='fusion.station_grid_monthly_ratio') or range_monthly or monthly_raster_projection or cubic_monthly or centre_cubic_monthly or linear_monthly or extrema_monthly:
         prior_days = selected_past.time_bounds.values if label_selection else hs[first].time_bounds.values
         day_begins = pd.DatetimeIndex(prior_days[:,0])
         app_days = selected_app.time_bounds.values if label_selection else canonical_daily_bounds(raw_sources[first]).time_bounds.values
@@ -716,7 +778,7 @@ def bind_station_grid_parent(context, executor, prefix):
                 or not np.array_equal(app_days[:,0], app_days[:,0].astype('datetime64[D]'))
                 or day_begins[0].day != 1 or pd.Timestamp(prior_days[-1,1]).day != 1
                 or set(day_begins.month) != set(range(1,13))):
-            label = 'Raster projection' if monthly_raster_projection or range_monthly else ('Cubic' if cubic_monthly else ('Linear' if linear_monthly else ('Extremum' if extrema_monthly else 'Nearest')))
+            label = 'Raster projection' if monthly_raster_projection or range_monthly else ('Cubic' if cubic_monthly or centre_cubic_monthly else ('Linear' if linear_monthly else ('Extremum' if extrema_monthly else ('Median' if median_monthly else 'Nearest'))))
             raise ValueError(label + ' station monthly ratio needs complete earlier UTC calendar months and whole UTC application days')
     if weighted:
         current_pair = review_native_weighted_pair(context, tuple(canonical_daily_bounds(raw_sources[i]) for i in indexes),
@@ -745,11 +807,20 @@ def bind_station_grid_parent(context, executor, prefix):
             raise ValueError('Prior station-grid replay permits an explicit grid geometry, not application values or dates')
         if conservative:
             _checked_conservative_footprint(raw_sources[first], hs[first], grid, geometry, v)
+        if verified_legacy_conservative:
+            if len(indexes)!=1 or sampling!='nearest':
+                raise ValueError('Exact conservative station affine needs one original area model and a true nearest station')
+            site = exact_native_area.site_proof(grid, point, v)
+            inherited[exact_native_area.KEY] = exact_native_area.TOKEN
+        if centre_cubic:
+            native_cubic.checked_geometry(hs[first],geometry,v)
+            raw_cubic=native_cubic.checked_geometry(raw_sources[first],geometry,v)
+            current_cubic_centres=native_cubic.checked_output(raw_cubic,grid,point,geometry,v,application=True)
         if centre_regrid:
             _checked_centre_target(raw_sources[first], grid, geometry)
         if median_covariate or mean_covariate or extremum:
             _checked_modeled_samples(raw_sources[first], grid, geometry, v, center_mean=mean_covariate,
-                                     extremum=extremum, gauge=point)
+                                     extremum=extremum, gauge=point if scoped_median or extremum else None)
         fixed = [operator for operator in operators if operator in _FIXED_PRECALIBRATIONS]
         if fixed:
             state = executor.context.parameters.get('fitted_state')
@@ -774,6 +845,9 @@ def bind_station_grid_parent(context, executor, prefix):
                        for ds in (canonical_daily_bounds(raw_sources[first]), hs[first])):
                     raise ValueError('Fixed monthly replay of A requires actual left-labelled daily interval starts')
             inherited['fitted_state'] = state
+        if joint_quantile:
+            grid=area_quantile.output(canonical_daily_bounds(raw_sources[first]),grid,v,joint_quantile)
+            inherited.update(area_fit)
         if areal_affine:
             if len(indexes)!=1 or geometry is not None or actual_records[prefix['sink']]['parameters'] or (
                     context.parameters.get('sampling','nearest')!='nearest'):
@@ -808,6 +882,8 @@ def bind_station_grid_parent(context, executor, prefix):
         if projection:
             history_context = replace(history_context,
                 model_constraints=dict(history_context.model_constraints, nonnegative=True))
+        if joint_quantile:
+            history_context=area_quantile.actual_earlier_application(history_context,area_fit,joint_quantile)
         replay = Executor(history_context, executor.registry, account=executor.account, phase=executor.phase,
                           defer_resource_preparation=True)
         historical_records=actual_records
@@ -827,6 +903,8 @@ def bind_station_grid_parent(context, executor, prefix):
         else:
             earlier = (semantic_day.checked_output(hs[first], earlier, v, target)
                        if daily_aggregation else _keep_bounds(earlier, hs[first]))
+        if joint_quantile:
+            earlier=area_quantile.output(hs[first],earlier,v,joint_quantile)
         if range_projection:
             range_prior=declared_range.proof(range_old,earlier,target,v,range_bounds,current=False)
         if areal_affine:
@@ -853,11 +931,15 @@ def bind_station_grid_parent(context, executor, prefix):
             weighted_earlier = prove_native_weighted_result(earlier, v, reviewed_history, phase="historical")
         if conservative:
             _checked_conservative_footprint(raw_sources[first], hs[first], earlier, geometry, v)
+        if verified_legacy_conservative and exact_native_area.site_proof(earlier,target,v)!=site:
+            raise ValueError('Earlier and current same-support model must place station inside the identical target cell')
+        if centre_cubic:
+            earlier_cubic_centres=native_cubic.checked_output(hs[first],earlier,target,geometry,v,application=False)
         if centre_regrid:
             _checked_centre_target(hs[first], earlier, geometry)
         if median_covariate or mean_covariate or extremum:
             _checked_modeled_samples(hs[first], earlier, geometry, v, center_mean=mean_covariate,
-                                     extremum=extremum, gauge=target)
+                                     extremum=extremum, gauge=target if scoped_median or extremum else None)
     projection_proof = None
     if projection:
         projection_proof = dict(
@@ -891,8 +973,18 @@ def bind_station_grid_parent(context, executor, prefix):
                                             grid_history_fields=[scope['historical'][i]['field_id'] for i in indexes],
                                             interval_matching="exact original daily labels and bounds",
                                             application_labels_used_for_fitting=False))
+    if joint_quantile:
+        receipts['station_grid_prior'][area_quantile.RECEIPT]=dict(area_proof,earlier_actual_A_replayed=True)
     if areal_affine:
         receipts['station_grid_prior']['verified_independent_areal_affine_precalibration'] = checked_areal_affine
+    if centre_cubic:
+        receipts['station_grid_prior'][native_cubic.RECEIPT] = dict(
+            current=current_cubic_centres,earlier=earlier_cubic_centres,station_labels_only_from_independent_old_days=True,
+            no_area_or_measurement_claim=True,complete_calendar_months=centre_cubic_monthly)
+    if verified_legacy_conservative:
+        receipts['station_grid_prior'][exact_native_area.RECEIPT] = dict(
+            earlier_days=earlier.sizes["time"],model_site_indices=site, original_gauge_not_area=True
+        )
     if daily_aggregation:
         if not np.array_equal(earlier.time, target.time):
             raise ValueError('Earlier measured station and aggregated background need identical UTC day coverage')
@@ -963,10 +1055,16 @@ def bind_station_grid_parent(context, executor, prefix):
     if median_covariate:
         receipts['station_grid_prior']['modeled_median_support'] = (
             'Numeric medians of complete native model-cell estimates; still a modeled covariate, not a station observation')
+        if scoped_median:
+            receipts['station_grid_prior']['verified_native_median_station'] = dict(
+                source_statistic='median of original model cell means, not destination area mean or measurement',
+                same_true_nested_geometry=True, actual_station_strictly_inside_unique_model_cell=True,
+                complete_calendar_months=median_monthly)
         parameters['_station_median_covariate'] = _VERIFIED_MEDIAN_COVARIATE
     if extremum:
         method = prefix['consumer'].removeprefix('fusion.station_grid_')
-        support, token = _VERIFIED_EXTREMA_COVARIATES[method]
+        support = 'cell_'+extremum
+        token = _VERIFIED_EXTREMA_COVARIATES[method,support]
         receipts['station_grid_prior']['verified_modeled_extremum'] = dict(
             statistic=extremum, support=support, complete_original_modeled_cell_bins=True,
             verified_historical_and_application_bins=True, nearest_unique_station_cell=True,

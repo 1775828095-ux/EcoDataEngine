@@ -1,4 +1,4 @@
-"""Fit QDM only after replaying both actual original modeled fallback streams."""
+"""Fit the exact daily rain QDM/DQM only after replaying both real modeled streams."""
 from dataclasses import replace
 from hashlib import sha256
 
@@ -9,6 +9,8 @@ from ecodata.core.schemas import EcoDataBundle
 
 A = "fusion.series_missing_fallback"
 B = "bias.xsdba_qdm"
+DQM = "bias.xsdba_dqm"
+CONSUMERS={B,DQM}
 DONOR_HISTORY = "fallback_donor_history"
 FILL_COUNT = "ecodata_fallback_actual_fill_count"
 _DONOR_ID = "ecodata_fallback_original_donor_id"
@@ -19,7 +21,7 @@ _TOKEN = object()
 def compile_exact(records, key):
     """Only two live original application streams, no silent upstream reconstruction."""
     row = records[key]
-    if row['operation'] != B or len(row["parents"]) != 1:
+    if row['operation'] not in CONSUMERS or len(row["parents"]) != 1:
         return None
     a = records[row["parents"][0]]
     index = a["parameters"].get("primary_index")
@@ -34,19 +36,19 @@ def compile_exact(records, key):
     if not all(name.startswith("source") and name[6:].isdigit() for name in names):
         return None
     return dict(indices=[int(name[6:]) for name in names], primary_index=index,
-                allow_replay=row["parameters"].get("replay_training_prefix") is not False)
+                consumer=row["operation"],allow_replay=row["parameters"].get("replay_training_prefix") is not False)
 
 
 def filled_history(bundle):
     return [e for e in bundle.history if e.method == A and e.parameters.get("filled", 0)]
 
 
-def require_replay(context):
+def require_replay(context,consumer=B):
     src, = context.sources
     if (filled_history(src) or FILL_COUNT in src.dataset.attrs
             or FILL_COUNT in src.dataset[context.variable].attrs):
         if context.parameters.get(_KEY) is not _TOKEN:
-            raise ValueError("QDM requires same-method earlier replay of both contributing fallback sources")
+            raise ValueError(f"{consumer.rsplit('_',1)[-1].upper()} requires same-method earlier replay of both contributing fallback sources")
 
 
 def _identity(dataset):
@@ -132,6 +134,8 @@ def bind(context, executor, spec):
         _,b0=_daily(raw[j],v,phase="model_current",gaps_allowed=j==i)
         _,b1=_daily(earlier[j],v,phase="model_history",gaps_allowed=j==i)
         cutoff=min(raw[0].time.values[0],raw[1].time.values[0])
+        if params.get("prior_replay_application_start") is not None:
+            cutoff=min(cutoff,np.datetime64(params["prior_replay_application_start"]))
         validate_replay_binding("historical_simulation",earlier[j],raw[j],v,cutoff)
         if b1[-1,1]>b0[0,0]:
             raise ValueError("Fallback histories must be strictly earlier than both live applications")
@@ -158,7 +162,11 @@ def bind(context, executor, spec):
            "actual_earlier_filled_days":earlier_fills,"matched_earlier_pairs":len(to),"same_real_fallback_used":True,
            "used_application_values_for_fitting":False,
            "earlier_day_labels_sha256":sha256(to.astype("<M8[ns]").tobytes()).hexdigest()}
+    proof.update(consumer=spec["consumer"],earlier_reference_untouched=True,
+                 used_unlabeled_application_distribution_for_adjustment=True,
+                 used_acceptance_labels_for_fitting=False)
+    label="verified_native_fallback_"+spec["consumer"].rsplit("_",1)[-1]
     return replace(context,parameters={**params,_KEY:_TOKEN,
         "historical_simulation":old_merged[v].assign_attrs(split="train"),"training_reference":observed[v].assign_attrs(split="train"),
         "calibration_source_id":raw[i].attrs["source_id"],"resource_preparation":{
-            **params.get("resource_preparation",{}),"verified_native_fallback_qdm":proof}})
+            **params.get("resource_preparation",{}),label:proof}})

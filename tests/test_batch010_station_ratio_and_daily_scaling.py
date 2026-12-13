@@ -96,7 +96,7 @@ def test_14_nearest_bridge_ratio_uses_actual_replayed_target_and_both_inputs(tmp
 @pytest.mark.parametrize("bad,reason",[
     ("wrong_unit","(?i)units"),("no_rain_observed","positive"),
     ("same_source","independent source"),("stale","pre-fitted state"),
-    ("prior_no_rain","positive"),("unreviewed_cubic","restricted|limited"),
+    ("prior_no_rain","positive"),("unreviewed_spatial_statistic","restricted|limited"),
     ("actual_parent_no_proof","same-prefix receipt"),
 ])
 def test_14_rejects_unverified_or_zero_information_ratio(bad,reason):
@@ -105,11 +105,11 @@ def test_14_rejects_unverified_or_zero_information_ratio(bad,reason):
         with pytest.raises(ValueError,match=reason):
             UnifiedAlgorithmPipeline(REG).run_graph(runtime(app,gauge,hist),ratio_graph(replay=False),auto_bridge=False)
         return
-    if bad=="unreviewed_cubic":
+    if bad=="unreviewed_spatial_statistic":
         # Exact modern bilinear now has its own positive, causal history test;
         # an unrelated interpolation prefix remains unsupported for this ratio.
         with pytest.raises(ValueError,match=reason):
-            UnifiedAlgorithmPipeline(REG).run_graph(runtime(app,gauge,hist),ratio_graph(spatial="spatial.xarray_cubic"),
+            UnifiedAlgorithmPipeline(REG).run_graph(runtime(app,gauge,hist),ratio_graph(spatial="spatial.xarray_max"),
                                                     auto_bridge=False)
         return
     if bad=="wrong_unit": gauge[VAR].attrs["units"]="degC"

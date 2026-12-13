@@ -230,6 +230,8 @@ class PrimaryWeightedMean:
 
                 check_visible_fixed_peer(context)
                 check_edk_original_peer(context)
+                from .cressman_primary_model_peer import check as check_cressman_original_peer
+                check_cressman_original_peer(context)
                 verified_live_sample_point_peers(context)
                 verified_native_modeled_ratio_peers(context)
                 self._verified_kriging_peers(context)
@@ -335,6 +337,12 @@ class PrimaryWeightedMean:
         if check_edk_original_peer(context):
             ds.attrs.pop("uncertainty_covariance_assumption",None)
             detail["verified_distinct_original_EDK_model_peer"]=True
+        from .cressman_primary_model_peer import check as check_cressman_original_peer
+        if check_cressman_original_peer(context):
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
+            ds.attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            ds[context.variable].attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            detail["verified_distinct_original_Cressman_model_peer"]=True
         return AlgorithmResult(EcoDataBundle(ds,history),self.spec.id,detail)
 
 

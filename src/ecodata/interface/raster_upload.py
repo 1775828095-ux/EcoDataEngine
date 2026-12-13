@@ -87,7 +87,15 @@ class ShapePreservingRaster:
     def compatibility(self,context):
         from ecodata.core.exceptions import SchemaError
 
+        from ecodata.algorithms.pchip_visible_native_cube import native_slices
+
         try:
+            if scope:=native_slices(context):
+                for local in scope[0]:
+                    checked=self.compatibility(local)
+                    if not checked.eligible:
+                        return checked
+                return Compatibility(True,())
             if self._daily_measured_geometry_scope(context) is not None:
                 return Compatibility(True, ())
             local, height, pressure, selected = self._source_plane(context)
@@ -125,6 +133,10 @@ class ShapePreservingRaster:
         return Compatibility(not reasons, tuple(reasons))
 
     def run(self,context):
+        from ecodata.algorithms.pchip_visible_native_cube import native_slices, stacked
+
+        if scope:=native_slices(context):
+            return stacked(context,*scope,self.run)
         if (daily := self._daily_measured_geometry_scope(context)) is not None:
             from ecodata.algorithms.raster_nearest_daily_station import run_daily_station_nearest
             return run_daily_station_nearest(context,daily,self.run,self.spec.id,centre_method=self.spec.id)

@@ -22,7 +22,7 @@ def native_hourly_requested(context, method):
             and field.dims==DIMS)
 
 
-def verified_native_hourly(context, *, for_live_detail_noop=False):
+def verified_native_hourly(context, *, for_live_detail_noop=False, method=None):
     from ecodata.algorithms.raster_reconstruction_task import grid_edges
     from ecodata.engines.units import UnitEngine
     from ecodata.spatial.regridding import uses_unverified_centre_support
@@ -46,12 +46,41 @@ def verified_native_hourly(context, *, for_live_detail_noop=False):
                    and event.parameters.get("selected_steps")==field.sizes["time"]
                    and type(event.parameters.get("original_steps")) is int
                    and event.parameters["original_steps"]>=field.sizes["time"])
-    if (((src.history and not native_subset) or ds.attrs.get("data_role")=="spatiotemporal_reconstruction") and not live_detail
+    from .hourly_raster_station_successors import NATIVE_PROJECTION,NONNEG,NATIVE_MEAN,MEAN
+
+    from .hourly_raster_station_successors import IDW,NATIVE_IDW
+    live_idw=(method=="ffill" and event is not None and event.method==IDW
+             and event.parameters.get("native_fixed_centres_forward_scope") is True
+             and event.parameters.get(NATIVE_IDW) is True and ds.attrs.get(NATIVE_IDW) is True
+             and event.parameters.get("whole_original_gap_hours")*field.sizes["lat"]*field.sizes["lon"]==int(field.isnull().sum())
+             and field.attrs.get("spatial_semantics")=="grid_estimate")
+    if ds.attrs.get(NATIVE_IDW) and not live_idw:
+        raise DAGError("Hourly IDW forward recovery requires actual live numeric IDW at the original UTC centres")
+
+    live_projection=(event is not None and event.method==NONNEG and event.parameters.get(NATIVE_PROJECTION) is True
+                     and event.parameters.get("original_unfilled_cells")==int(field.isnull().sum())
+                     and ds.attrs.get(NATIVE_PROJECTION) is True and not np.any(field.values<0))
+    live_mean=(method=="ffill" and event is not None and event.method==MEAN
+               and event.parameters.get(NATIVE_MEAN) is True and ds.attrs.get(NATIVE_MEAN) is True
+               and event.parameters.get("destination_area_statistic_verified") is False
+               and field.attrs.get("spatial_statistic")=="sample_mean" and field.attrs.get("spatial_semantics")=="grid_estimate")
+    if ds.attrs.get(NATIVE_MEAN) and not live_mean:
+        raise DAGError("Native hourly centre means require the actual live verified mean before bounded forward recovery")
+    from .native_hourly_conservative import A as CONSERVATIVE, RECEIPT as NATIVE_AREA
+
+    live_area=(method=="ffill" and event is not None and event.method==CONSERVATIVE
+              and ds.attrs.get(NATIVE_AREA) is True and event.parameters.get(NATIVE_AREA) is True
+              and event.parameters.get("preserved_cell_means") is True
+              and event.parameters.get("actual_whole_outage_hours")*field.sizes["lat"]*field.sizes["lon"]==int(field.isnull().sum()))
+    if ds.attrs.get(NATIVE_AREA) and not live_area:
+        raise DAGError("Native area forward recovery requires actual live conservative output on its original UTC clock")
+    if (ds.attrs.get(NATIVE_PROJECTION) and not live_projection) or (
+            ((src.history and not (native_subset or live_projection or live_mean or live_area or live_idw)) or ds.attrs.get("data_role")=="spatiotemporal_reconstruction") and not live_detail
             or role not in {"measured","observation","simulation","forecast","model_estimate"}
-            or not ds.attrs.get("source_id") or ds.attrs.get("processing_stage") in {"spatial_regridded","fused","downscaled"}
+            or not ds.attrs.get("source_id") or (not (live_mean or live_idw) and ds.attrs.get("processing_stage") in {"spatial_regridded","fused","downscaled"})
             or not field.attrs.get("physical_variable") or not field.attrs.get("units")
-            or ds.attrs.get("crs")!="EPSG:4326" or field.attrs.get("spatial_semantics")!="cell_mean"
-            or uses_unverified_centre_support(ds,context.variable)):
+            or ds.attrs.get("crs")!="EPSG:4326" or (not (live_mean or live_idw) and (field.attrs.get("spatial_semantics")!="cell_mean"
+            or uses_unverified_centre_support(ds,context.variable)))):
         raise DAGError("Native hourly recovery requires original identified WGS84 cell means, not a derived raster or a promoted station")
     if any(str(attrs.get(key,"")).strip().casefold() in PROTECTED
            for attrs in (ds.attrs,field.attrs) for key in ("split","source_role","data_role")):
@@ -67,7 +96,7 @@ def verified_native_hourly(context, *, for_live_detail_noop=False):
             or any(field.sizes[a]<2 for a in ("lat","lon"))):
         raise DAGError("Native hourly recovery is limited to bounded floating point grids of at least 3 hours and 2×2 cells")
     UnitEngine().parse(field.attrs["units"])
-    for axis in ("lat","lon"):
+    for axis in (() if live_mean or live_idw else ("lat","lon")):
         coord=field.coords.get(axis)
         if coord is None or coord.dims!=(axis,) or not (coord.attrs.get("bounds") or coord.encoding.get("bounds")):
             raise DAGError("Native hourly recovery requires explicit actual fixed cell bounds")
@@ -114,8 +143,34 @@ def complete_live_detail_hours(context,method):
                 actual_detail_receipt_preserved=True)
 
 
+def preserved_centre_mean_phase(context,identifier):
+    from .hourly_raster_station_successors import MEAN,NATIVE_MEAN,FFILL,IDW,NATIVE_IDW
+    from .native_hourly_conservative import A as CONSERVATIVE,RECEIPT as NATIVE_AREA
+
+    if identifier!=FFILL or context.parameters.get("_workflow_calendar_window") is None:
+        return False
+    source,=context.sources
+    if len(source.history)!=1:
+        return False
+    event,=source.history
+    return (event.method==MEAN and event.parameters.get(NATIVE_MEAN) is True
+            or event.method==CONSERVATIVE and event.parameters.get(NATIVE_AREA) is True
+            or event.method==IDW and event.parameters.get(NATIVE_IDW) is True
+                and event.parameters.get("native_fixed_centres_forward_scope") is True)
+
+
 def recover_native_hourly(context, method, identifier):
-    field,mask_name,existing=verified_native_hourly(context)
+    field,mask_name,existing=verified_native_hourly(context,method=method)
+    from .hourly_raster_station_successors import NATIVE_MEAN,NATIVE_IDW
+
+    from .native_hourly_conservative import RECEIPT as NATIVE_AREA
+
+    return recover_checked_hourly_grid(context, method, identifier, field, mask_name, existing,
+                                       max_left_hours=2 if any(field.attrs.get(k) for k in (NATIVE_MEAN,NATIVE_AREA,NATIVE_IDW)) else None)
+
+
+def recover_checked_hourly_grid(context,method,identifier,field,mask_name,existing,*,max_left_hours=None):
+    """Kernel shared only after caller verified the exact fixed spatial/time support."""
     src=context.sources[0];dates=pd.DatetimeIndex(field.time.values)
     rows=field.values.reshape(field.sizes["time"],-1)
     values=rows.copy()
@@ -133,6 +188,11 @@ def recover_native_hourly(context, method, identifier):
         target=target[(target>anchors[0]) & (target<anchors[-1])]
         if not target.size:
             continue
+        if max_left_hours is not None:
+            starts=np.r_[0,np.flatnonzero(np.diff(target)!=1)+1]
+            stop=np.r_[starts[1:],len(target)]
+            target=np.concatenate([target[i:j] for i,j in zip(starts,stop) if j-i<=max_left_hours]
+                                  +[np.array([],dtype=int)])
         candidates=reconstruct(pd.Series(np.where(genuine,row,np.nan),index=dates),method).to_numpy()
         valid=target[np.isfinite(candidates[target])]
         values[valid,cell]=candidates[valid]
@@ -143,8 +203,16 @@ def recover_native_hourly(context, method, identifier):
     report=dict(method=method,native_hourly_grid=True,exact_hourly_UTC=True,per_original_cell=True,
         temporal_extrapolation=False,native_spatial_support=field.attrs["spatial_semantics"],
         retained_values_unchanged=True,filled=total,remaining_missing=int(np.isnan(values).sum()))
+    if max_left_hours is not None:
+        from .native_hourly_conservative import RECEIPT as NATIVE_AREA
+
+        is_area=bool(field.attrs.get(NATIVE_AREA))
+        report.update(live_nested_centre_mean=not is_area,maximum_interior_missing_hours=max_left_hours,
+                      areal_mean_verified=is_area,temporally_estimated_areas_are_not_measurements=True)
     if src.history and src.history[-1].method=="bridge.select_time":
         report["actual_exact_original_hourly_subset"]=True
+    if src.history and src.history[-1].method=="raster_task.nonnegative":
+        report.update(actual_projected_hourly_parent=True,native_nonnegative_PM25_cell_hour_retained=True)
     if total:
         import xarray as xr
         now=xr.DataArray(filled.reshape(field.shape),dims=DIMS,coords=field.coords)

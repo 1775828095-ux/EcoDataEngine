@@ -25,9 +25,10 @@ RESIDUAL="fusion.residual"
 EDK="fusion.kriging_edk"
 NATURAL="station.metpy_natural_neighbor"
 ORDINARY="raster_task.station.pykrige_ordinary"
+REGRESSION="station.pykrige_regression"
 COARSE="raster_task.coarse_consistency"
 CONSERVATIVE=frozenset({"spatial.conservative","spatial.regrid.conservative"})
-PRODUCERS=frozenset({POINTS,RESIDUAL,EDK,NATURAL,ORDINARY})
+PRODUCERS=frozenset({POINTS,RESIDUAL,EDK,NATURAL,ORDINARY,REGRESSION})
 MODEL={"model","model_estimate","forecast","simulation"}
 
 
@@ -182,9 +183,10 @@ def prepare(context, stage, parent):
             raise SchemaError("Coarse solve needs actual same-UTC in-domain live centre values, not a detached or relabelled artifact")
         p[BOUND]=prior
         p["target_grid"]=fine
-        return replace(context,observations=None,target_lat=tuple(fine.lat.values),target_lon=tuple(fine.lon.values),parameters=p)
+        return replace(context,observations=None,auxiliaries=() if method==REGRESSION else context.auxiliaries,
+                       target_lat=tuple(fine.lat.values),target_lon=tuple(fine.lon.values),parameters=p)
     if (any(s.history for s in context.sources) or field is None or field.size>4096 or not _identity(ds)
-            or context.auxiliaries or context.validation_reference is not None):
+            or (context.auxiliaries and method!=REGRESSION) or context.validation_reference is not None):
         raise SchemaError("Centre soft prior needs audited original data, not a detached or preprocessed source")
     # Bounds belong to the independent fine-area stage, not A's centre calculation.
     bare=xr.Dataset(coords={k:(k,fine[k].values.copy(),{a:v for a,v in fine[k].attrs.items() if a!="bounds"})
@@ -212,6 +214,14 @@ def prepare(context, stage, parent):
             from .metpy_original_cohort import validate
             validate(ready)
             identities=(_identity(ds),_identity(context.observations))
+        elif method==REGRESSION:
+            from .gp_observation_interpolation_parent import _collateral
+
+            elevation=_collateral(ready)
+            stations=_validate_measured_sites(context,ds,field,method)
+            if not elevation:
+                raise SchemaError("Regression Kriging soft prior needs independently identified original elevation geometry")
+            identities=(_identity(ds),_identity(stations),elevation)
         elif method==EDK:
             stations=_validate_measured_sites(context,ds,field,method)
             if any(not stations[c].between(ds[k].values[0],ds[k].values[-1]).all()
@@ -277,6 +287,15 @@ def after(context,result,stage):
             from .gp_observation_interpolation_parent import RECEIPT as STATIONS
             if not report.get(STATIONS) or report.get("outside_station_hull_fraction")!=0. or report.get("dropped_records")!=0:
                 raise SchemaError("Natural Neighbor prior needs actual independent in-hull original fitted centres")
+        if method==REGRESSION:
+            from hashlib import sha256
+            from .gp_observation_interpolation_parent import RECEIPT as STATION_FIT
+
+            fit=report.get(STATION_FIT) or {}
+            if (report.get("verified_observation_epoch")!=str(f.time.values)
+                    or report.get("auxiliary_used") is not True or report.get("test_used_for_fitting") is not False
+                    or not fit.get("station_keys") or fit.get("regression_elevation_fingerprint")!=sha256(proof["origins"][2].encode()).hexdigest()):
+                raise SchemaError("Area soft prior requires actual Regression Kriging with its independent measured stations and geographic elevation, not a replacement")
         if method==ORDINARY and (report.get("boundary_extended_pixels")!=0 or
                 report.get("conditional_kriging_variance_not_total_error") is not True):
             raise SchemaError("Raster Ordinary prior needs actual bounded in-domain original centre estimates")

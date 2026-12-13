@@ -1,5 +1,5 @@
 """Recognize independently issued intermediate and final raster centre geometry files."""
-from ecodata.algorithms.metpy_centre_handoff import ALLOWED,INTERMEDIATE,ORDINARY,FINAL,NATURAL
+from ecodata.algorithms.metpy_centre_handoff import ALLOWED,CONSUMERS,INTERMEDIATE,NATURAL
 
 
 def ordinary_route(graph):
@@ -7,10 +7,30 @@ def ordinary_route(graph):
     if len(steps)!=2:
         return None
     a,b=steps
-    if (b["algorithm"] in {ORDINARY,FINAL} and a["algorithm"] in ALLOWED[b["algorithm"]] and graph["output"]==b["id"]
+
+    if (((b["algorithm"] in CONSUMERS and a["algorithm"] in ALLOWED[b["algorithm"]])
+          or modeled_measured_residual(a,b)) and graph["output"]==b["id"]
             and len(a["parents"])==1 and a["parents"][0].startswith("source:") and b["parents"]==[a["id"]]):
         return a,b
     return None
+
+
+def modeled_measured_residual(a,b):
+    return ((a["algorithm"],b["algorithm"]) in {
+        ("spatial.regrid.nearest","station.metpy_cressman"),
+        ("spatial.regrid.bilinear","station.metpy_cressman"),
+        ("raster_task.station.metpy_linear","station.metpy_cressman"),
+        ("raster_task.spatial.xarray_cubic","station.metpy_barnes"),
+        ("raster_task.spatial.xarray_cubic","station.metpy_linear"),
+        ("spatial.xarray_mean","station.metpy_linear"),
+        ("spatial.xarray_mean","station.pykrige_regression"),
+        ("spatial.regrid.conservative","station.metpy_barnes"),
+        ("spatial.conservative","station.pykrige_universal"),
+        ("spatial.xarray_mean","station.pykrige_universal"),
+        ("raster_task.spatial.bilinear","station.metpy_barnes"),
+        ("spatial.xarray_cubic","station.metpy_cressman"),
+        ("raster_task.fusion.idw","station.metpy_linear"),
+    })
 
 
 def bind_targets(graph,sources,resources):
@@ -36,7 +56,7 @@ def bind_targets(graph,sources,resources):
                          and {"lat","lon"}<=set(source.get("field_profile",{}).get("dimensions",()))]
     if INTERMEDIATE not in resources and not candidates[INTERMEDIATE]:
         return ()
-    if a["algorithm"]==NATURAL:
+    if a["algorithm"]==NATURAL or modeled_measured_residual(a,b):
         candidates["observations"]=[source for source in sources if source["id"]!=root["id"]
             and source.get("resource_role")=="observations" and is_measured_station_parent(source)
             and _linked(source,roots) and _variable_matches(source,roots)]
@@ -52,6 +72,8 @@ def bind_targets(graph,sources,resources):
     stages=((a,INTERMEDIATE),(b,"target_grid"))
     if a["algorithm"]==NATURAL:
         stages+=((a,"observations"),)
+    elif modeled_measured_residual(a,b):
+        stages+=((b,"observations"),)
     added=tuple(dict(node=node["id"],role=role,field=scoped[role])
                 for node,role in stages if role not in resources)
     resources.update(scoped)

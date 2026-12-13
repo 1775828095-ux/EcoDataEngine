@@ -20,14 +20,14 @@ WARP = "bridge.reproject_crs"
 SCOPES = {
     AREA: {"bias.xsdba_eqm","bias.xsdba_qdm","bias.xsdba_dqm","bias.xsdba_scaling"},
     LEGACY_AREA: {"bias.xsdba_scaling","bias.xsdba_qdm","bias.xsdba_dqm","bias.xsdba_eqm"},
-    MEDIAN: {"bias.xsdba_dqm","bias.xsdba_scaling","bias.xsdba_eqm","bias.xsdba_qdm"},
-    "spatial.xarray_mean": {"bias.xsdba_dqm","bias.xsdba_qdm","bias.xsdba_eqm"},
-    CUBIC: {"bias.xsdba_qdm"},
-    "spatial.xarray_min": {"bias.xsdba_qdm","bias.xsdba_eqm","bias.xsdba_scaling","bias.xsdba_dqm"},
-    "spatial.xarray_max": {"bias.xsdba_qdm","bias.xsdba_eqm","bias.xsdba_dqm"},
-    "spatial.bilinear": {"bias.xsdba_eqm"}, "spatial.regrid.bilinear": {"bias.xsdba_eqm"},
-    "spatial.regrid.nearest": {"bias.xsdba_dqm","bias.xsdba_eqm"},
-    "spatial.nearest": {"bias.xsdba_qdm","bias.xsdba_eqm"},
+    MEDIAN: {"bias.xsdba_dqm","bias.xsdba_scaling","bias.xsdba_eqm","bias.xsdba_qdm","bias.xsdba_extreme"},
+    "spatial.xarray_mean": {"bias.xsdba_dqm","bias.xsdba_qdm","bias.xsdba_eqm","bias.xsdba_extreme"},
+    CUBIC: {"bias.xsdba_qdm","bias.xsdba_eqm"},
+    "spatial.xarray_min": {"bias.xsdba_qdm","bias.xsdba_eqm","bias.xsdba_scaling","bias.xsdba_dqm","bias.xsdba_extreme"},
+    "spatial.xarray_max": {"bias.xsdba_qdm","bias.xsdba_eqm","bias.xsdba_dqm","bias.xsdba_extreme"},
+    "spatial.bilinear": {"bias.xsdba_eqm"}, "spatial.regrid.bilinear": {"bias.xsdba_eqm","bias.xsdba_extreme"},
+    "spatial.regrid.nearest": {"bias.xsdba_dqm","bias.xsdba_eqm","bias.xsdba_qdm"},
+    "spatial.nearest": {"bias.xsdba_qdm","bias.xsdba_eqm","bias.xsdba_extreme"},
     WARP: {"bias.xsdba_scaling","bias.xsdba_dqm"},
 }
 _KEY = "_actual_scoped_spatial_quantile_replay"
@@ -174,7 +174,7 @@ def checked_replay(geometry, original, previous, measured, live, replayed, varia
         elif not np.allclose(f.values,expected,atol=1e-8,rtol=0):
             raise ValueError("Spatial quantile fit requires the actual verified numerical output on both application and prior")
     receipt = {"independent_measured_values_used_only_for_fitting": True,
-               "uses_unlabeled_application_distribution_for_adjustment": consumer in {"bias.xsdba_dqm","bias.xsdba_qdm"},
+               "uses_unlabeled_application_distribution_for_adjustment": consumer in {"bias.xsdba_dqm","bias.xsdba_qdm","bias.xsdba_extreme"},
                "used_acceptance_labels_for_fitting": False,
                "actual_application_and_earlier_kernels_checked": True,
                "native_layout_sha256": sha256(b"".join(np.asarray(axes[a][0], dtype="<f8").tobytes()

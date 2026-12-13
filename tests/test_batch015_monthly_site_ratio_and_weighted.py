@@ -108,7 +108,7 @@ def test_monthly_site_replay_fails_closed(bad,reason):
     if bad=="wrong_position":
         kwargs["verified_station_target"]=runtime(app,gauge).parameters["verified_station_target"]
         gauge=gauge.assign_coords(lon=gauge.lon+.015)
-    if bad=="other_grid_method":a="spatial.bilinear"
+    if bad=="other_grid_method":a="spatial.xarray_max"
     with pytest.raises(ValueError,match=reason):
         p.run_graph(runtime(app,gauge,hist,**kwargs),monthly_graph(a,replay=bad!="no_replay"),auto_bridge=False)
 

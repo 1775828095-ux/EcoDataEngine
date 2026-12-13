@@ -32,7 +32,15 @@ def daily_projection_inputs(context):
     if (role(src) not in {"model_estimate","simulation","forecast","model"}
             or role(peer) not in {"measured","observed","observation","measurement","in_situ"}):
         raise ValueError("Daily coarse projection requires modeled input and independently measured coarse coverage")
+    from .native_complete_constrained_hours import KEY,preflight
+
+    native_hourly=context.parameters.get(KEY) is True
     def support(ds):
+        if native_hourly:
+            _,b=preflight(ds,name)
+            if b is None:
+                raise ValueError("Original measured hourly coarse support must be a real bounded interval")
+            return b.name,b.values
         clock=ds.time
         bounds=clock.attrs.get("bounds") or clock.encoding.get("bounds")
         meaning=ds[name].attrs.get("temporal_semantics",ds.attrs.get("temporal_semantics"))
@@ -82,7 +90,9 @@ def daily_projection_output(context, projection, plan, started, *, anchored=Fals
     merged[bounds]=source[bounds]
     merged.time.attrs={**source.time.attrs,"bounds":bounds}
     merged.time.encoding={k:v for k,v in source.time.encoding.items() if k != "bounds"}
-    scope=dict(native_daily_solves=len(out))
+    from .native_complete_constrained_hours import KEY
+
+    scope=({"native_hourly_solves":len(out)} if context.parameters.get(KEY) is True else {"native_daily_solves":len(out)})
     if anchored:
         from .raster_reconstruction_task import grid_edges, overlap_weights
         from scipy import sparse

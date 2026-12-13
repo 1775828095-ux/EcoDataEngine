@@ -304,11 +304,20 @@ class SeriesMissingFallback:
             from .modeled_spatial_fallback import checked as checked_spatial_fill
 
             checked_spatial_fill(context)
+            from .station_snapshot_fallback import checked as checked_station_snapshot
+
+            checked_station_snapshot(context)
         except (KeyError,ValueError,SchemaError,SemanticError) as exc:return Compatibility(False,(str(exc),))
         return Compatibility(True,())
     def no_operation(self, context):
         from .station_fallback import SCOPE
+        from .station_snapshot_fallback import checked as checked_station_snapshot
 
+        if len(context.sources)==2 and (i:=context.parameters.get("primary_index")) in (0,1):
+            if (np.isfinite(context.sources[i].dataset[context.variable]).all() and self.compatibility(context).eligible
+                    and checked_station_snapshot(context)):
+                return dict(status="SKIPPED_NO_NEW_INFORMATION",reason="Verified primary snapshot already has all actual values",
+                            preserved_source_index=i,executed=False)
         if SCOPE in context.parameters and self.compatibility(context).eligible:
             i = context.parameters['primary_index']
             a = context.sources[i].dataset[context.variable]
@@ -325,9 +334,16 @@ class SeriesMissingFallback:
         if len(context.sources)==2 and (i:=context.parameters.get("primary_index")) in (0,1):
             from .calendar_site_fallback import CALENDAR, verified_calendar_fallback
 
-            from .native_modeled_fallback import DONORS,checked_modeled_fallback
+            from .native_modeled_fallback import DONORS,ORDINARY3D,checked_modeled_fallback
             from .modeled_spatial_fallback import BOUND as SPATIAL_FILL, checked as checked_spatial_fill
 
+            primary_history=context.sources[i].history
+            finite_primary=np.isfinite(context.sources[i].dataset[context.variable]).all()
+            if (primary_history and primary_history[-1].method==ORDINARY3D and finite_primary
+                    and self.compatibility(context).eligible and checked_modeled_fallback(context,1-i)):
+                return dict(status="SKIPPED_NO_NEW_INFORMATION",preserved_source_index=i,executed=False,
+                            reason="Live Ordinary3D already has every original target height/cell at the matched UTC",
+                            retained_values=context.sources[i].dataset[context.variable].size)
             donor_history=context.sources[1-i].history
             if (SPATIAL_FILL in context.parameters and "_workflow_calendar_window" not in context.parameters
                     and np.isfinite(context.sources[i].dataset[context.variable]).all()
@@ -367,6 +383,15 @@ class SeriesMissingFallback:
         output[variable].attrs=dict(a.attrs)
         replaced = ~np.isfinite(a) & np.isfinite(b)
         report = dict(primary_index=i, filled=int(replaced.sum()), retained_values_unchanged=True)
+        from .station_snapshot_fallback import MASK as SNAP_MASK, checked as checked_station_snapshot
+
+        if snapshot:=checked_station_snapshot(context):
+            output[SNAP_MASK]=replaced.astype("uint8").assign_attrs(
+                units="1",long_name="Native modeled gaps estimated by live same-UTC station prediction")
+            output[variable].attrs["modeled_fallback_mask"]=SNAP_MASK
+            for attrs in (output.attrs,output[variable].attrs):
+                attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            report.update(snapshot)
         from .modeled_spatial_fallback import MASK as SPATIAL_FILL_MASK, checked as checked_spatial_fill
 
         if spatial:=checked_spatial_fill(context):

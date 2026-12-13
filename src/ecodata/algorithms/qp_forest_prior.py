@@ -20,6 +20,14 @@ B_STATIONS="qp_independent_station_observations"
 
 
 def bind(context):
+    from .universal3d_area_qp import KEY as UNIVERSAL_QP, bind as bind_universal
+
+    if context.parameters.get(UNIVERSAL_QP) is not None:
+        return bind_universal(context,B_STATIONS)
+    from .qp_hourly_nearest_prior import KEY as HOURLY_QP, bind as bind_hourly
+
+    if context.parameters.get(HOURLY_QP) is not None:
+        return bind_hourly(context,B_STATIONS)
     from .qp_nearest_center_prior import KEY as EXACT_NEAREST, bind as bind_nearest
 
     if context.parameters.get(EXACT_NEAREST) is not None:

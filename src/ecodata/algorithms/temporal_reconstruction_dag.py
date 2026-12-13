@@ -71,7 +71,7 @@ class TemporalBaseline:
             from ecodata.core.exceptions import EcoDataError
 
             try:
-                verified_native_hourly(context)
+                verified_native_hourly(context,method=self.method)
             except (DAGError,EcoDataError,ValueError,TypeError,KeyError) as error:
                 return Compatibility(False,("Continuous per-entity time series or verified native hourly grid required: " + str(error),))
             return Compatibility(True,())

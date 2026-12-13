@@ -11,6 +11,8 @@ from ecodata.core.schemas import EcoDataBundle
 A = "fusion.uncertainty_weighted"
 B = "bias.xsdba_extreme"
 QUANTILES = {"bias.xsdba_eqm", "bias.xsdba_dqm", "bias.xsdba_qdm"}
+SCALING = "bias.xsdba_scaling"
+FIT_METHODS = QUANTILES | {SCALING}
 SECOND_HISTORY = "inverse_variance_second_history"
 TOKEN_KEY = "_verified_native_inverse_variance_extreme"
 TOKEN = object()
@@ -21,7 +23,7 @@ QUANTILE_TOKEN = object()
 def compile_exact(records,key):
     """Only an actual live two-model inverse-variance fusion without intervening edges."""
     b=records[key]
-    if b["operation"] not in QUANTILES | {B} or len(b["parents"])!=1:
+    if b["operation"] not in FIT_METHODS | {B} or len(b["parents"])!=1:
         return None
     a=records[b["parents"][0]]
     if (a["operation"]!=A or a["parameters"] or len(a["parents"])!=2
@@ -155,14 +157,15 @@ def bind(context,executor,spec):
            source_ids=[d.attrs["source_id"] for d in current],independent_measured_source_id=reference.attrs["source_id"],
            declared_independent_error_groups=current_groups,
            used_application_values_for_historical_model_gauge_fit=False,
-           uses_unlabeled_application_distribution_for_adjustment=consumer!="bias.xsdba_eqm",
+           uses_unlabeled_application_distribution_for_adjustment=consumer not in {SCALING,"bias.xsdba_eqm"},
            used_acceptance_labels_for_fitting=False,output_uncertainty_preserved=False)
     if consumer==B:
         # Preserve the older receipt for known readers. "fitting" refers to
         # the historical model-vs-gauge pair, not the application-only tail.
         proof.update(used_application_values_for_fitting=False,uncertainty_propagated_through_extreme_fit=False)
     key,token=(TOKEN_KEY,TOKEN) if consumer==B else (QUANTILE_TOKEN_KEY,QUANTILE_TOKEN)
-    evidence="verified_native_weighted_extreme" if consumer==B else "verified_native_weighted_quantile"
+    evidence=("verified_native_weighted_extreme" if consumer==B else
+              "verified_native_weighted_scaling" if consumer==SCALING else "verified_native_weighted_quantile")
     return replace(context,parameters={**p,key:token,
         "historical_simulation":old.dataset[v].assign_attrs(split="train"),
         "training_reference":reference[v].assign_attrs(split="train"),

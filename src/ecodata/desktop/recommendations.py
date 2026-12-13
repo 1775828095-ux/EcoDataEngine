@@ -560,6 +560,26 @@ def field_workflow_option(entry, task):
             continue
         consumers = [(node["algorithm"], pos) for node in option["graph"]["nodes"]
                      for pos, parent in enumerate(node["parents"]) if parent == src["id"]]
+        from ecodata.algorithms import station_snapshot_fallback as exact_fallback
+        from .workflow_auto_ports import _linked,_variable_matches
+
+        modeled_fallback=exact_fallback.public_roots(option["graph"])
+        if (modeled_fallback and modeled_fallback[2]==src["id"] and len(consumers)==1
+                and consumers[0][0]==exact_fallback.B and src.get("resource_role")==exact_fallback.ROLE
+                and src.get("ecodata_resource_provenance")=="model_estimate"):
+            original=next((x for x in sources if x["id"]==modeled_fallback[1]),None)
+            if original and _linked(src,(original,)) and _variable_matches(src,(original,)):
+                continue  # The local binder verifies the actual original physical extent and role.
+        from ecodata.algorithms import fallback_snapshot_affine as modeled_affine
+
+        actual_gap=modeled_affine.public_pair(option["graph"])
+        if (actual_gap is not None and actual_gap[1]==src["id"]
+                and consumers==[(modeled_affine.FALLBACK,actual_gap[2])]
+                and src.get("resource_role")==modeled_affine.DONOR
+                and src.get("ecodata_resource_provenance") in {"forecast","simulation","model","model_estimate"}):
+            primary=next((x for x in sources if x["id"]==actual_gap[0]),None)
+            if primary and _linked(src,(primary,)) and _variable_matches(src,(primary,)):
+                continue  # The exact native binder verifies identity, actual instants, support and fills.
         from ecodata.algorithms.station_affine_measured_fallback import public_pair as affine_backup_pair
         if ((backup:=affine_backup_pair(option["graph"])) is not None and backup[2]==src["id"]
                 and len(consumers)==1 and is_measured_station_parent(src)

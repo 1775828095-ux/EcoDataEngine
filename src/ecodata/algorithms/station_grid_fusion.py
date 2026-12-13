@@ -19,10 +19,19 @@ GRID_SUPPORTS={'cell_mean','grid_estimate'}
 # Internal capability issued only after checking actual current and historical
 # native medians over the same complete modeled cells.
 _VERIFIED_MEDIAN_COVARIATE = object()
+_MEDIAN_STATION_CONSUMERS = frozenset({"fusion.station_grid_affine","fusion.station_grid_monthly_ratio"})
 # Issued only inside the specific registered replay, after verifying both
 # active and historic modeled cell bins. Public graph metadata cannot mint it.
-_VERIFIED_EXTREMA_COVARIATES = {"monthly_ratio": ("cell_min", object()),
-                              "affine": ("cell_max", object())}
+_VERIFIED_EXTREMA_COVARIATES = {("monthly_ratio","cell_min"): object(),
+                              ("monthly_ratio","cell_max"): object(),
+                              ("affine","cell_max"): object(),
+                              ("affine","cell_min"): object()}
+
+
+def _verified_extremum(method,params):
+    token=params.get('_station_extrema_covariate')
+    return next((support for (consumer,support),scope in _VERIFIED_EXTREMA_COVARIATES.items()
+                 if consumer==method and token is scope),None)
 STATION_GRID_ALGORITHMS=frozenset('fusion.station_grid_'+method for method in ('ratio','monthly_ratio','affine'))
 _MEASURED={'measured', 'observation', 'observations', 'station_observations'}
 _RESERVED={'test','final_test','external_test','holdout','heldout','formal','validation','independent_validation',
@@ -194,10 +203,9 @@ class StationGridFusion:
         missing=[i for i, dataset in enumerate(datasets) if variable not in dataset]
         if missing:raise ValueError(f'Station/grid inputs {missing} are missing requested field {variable}')
         points=[d for d in datasets if d[variable].attrs.get('spatial_semantics')=='point']
-        median = (self.method == 'ratio' and
+        median = ((self.method == 'ratio' or self.spec.id in _MEDIAN_STATION_CONSUMERS) and
                   context.parameters.get('_station_median_covariate') is _VERIFIED_MEDIAN_COVARIATE)
-        kind, capability = _VERIFIED_EXTREMA_COVARIATES.get(self.method, (None, None))
-        extremum = kind if capability is not None and context.parameters.get('_station_extrema_covariate') is capability else None
+        extremum = _verified_extremum(self.method,context.parameters)
         if extremum and context.parameters.get('sampling') != 'nearest':
             raise ValueError('Modeled cell extrema require verified nearest station sampling')
         supports = GRID_SUPPORTS | ({'cell_median'} if median else set()) | ({extremum} if extremum else set())
@@ -322,19 +330,26 @@ class StationGridFusion:
             raise ValueError('No actual missing station day has a finite independent grid-based estimate')
         ds[v].attrs['output_kind']='Mixed station observations and grid-informed point estimates; never raw cell values relabelled as observations'
         proof = context.parameters.get('_checked_station_grid_replay') or {}
-        _, extrema_token = _VERIFIED_EXTREMA_COVARIATES.get(self.method, (None, None))
-        verified_extrema = (extrema_token is not None
-                            and context.parameters.get('_station_extrema_covariate') is extrema_token)
+        verified_extrema = _verified_extremum(self.method,context.parameters) is not None
         observed_fallback=proof.get('verified_native_observed_station_fallback')
         areal_monthly = (self.method == 'monthly_ratio' and
                          (proof.get('verified_independent_areal_affine_precalibration') or {}).get('monthly_missing_station_fit') is True)
-        if proof.get('actual_earlier_detail_replay') is True or verified_extrema or observed_fallback or areal_monthly:
+        from .legacy_daily_conservative_station import RECEIPT as CONSERVATIVE
+        area_affine = self.method == 'affine' and bool(proof.get(CONSERVATIVE))
+        from .station_grid_native_cubic import RECEIPT as CUBIC_CENTRES
+        cubic_model = self.method in {'ratio','affine','monthly_ratio'} and bool(proof.get(CUBIC_CENTRES))
+        from .station_grid_areal_quantile import RECEIPT as AREAL_QUANTILE
+
+        quantile_model=bool(proof.get(AREAL_QUANTILE))
+        median_model = self.spec.id in _MEDIAN_STATION_CONSUMERS and bool(proof.get('verified_native_median_station'))
+        if (proof.get('actual_earlier_detail_replay') is True or verified_extrema or observed_fallback
+                or areal_monthly or area_affine or cubic_model or median_model or quantile_model):
             # The persisted per-day recovery mask distinguishes the original
             # surveyed observations and model estimates. Never tag the mixed
             # product or its estimated days as an independently measured field.
             ds.attrs['source_role']='mixed_station_observations_and_model_estimates'
             ds[v].attrs['source_role']='mixed_station_observations_and_model_estimates'
-        if verified_extrema or observed_fallback or areal_monthly:
+        if verified_extrema or observed_fallback or areal_monthly or area_affine or cubic_model or median_model or quantile_model:
             # Persisted mixed products cannot auto-bind as a new original
             # gauge on the next scan. Source IDs and masks still identify
             # the contributors and exactly which days were reconstructed.

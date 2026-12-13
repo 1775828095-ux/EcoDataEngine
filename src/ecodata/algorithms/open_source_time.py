@@ -32,6 +32,27 @@ def _actual_station_ratio_rate(context):
     return source
 
 
+def _verified_affine_monthly(context):
+    from .xclim_monthly_support import _one_month
+
+    p=context.parameters
+    if p.get("_station_affine_native_monthly") is not True:
+        return None
+    source=_actual_station_ratio_rate(context)
+    if source is None:
+        return None
+    a=source[context.variable]
+    if (not _one_month(p.get("target_frequency"))
+            or (p.get("statistic"),p.get("temporal_semantics"))!=("mean","interval_mean")
+            or a.attrs.get("temporal_semantics") not in {"accumulation","rate","interval_mean"}
+            or a.attrs.get("physical_variable")!="precipitation_amount"):
+        raise SchemaError("Affine mixed-station calendar needs actual daily mm/day rates averaged over whole UTC months, not sums of rates")
+    count=p.get("_station_ratio_executed_fill_count")
+    if type(count) is not int or count<1:
+        raise SchemaError("Affine station monthly statistics need genuine model-filled original missing days")
+    return source
+
+
 def _actual_prior_station_ratio_rate(context):
     """Recognize a live prior-series product without treating its rate as an amount."""
     from ecodata.engines.units import UnitEngine
@@ -269,6 +290,7 @@ class XclimStatisticsPlugin:
         try:
             _verified_rain_monthly_integral(context)
             _verified_calendar_recovery_integral(context)
+            _verified_affine_monthly(context)
         except (SchemaError, ValueError, KeyError, TypeError) as exc:
             reasons.append(str(exc))
         repairs = _actual_daily_repair_station_rate(context)
@@ -313,6 +335,7 @@ class XclimStatisticsPlugin:
         options = {k: p[k] for k in ("statistic", "target_frequency", "threshold", "comparison") if k in p}
         options["temporal_semantics"] = p.get("temporal_semantics", a.attrs.get("temporal_semantics"))
         periods = None
+        affine_monthly=_verified_affine_monthly(context)
         calendar = _verified_calendar_recovery_integral(context)
         integrated_rate = _verified_rain_monthly_integral(context) or calendar is not None
         repairs = _actual_daily_repair_station_rate(context)
@@ -322,7 +345,7 @@ class XclimStatisticsPlugin:
         scoped_month = (_one_month(options["target_frequency"])
                         and options["statistic"] in {"mean","sum","accumulation"}
                         and ((repairs is not None and repairs[2] in _COMPLETE_MONTH_REPAIRS) or fallback is not None))
-        if p.get("ape_complete_periods") or integrated_rate or scoped_month:
+        if p.get("ape_complete_periods") or integrated_rate or scoped_month or affine_monthly is not None:
             from .ape_capabilities import complete_daily_periods
 
             meaning = options["temporal_semantics"]
@@ -334,7 +357,7 @@ class XclimStatisticsPlugin:
                 raise SchemaError("APE period aggregation requires interval totals or interval means with a matching statistic")
             try:
                 source = context.sources[0].dataset
-                if integrated_rate or scoped_month:
+                if integrated_rate or scoped_month or affine_monthly is not None:
                     from .station_grid_fusion import canonical_daily_bounds, declared_utc_day
 
                     source = canonical_daily_bounds(source)
@@ -447,6 +470,15 @@ class XclimStatisticsPlugin:
             report["upstream_daily_month_mean_fills"] = calendar_days
         if station_days is not None:
             report["upstream_daily_station_fills"] = station_days
+        if affine_monthly is not None:
+            if station_days is None:
+                raise SchemaError("Affine mixed-station aggregation lost original estimated-day provenance")
+            role="mixed_station_observations_and_model_estimates"
+            for meta in (output.attrs,output[context.variable].attrs):
+                meta.update(source_role=role,ecodata_resource_provenance=role)
+                for key in ("ecodata_resource_role","ecodata_resource_for","ecodata_resource_variable","workflow_resource_role"):
+                    meta.pop(key,None)
+            report["modeled_affine_days_are_not_original_measurements"]=True
         if repair_days is not None:
             report["upstream_" + repairs[2] + "_fills"] = repair_days
         if measured_days is not None:
@@ -462,6 +494,12 @@ class XclimStatisticsPlugin:
 
         report.update(attest_monthly_mean(context,output,report))
         result = finish(context, self.spec, output, report, started)
+        if affine_monthly is not None:
+            # The common finish restores shared source attrs. Do not let a
+            # current original gauge resource role survive onto a mixed mean.
+            for meta in (result.data.dataset.attrs,result.data.dataset[context.variable].attrs):
+                for key in ("ecodata_resource_role","ecodata_resource_for","ecodata_resource_variable","workflow_resource_role"):
+                    meta.pop(key,None)
         if measured_days is not None:
             result.data.dataset[context.variable].attrs["source_fallback_measured_utc_days"] = "independent_fallback_observed_utc_day"
         if station_rate_mean or repairs is not None or calendar_days is not None:

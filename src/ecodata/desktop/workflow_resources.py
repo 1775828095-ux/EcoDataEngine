@@ -16,8 +16,10 @@ _TERRAIN_PORTS = {
     "reference_air_temperature": ("air_temperature", "K", "temperature_reference"),
     "target_air_temperature": ("air_temperature", "K", "temperature"),
 }
-WORKFLOW_RESOURCE_ROLES = ("target_grid", "raster_idw_target_grid", "raster_bilinear_target_grid", "cubic_target_grid", "raster_cubic_target_grid", "centre_intermediate_target_grid", "target_time", "sample_points", "observations", "auxiliary", "coarse_reference",
-                           "training_reference", "historical_simulation", "historical_secondary_station_simulation", "fitted_state",
+WORKFLOW_RESOURCE_ROLES = ("target_grid", "raster_idw_target_grid", "raster_bilinear_target_grid", "raster_nearest_target_grid", "cubic_target_grid", "raster_cubic_target_grid", "centre_intermediate_target_grid", "target_time", "sample_points", "observations", "auxiliary", "coarse_reference",
+                           "training_reference", "historical_simulation", "historical_secondary_station_simulation", "primary_weighted_eqm_earlier_other_model", "historical_station_observations", "fallback_donor_history",
+                           "ordinary_independent_background_observations",
+                           "ordinary_residual_target_grid", "station_area_calibration_model", "station_area_calibration_reference", "fitted_state", "modeled_fallback_primary", "native_affine_fallback_donor",
                            "output_uncertainty", "station_series_target", "calibration_observations", "gp_independent_station_observations",
                            "edk_independent_station_observations", "rf_background_independent_station_observations", *_TERRAIN_PORTS)
 _PROTECTED = {"test", "final_test", "holdout", "heldout", "formal", "validation", "independent_validation"}
@@ -545,7 +547,7 @@ def _fit_direct_station_ratio(primary, history, reference, variable, cutoff, *, 
 def attach_resources(context, declared, scan, graph, registry, primary_row, stack, *,
                      full, sample_window=None, sample_phase=None, use_catalogue=True, uploaded_grid_history=None):
     from ecodata.algorithms.platform_search import make_context
-    from ecodata.algorithms.prior_graph_replay import enabled_graph, validate_replay_binding
+    from ecodata.algorithms.prior_graph_replay import bounded_nearest_eqm_graph, enabled_graph, validate_replay_binding
 
     variable = context.variable
     matching = [bundle.dataset for bundle in context.sources if variable in bundle.dataset]
@@ -573,6 +575,12 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
     idw_affine = any(node["algorithm"] == "bias.station_affine" and len(node["parents"]) == 1
                      and nodes.get(node["parents"][0], {}).get("algorithm") == "fusion.idw"
                      for node in nodes.values())
+    from ecodata.algorithms import station_snapshot_fallback
+
+    snapshot_path=station_snapshot_fallback.public_roots(graph)
+    idw_snapshot=bool(snapshot_path and snapshot_path[0] in ({station_snapshot_fallback.IDW}|station_snapshot_fallback.METPY)
+                      and len(context.sources)==2 and any(s.dataset.attrs.get("ecodata_resource_role")==station_snapshot_fallback.ROLE
+                                                           for s in context.sources))
     idw_measured_source = None
     terrain = {role: found.pop(role) for role in tuple(found) if role in _TERRAIN_PORTS}
     has_grid_history = bool(grid_history) or uploaded_grid_history is not None
@@ -671,7 +679,12 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
             receipts["grid_training_pairs"] = evidence
     deferred_coarse = None
     projection_on_upstream = any(node["algorithm"] == "raster_task.coarse_consistency" for node in graph["nodes"])
+    from ecodata.algorithms.native_grid_station_prior import public as c12_station_grid_public
+    from ecodata.algorithms.station_grid_native_cubic import reject_protected_clock as c12_reject_protected_clock
+
     for role, (ds, receipt) in found.items():
+        if (c12_station_grid_public(graph) or bounded_nearest_eqm_graph(graph)) and role in {"training_reference","historical_simulation"}:
+            c12_reject_protected_clock(ds,method="Grid station prior")
         reject_protected(ds)
         if (sample_window is not None and role not in _PRIOR
                 and not (role == "auxiliary" and "grid_training_pairs" in receipts)):
@@ -721,10 +734,13 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
                 for node in graph["nodes"])
             # The generic normalized table deliberately does not copy file attrs.
             # This live scoped route needs the real original measured-file identity.
-            if idw_affine:
+            if idw_affine or idw_snapshot:
                 idw_measured_source = ds.attrs.get("source_id")
                 if not isinstance(idw_measured_source, str) or not idw_measured_source.strip():
-                    raise ValueError("IDW affine requires identified original interpolation measurements")
+                    raise ValueError("Scoped IDW requires identified original interpolation measurements")
+                if idw_snapshot and any(idw_measured_source.strip().casefold()==str(b.dataset.attrs.get("source_id","")).strip().casefold()
+                                        for b in context.sources):
+                    raise ValueError("IDW observations cannot reuse the original modeled source or geometry identities")
             ds = _observations(ds, primary, variable, single_epoch=single_epoch)
         if role == "coarse_reference" and projection_on_upstream:
             deferred_coarse = ds
@@ -744,6 +760,14 @@ def attach_resources(context, declared, scan, graph, registry, primary_row, stac
     prepared, _, _ = make_context(parsed, request)
     if idw_measured_source and prepared.observations is not None:
         prepared.observations.attrs["source_id"] = idw_measured_source
+        if idw_snapshot and snapshot_path[0] in station_snapshot_fallback.METPY:
+            from pyproj import CRS
+
+            crs=prepared.observations.attrs.get("crs")
+            if not crs or not CRS.from_user_input(crs).equals(CRS.from_epsg(4326),ignore_axis_order=True):
+                raise ValueError("MetPy donor observations need actual WGS84 station geometry")
+            prepared.observations.attrs["crs"]="EPSG:4326"  # Same verified CRS, not a coordinate rewrite.
+
     prepared_receipts = dict(prepared.parameters.get("resource_preparation", {}))
     for role, evidence in receipts.items():
         prepared_receipts[role] = {**evidence, **prepared_receipts.get(role, {})}

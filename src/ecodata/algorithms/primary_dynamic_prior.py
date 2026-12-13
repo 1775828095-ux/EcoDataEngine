@@ -52,6 +52,12 @@ def active(context):
             and (d.attrs.get("fusion_method")=="declared_primary_weighted_mean"
                  or any(r.method==A for r in bundle.history))):
         raise SchemaError("Dynamic calibration of a dated declared blend needs both original earlier models, identical weights and independent surveyed center measurements")
+    from .native_metpy_daily import BARNES,RECEIPT
+
+    if (f is not None and f.dims==("time","lat","lon") and
+            (d.attrs.get("station_interpolation_origin")==BARNES or
+             any(r.method==BARNES and r.parameters.get(RECEIPT) for r in bundle.history))):
+        raise SchemaError("Dynamic calibration of dated Barnes estimates needs actual earlier same-station interpolation and distinct surveyed centres, not current values")
     return None
 
 

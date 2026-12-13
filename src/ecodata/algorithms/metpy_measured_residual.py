@@ -10,6 +10,9 @@ from ecodata.io.structures import table_dataset, table_frame
 from .native_nearest_edk import _identity, _protected, _ROLE_LABELS, _PROTECTED
 from .pressure_plane import _utc_snapshot
 from .workflow_station_ports import checked_observation_parent
+from .live_station_residual_surface import CRESSMAN, LINEAR, NATIVE_EDGES, checked_plane
+from .station_live_drift import UNIVERSAL, REGRESSION, BARNES, MODE, TOKEN as DRIFT, MARK
+from . import native_clip_cressman,native_calibrated_linear
 
 B="station.metpy_natural_neighbor"
 REG="station.pykrige_regression"
@@ -18,18 +21,33 @@ PRIMARY="fusion.primary_weighted_mean"
 MEAN="spatial.xarray_mean"
 NEAREST="spatial.nearest"
 ORDINARY="station.pykrige_ordinary"
+EQM="bias.xsdba_eqm"
+DQM="bias.xsdba_dqm"
 PARENTS={REG,UNITS,PRIMARY,MEAN,NEAREST}
 RESOURCE="metpy_independent_background_observations"
 KEY="_executor_natural_neighbor_residual_roots"
 BOUND="_verified_natural_neighbor_measured_background"
+CONVENTIONAL_REGRESSION="_executor_conventional_observed_regression"
 TOKEN=object()
 RESULT_TARGET="metpy_residual_target_grid"
 ORDINARY_RESOURCE="ordinary_independent_background_observations"
 ORDINARY_TARGET="ordinary_residual_target_grid"
 SCOPES={
-    B:(PARENTS,RESOURCE,RESULT_TARGET),
-    ORDINARY:({NEAREST},ORDINARY_RESOURCE,ORDINARY_TARGET),
+    B:(PARENTS|NATIVE_EDGES[B],RESOURCE,RESULT_TARGET),
+    ORDINARY:({NEAREST,EQM,DQM}|NATIVE_EDGES[ORDINARY],ORDINARY_RESOURCE,ORDINARY_TARGET),
+    LINEAR:(NATIVE_EDGES[LINEAR]|native_calibrated_linear.PRODUCERS,RESOURCE,RESULT_TARGET),
+    CRESSMAN:(NATIVE_EDGES[CRESSMAN]|{native_clip_cressman.A},RESOURCE,RESULT_TARGET),
+    BARNES:(NATIVE_EDGES[BARNES],RESOURCE,RESULT_TARGET),
+    UNIVERSAL:(NATIVE_EDGES[UNIVERSAL],RESOURCE,RESULT_TARGET),
+    REGRESSION:(NATIVE_EDGES[REGRESSION],RESOURCE,RESULT_TARGET),
 }
+
+
+def conventional_regression(records,row,context):
+    """Recognize the existing direct fit by its actual, separate fit inputs."""
+    return (row["operation"]==REGRESSION and len(row["parents"])==1
+            and records[row["parents"][0]]["operation"]=="source"
+            and context.observations is not None and bool(context.auxiliaries))
 
 
 def original_roots(records,row,context):
@@ -42,7 +60,18 @@ def original_roots(records,row,context):
     roots=[records[i] for i in parent["parents"]]
     if any(p["operation"]!="source" for p in roots):
         return None
-    return tuple(int(p["parameters"]["source"][6:]) for p in roots)
+    ids=tuple(int(p["parameters"]["source"][6:]) for p in roots)
+    from .c13_coarse_station_background import A as coarse_a, originals as coarse_originals
+
+    if parent["operation"]==coarse_a:
+        if (len(ids)!=1 or parent.get("parameters") or context.sources[ids[0]].history
+                or context.observations is not None or context.parameters.get(SCOPES[row["operation"]][2]) is None
+                or any(not np.array_equal(context.sources[ids[0]].dataset[k],x)
+                       for k,x in (("lat",context.target_lat),("lon",context.target_lon)))):
+            raise SchemaError("Scoped coarse-to-station needs one unchanged original fine grid and two independently verified station ports")
+        measured=_checked(context.parameters[resource])
+        coarse_originals(context,context.sources[ids[0]].dataset,_identity(measured))
+    return ids
 
 
 def _field(ds,v):
@@ -124,17 +153,56 @@ def _verified_native_samples(original, result, producer):
 def bind(context,parent,originals,*,consumer=B):
     parents,resource,target_role=SCOPES[consumer]
     option=context.parameters.get(resource)
-    clean={**context.parameters,BOUND:None}
+    clean={**context.parameters,BOUND:None,MODE:None}
     if option is None:
         return replace(context,parameters=clean)
     op=parent.get("algorithm")
     if op not in parents or not originals or context.validation_reference is not None:
         raise SchemaError("Station residual mode requires a supported actual live background in this graph")
-    if consumer==ORDINARY and (context.parameters.get("require_uncertainty") or context.model_constraints.get("require_uncertainty")):
+    native=op in NATIVE_EDGES.get(consumer,())
+    if op==native_clip_cressman.A and consumer==CRESSMAN:
+        if (len(originals)!=1 or context.parameters.get(target_role) is None
+                or context.parameters.get("require_uncertainty") or context.model_constraints.get("require_uncertainty")):
+            raise SchemaError("Clipped model Cressman residual requires its independently approved geometry and scope")
+        context,selected=native_clip_cressman.check(originals[0],context,parent)
+        originals=(selected,)
+    if op in {EQM,DQM}:
+        from .dqm_edk_epoch import scoped as checked_eqm_snapshot
+
+        if (consumer!=ORDINARY or len(originals)!=1 or context.observations is not None
+                or context.auxiliaries or context.parameters.get(target_role) is None
+                or originals[0].get(context.variable) is None
+                or originals[0][context.variable].dims!=("time","lat","lon")
+                or originals[0].sizes["time"]!=1):
+            raise SchemaError("EQM to Ordinary needs its actual one-epoch forecast and separate current measured residual and geometry")
+        # Same original one-epoch validation as another real residual route.
+        # This does NOT turn the corrected model into measured station values.
+        checked_clock,epoch=checked_eqm_snapshot(replace(context,observations=option))
+        if epoch is None or any(not np.array_equal(checked_clock.sources[0].dataset[k],
+                originals[0].isel(time=0)[k]) for k in ("lat","lon","time")):
+            raise SchemaError("EQM Ordinary residual requires the original verified native grid and UTC")
+        if op==DQM:
+            from .station_dqm_ordinary_prior import checked_prior
+
+            checked_prior(context,originals[0],_checked(option),parent.get("report") or {})
+        context=replace(context,sources=checked_clock.sources)
+        originals=(originals[0].isel(time=0),)
+    from .station_more_verified_backgrounds import RESIDUAL
+    if native and (len(originals)!=(2 if op==RESIDUAL else 1) or context.auxiliaries or (context.observations is not None and op!=UNIVERSAL)
+            or context.parameters.get(target_role) is None):
+        raise SchemaError("Live measured residual requires one original modeled source, a separate approved geometry and only its verified independent measured cohort")
+    if (consumer==ORDINARY or native) and (context.parameters.get("require_uncertainty") or context.model_constraints.get("require_uncertainty")):
         raise SchemaError("Ordinary station residual returns local residual variance, not total uncertainty")
+    rows=_checked(option)
+    if op in native_calibrated_linear.PRODUCERS:
+        if consumer!=LINEAR or len(originals)!=1 or context.parameters.get("require_uncertainty") or context.model_constraints.get("require_uncertainty"):
+            raise SchemaError("Measured Linear is the reviewed independent residual after live earlier calibration; no total uncertainty is estimated")
+        context,selected=native_calibrated_linear.consume(context,originals[0],parent,rows,context.parameters.get(target_role))
+        originals=(selected,)
+    if native:
+        context=checked_plane(context,parent,originals[0],rows,originals[1] if op==RESIDUAL else None)
     raw=context.sources[0].dataset
     f=_field(raw,context.variable)
-    rows=_checked(option)
     if (set(rows.variable)!={f.attrs["physical_variable"]} or set(rows.unit)!={f.attrs["units"]}
             or not pd.to_datetime(rows.time).eq(pd.Timestamp(f.time.values)).all()):
         raise SchemaError("Natural-neighbor residual measured rows must match actual variable, unit and UTC")
@@ -149,7 +217,7 @@ def bind(context,parent,originals,*,consumer=B):
         local,_=scope(replace(context,parameters={**context.parameters,GP_RESOURCE:option}))
         # The same verified disjoint cohort is used below to calculate residuals.
         rows=local.observations
-    else:
+    elif not native:
         if context.auxiliaries:
             raise SchemaError("Natural-neighbor residual mode does not accept substituting other unverified covariates")
         for src in originals:
@@ -179,6 +247,9 @@ def bind(context,parent,originals,*,consumer=B):
                 target.time.ndim or target.time.dtype.kind!="M" or target.time.values!=f.time.values))):
         raise SchemaError("Natural-neighbor residual needs same-UTC non-scoring target geometry only")
     if approved is not None:
+        if native and (not _protected_native_target(target,f) or
+                all(np.array_equal(target[a], f[a]) for a in ("lat","lon"))):
+            raise SchemaError("Live measured residual requires distinct supported WGS84 target centres at the independent UTC instant")
         if not _identity(target) or _identity(target) in ids|{_identity(raw),_identity(rows)}:
             raise SchemaError("Natural-neighbor residual final geometry must be a distinct approved resource")
         context=replace(context,target_lat=tuple(target.lat.values),target_lon=tuple(target.lon.values))
@@ -196,7 +267,24 @@ def bind(context,parent,originals,*,consumer=B):
     if not np.isfinite(donor).all():
         raise SchemaError("Natural-neighbor residual needs finite live A support at every measured station")
     rows=rows.copy(deep=True)
+    if consumer in {UNIVERSAL,REGRESSION}:
+        if f.attrs.get("data_kind")!="continuous":
+            raise SchemaError("Live numeric model drift needs continuous physical semantics")
+        drift=f.reset_coords(drop=True).to_dataset().assign_attrs(crs="EPSG:4326")
+        return replace(context,observations=rows,auxiliaries=(drift,),
+                       parameters={**clean,"observation_crs":"EPSG:4326",MODE:DRIFT,MARK:op})
     rows["value"]=rows.value.to_numpy()-donor.values
     rows.attrs.update(time_basis="UTC",temporal_semantics="instantaneous")
     return replace(context,observations=rows,auxiliaries=(),
                    parameters={**clean,"observation_crs":"EPSG:4326",BOUND:(TOKEN,op)})
+
+
+def _protected_native_target(g,f):
+    from .raster_reconstruction_task import _utc_declared
+
+    return (g.attrs.get("source_role")=="target_geometry"
+            and str(g.attrs.get("dataset_split","")).strip().casefold() not in _PROTECTED
+            and str(g.attrs.get("protected","")).strip().casefold() not in {"true","1","yes"}
+            and not _protected(*(x.attrs for x in g.coords.values()))
+            and "time" in g.coords and g.time.values==f.time.values and _utc_declared(g,g.time)
+            and not g.time.encoding.get("bounds") and not g.time.attrs.get("bounds"))

@@ -191,6 +191,12 @@ def bind(context,root,parent):
             numerical=sum(a*f.values for a,(f,_) in zip(w,scoped))
     if not np.allclose(numerical,prior.values,atol=1e-9,rtol=0):
         raise SchemaError("3D residual cannot rely on a substituted detached or inconsistent model field")
+    return bind_verified_profile(context,prior,datum,op,origins|({_identity(grid)} if op==MEAN else set()))
+
+
+def bind_verified_profile(context,prior,datum,op,origins):
+    """Residual kernel shared only after independently verified model support."""
+    clean={**context.parameters,BOUND:None}
     obs=context.observations
     if (not isinstance(obs,pd.DataFrame) or not _identity(obs) or _identity(obs) in origins
             or obs.attrs.get("source_role") not in MEASURED or obs.attrs.get("crs")!="EPSG:4326"
@@ -210,8 +216,6 @@ def bind(context,root,parent):
         raise SchemaError("PyKrige 3D residual measurements and background must share the same actual UTC")
     target=context.parameters.get("target_grid")
     conflicting_ids=origins|{_identity(obs)}
-    if op==MEAN:
-        conflicting_ids|={_identity(grid)}
     if (not isinstance(target,xr.Dataset) or target.data_vars or not _identity(target)
             or _identity(target) in conflicting_ids or target.attrs.get("crs")!="EPSG:4326"
             or _protected(target.attrs) or set(target.coords) not in ({"lat","lon"},{"lat","lon","time"})
