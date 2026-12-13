@@ -231,6 +231,10 @@ _EXACT_PARAMETER_SPECS: dict[str, dict[str, tuple[Any, Any, Any, str]]] = {
     "spatial.denoise_tv": {
         "noise_multiplier": _param_entry(float, 1.0, {"type": "number", "exclusiveMinimum": 0.0}, "Wavelet sigma multiplier (> 0)"),
     },
+    "raster_task.fusion.idw": {
+        "raster_interval_start_utc": _param_entry(str | None, None, {"type": "string", "minLength": 16},
+            "Explicit UTC start of one actual bounded temporal-semantic interval (ISO Y-M-DThh:mm), never inferred"),
+    },
     "temporal.semantic_resample": {
         "target_time_frequency": _param_entry(str, "1D", {"type": "string", "minLength": 1}, "Target Pandas/ISO frequency string (e.g. 1h, 3h, 6h, 12h, 1D, 7D, 1ME)"),
         "temporal_interpolation": _param_entry(Literal["linear", "nearest"], "linear", ["linear", "nearest"], "Instantaneous interpolation method"),

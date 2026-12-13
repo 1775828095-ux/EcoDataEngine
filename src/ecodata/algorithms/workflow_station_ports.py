@@ -46,11 +46,13 @@ def retain_station_training_rows(raw, value_name):
         raise ValueError("No retained split=train measurements; held or score labels cannot feed fusion")
     return raw
 
-def checked_observation_parent(raw, *, field_metadata):
+def checked_observation_parent(raw, *, field_metadata, interval_mean=False):
     """Normalize an independent selected file, without promoting estimates or held rows."""
     from ecodata.io.structures import table_frame
 
     needed = set(REQUIRED_COLUMNS) | {"split"}
+    interval = {"interval_start","interval_end"} if interval_mean else set()
+    needed.update(interval)
     if not needed <= set(raw.variables):
         raise ValueError("Measured observation input needs station_id/time/latitude/longitude/variable/value/unit/qc_flag/split")
     shape = raw["value"].dims
@@ -75,7 +77,7 @@ def checked_observation_parent(raw, *, field_metadata):
     raw = retain_station_training_rows(raw, "value")
     if temporal_column is not None:
         temporal.update(str(token).strip().casefold() for token in np.atleast_1d(raw.temporal_semantics.values))
-    if not temporal or not temporal <= _INSTANTANEOUS:
+    if not temporal or not temporal <= ({"interval_mean"} if interval_mean else _INSTANTANEOUS):
         raise ValueError("Residual fusion needs instantaneous station observations; a reporting day or interval is not an epoch")
     # Keep explicitly aligned optional height evidence through normalization;
     # ordinary two-dimensional station workflows do not use this metadata.
@@ -102,6 +104,13 @@ def checked_observation_parent(raw, *, field_metadata):
     frame["time"] = pd.to_datetime(time, utc=True, errors="raise").dt.tz_localize(None)
     if frame["time"].isna().any():
         raise ValueError("Station input has no valid UTC instants")
+    for name in interval:
+        if not (utc and (pd.api.types.is_datetime64_any_dtype(frame[name]) or
+                 frame[name].astype(str).str.contains(r"[T ]\d{2}:\d{2}",regex=True).all())):
+            raise ValueError("Measured interval bounds need verifiable UTC dates with clock times")
+        frame[name] = pd.to_datetime(frame[name],format="mixed",utc=True,errors="raise").dt.tz_localize(None)
+        if frame[name].isna().any():
+            raise ValueError("Measured interval bounds must be complete")
     frame["qc_flag"] = frame.qc_flag.astype(str).str.strip().str.upper()
     frame = frame.loc[frame.qc_flag.eq("VALID")].copy()
     if frame.empty:
@@ -122,7 +131,7 @@ def checked_observation_parent(raw, *, field_metadata):
     crs = CRS.from_user_input(crs_values[0])
     if not crs.is_geographic or any(not crs.equals(CRS.from_user_input(value), ignore_axis_order=True) for value in crs_values):
         raise ValueError("Station CRS is not a single confirmed geographic coordinate system")
-    ds = table_dataset(frame.loc[:, [*REQUIRED_COLUMNS, "split", *sorted(height_columns | pressure_columns)]], crs=crs.to_wkt())
+    ds = table_dataset(frame.loc[:, [*REQUIRED_COLUMNS, "split", *sorted(height_columns | pressure_columns | interval)]], crs=crs.to_wkt())
     if "pressure" in ds and raw["pressure"].attrs.get("units"):
         ds["pressure"].attrs["units"] = raw["pressure"].attrs["units"]
     if "z" in ds and raw["z"].attrs.get("units"):
@@ -131,7 +140,7 @@ def checked_observation_parent(raw, *, field_metadata):
         if raw.attrs.get(key):
             ds.attrs[key] = raw.attrs[key]
     ds.attrs.update({_MARKER: 1, "source_role": "measured", "time_basis": "UTC",
-                     "temporal_semantics": "instantaneous", "split": "train"})
+                     "temporal_semantics": "interval_mean" if interval_mean else "instantaneous", "split": "train"})
     if raw.attrs.get("ecodata_resource_for"):
         ds.attrs["ecodata_resource_for"] = raw.attrs["ecodata_resource_for"]
     return ds
@@ -219,7 +228,10 @@ def _checked_pairs(context):
     if not bg.attrs.get("crs") or not CRS.from_user_input(bg.attrs["crs"]).equals(
             CRS.from_user_input(observations.attrs["crs"]), ignore_axis_order=True):
         raise SchemaError("Residual background CRS differs from the station CRS")
-    if str(field.attrs.get("temporal_semantics", bg.attrs.get("temporal_semantics", ""))).casefold() not in _INSTANTANEOUS:
+    from .semantic_interval_residual import KEY as INTERVAL, VERIFIED
+
+    interval = context.parameters.get(INTERVAL) is VERIFIED
+    if str(field.attrs.get("temporal_semantics", bg.attrs.get("temporal_semantics", ""))).casefold() not in ({"interval_mean"} if interval else _INSTANTANEOUS):
         raise SchemaError("Residual background must declare an instantaneous quantity")
     if "time" not in bg.coords or bg.time.dtype.kind != "M" or bg.time.dims != (("time",) if "time" in field.dims else ()):
         raise SchemaError("Actual upstream result has no verified grid epoch")
@@ -302,7 +314,27 @@ def run_workflow_residual(context, spec):
                          observation_split="train")
     report = {"status": "PASS", "backend": spec.backend,
               "background_parent_used": True, "measured_observation_parent_used": True,
-              "observation_count": sum(counts), "observation_epochs": len(counts)}
+              "observation_count": sum(counts), "observation_epochs": len(counts),
+              "actual_residual_interpolation": plugin.config.interpolation,
+              "actual_residual_outside_hull": plugin.config.outside_hull}
+    from .semantic_interval_residual import KEY as INTERVAL, VERIFIED
+
+    if context.parameters.get(INTERVAL) is VERIFIED:
+        product.attrs.update(source_role="model_estimate",temporal_semantics="interval_mean")
+        product[context.variable].attrs.update(source_role="model_estimate",temporal_semantics="interval_mean")
+        product.time.attrs.update(bounds="time_bounds",time_basis="UTC")
+        product.time.encoding["units"]=product.time_bounds.encoding["units"]="seconds since 1970-01-01"
+        from .semantic_interval_residual import NATIVE
+
+        raw_interval=context.parameters.get(NATIVE) is True
+        if raw_interval:
+            report["original_measured_and_modeled_native_intervals"]=True
+        report.update(verified_independent_same_UTC_measured_intervals=True,actual_resampled_model_background=not raw_interval,
+                      constructed_point_measurements=False)
+    from .live_hourly_residual_grid import AUDIT
+
+    if proof:=context.parameters.get(AUDIT):
+        report.update(proof)
     from .residual_scoped_gp_parent import GP, KEY as GP_RECEIPT
 
     prior = background.history[-1] if background.history else None

@@ -1,8 +1,6 @@
 """Associate all inventoried engineering text with the sources it describes."""
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
 from pathlib import PurePosixPath
-from secrets import randbelow
 import re
 
 from .document_content import classify
@@ -24,15 +22,6 @@ PRODUCTS = {
     "CMORPH": re.compile(r"\bCMORPH\b|(?<![A-Za-z])cmorph(?=_)",re.I),
     "NASA POWER": re.compile(r"\bNASA\s+POWER\b|\bPRECTOTCORR\b|(?<![A-Za-z])POWER_regional",re.I),
 }
-
-def perturb(match):
-    try:
-        number=Decimal(match[0])
-        if not -20<=number.adjusted()<=20:
-            return "[数值]"
-        return format(number+Decimal(randbelow(999)+1)/1000,"f")
-    except InvalidOperation:
-        return "[数值]"
 
 def redact_private(match):
     if match["label"] is None:
@@ -110,7 +99,7 @@ def associate_documents(scan, source_ids):
                 # Numeric observations use the separate partitioned sampler.
                 masked = FILE.sub("[文件]", masked)
                 masked = (INSPECTION_NUMBER.sub("[数值]", masked) if scan.get("on_demand")
-                          else NUMBER.sub(perturb, masked))
+                          else NUMBER.sub("[数值]", masked))
                 if tokens:
                     masked=re.sub(r"[\U000f0000-\U000ffffd]",lambda m:f"[{tokens[ord(m[0])-0xF0000]}]"
                                   if ord(m[0])-0xF0000<len(tokens) else "[文件]",masked)

@@ -151,14 +151,24 @@ def _validated_run(scan, row, registry, provider, progress, trials, *, selected=
                                           acceptance=plan.lock.receipt() if plan.lock else None)
                 if plan.lock is None:
                     phase = "development"
+                    if plan.native_fields:
+                        # Count exposure before execution, including failed attempts.
+                        scan.setdefault("_workflow_native_trial_fields", set()).update(plan.native_fields)
                     product = execute(scan, row, registry=registry, plan=plan)
                     from .workflow_inputs import residual_observation_sources
                     from .workflow_station_grid import station_grid_observation_sources
                     from .workflow_gp_station_roles import EDK_RESOURCE, RF_RESOURCE, RF_AFFINE_RESOURCE, scoped_route
                     two_fit = scoped_route(row["graph"])
                     station_fit_snapshot = two_fit is not None and bool({EDK_RESOURCE,RF_RESOURCE,RF_AFFINE_RESOURCE}.intersection(two_fit[2]))
+                    from .workflow_metpy_daily import eqm_ordinary as is_native_eqm_ordinary
+                    from ecodata.algorithms.metpy_measured_residual import ORDINARY_RESOURCE,ORDINARY_TARGET
+                    eqm_snapshot=(is_native_eqm_ordinary(row["graph"]) is not None and
+                                  {ORDINARY_RESOURCE,ORDINARY_TARGET}<=row.get("resource_bindings",{}).keys())
+                    from .workflow_train010 import hourly_shape
+
+                    explicit_hourly=hourly_shape(row["graph"]) and {"target_grid","observations"}<=row.get("resource_bindings",{}).keys()
                     if (residual_observation_sources(row["graph"]) or station_grid_observation_sources(row["graph"])
-                            or station_fit_snapshot) and not any(
+                            or station_fit_snapshot or eqm_snapshot or explicit_hourly) and not any(
                             item["scope"] == "frozen_station_training" for item in product[2]["bindings"]):
                         row["_workflow_snapshot_graph"] = dict(
                             original_graph=deepcopy(row["graph"]), resources=deepcopy(row.get("resource_bindings", {})),
@@ -342,6 +352,9 @@ def selected_result(scan, row, *, provider=None, progress=None):
         except TRIAL_ERRORS as cause:
             # Keep the frozen graph and held data local, even if production fails.
             trials.append(dict(status="FAILED", phase=phase, graph=frozen["graph"], failure=failure_feedback(cause)))
+            if isinstance(cause, sampling.SamplePlanError):
+                cause.workflow_trials = trials
+                raise
             error = ValueError(_reason(trials))
             error.workflow_trials = trials
             raise error from cause

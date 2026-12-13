@@ -2,6 +2,7 @@
 import re
 import numpy as np
 import pandas as pd
+import xarray as xr
 
 PRODUCER = "_raster_linear_to_actual_daily_xclim"
 EDGE = "_actual_daily_raster_linear_xclim_edge"
@@ -82,6 +83,17 @@ def native_gp_receipt(context):
                 independent_measured_gp_native=True)
 
 
+def complete_state_months(clock):
+    days=clock.normalize()
+    if days[0].day!=1 or days[-1]+pd.Timedelta(days=1)!=days[-1]+pd.offsets.MonthBegin(1):
+        raise ValueError("Cressman state statistics need complete original UTC calendar months")
+    first=pd.date_range(days[0],days[-1],freq="MS")
+    lengths=np.diff(np.r_[days.searchsorted(first),len(days)])
+    if not np.array_equal(lengths,first.days_in_month):
+        raise ValueError("Cressman state statistics cannot omit native days or substitute incomplete months")
+    return tuple(int(n) for n in lengths)
+
+
 def checked_consumer(context):
     p=context.parameters
     if EDGE not in p:
@@ -89,15 +101,21 @@ def checked_consumer(context):
     receipt=p[EDGE]
     if (not isinstance(receipt,dict) or receipt.get("no_full_day_mean_claim") is not True):
         raise ValueError("Xclim needs an actual raster interpolation daily-state support receipt")
+    field=context.sources[0].dataset[context.variable]
+    clock=pd.DatetimeIndex(field.time.values)
+    if (len(clock)!=receipt.get("source_state_instants") or not np.all(np.diff(clock.values)==np.timedelta64(1,"D"))
+            or any(str(t.time())!=receipt.get("utc_phase") for t in clock)
+            or field.attrs.get("temporal_semantics")!="instantaneous"):
+        raise ValueError("Direct Xclim requires actually sampled daily UTC phases")
+    if receipt.get("independent_measured_cressman_native") and p.get("target_frequency")=="MS":
+        if (p.get("temporal_semantics")!="state" or p.get("statistic")!="mean" or p.get("ape_complete_periods")):
+            raise ValueError("Calendar Cressman xclim averages actual state samples, not manufactured day means or totals")
+        return receipt,complete_state_months(clock)
     if (p.get("temporal_semantics")!="state" or p.get("statistic")!="mean" or p.get("ape_complete_periods")
             or not isinstance(p.get("target_frequency"),str) or not re.fullmatch(r"[2-9][0-9]*D|1[0-9]+D",p["target_frequency"])):
         raise ValueError("Direct Xclim can only average instantaneous daily state samples over explicit complete day groups, not daily interval means/totals")
-    field=context.sources[0].dataset[context.variable]
-    clock=pd.DatetimeIndex(field.time.values)
     width=int(p["target_frequency"][:-1])
-    if (len(clock)!=receipt.get("source_state_instants") or not np.all(np.diff(clock.values)==np.timedelta64(1,"D"))
-            or any(str(t.time())!=receipt.get("utc_phase") for t in clock)
-            or field.attrs.get("temporal_semantics")!="instantaneous" or len(clock)%width):
+    if len(clock)%width:
         raise ValueError("Direct Xclim requires full groups of actually sampled daily UTC phases")
     return receipt,width
 
@@ -109,9 +127,11 @@ def record_consumer(context,out,verification):
     ds=context.sources[0].dataset
     field=ds[context.variable]
     clocks=field.time.values
-    if (out.sizes["time"]!=len(clocks)//width
-            or not np.array_equal(out.time.values,pd.DatetimeIndex(clocks[::width]).normalize().values)
-            or not np.all(out.contributing_sample_count.values==width)):
+    widths=np.asarray(width) if isinstance(width,tuple) else np.full(len(clocks)//width,width)
+    first=np.r_[0,np.cumsum(widths)[:-1]]
+    if (out.sizes["time"]!=len(widths)
+            or not np.array_equal(out.time.values,pd.DatetimeIndex(clocks[first]).normalize().values)
+            or not bool((out.contributing_sample_count==xr.DataArray(widths,dims=("time",),coords={"time":out.time})).all())):
         raise ValueError("Xclim sampled-state result changed its expected groups or real contributing counts")
     from .raster_linear_baseline_successor import maintain_footprint
     out=maintain_footprint(ds,out)
@@ -126,7 +146,7 @@ def record_consumer(context,out,verification):
         for name in ("uncertainty_variable","ancillary_variables"):
             target.attrs.pop(name,None)
     out.time.attrs.update(time_basis="UTC",timezone="UTC")
-    return out,dict(source_state_utc_phase=receipt["utc_phase"],verified_daily_sample_counts=width,
+    return out,dict(source_state_utc_phase=receipt["utc_phase"],verified_daily_sample_counts=list(width) if isinstance(width,tuple) else width,
         modeled_daily_instants=receipt["new_state_instants"],full_day_interval_mean=False,
         **({"verified_native_measured_gp_daily_samples":True,"conditional_gp_sigma_propagated":False}
            if receipt.get("independent_measured_gp_native") else {}))

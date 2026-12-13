@@ -72,7 +72,8 @@ def test_full_fallback_build_then_approved_send_never_includes_identifiers(tmp_p
     folder = tmp_path / "out"
     folder.mkdir()
     archive = folder / "evidence.zip"
-    monkeypatch.setattr(fallback_evidence, "PART_BYTES", 16)
+    # A full precision float and row index need up to 22 bytes here.
+    monkeypatch.setattr(fallback_evidence, "PART_BYTES", 26)
     manifest = fallback_evidence.build(inputs, authorized, archive)
     assert manifest[0]["records"] == 3
     assert len(manifest[0]["parts"]) > 1
@@ -104,8 +105,9 @@ def test_full_fallback_asks_deepseek_to_resolve_split_votes(tmp_path, monkeypatc
     field = dict(name="rain", unit="mm")
     inputs = scan(path, [source(path, "CSV", [field])])
     archive = tmp_path / "evidence.zip"
-    monkeypatch.setattr(fallback_evidence, "PART_BYTES", 16)
+    monkeypatch.setattr(fallback_evidence, "PART_BYTES", 26)
     manifest = fallback_evidence.build(inputs, [(0, field)], archive)
+    assert len(manifest[0]['parts']) == 2
     options = [dict(id=f"R{i}", name=f"候选{i}", steps=["spatial.blend"], description="融合") for i in (1, 2)]
     total = len(manifest[0]["parts"])
     assert total >= 2
@@ -147,7 +149,8 @@ def test_geotiff_fallback_keeps_layout_and_nodata_mask(tmp_path):
     assert local == {"valid_cells": 3, "missing_cells": 1}
     values = list(fallback_evidence.numerical_rows(row, field))
     assert values[1] == [0, 1, ""]
-    assert values[0][:2] == [0, 0] and 10 < values[0][2] < 11
+    assert values[0][:2] == [0, 0] and 0 < abs(values[0][2]-10) <= .2
+    assert values[0][2] < values[2][2] < values[3][2]
     assert fallback_evidence.metadata(row, field)["crs"] == "EPSG:4326"
 
 

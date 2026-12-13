@@ -26,8 +26,12 @@ def declared_station_group_value(scan, index, field):
 
 def export_field(scan, index, field, *, phase, limit=None):
     from .sampling_plan import export_field as export
+    from .discovery import field_identity
 
     row = scan["rows"][index]
+    if (field.get("approved_classification") or field.get("data_kind") in {"categorical", "binary"}
+            or field_identity(row, field)[0] in {"dominant_land_use_category", "land_water_mask"}):
+        return dict(status="unavailable", basis="categorical_metadata_only", perturbed_samples=[])
     key = field_key(index, field)
     station_value = declared_station_group_value(scan, index, field)
     if key in scan.get("station_reserved_fields", ()) or (phase == "field_probe" and station_value):

@@ -85,7 +85,8 @@ def test_default_desktop_flow_sends_values_only_after_field_request(tmp_path, mo
             fid = payload["sources"][0]["fields"][0]["id"]
             return {"decisions": [], "questions": [{"check": "numeric_samples", "fields": [fid]}]}
         values = payload["local_check_results"]["results"][0]["perturbed_samples"]
-        assert len(values) == 2 and 42 < values[0] < 43 and 43 < values[1] < 44
+        assert len(values) == 2 and values[0] < values[1]
+        assert all(0 < abs(v-x) <= 0.020001*x for v,x in zip(values,[42,43]))
         return {"decisions": [], "questions": []}
 
     monkeypatch.setattr(service, "tool_turn", tool_turn)

@@ -26,12 +26,17 @@ def include_training_resources(scan, protocol, approved_fields):
         meta = row.get("metadata", {})
         role = meta.get("ecodata_resource_role")
         role = "fitted_state" if role == "state" else role
+        training_model_roles={"historical_simulation","historical_secondary_station_simulation"}
+        measured_current_backup=(role=="observations" and meta.get("split","").casefold()=="application"
+            and meta.get("ecodata_resource_provenance") in {"measured","observation","observations","station_observations"})
+        modeled_current_backup=(role=="native_affine_fallback_donor" and str(meta.get("split","")).casefold()=="application"
+            and meta.get("ecodata_resource_provenance") in {"forecast","simulation","model","model_estimate"})
         provenance_verified = bool(meta.get("ecodata_resource_provenance")) or (
-            role == "historical_simulation" and meta.get("source_id")
+            role in training_model_roles and meta.get("source_id")
             and meta.get("source_id") == meta.get("ecodata_resource_for"))
         if ((meta.get("ecodata_resource_for"), meta.get("ecodata_resource_variable")) not in products
                 or role not in WORKFLOW_RESOURCE_ROLES or not provenance_verified
-                or (role not in {"output_uncertainty", "station_series_target"}
+                or (role not in {"output_uncertainty", "station_series_target"} and not (measured_current_backup or modeled_current_backup)
                     and str(meta.get("split", "")).lower() not in {"train", "training", "development"})
                 or protected_metadata(row) or protected_metadata(meta)):
             continue

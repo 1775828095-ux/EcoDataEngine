@@ -421,8 +421,12 @@ def paired_station_followup(scan, task, index, name):
     if group is None or len(group) < 2:
         return dict(status='unavailable', basis='no_unused_pairs_at_distinct_times_for_one_station')
     picked = distributed(group.index.tolist(), remaining)
-    values = [export_sample(retained.loc[picked, column], limit=len(picked))['perturbed_samples']
-              for column in ('background', 'observed')]
+    # Both series are in the same unit. A shared map keeps the sign of each residual.
+    from ecodata.core.outbound_samples import masked_column
+    masked = masked_column(retained.loc[picked, ['background', 'observed']].to_numpy().ravel())
+    if None in masked:
+        return dict(status='unavailable', basis='paired_values_not_representable')
+    values = masked[::2], masked[1::2]
     for _, keys, previous, ledger in operands:
         selected = [keys[i] for i in picked]
         previous.update(selected)

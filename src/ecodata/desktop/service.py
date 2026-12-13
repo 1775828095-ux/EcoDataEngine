@@ -201,21 +201,34 @@ def recommendation_catalogue_counts(payload):
 def online_graph_request(summary):
     """Keep local executable shortcuts private across all algorithm proposal transports."""
     stage = summary["stage"]
-    if stage not in ALGORITHM_PROPOSAL_STAGES:
+    if stage not in ALGORITHM_PROPOSAL_STAGES and stage != "regime_partition":
         return summary, {}
+    from ecodata.core.outbound_samples import sample_summary
     from .recommendations import shared_algorithm_catalogue
 
     shortlist_keys = {"allowed_recipes", "legacy_recipes", "allowed_algorithms", "components",
                       "executable_components", "revision_components", "shared_steps", "distinguishing_steps"}
 
-    def public(value):
+    def public(value, *, followup=False):
         if isinstance(value, dict):
-            return {key: public(child) for key, child in value.items() if key not in shortlist_keys}
+            data = {key: public(child, followup=followup or key == "recommendation_evidence")
+                    for key, child in value.items() if key not in shortlist_keys or stage == "regime_partition"}
+            if not followup and data.get("perturbed_samples"):
+                data["sample_summary"] = sample_summary(data.pop("perturbed_samples"))
+            if data.get("sample_comparison") == "unpaired_perturbed_examples":
+                data["sample_comparison"] = "unpaired_masked_summaries"
+            if isinstance(data.get("field_samples"), dict):
+                data["field_summaries"] = {
+                    key: sample_summary(samples) for key, samples in data.pop("field_samples").items()
+                    if key.casefold() not in {"lat", "lon", "latitude", "longitude", "month", "hour", "station_id"}}
+            return data
         if isinstance(value, list):
-            return [public(child) for child in value]
+            return [public(child, followup=followup) for child in value]
         return value
 
     payload = public(summary)
+    if stage == "regime_partition":
+        return payload, {}
     private_tasks = {}
     for index, (task, online) in enumerate(zip(summary.get("tasks", ()), payload.get("tasks", ()), strict=True)):
         local = {key: task[key] for key in shortlist_keys | {"graph_protocol"} if key in task}
@@ -497,7 +510,7 @@ def preview(summary, file=None, *, local_evidence=None):
                 "先独立分析每个任务的数据特征和候选算法的适用前提，再给出试跑优先级。此阶段没有候选的本地试跑分数。"
                 "结合字段单位、时空支持、可用样本、已核实的检查及 pretrial_evidence，说明哪个候选预计更合适、"
                 "为什么，以及在什么条件下次选或保留单源更稳妥。共有步骤不能用来区分候选。"
-                "source_sample_counts 为实际收到的样本数。扰动样本只用于理解量级，各字段样本不保证逐点对应，"
+                "source_sample_counts 为本地抽样数。扰动摘要只用于理解量级，各字段样本不保证逐点对应，"
                 "不能用它们相减推断配对偏差或声称已测得收益。某源无样本、前提未经验证或候选只有对齐方式不同时，明确说明剩余不确定性。"
                 "有 graph_protocol 的任务从完整目录自主构图。有 field_workflow_protocol 时可用 field_workflow 提交跨目录试跑图。"
                 "从完整目录自主提出最值得进入遮点恢复试跑的融合或订正图，"
@@ -592,7 +605,7 @@ def preview(summary, file=None, *, local_evidence=None):
             "有 checked 才能引用该核验，unavailable 不能当作不一致。"
             "范围重叠不能证明逐格对应或时间统计口径一致，抽样差异不能证明融合收益。"
             "同源边界与内部网格优先问 position_agreement；卫星与模型可问时间覆盖、空间覆盖、数据质量。"
-            "需要了解字段量级时可请求 numeric_samples。样本已加随机小数，只用于理解量级，不能用于评分。"
+            "需要了解字段量级时可请求 numeric_samples。样本保留零值和顺序，非零值按比例扰动，不能用于评分。"
             "禁止请求未处理的原始值、路径、坐标或任意代码。"
         )
     if stage=="station_proposal" and loaded.get('repair_feedback'):
@@ -642,7 +655,7 @@ def preview(summary, file=None, *, local_evidence=None):
             "这个核验只回传匹配对象数、核验年份和相符数；同一次模拟的两种输出可做一致性检查，不当作独立融合来源。"
             "trailing_annotations 表示已单独识别的行尾附注，未参与数值比较；读取失败时 failed_output、line、read_error 指明实际失败的表、行号和原因。"
             "单字段可以请求 field_context、metadata 或 numeric_samples。字段同名、编号相同或几何坐标单位相同，均不能据此认定字段定义相同。"
-            "local_check_results 里的随机小数扰动样本只用于理解量级，不能用于评分。两字段的问题必须给出两个字段 id。"
+            "local_check_results 里的保序扰动样本只用于理解量级，不能用于评分。两字段的问题必须给出两个字段 id。"
             "不能请求原始数据、位置或任意代码。"
             "每个建议可填 algorithm_steps（数组，每个元素是依序执行的算法 ID 数组，从 algorithm_registry 选择）"
             "和 algorithm_name（中文方案名）。shared_algorithm_catalogue 中所有算法均可作为建议，目录状态是运行条件参考。"
@@ -693,17 +706,27 @@ def preview(summary, file=None, *, local_evidence=None):
     if stage=="decision":
         prompt+=" 已识别到两边共同物理量时，用英文标准标识填 physical_quantity（如 air_temperature），平台将用原版单位引擎实测换算。可以推荐单位、格式、时间、空间及站点配对的独立处理或融合前置组合。"
     if stage=="decision" and loaded.get("catalog_first"):
-        output_tokens=8192
+        # Reasoning and JSON share one completion budget. Keep the algorithm
+        # catalogue intact, even when only part of the answer is requested.
+        output_tokens=24576
+        prompt+=" 只输出判断结果，不重复输入或算法目录。相同字段组合和动作只列一次，理由简明，保留关键证据。"
+        if loaded.get("decision_focus"):
+            prompt+=(" 本轮是输出分批。所有来源和算法仍可使用。按 sources 及其 fields 的出现顺序，"
+                     "只报告组合中最靠前的字段属于 decision_focus 的 decisions 和 questions，其他字段可跨批参与组合。"
+                     "field_uses 只写本批字段。如无对应结果，返回空数组。")
     if stage=="station_proposal" and loaded.get('repair_feedback'):
         output_tokens=max(output_tokens,6144)
     if stage=="file_classification":
-        output_tokens=max(4096,min(65536,len(loaded.get("files",[]))*42))
+        output_tokens=max(8192,min(65536,len(loaded.get("files",[]))*42))
     if stage in {'station_proposal','recommendation'} and any(t.get('first_round_catalogue') for t in loaded.get('tasks',())):
         prompt += (" 每个有first_round_catalogue的任务须在首轮比较其中至少minimum_review_count个ID。"
                    "另返回task_algorithm_reviews对象，以任务id为键；值为含decision=shortlist或defer、ids数组及"
                    "当前数据具体理由reason的分组数组。没有首选不代表算法不可用；只对合法候选试跑。")
     if loaded.get('catalogue_review_only') and stage=='station_proposal':
         prompt += " 已保存可试跑的方案，本次只补齐task_algorithm_reviews，不要改写proposals。"
+    if stage in ALGORITHM_PROPOSAL_STAGES or stage == "regime_partition":
+        prompt += (" sample_summary 和 field_summaries 仅概括获准样本。n、zeros、negative 为总数、零值数、负值数，"
+                   "p10/p50/p90 是保序相对扰动后的近似分位数。零值保留，不得据此评分或推断整批结论。")
     effort="high" if stage in {"decision","recommendation","station_proposal","fusion_review","bayesian_revision","regime_partition"} else "low"
     reasoning_tokens=8192 if effort=="high" else 4096
     max_tokens = min(384*1024, output_tokens+reasoning_tokens)
@@ -767,7 +790,7 @@ def tool_turn(messages, tools, api_key=None, progress=None, *, attempts=None,tot
     if not key:
         raise ValueError('缺少DeepSeek API密钥')
     body = json.dumps(dict(model='deepseek-flash', messages=messages, **({"tools": tools} if tools else {}),
-        thinking=dict(type='disabled'), max_tokens=8192, stream=True,
+        thinking=dict(type='disabled'), max_tokens=16384, stream=True,
         response_format=dict(type='json_object'),
         stream_options=dict(include_usage=True)), ensure_ascii=False).encode('utf8')
     request = urllib.request.Request('https://api.deepseek.com/chat/completions', data=body,
@@ -778,12 +801,16 @@ def tool_turn(messages, tools, api_key=None, progress=None, *, attempts=None,tot
     reply = fetch(request, opener, 'file_tools', hashlib.sha256(body).hexdigest(), progress or (lambda _:None),**options)
     choice = reply['choices'][0]
     if choice.get('finish_reason') == 'length':
-        raise ValueError('工具调用回复不完整')
+        raise ReplyTruncated('DeepSeek 工具调用回复达到输出长度上限，未执行不完整的工具请求')
     return choice['message'], dict(model=reply.get('model'), id=reply.get('id'), usage=reply.get('usage'))
 
 
 class RequestCapacityError(ValueError):
     """The request exceeds the local or remote context or size limit."""
+
+
+class ReplyTruncated(RequestCapacityError):
+    """The request was accepted, but its response was cut off."""
 
 
 def retry_capacity_hint(approved, rejected):
@@ -956,12 +983,13 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
         usage=reply.get("usage")
         counts={name:value for name,value in (usage.items() if isinstance(usage,dict) else ())
                 if name in {"prompt_tokens","completion_tokens","total_tokens"} and type(value) is int and value>=0}
-        on_receipt(dict(stage=approved.stage,id=reply.get("id"),model=reply.get("model"),usage=counts,**context_budget))
+        on_receipt(dict(stage=approved.stage,id=reply.get("id"),model=reply.get("model"),usage=counts,
+                        finish_reason=reply["choices"][0].get("finish_reason"),**context_budget))
     choice=reply["choices"][0]
     if choice.get("finish_reason")=="length":
         error="DeepSeek 回复达到输出长度上限，未按完整判断处理"
         if approved.stage=="file_classification" or approved.stage=="decision" and json.loads(approved.summary).get("catalog_first"):
-            raise RequestCapacityError(error)
+            raise ReplyTruncated(error)
         raise ValueError(error)
     message=choice["message"]
     if approved.stage == "wrf_station_gap_web_policy":

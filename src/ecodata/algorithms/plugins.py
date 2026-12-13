@@ -49,10 +49,12 @@ class RegridPlugin:
             semantic_types=semantic_types, physical_constraints=("coordinate_monotonicity",),
             compute="low", license="BSD-3-Clause", backend=f"xarray-regrid {version('xarray-regrid')}",
             source_url="https://github.com/xarray-contrib/xarray-regrid",
-            input_contract=dict(source_arity=1),
+            input_contract=dict(source_arity=1, **({"optional_resources":["conservative_area_target_grid"]}
+                                                   if method=="conservative" else {})),
         )
 
     def compatibility(self, context):
+        from .qp_conservative_area import geometry as qp_area, reject_unverified_qp
         from .galileo_projected_feature_lattice import scope as galileo_features
 
         try:
@@ -63,8 +65,24 @@ class RegridPlugin:
         from .detail_native_conservative import geometry as detail_area
 
         try:
-            if self.spec.id=="spatial.regrid.conservative" and detail_area(context) is not None:
+            if self.spec.id=="spatial.conservative":
+                from .legacy_daily_conservative_station import geometry as native_station_area
+                from .monthly_area_conservative import scope as monthly_area
+
+                from .native_hourly_conservative import plan as native_hourly_area
+
+                if (native_station_area(context) is not None or monthly_area(context) is not None
+                        or native_hourly_area(context) is not None):
+                    return Compatibility(True,())
+            if self.spec.id=="spatial.regrid.conservative":
+                from .legacy_daily_conservative_station import geometry as native_station_area
+
+                if native_station_area(context) is not None or detail_area(context) is not None:
+                    return Compatibility(True,())
+            if self.spec.id in {"spatial.conservative","spatial.regrid.conservative"} and qp_area(context) is not None:
                 return Compatibility(True,())
+            if self.method=="conservative":
+                reject_unverified_qp(context)
         except (ValueError,TypeError,SchemaError) as exc:
             return Compatibility(False,(str(exc),))
         result = _basic_compatibility(self.spec, context)
@@ -84,7 +102,7 @@ class RegridPlugin:
             try:
                 normalized, _ = normalize_grid_axes(context.sources[0].dataset)
                 GridRegridder(RegridConfig(self.method, context.target_lat, context.target_lon, context.variable)).validate_input(EcoDataBundle(normalized))
-                if self.spec.id == "spatial.regrid.conservative":
+                if self.method == "conservative":
                     from .calibrated_area_support import affine_conservative_geometry
 
                     affine_conservative_geometry(context)
@@ -98,10 +116,33 @@ class RegridPlugin:
 
         if verified := galileo_features(context,self.spec.id):
             return derive_galileo(context,self.spec,verified,perf_counter())
+        if self.spec.id=="spatial.conservative":
+            from .legacy_daily_conservative_station import geometry as native_station_area, remap
+            from .monthly_area_conservative import scope as monthly_area, finish as finish_monthly_area
+
+            from .native_hourly_conservative import plan as native_hourly_area,run as hourly_area_remap
+
+            if hourly_grid:=native_hourly_area(context):
+                return hourly_area_remap(context,hourly_grid,perf_counter())
+            if verified_monthly:=monthly_area(context):
+                return finish_monthly_area(context,verified_monthly,perf_counter())
+            if area:=native_station_area(context):
+                return remap(context,area,perf_counter())
+        if self.spec.id=="spatial.regrid.conservative":
+            from .legacy_daily_conservative_station import geometry as native_station_area, remap
+
+            if area:=native_station_area(context):
+                return remap(context,area,perf_counter(),identifier=self.spec.id)
         from .detail_native_conservative import geometry as detail_area, finish as finish_detail_area
 
         if self.spec.id=="spatial.regrid.conservative" and (area:=detail_area(context)):
             return finish_detail_area(context,self.spec,area,perf_counter())
+        from .qp_conservative_area import geometry as qp_area, finish as finish_qp_area, reject_unverified_qp
+
+        if self.spec.id in {"spatial.conservative","spatial.regrid.conservative"} and (area:=qp_area(context)):
+            return finish_qp_area(context,self.spec,area,perf_counter())
+        if self.method=="conservative":
+            reject_unverified_qp(context)
         from ecodata.spatial.regridding import GridRegridder, RegridConfig
         from ecodata.algorithms.temporal_native_grid import retain_native_recovery_provenance
 
@@ -109,10 +150,13 @@ class RegridPlugin:
 
         exact_optical=optical_area(context,self.spec.id)
         support = None
-        if self.spec.id == "spatial.regrid.conservative":
-            from .calibrated_area_support import affine_conservative_geometry, preserve_verified_affine_area
+        if self.method == "conservative":
+            from .calibrated_area_support import (affine_conservative_geometry, preserve_verified_affine_area,
+                live_station_model_area, remap_verified_legacy_station_area)
 
             support = affine_conservative_geometry(context, verify_values=True)
+            if support is not None and self.spec.id=="spatial.conservative" and live_station_model_area(context.sources[0]):
+                return remap_verified_legacy_station_area(context,support,self.spec.id,perf_counter())
         transform = GridRegridder(RegridConfig(self.method, context.target_lat, context.target_lon, context.variable))
         result = transform.apply(context.sources[0])
         report = {"backend": self.spec.backend, "status": "PASS"}
@@ -126,6 +170,22 @@ class RegridPlugin:
             report.update(verified_optical_same_band_native_area_2x2=True,original_target_footprint_preserved=True)
         bundle, provenance = retain_native_recovery_provenance(context, bundle)
         report.update(provenance)
+        if self.spec.id=="spatial.bilinear":
+            native=context.sources[0].dataset
+            f=native[context.variable]
+            final=bundle.dataset[context.variable]
+            if (f.dims==("lat","lon") and final.dims==f.dims
+                    and f.attrs.get("spatial_semantics")=="cell_mean"
+                    and final.attrs.get("spatial_semantics")=="grid_estimate"
+                    and f.attrs.get("spatial_statistic","mean")=="mean"
+                    and final.attrs.get("spatial_statistic","interpolated_mean")=="interpolated_mean"
+                    and any(not np.array_equal(final[ax],f[ax]) for ax in ("lat","lon"))
+                    and all(float(final[ax].min())>=float(f[ax].min()) and float(final[ax].max())<=float(f[ax].max())
+                            for ax in ("lat","lon"))
+                    and bool(np.isfinite(final).all())):
+                final.attrs.setdefault("spatial_statistic","interpolated_mean")
+                report.update(boundary_extended_pixels=0,destination_area_statistic_verified=False,
+                              source_spatial_support="cell_mean")
         if self.spec.id in {"spatial.regrid.nearest","spatial.nearest"}:
             from .station_rf_pchip_background import attest_nearest_grid
 
@@ -240,6 +300,24 @@ class WeightedFusionPlugin:
 
         identities=[source.dataset.attrs.get("source_id") for source in sources]
         data=result.data
+        from .calibrated_native_fusion import MARKER as CALIBRATED_MARKER
+
+        if CALIBRATED_MARKER in data.dataset.attrs:
+            # "Fixed primary blend" or "calendar mean" authenticates an
+            # input, not this new variance-weighted estimate.
+            data.dataset.attrs.pop(CALIBRATED_MARKER)
+        from .qp_total_error import QP
+        qp_input=any(rec.get("algorithm")==QP for rec in receipts)
+        if qp_input:
+            # A genuine constraint on A is not an assertion about the later blend.
+            ds=data.dataset
+            for attrs in (ds.attrs,ds[context.variable].attrs,ds[context.parameters.get("uncertainty_variable","uncertainty")].attrs):
+                for name in tuple(attrs):
+                    if (name.startswith(("coarse_consistency_","peak_constraint_","nonnegativity_max_"))
+                            or name in {"downscaling_method","training_station_count","solver","solver_statuses",
+                                        "weights_determined_before_optimization"}):
+                        attrs.pop(name)
+            ds.attrs.update(source_role="model_estimate",original_QP_coarse_constraint_preserved=False)
         if (all(isinstance(v,str) and v.strip() for v in identities)
                 and len({v.strip().casefold() for v in identities})==len(identities)):
             from .weighted_native_interior import receipt as native_grid_receipt
@@ -251,7 +329,9 @@ class WeightedFusionPlugin:
                             "direct_weighted_source_identities":tuple(identities),
                             "direct_weighted_uncertainty_variable":context.parameters.get("uncertainty_variable", "uncertainty")})))
         return AlgorithmResult(data, self.spec.id, {"status": "PASS", "backend": self.spec.backend,
-            "uncertainty_bindings": receipts, "uncertainty_covariance_assumption": "independent_source_errors"})
+            "uncertainty_bindings": receipts, "uncertainty_covariance_assumption": "independent_source_errors",
+            **({"actual_spherical_QP_weighted_with_earlier_total_error":True,
+                "original_QP_coarse_constraint_preserved":False} if qp_input else {})})
 
 
 LIVE_DETAIL_IDW_GEOMETRY = object()
@@ -511,7 +591,7 @@ class QPPlugin:
         semantic_types=("continuous",), requires_observations=True,
         physical_constraints=("nonnegative", "coarse_consistency", "optional_peak_constraint"),
         compute="medium", license="Apache-2.0/BSD dependencies", backend="CVXPY + OSQP",
-        input_contract=dict(source_arity=1, optional_resources=["qp_independent_station_observations"]),
+        input_contract=dict(source_arity=1, optional_resources=["qp_independent_station_observations","qp_area_target_grid"]),
         source_url="https://www.cvxpy.org/",
     )
 
@@ -528,6 +608,13 @@ class QPPlugin:
                 from .qp_original_for_selected_joint import prepare as prepare_qp_forest
 
                 check,_=prepare_qp_forest(check)
+                from .qp_live_area_mean import plan as prepare_area_mean
+
+                check,_=prepare_area_mean(check)
+                from .qp_total_error import KEY as QP_TOTAL_ERROR, prepare as prepare_total_error
+
+                if check.parameters.get(QP_TOTAL_ERROR) is True:
+                    check,_=prepare_total_error(check,self._downscaler(check).config)
                 self._downscaler(check).validate_input(check.sources[0], check.observations)
             except (SchemaError, SemanticError, ValueError, TypeError) as exc:
                 reasons.append(str(exc))
@@ -559,8 +646,16 @@ class QPPlugin:
         from .qp_original_for_selected_joint import prepare as prepare_qp_forest, RECEIPT as QP_JOINT_PROOF
 
         context,qp_joint=prepare_qp_forest(context)
+        from .qp_live_area_mean import plan as prepare_area_mean
+
+        context,mean_scope=prepare_area_mean(context)
+        from .qp_total_error import KEY as QP_TOTAL_ERROR, prepare as prepare_total_error
+
+        weight_proof=None
+        if context.parameters.get(QP_TOTAL_ERROR) is True:
+            context,weight_proof=prepare_total_error(context,self._downscaler(context).config)
         result = self._downscaler(context).apply(context.sources[0], context.observations,model_prior=model_prior)
-        report = {"status": "PASS", "backend": self.spec.backend,**(forest_scope or {})}
+        report = {"status": "PASS", "backend": self.spec.backend,**(forest_scope or {}),**(mean_scope or {})}
         if qp_joint is not None:
             from dataclasses import replace
 
@@ -575,6 +670,15 @@ class QPPlugin:
         if result.data.dataset.attrs.get("coarse_consistency_operator") == "verified_spherical_cell_area":
             report["coarse_consistency_operator"] = "verified_spherical_cell_area"
             report["coarse_consistency_max_abs_error"] = result.data.dataset.attrs["coarse_consistency_max_abs_error"]
+        if weight_proof is not None:
+            from dataclasses import replace
+
+            if report.get("coarse_consistency_operator")!="verified_spherical_cell_area":
+                raise SchemaError("Weighted QP requires actually solved spherical fine-cell areas")
+            h=result.data.history
+            result=replace(result,data=replace(result.data,history=(*h[:-1],
+                replace(h[-1],parameters={**h[-1].parameters,**weight_proof}))))
+            report.update(uncertainty_recipe_fingerprint=weight_proof["uncertainty_recipe_fingerprint"])
         from .detail_qp_area import RAW, CERT
         if originals:=context.parameters.get(RAW):
             from dataclasses import replace
@@ -782,6 +886,7 @@ class TemporalSemanticPlugin:
         return Compatibility(not reasons, tuple(reasons), result.warnings)
 
     def run(self, context):
+        from dataclasses import replace
         from ecodata.temporal.semantic import SemanticTimeConfig, SemanticTimeResampler
         from .eqm_interval_semantics import verified_earlier_eqm_hourly_windows
 
@@ -795,7 +900,15 @@ class TemporalSemanticPlugin:
         if original=='interval_mean':transformed.data.dataset[context.variable].attrs['temporal_semantics']=original
         output = transformed.data.dataset
         self._retain_located_daily_precipitation(context, output)
+        from .hourly_disjoint_backup import preserve_hourly_site
+
+        from .residual_semantic_clock import finish as finish_residual_clock
+
+        output=preserve_hourly_site(context,output)
+        output,residual_clock=finish_residual_clock(context,output)
+        transformed=replace(transformed,data=replace(transformed.data,dataset=output))
         evidence = semantic_output(context,output,original_rf_extent) if original_rf_extent is not None else {}
+        evidence.update(residual_clock)
         if monthly := self._station_monthly_input(context):
             import numpy as np
             import pandas as pd
@@ -826,7 +939,6 @@ class TemporalSemanticPlugin:
                         "daily_station_contributions": tags}
         # Temporal overlap changes the CF time windows, not the real native
         # spatial geometry that every period uses.
-        from dataclasses import replace
         from .semantic_raster_footprint import copy_bounds
 
         footprint, retained = copy_bounds(context.sources[0].dataset, output, context.variable)

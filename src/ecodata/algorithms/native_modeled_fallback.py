@@ -6,7 +6,8 @@ from .native_nearest_edk import _identity,_protected,_PROTECTED,_ROLE_LABELS
 from .station_rf_native_roles import A as WEATHER, BACKGROUND, JOINT, CLOCK, _is_surface
 
 DETAIL="fusion.spatiotemporal_detail"
-DONORS={WEATHER,BACKGROUND,JOINT,DETAIL}
+ORDINARY3D="station.pykrige_ordinary3d"
+DONORS={WEATHER,BACKGROUND,JOINT,DETAIL,ORDINARY3D}
 MASK="verified_modeled_fallback_mask"
 
 
@@ -55,6 +56,31 @@ def checked_modeled_fallback(context,index):
             or not all(np.array_equal(av[axis],bv[axis]) for axis in ("lat","lon","time"))
             or np.isinf(av.values).any() or not np.isfinite(bv.values).all()):
         raise SchemaError("Modeled fallback requires identical original UTC/geometry and consistent physical quantity, semantics and units")
+    if event.method==ORDINARY3D:
+        from .pressure_plane import _utc_snapshot
+
+        pa,pb=_utc_snapshot(a,av),_utc_snapshot(b,bv)
+        levels=(av.coords.get("z"),bv.coords.get("z"))
+        datum=event.parameters.get("verified_metre_vertical_datum")
+        r=event.parameters
+        if (any(f.dims!=("z","lat","lon") or f.time.ndim or f.time.dtype.kind!="M"
+                or f.attrs.get("temporal_semantics")!="instantaneous" or f.attrs.get("spatial_semantics")!="point_estimate"
+                for f in (av,bv))
+                or any("time_bounds" in q or "time_bnds" in q or q.time.attrs.get("bounds")
+                       or q.time.encoding.get("bounds") for q in (a,b))
+                or not datum or any(z is None or z.dims!=("z",) or z.attrs.get("units")!="m" or
+                   z.attrs.get("vertical_datum")!=datum or len(z)<2 or not np.isfinite(z).all()
+                   or not (np.diff(z)>0).all() for z in levels)
+                or any(q.attrs.get("vertical_datum",datum)!=datum for q in (a,b))
+                or not np.array_equal(*levels) or r.get("target_elevations_m")!=bv.z.values.tolist()
+                or pa!=pb or r.get("verified_observation_epoch")!=str(bv.time.values)
+                or r.get("test_used_for_fitting") is not False or r.get("dropped_records")!=0
+                or r.get("outside_station_hull_fraction")!=0 or r.get("training_count",0)<8):
+            raise SchemaError("Live Ordinary3D fallback needs verified matching true metre heights, vertical datum, identical UTC and actual in-hull station fit")
+        return dict(verified_modeled_fallback_donor=event.method,filled_values_are_model_estimates=True,
+                    actual_modeled_donor_source_id=bid,actual_original_modeled_primary_source_id=aid,
+                    verified_metre_vertical_datum=datum,target_elevations_m=bv.z.values.tolist(),
+                    vertical_interpolation=False,actual_selected_utc=str(bv.time.values))
     if event.method==DETAIL:
         if (av.dims!=("time","lat","lon") or bv.dims!=av.dims or bv.attrs["spatial_semantics"]!="cell_mean"
                 or bv.attrs["temporal_semantics"] not in {"interval_mean","accumulation","interval_total"}

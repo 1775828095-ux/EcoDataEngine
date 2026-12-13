@@ -230,7 +230,8 @@ def test_all_algorithm_proposal_payloads_use_full_catalogue(stage):
     assert "input_ports" in algorithms["fusion.series_missing_fallback"]
     assert payload["data_profiles"]["D1"] == profile
     source = payload["tasks"][0]["field_workflow_protocol"]["sources"][0]
-    assert source["perturbed_samples"] == [280.0, 281.0]
+    assert "perturbed_samples" not in source
+    assert source["sample_summary"] == dict(n=2,zeros=0,negative=0)
     assert payload["tasks"][0]["time_matching_rules"] == {"station.time.exact": "exact"}
     encoded = json.dumps(payload)
     assert not any('"' + key + '"' in encoded for key in (

@@ -54,6 +54,7 @@ def test_83_real_cubic_support_replays_both_periods_with_retained_site_model(tmp
 @pytest.mark.parametrize("problem,reason",[
     ("outside","extrapolate|finite"),("incomplete_earlier","finite"),
     ("wrong_site","same station|coordinates"),("wrong_consumer","approved|reviewed"),
+    ("monthly_incomplete_earlier_year", "complete earlier UTC calendar year"),
 ])
 def test_83_cubic_station_replay_rejects_unproven_support(problem,reason):
     app,hist,gauge,_=fixture()
@@ -66,6 +67,10 @@ def test_83_cubic_station_replay_rejects_unproven_support(problem,reason):
         kwargs["verified_station_target"]=runtime(app,gauge).parameters["verified_station_target"]
         gauge=gauge.assign_coords(lon=gauge.lon+.008)
     if problem=="wrong_consumer":
+        # The cubic daily-station bridge does not support an arbitrary quantile correction.
+        graph["nodes"][-1]["algorithm"]="bias.xsdba_dqm"
+    if problem=="monthly_incomplete_earlier_year":
+        # Exact monthly replay is supported only with a complete earlier UTC calendar year.
         graph["nodes"][-1]["algorithm"]="bias.prior_series_monthly_ratio"
     with pytest.raises(ValueError,match=reason):
         UnifiedAlgorithmPipeline(REG).run_graph(runtime(app,gauge,hist,**kwargs),graph,auto_bridge=False)

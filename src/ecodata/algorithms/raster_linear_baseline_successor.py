@@ -54,7 +54,11 @@ def scope(context,method,*,identical_ok=False):
                  and history.parameters.get("temporally_interpolated_in_A") is False
                  and history.parameters.get("accuracy_assessed") is False
                  and type(history.parameters.get("verified_native_utc_frames")) is int)
-    if not spatial and not linear and not visible and not visible_ffill and not raster_nearest and not forest and not measured_gp:
+    from .station_spatial_hourly_successor import PAIRS, RECEIPT
+
+    station=(history is not None and "baseline.temporal_"+method in PAIRS.get(history.method,())
+             and history.parameters.get(RECEIPT) is True)
+    if not spatial and not linear and not visible and not visible_ffill and not raster_nearest and not forest and not measured_gp and not station:
         if values is not None:
             raise ValueError("A separate nearest/linear UTC request requires its actual verified raster-linear parent or the exact spatial-gap producer")
         return None
@@ -121,7 +125,17 @@ def scope(context,method,*,identical_ok=False):
                 or not sigma.attrs.get("uncertainty_scope","").startswith("native same-instant conditional GP residual")
                 or any(key not in ds or ds[key].dims!=field.dims for key in ("background_value","residual_correction"))):
             raise ValueError("A separate baseline query requires the actual independently measured GP fields and native UTC cohort evidence")
-    for axis in ("lat","lon"):
+    if station:
+        from ecodata.spatial.regridding import uses_unverified_centre_support
+
+        proof=history.parameters
+        recorded=proof.get("verified_spatial_fit_utc_and_input_counts",[])
+        if (proof.get("temporal_estimates_in_A") is not False
+                or proof.get("spatial_fit_count")!=field.time.size or len(recorded)!=field.time.size
+                or [q[0] for q in recorded]!=[str(x) for x in field.time.values]
+                or field.attrs.get("source_role")!="model_estimate" or not uses_unverified_centre_support(ds,context.variable)):
+            raise ValueError("Temporal successor requires the actual live independently computed UTC station spatial estimates")
+    for axis in (() if station else ("lat","lon")):
         key=ds[axis].attrs.get("bounds") or ds[axis].encoding.get("bounds")
         if not key or key not in ds:
             raise ValueError("A separate baseline query needs the original declared grid cell footprint")
@@ -137,6 +151,10 @@ def scope(context,method,*,identical_ok=False):
     equal=target.equals(native)
     if target.isin(native).all() and not (equal and identical_ok):
         raise ValueError("No new baseline UTC queries: use exact time selection for a strict native subset")
+    if station and method=="nearest":
+        right=native.searchsorted(target,side="left")
+        if any(k>0 and native[k]-stamp==stamp-native[k-1] for k,stamp in zip(right,target)):
+            raise ValueError("Hourly station nearest requires an unambiguous original UTC donor, not an equal-distance tie")
     return ds,field,native,target,equal
 
 
@@ -217,6 +235,18 @@ def evaluate(context,method,spec,scoped):
             fine_latest,coarse_latest=_visible_ffill_latest_raw(history,anchor,pos,target)
             out["baseline_ffill_latest_raw_fine_utc"]=("time",fine_latest,{"time_basis":"UTC"})
             out["baseline_ffill_latest_raw_coarse_utc"]=("time",coarse_latest,{"time_basis":"UTC"})
+    from .station_spatial_hourly_successor import RECEIPT as SPATIAL_FITS
+
+    if history.parameters.get(SPATIAL_FITS) is True:
+        if method=="linear":
+            right=anchor.searchsorted(target,side="left")
+            left=np.where(anchor.take(right)==target,right,right-1)
+            out["baseline_linear_left_utc_anchor"]=("time",anchor.values[left],{"time_basis":"UTC"})
+            out["baseline_linear_right_utc_anchor"]=("time",anchor.values[right],{"time_basis":"UTC"})
+        out["original_spatial_fit_utc"]=("original_spatial_fit_utc",anchor.values,{"time_basis":"UTC"})
+        out["original_spatial_fit_input_count"]=("original_spatial_fit_utc",np.asarray(
+            [q[1] for q in history.parameters["verified_spatial_fit_utc_and_input_counts"]],dtype=np.int32))
+        out.attrs.update(temporal_successor_producer=history.method,point_measurements_created=False)
     if spatial:
         time="spatial_recovery_anchor_time"
         name="spatial_recovery_original_anchor_cells"

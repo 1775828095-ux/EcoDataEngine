@@ -77,6 +77,110 @@ def _pressure_profile_fallback(datasets, fields):
     return dict(coordinate=left.name,units=left.attrs["units"],levels=levels[0].tolist(),UTC=str(datasets[0].time.values))
 
 
+def _verified_paired_fallback(context, arrays):
+    """Positional point indexes do not establish physical co-location."""
+    if "point" not in arrays[0].dims:
+        return None
+    datasets=[bundle.dataset for bundle in context.sources]
+    for axis in ("lat","lon","x","y","latitude","longitude"):
+        coords=[field.coords.get(axis) for field in arrays]
+        if any(c is not None and c.dims==("point",) for c in coords):
+            if (any(c is None or c.dims!=("point",) or c.dtype.kind not in "iuf"
+                    or not np.isfinite(c.values).all() for c in coords)
+                    or not np.array_equal(coords[0].values,coords[1].values)):
+                raise SchemaError("Fallback requires identical actual coordinates for each paired physical point, not just matching point indexes")
+    histories=[item.history for item in context.sources]
+    live=[i for i,h in enumerate(histories) if h and h[-1].method=="bridge.grid_to_points"]
+    if not live or arrays[0].dims != ("time","point"):
+        return None
+    from .native_nearest_edk import _identity, _protected, _PROTECTED, _ROLE_LABELS
+    from .raster_reconstruction_task import _utc_declared
+
+    identities=[_identity(d) for d in datasets]
+    modeled={"model_estimate","forecast","simulation","model"}
+    if (not all(identities) or len(set(identities))!=2):
+        raise SchemaError("Sampled paired-point fallback requires distinct independent modeled source identities")
+    for ds,field in zip(datasets,arrays):
+        if (_protected(ds.attrs,field.attrs) or any(
+                np.isin(np.char.lower(np.char.strip(ds[k].values.astype(str))),list(_PROTECTED)).any()
+                for k in _ROLE_LABELS if k in ds)):
+            raise SchemaError("Held or protected evaluation values cannot enter sampled paired-point fallback")
+        if (not (origins:={str(meta[k]).strip().casefold() for meta in (ds.attrs,field.attrs)
+                          for k in ("source_role","ecodata_resource_provenance") if meta.get(k)})
+                or not origins<=modeled):
+            raise SchemaError("Sampled paired-point fallback requires separately identified modeled values, not measured targets")
+        if (ds.attrs.get("crs")!="EPSG:4326" or any(k not in field.coords or field[k].dims!=("point",) for k in ("lat","lon"))
+                or np.max(np.abs(field.lat.values))>90 or np.max(np.abs(field.lon.values))>180
+                or field.coords.get("time") is None or field.time.dims!=("time",) or field.time.dtype.kind!="M"
+                or field.time.size<2 or np.isnat(field.time.values).any() or not _utc_declared(ds,field)
+                or not np.all(np.diff(field.time.values)>np.timedelta64(0,"ns"))
+                or len(np.unique(np.column_stack((field.lat.values,field.lon.values)),axis=0))!=field.sizes["point"]):
+            raise SchemaError("Sampled paired-point fallback needs documented same actual time and one-to-one physical WGS84 coordinates")
+    return dict(verified_paired_modeled_fallback=True,paired_source_identities=identities,
+                sampled_parent_indexes=live,paired_sites=arrays[0].sizes["point"])
+
+
+def _verified_ratio_observed_backup(context):
+    """Protect a genuinely calibrated point estimate and identify newly measured gaps."""
+    i=context.parameters.get('primary_index')
+    if type(i) is not int or i not in (0,1) or len(context.sources)!=2:
+        return None
+    source,backup=context.sources[i],context.sources[1-i]
+    h=source.history
+    from .station_affine_measured_fallback import RECEIPT as EARLIER_AFFINE
+
+    scoped_affine=(h[-1].parameters.get(EARLIER_AFFINE) if h and h[-1].method=="bias.prior_series_affine" else None)
+    if (not h or h[-1].method!='bias.prior_series_ratio') and not scoped_affine:
+        field=source.dataset.get(context.variable)
+        if (field is not None and field.attrs.get(EARLIER_AFFINE)):
+            raise SchemaError("Measured fallback requires the actual scoped live affine before the independent backup, not a reopened forecast")
+        return None
+    from .calendar_site_fallback import verified_calendar_fallback
+    from .native_modeled_fallback import checked_modeled_fallback
+    if verified_calendar_fallback(context,i) or checked_modeled_fallback(context,i):
+        return None  # Verified modeled donors retain their existing distinct provenance.
+    from .native_nearest_edk import _identity, _protected, _PROTECTED, _ROLE_LABELS
+    from .station_series import _same_station, _station_location, station_target_from_dataset
+    from .station_grid_fusion import check_daily_station_parent, canonical_daily_bounds, declared_utc_day, _daily
+
+    v=context.variable
+    in_model, raw=source.dataset,backup.dataset
+    a=in_model[v]
+    if a.dims!=('time','lat','lon') or a.shape[1:]!=(1,1) or a.attrs.get('spatial_semantics')!='point':
+        return None  # not this exact native station route
+    if any(_protected(ds.attrs,ds[v].attrs) or any(np.isin(
+            np.char.lower(np.char.strip(ds[key].values.astype(str))),list(_PROTECTED)).any()
+            for key in _ROLE_LABELS if key in ds) for ds in (in_model,raw)):
+        raise SchemaError('Held or protected station values cannot be used as fallback inputs')
+    modeled={'model','model_estimate','forecast','simulation'}
+    _daily(in_model,v)
+    declared_utc_day(in_model,v)
+    initial=_station_location(in_model,v)
+    expected="prior_series_affine" if scoped_affine else "prior_series_ratio"
+    if (in_model.attrs.get('calibration_signature')!=expected
+            or (scoped_affine and (scoped_affine.get("actual_original_model")!=_identity(in_model)
+                or scoped_affine.get("independent_current_gauge")!=_identity(raw)))
+            or h[-1].parameters.get('reference_used') is not False
+            or h[-1].parameters.get('prior_entity')!=initial['entity_id']
+            or h[-1].parameters.get('prior_source_id')!=in_model.attrs.get('source_id')
+            or h[-1].parameters.get('prior_unit')!=a.attrs.get('units')
+            or in_model.attrs.get('source_role') not in modeled
+            or a.attrs.get('source_role',in_model.attrs['source_role']) not in modeled or not _identity(in_model)):
+        raise SchemaError('Station ratio fallback needs the actual independently fitted native forecast source and station')
+    if (backup.history or not _identity(raw) or _identity(raw)==_identity(in_model)):
+        raise SchemaError('Station ratio fallback needs a distinct independent original measured source')
+    measured=check_daily_station_parent(raw,v)
+    _same_station(initial,station_target_from_dataset(measured,v))
+    historic=canonical_daily_bounds(in_model)
+    if (not np.array_equal(historic.time_bounds,measured.time_bounds)
+            or not a.attrs.get('physical_definition')
+            or a.attrs['physical_definition']!=measured[v].attrs.get('physical_definition')):
+        raise SchemaError('Station ratio fallback requires identical original UTC intervals and physical definition')
+    if v+'__fallback_observed' in in_model:
+        raise SchemaError('Do not overwrite existing independently measured fallback provenance')
+    return _identity(measured), bool(scoped_affine)
+
+
 def _raw_daily_observation_fallback(primary, support, variable, replaced):
     """Only certify a bounded paired original measured station route, never a model estimate."""
     from .station_series import _intervals, _regular_times, _same_station, _station_location
@@ -158,6 +262,7 @@ class SeriesMissingFallback:
             arrays = aligned_fields(context.sources, context.variable)
             datasets = [s.dataset for s in context.sources]
             _pressure_profile_fallback(datasets, arrays)
+            _verified_paired_fallback(context,arrays)
             for name in ('units','physical_variable','spatial_semantics','temporal_semantics'):
                 values=[a.attrs.get(name) for a in arrays]
                 if None in values or len(set(values))!=1:raise ValueError('Unknown or unequal '+name)
@@ -195,11 +300,24 @@ class SeriesMissingFallback:
             from .native_modeled_fallback import checked_modeled_fallback
 
             checked_modeled_fallback(context,index)
+            _verified_ratio_observed_backup(context)
+            from .modeled_spatial_fallback import checked as checked_spatial_fill
+
+            checked_spatial_fill(context)
+            from .station_snapshot_fallback import checked as checked_station_snapshot
+
+            checked_station_snapshot(context)
         except (KeyError,ValueError,SchemaError,SemanticError) as exc:return Compatibility(False,(str(exc),))
         return Compatibility(True,())
     def no_operation(self, context):
         from .station_fallback import SCOPE
+        from .station_snapshot_fallback import checked as checked_station_snapshot
 
+        if len(context.sources)==2 and (i:=context.parameters.get("primary_index")) in (0,1):
+            if (np.isfinite(context.sources[i].dataset[context.variable]).all() and self.compatibility(context).eligible
+                    and checked_station_snapshot(context)):
+                return dict(status="SKIPPED_NO_NEW_INFORMATION",reason="Verified primary snapshot already has all actual values",
+                            preserved_source_index=i,executed=False)
         if SCOPE in context.parameters and self.compatibility(context).eligible:
             i = context.parameters['primary_index']
             a = context.sources[i].dataset[context.variable]
@@ -216,9 +334,27 @@ class SeriesMissingFallback:
         if len(context.sources)==2 and (i:=context.parameters.get("primary_index")) in (0,1):
             from .calendar_site_fallback import CALENDAR, verified_calendar_fallback
 
-            from .native_modeled_fallback import DONORS,checked_modeled_fallback
+            from .native_modeled_fallback import DONORS,ORDINARY3D,checked_modeled_fallback
+            from .modeled_spatial_fallback import BOUND as SPATIAL_FILL, checked as checked_spatial_fill
 
+            primary_history=context.sources[i].history
+            finite_primary=np.isfinite(context.sources[i].dataset[context.variable]).all()
+            if (primary_history and primary_history[-1].method==ORDINARY3D and finite_primary
+                    and self.compatibility(context).eligible and checked_modeled_fallback(context,1-i)):
+                return dict(status="SKIPPED_NO_NEW_INFORMATION",preserved_source_index=i,executed=False,
+                            reason="Live Ordinary3D already has every original target height/cell at the matched UTC",
+                            retained_values=context.sources[i].dataset[context.variable].size)
             donor_history=context.sources[1-i].history
+            if (SPATIAL_FILL in context.parameters and "_workflow_calendar_window" not in context.parameters
+                    and np.isfinite(context.sources[i].dataset[context.variable]).all()
+                    and self.compatibility(context).eligible and checked_spatial_fill(context)):
+                return dict(status="SKIPPED_NO_NEW_INFORMATION",preserved_source_index=i,executed=False,
+                            reason="The independently modeled primary already has every original cell; no gaps to fill")
+            if ("_workflow_calendar_window" not in context.parameters
+                    and np.isfinite(context.sources[i].dataset[context.variable]).all()
+                    and self.compatibility(context).eligible and _verified_ratio_observed_backup(context)):
+                return dict(status="SKIPPED_NO_NEW_INFORMATION",preserved_source_index=i,executed=False,
+                            reason="The actual calibrated point series has no gaps for an independent measured source")
             if (donor_history and donor_history[-1].method in DONORS and self.compatibility(context).eligible
                     and checked_modeled_fallback(context,i) and np.isfinite(context.sources[i].dataset[context.variable]).all()):
                 return dict(status="SKIPPED_NO_NEW_INFORMATION",preserved_source_index=i,executed=False,
@@ -247,6 +383,47 @@ class SeriesMissingFallback:
         output[variable].attrs=dict(a.attrs)
         replaced = ~np.isfinite(a) & np.isfinite(b)
         report = dict(primary_index=i, filled=int(replaced.sum()), retained_values_unchanged=True)
+        from .station_snapshot_fallback import MASK as SNAP_MASK, checked as checked_station_snapshot
+
+        if snapshot:=checked_station_snapshot(context):
+            output[SNAP_MASK]=replaced.astype("uint8").assign_attrs(
+                units="1",long_name="Native modeled gaps estimated by live same-UTC station prediction")
+            output[variable].attrs["modeled_fallback_mask"]=SNAP_MASK
+            for attrs in (output.attrs,output[variable].attrs):
+                attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            report.update(snapshot)
+        from .modeled_spatial_fallback import MASK as SPATIAL_FILL_MASK, checked as checked_spatial_fill
+
+        if spatial:=checked_spatial_fill(context):
+            output[SPATIAL_FILL_MASK]=replaced.astype("uint8").assign_attrs(
+                units="1",long_name="Original model gaps filled by the actual independent modeled spatial donor")
+            origin=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            output.attrs.update(origin)
+            output[variable].attrs.update(origin,modeled_fallback_mask=SPATIAL_FILL_MASK)
+            if spatial["verified_modeled_spatial_donor"]=="fusion.visible_anchor_residual":
+                from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+                output.attrs.update(areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
+                output[variable].attrs.update(areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
+            report.update(spatial)
+        if backup:=_verified_ratio_observed_backup(context):
+            ratio_peer,affine_backup=backup
+        if backup and (report["filled"] or not affine_backup):
+            name=variable+"__fallback_observed"
+            output[name]=replaced.astype("uint8").assign_attrs(
+                units="1",long_name="Actual gaps filled only using independent original measured station observations",source_id=ratio_peer)
+            origin=dict(source_role="mixed_observation_and_model_estimate",ecodata_resource_provenance="mixed_observation_and_model_estimate")
+            output.attrs.update(origin)
+            output[variable].attrs.update(origin,independent_observation_fallback_mask=name)
+            proof_name=("verified_prior_affine_independent_measured_backup" if affine_backup
+                        else "verified_prior_ratio_independent_measured_backup")
+            report.update({proof_name:True},independent_measured_source_id=ratio_peer,
+                          new_observed_fallback_mask=name)
+        if paired:=_verified_paired_fallback(context,[s.dataset[variable] for s in context.sources]):
+            model=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate",spatial_semantics="point_estimate")
+            output.attrs.update(model)
+            output[variable].attrs.update(model)
+            report.update(paired)
         from .calendar_site_fallback import verified_calendar_fallback
 
         if (calendar:=verified_calendar_fallback(context,i)) is not None:
@@ -298,6 +475,13 @@ class SeriesMissingFallback:
             # Store contributor identity in an executed TransformRecord, not
             # just a caller-controlled attribute on the delivered field.
             report["contributing_fallback_source_id"] = support.dataset.attrs.get("source_id")
+            from .fallback_quantile_prior import FILL_COUNT, _DONOR_ID
+
+            # Carry actual mixed-stream lineage through export/readback.
+            for attrs in (output.attrs,output[variable].attrs):
+                attrs[FILL_COUNT] = report["filled"]
+                if report["contributing_fallback_source_id"]:
+                    attrs[_DONOR_ID] = report["contributing_fallback_source_id"]
             name = context.parameters.get("uncertainty_variable", "uncertainty")
             sigma = primary.dataset.get(name) if name != variable else None
             if (sigma is not None and set(sigma.dims) == set(output[variable].dims)
@@ -484,6 +668,7 @@ class SeriesNonnegative:
 # Passed only by the internal station-grid adapter after validating and
 # refitting both actual clipped grid branches. Not a graph parameter.
 _VERIFIED_STATION_GRID_PROJECTION_STATE = object()
+SELECTED_RATIO_KEY = "_native_selected_ratio_proof"
 
 
 class PriorSeriesCalibration:
@@ -506,19 +691,51 @@ class PriorSeriesCalibration:
             reasons.append('Prior state must bind this actual source')
         elif has_series_clock and pd.Timestamp(state.attrs['training_end'])>=pd.Timestamp(dates.values[0]):
             reasons.append('Prior fitting must precede application')
-        if ds.attrs.get('calibration_signature') or ds.attrs.get('bias_adjustment_applied') or ds.attrs.get('fusion_method'):
+        from . import two_original_station_affine as paired_affine
+        from .fallback_quantile_prior import FILL_COUNT
+
+        paired=(context.parameters.get("two_model_station_affine_receipt")
+                if context.parameters.get(paired_affine.KEY) is paired_affine.TOKEN else None)
+        calibration=self.spec.id
+        verified_producer=(paired.get("operation") if isinstance(paired,dict)
+                and paired.get("calibration")==calibration
+                and paired.get("operation") in paired_affine.RECIPES.get(calibration,()) else None)
+        unproved_fusion=(ds.attrs.get("fusion_method") and not (
+            ds.attrs["fusion_method"]=="declared_primary_weighted_mean" and verified_producer==paired_affine.WEIGHTED))
+        if ds.attrs.get('calibration_signature') or ds.attrs.get('bias_adjustment_applied') or unproved_fusion:
             reasons.append('Already calibrated distribution has no matching training pair')
+        if (self.method in {"affine","monthly_ratio"} and (FILL_COUNT in ds.attrs
+                or (context.variable in ds and FILL_COUNT in ds[context.variable].attrs)
+                or any(e.method==paired_affine.FALLBACK and e.parameters.get("filled") for e in context.sources[0].history))
+                and verified_producer!=paired_affine.FALLBACK):
+            reasons.append("Fallback prior calibration needs actual earlier replay of both original modeled contributors; no mixed measured or stale product")
         field = ds.get(context.variable)
         if self.method == "monthly_ratio":
             from .grid_gap_quantile_prior import require_replay
+            from . import native_preprocessed_ratio
 
+            if (native_preprocessed_ratio.needs_proof(context.sources[0],context.variable,monthly=True)
+                    and context.parameters.get(native_preprocessed_ratio.KEY) is not native_preprocessed_ratio.TOKEN):
+                reasons.append("Preprocessed monthly station ratio requires actual same-prefix earlier replay; no stale or detached state")
             try:
                 require_replay(context, self.spec.id)
             except ValueError as exc:
                 reasons.append(str(exc))
         if self.method == "ratio":
+            from .fallback_quantile_prior import FILL_COUNT
+            from .fallback_ratio_replay import A as FALLBACK, KEY as FALLBACK_KEY, TOKEN as FALLBACK_TOKEN
             from .spike_ratio_replay import A as MAD, KEY, TOKEN
+            from . import native_preprocessed_ratio
 
+            if (native_preprocessed_ratio.needs_proof(context.sources[0],context.variable)
+                    and context.parameters.get(native_preprocessed_ratio.KEY) is not native_preprocessed_ratio.TOKEN):
+                reasons.append("Preprocessed station ratio requires actual same-prefix earlier replay; no stale or detached state")
+
+            mixed = (FILL_COUNT in ds.attrs or (field is not None and FILL_COUNT in field.attrs)
+                     or any(event.method == FALLBACK for event in context.sources[0].history))
+            if (mixed
+                    and context.parameters.get(FALLBACK_KEY) is not FALLBACK_TOKEN):
+                reasons.append("Model fallback ratio needs the actual same-prefix earlier replay, not a pre-fitted state")
             if (context.sources[0].history and context.sources[0].history[-1].method == MAD
                     and context.parameters.get(KEY) is not TOKEN):
                 reasons.append("MAD ratio needs the actual reviewed same-prefix earlier replacement and independent measured rain, not a pre-fitted state")
@@ -667,10 +884,13 @@ class PriorSeriesCalibration:
         if context.model_constraints.get('nonnegative'):value=value.clip(min=0)
         output[context.variable]=value;output[context.variable].attrs=dict(a.attrs)
         removed_stale_sigma = []
+        fallback_ratio = False
         if self.method == "ratio":
+            from .fallback_ratio_replay import KEY as FALLBACK_KEY, TOKEN as FALLBACK_TOKEN
             from .spike_ratio_replay import KEY, TOKEN
 
-            if context.parameters.get(KEY) is TOKEN:
+            fallback_ratio = context.parameters.get(FALLBACK_KEY) is FALLBACK_TOKEN
+            if fallback_ratio or context.parameters.get(KEY) is TOKEN:
                 var = context.variable
                 selected = context.parameters.get("uncertainty_variable", "uncertainty")
                 sigma_names = {selected, "uncertainty", a.attrs.get("uncertainty_variable")}
@@ -681,6 +901,19 @@ class PriorSeriesCalibration:
                 output = output.drop_vars(removed_stale_sigma)
                 for name in ("uncertainty_variable","ancillary_variables"):
                     output[var].attrs.pop(name,None)
+        from .station_affine_measured_fallback import RECEIPT as EARLIER_AFFINE,STATE,TOKEN
+        from . import two_original_station_affine as paired_affine
+        affine_measured=context.parameters.get(STATE) is TOKEN
+        affine_paired=context.parameters.get(paired_affine.KEY) is paired_affine.TOKEN
+        if affine_measured or affine_paired:
+            selected={a.attrs.get("uncertainty_variable"),context.parameters.get("uncertainty_variable","uncertainty")}
+            selected.update(name for name,field in output.data_vars.items() if
+                            field.attrs.get("uncertainty_kind")=="standard_deviation" and
+                            field.attrs.get("uncertainty_for_variable")==context.variable)
+            removed_affine_sigma=sorted(name for name in selected if name and name!=context.variable and name in output)
+            output=output.drop_vars(removed_affine_sigma)
+            for name in ("uncertainty_variable","ancillary_variables"):
+                output[context.variable].attrs.pop(name,None)
         output.attrs['calibration_signature']='prior_series_'+self.method
         if state.attrs.get('state_update_mode'):
             output.attrs.update(fusion_method='authorized_concurrent_observation_conditioning',state_update_mode=state.attrs['state_update_mode'])
@@ -688,10 +921,24 @@ class PriorSeriesCalibration:
             training_end=state.attrs['training_end'],method=self.method,reference_used=False,
             **({'state_update_mode':state.attrs['state_update_mode']} if state.attrs.get('state_update_mode') else {}),
             **prior_model_receipt)
+        if affine_measured:
+            report[EARLIER_AFFINE]=context.parameters[EARLIER_AFFINE]
+            output[context.variable].attrs[EARLIER_AFFINE]="scoped live fit; never detach for use as original backup"
+        if affine_paired:
+            label=("verified_actual_two_model_station_affine" if self.method=="affine"
+                   else "verified_actual_two_model_station_ratio")
+            report[label]=context.parameters["two_model_station_affine_receipt"]
+        if affine_measured or affine_paired:
+            report["excluded_unpropagated_affine_uncertainty"]=removed_affine_sigma
+        if proof:=context.parameters.get(SELECTED_RATIO_KEY):
+            report["verified_native_selected_ratio"]=proof
         if self.method == "monthly_ratio" and state.monthly_ratio.dims == ("month",):
             report.update(global_monthly_ratios=state.monthly_ratio.values.tolist(),
                           prior_source_id=state.attrs["calibration_source_id"])
-        if removed_stale_sigma:
+        if fallback_ratio:
+            report.update(verified_same_prefix_model_fallback=True,
+                          excluded_unpropagated_fallback_ratio_uncertainty=removed_stale_sigma)
+        elif removed_stale_sigma:
             report["excluded_unpropagated_MAD_ratio_uncertainty"]=removed_stale_sigma
         if state.attrs.get("retained_entity_id") is not None:
             report.update(prior_entity=state.attrs["retained_entity_id"], prior_unit=state.attrs.get("unit"),

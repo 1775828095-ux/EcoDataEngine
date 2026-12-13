@@ -288,7 +288,7 @@ def _resource_field(scan, binding, role, stack, full, bindings):
             names = [item["variable"] for item in bindings if item["field_id"].split(".")[0] == unit_id
                      and not item.get("protected") and item["variable"] in raw.data_vars]
             return raw[names]
-        if role in {"training_reference", "historical_simulation"} and "split" in raw:
+        if role in {"training_reference", "historical_simulation", "historical_secondary_station_simulation"} and "split" in raw:
             labels = raw["split"]
             if labels.ndim > 1 or labels.size > 1_000_000 or not np.all(np.isin(
                     np.char.lower(np.char.strip(np.asarray(labels.values).astype(str))),
@@ -385,7 +385,8 @@ def residual_observation_sources(graph):
     return sources
 
 
-def _workflow_measured_parent(scan, binding, stack, *, full, sample_window, sample_phase, strict_train=False, exact_measured_role=None):
+def _workflow_measured_parent(scan, binding, stack, *, full, sample_window, sample_phase, strict_train=False,
+                              exact_measured_role=None, required_physical_definition=None):
     from ecodata.algorithms.platform_search import _observation_dataset
     from ecodata.algorithms.workflow_station_ports import MEASURED, checked_observation_parent, retain_station_training_rows
     from ecodata.io.structures import read_structure
@@ -458,10 +459,20 @@ def _workflow_measured_parent(scan, binding, stack, *, full, sample_window, samp
         raise ValueError("Station/background identity in metadata conflicts with the selected file")
     if metadata.get("ecodata_resource_for"):
         normalized.attrs["ecodata_resource_for"] = metadata["ecodata_resource_for"]
+    if required_physical_definition is not None:
+        definitions={attrs["physical_definition"] for attrs in (original.attrs,original["value"].attrs)
+                     if attrs.get("physical_definition")}
+        if (definitions!={required_physical_definition}
+                or not original.attrs.get("ecodata_resource_variable")
+                or original.attrs["ecodata_resource_variable"]!=binding.get("ecodata_resource_variable")):
+            raise ValueError("Fallback affine needs matching explicit original station height and physical definition, not guessed metadata")
+        normalized.attrs.update(physical_definition=required_physical_definition,
+                                ecodata_resource_variable=original.attrs["ecodata_resource_variable"])
     return row, field, normalized
 
 
-def _small_residual_snapshot(row, field, stack, *, projected_calibration=False, max_cells=2_000_000):
+def _small_residual_snapshot(row, field, stack, *, projected_calibration=False, point_calibration=False,
+                             max_cells=2_000_000):
     """Retain an authorized small scalar-time grid instead of an unusable strided preview."""
     if row["format"] not in {"NetCDF", "HDF5", "HDF5-NetCDF"}:
         return None
@@ -470,11 +481,90 @@ def _small_residual_snapshot(row, field, stack, *, projected_calibration=False, 
     ds = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)), cache=False))
     name = field["name"]
     spatial_axes = ({"lat","lon"}, {"y","x"}) if projected_calibration else ({"lat","lon"},)
+    if point_calibration and ds[name].dims == ("point",) and "time" in ds[name].coords and not ds.time.ndim:
+        from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+        if (not 3 <= ds[name].size <= 40_000 or ds.time.dtype.kind!="M" or np.isnat(ds.time.values)
+                or not _utc_declared(ds,ds[name]) or ds[name].attrs.get("temporal_semantics")!="instantaneous"
+                or ds.attrs.get("source_role") not in {"model","simulation","forecast","model_estimate"}
+                or ds.attrs.get("crs")!="EPSG:4326" or any(k not in ds[name].coords or ds[k].dims!=("point",)
+                   or ds[k].dtype.kind not in "fiu" or not np.isfinite(ds[k]).all() for k in ("lat","lon"))):
+            raise ValueError("Point-to-grid affine must retain a bounded original modeled point set at one actual UTC instant")
+        return _subset(ds, field, {}).load()
     if set(ds[name].dims) not in spatial_axes or "time" not in ds.coords or ds.time.ndim:
         return None
     if ds[name].size > max_cells:
         raise ValueError(f"Station grid exceeds the bounded {max_cells:,}-cell snapshot trial; select a smaller explicit region")
     return _subset(ds, field, {}).load()
+
+
+def _native_exact_spatial_snapshot(row, field, stack, *, keep_explicit_epoch=False):
+    """Read a bounded original scalar-time model, never a formal scoring cohort."""
+    from ecodata.algorithms.native_nearest_edk import _protected
+    from ecodata.algorithms.projected_native_spatial import compatible_model_origin
+    from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+    if (row["format"] not in {"NetCDF", "HDF5", "HDF5-NetCDF"}
+            or row["ref"][1] or row.get("containers")):
+        raise ValueError("This staged native grid needs an original seekable modeled NetCDF snapshot")
+    ds = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)), cache=False))
+    grid = ds[field["name"]]
+    time = grid.coords.get("time")
+    if (grid.dims != (("time","lat","lon") if keep_explicit_epoch else ("lat","lon"))
+            or grid.size > 40_000 or time is None or time.size!=1
+            or time.dtype.kind!="M" or np.isnat(time.values).any()
+            or not _utc_declared(ds,grid) or not ds.attrs.get("source_id")
+            or ds.attrs.get("crs")!="EPSG:4326" or _protected(ds.attrs,grid.attrs,time.attrs)
+            or not compatible_model_origin(ds,grid)
+            or (row.get("recommendation_cutoff") and
+                pd.Timestamp(np.asarray(time.values).reshape(-1)[0])>=pd.Timestamp(row["recommendation_cutoff"]))):
+        raise ValueError("This staged native trial needs an unprotected bounded WGS84 model at one declared UTC")
+    if "split" in ds and ds["split"].ndim:
+        raise ValueError("A staged scalar-time modeled snapshot cannot contain protected spatial partitions")
+    from ecodata.algorithms.projected_timed_area_mean import _check_model_time_roles
+    from .workflow_resources import reject_protected
+
+    _check_model_time_roles(ds, grid)
+    part=_subset(ds,field,{})
+    reject_protected(part)
+    if sum(value.size for value in part.variables.values()) > 250_000:
+        raise ValueError("A staged native grid exceeds the bounded variable and ancillary data budget")
+    return part.load()
+
+
+def _native_hourly_centre_trial(row,field,stack):
+    from ecodata.algorithms.station_series import _regular_times
+    from ecodata.algorithms.projected_timed_area_mean import _check_model_time_roles
+
+    if row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers"):
+        raise ValueError("Native hourly station trials require original seekable NetCDF input")
+    ds=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+    f=ds[field["name"]]
+    if (f.dims!=("time","lat","lon") or not 3<=f.time.size<=168 or f.size>65_536
+            or ds.attrs.get("crs")!="EPSG:4326" or f.attrs.get("temporal_semantics")!="instantaneous"
+            or "time_bounds" in ds or f.time.attrs.get("bounds") or f.time.encoding.get("bounds")):
+        raise ValueError("Native hourly station verification needs a bounded complete UTC clock, not a new acceptance cohort")
+    _regular_times(ds,f,np.timedelta64(1,"h"))
+    _check_model_time_roles(ds, f)
+    part=_subset(ds,field,{})
+    if sum(v.size for v in part.variables.values())>250_000:
+        raise ValueError("Native hourly station trial exceeds the bounded field/ancillary budget")
+    return part.load()
+
+
+def _native_cubic_interval_trial(row,field,stack):
+    if row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers"):
+        raise ValueError("Native bounded cubic intervals require original seekable NetCDF")
+    ds=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+    f=ds[field["name"]]
+    name=f.time.attrs.get("bounds") or f.time.encoding.get("bounds") if "time" in f.coords else None
+    if (f.dims!=("time","lat","lon") or not 4<=f.sizes["time"]<=168 or f.size>131_072
+            or ds.attrs.get("crs")!="EPSG:4326" or f.attrs.get("temporal_semantics")!="interval_mean"
+            or not name or name not in ds or ds[name].shape!=(f.time.size,2)):
+        raise ValueError("Native bounded cubic trial needs complete actual UTC intervals, not inferred timestamps")
+    from .workflow_resources import reject_protected
+    reject_protected(ds[[field["name"],name]])
+    return ds[[field["name"],name]].load()
 
 
 def _workflow_product_uncertainty(scan, binding, stack, sample_window):
@@ -517,11 +607,27 @@ def _workflow_product_uncertainty(scan, binding, stack, sample_window):
     return part
 
 
+def _selected_affine_measured_backup(graph):
+    from ecodata.algorithms.station_affine_measured_fallback import public_pair
+
+    if (pair:=public_pair(graph)) and all(re.fullmatch(r"source:[0-9]+",k) for k in pair[1:]):
+        return int(pair[1][7:]),int(pair[2][7:])
+    return None
+
+
+def _selected_two_model_affine(graph):
+    from ecodata.algorithms.two_original_station_affine import public_pair
+
+    if (pair:=public_pair(graph)) and all(re.fullmatch(r"source:[0-9]+",k) for k in pair[1:]):
+        return pair[0],int(pair[1][7:]),int(pair[2][7:])
+    return None
+
+
 def _monthly_fallback_roots(graph):
     """Only admit a fixed state for the sole directly bound A in this exact chain."""
     if len(graph["nodes"]) != 2:
         return None
-    monthly = next((n for n in graph["nodes"] if n["algorithm"] == "bias.prior_series_monthly_ratio"), None)
+    monthly = next((n for n in graph["nodes"] if n["algorithm"] in {"bias.prior_series_monthly_ratio", "bias.prior_series_ratio"}), None)
     fallback = next((n for n in graph["nodes"] if n["algorithm"] == "fusion.series_missing_fallback"), None)
     if (monthly is None or fallback is None or graph["output"] != fallback["id"]
             or monthly["parameters"].get("replay_training_prefix") is True
@@ -531,7 +637,7 @@ def _monthly_fallback_roots(graph):
     roots = [monthly["parents"][0], fallback["parents"][1]]
     if len(set(roots)) != 2 or not all(re.fullmatch(r"source:[0-9]+", x) for x in roots):
         return None
-    return monthly["id"], *(int(x.split(":")[1]) for x in roots)
+    return monthly["id"], *(int(x.split(":")[1]) for x in roots), monthly["algorithm"]
 
 
 def _checked_monthly_fallback_state(context, declared, roots):
@@ -539,7 +645,8 @@ def _checked_monthly_fallback_state(context, declared, roots):
     from ecodata.algorithms.station_grid_fusion import check_daily_station_parent
     from ecodata.algorithms.station_series import _same_station, _station_location, station_target_from_dataset
 
-    node, model_index, peer_index = roots
+    node, model_index, peer_index, algorithm = roots
+    label = "monthly" if algorithm == "bias.prior_series_monthly_ratio" else "ratio"
     variable = context.variable
     state, receipt = declared["fitted_state"]
     model, peer = (context.sources[idx].dataset for idx in (model_index, peer_index))
@@ -548,14 +655,14 @@ def _checked_monthly_fallback_state(context, declared, roots):
     if (not origin or not entity or not unit
             or state.attrs.get("ecodata_resource_for") != origin
             or state.attrs.get("ecodata_resource_variable") != variable):
-        raise ValueError("Fixed monthly state needs an explicit source, station, variable and unit")
+        raise ValueError(f"Fixed {label} state needs an explicit source, station, variable and unit")
     matching = [i for i, bundle in enumerate(context.sources) if variable in bundle.dataset
                 and bundle.dataset.attrs.get("source_id") == origin
                 and str(_entity(bundle.dataset) or "") == str(entity)
                 and bundle.dataset[variable].attrs.get("units") == unit]
     if matching != [model_index]:
-        raise ValueError("Fixed monthly state must uniquely bind the actual monthly node's original source, station and unit")
-    if (not peer.attrs.get("source_id") or peer.attrs["source_id"] == origin
+        raise ValueError(f"Fixed {label} state must uniquely bind the actual {label} node's original source, station and unit")
+    if (not peer.attrs.get("source_id") or peer.attrs["source_id"].strip().casefold() == origin.strip().casefold()
             or (model.attrs.get("workflow_member_token") and
                 model.attrs.get("workflow_member_token") == peer.attrs.get("workflow_member_token"))):
         raise ValueError("Missing fallback needs an independent original backup field, not the state-bound source")
@@ -614,10 +721,12 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
     station_fit_resources={}
     station_fit_snapshot=None
     bounded_rf_fit=False
+    terrain_affine=False
     if distinct_route is not None:
         up, _, wanted=distinct_route
         station_fit_snapshot=up["parents"][0]
-        bounded_rf_fit=EDK_RESOURCE in wanted or RF_AFFINE_RESOURCE in wanted
+        terrain_affine=up["algorithm"]=="station.pykrige_regression" and RF_AFFINE_RESOURCE in wanted
+        bounded_rf_fit=EDK_RESOURCE in wanted or (RF_AFFINE_RESOURCE in wanted and not terrain_affine)
         if RF_AFFINE_RESOURCE in wanted and calibration_field is not None:
             resources[RF_AFFINE_RESOURCE]=calibration_field
             calibration_field=None
@@ -629,7 +738,12 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
             raise ValueError("独立拟合路径不能附带未使用的其他资源")
     elif EDK_RESOURCE in resources:
         raise ValueError("独立 EDK 实测不允许用于未核验的算法图")
-    from ecodata.algorithms.station_series import SAMPLED_HOURLY_BASELINES, scoped_hourly_station_grid_edge
+    from ecodata.algorithms.station_series import (SAMPLED_HOURLY_BASELINES,scoped_hourly_station_grid_edge,
+                                                    public_horizontal_hourly_median)
+
+    c13_horizontal=public_horizontal_hourly_median(graph) if "training_reference" in resources else None
+    if c13_horizontal and (sample_window is not None or sample_phase=="acceptance"):
+        raise ValueError("Actual bounded horizontal hourly history verifies native execution, never opens an already locked scoring period")
 
     one_optional_series = len(operations) in {2, 3} and operations[1:-1] in ((), ("bridge.station_series",))
     sampled_hourly_workflow = (one_optional_series and operations[0] == "bridge.grid_to_points"
@@ -654,7 +768,121 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
     # footprint and crop the separately supplied target geometry to that
     # exact footprint; keep the reserved outer cells untouched.
     pair = graph["nodes"]
+    from ecodata.algorithms.live_raster_measured_coarse import B as MEASURED_COARSE, PRODUCERS as RASTER_COARSE_PRIORS
+    from .workflow_measured_coarse_priors import read_development_snapshot as read_area_snapshot
+
+    area_snapshot=bool(len(pair)==2 and pair[0]["algorithm"] in RASTER_COARSE_PRIORS
+                       and pair[1]["algorithm"]==MEASURED_COARSE and len(pair[0]["parents"])==1
+                       and pair[0]["parents"][0] in supplied and pair[1]["parents"]==[pair[0]["id"]]
+                       and {"target_grid","coarse_reference"}<=set(resources))
+    if area_snapshot and (sample_phase=="acceptance" or sample_window is not None):
+        raise ValueError("Original measured anchors need a complete development footprint, never a locked evaluation window")
+
+    from ecodata.algorithms import pressure_median, pressure_nonnegative, live_temporal_geometry
+    from .workflow_pressure_minimum import root_for, read_pressure_trial
+
+    pressure_median_root=root_for(graph,pressure_median.A,pressure_median.B) or root_for(graph,pressure_nonnegative.A,pressure_nonnegative.B)
+    native_point_geometry=root_for(graph,live_temporal_geometry.PAIRS[live_temporal_geometry.POINTS],live_temporal_geometry.POINTS)
+    from .workflow_raster_idw_targets import CUBIC_GEOMETRIES, SECONDARY_GEOMETRIES, scoped_geometry_role
+
+    from .workflow_station_centre_targets import (INTERMEDIATE as ordinary_intermediate_role,
+                                                  ordinary_route, NATURAL as measured_centre_stage, modeled_measured_residual,
+                                                  bind_targets as bind_ordinary_targets)
+
+    scoped_ordinary_centres=ordinary_intermediate_role in resources
+    natural_centre_fit=scoped_ordinary_centres and pair[0]["algorithm"]==measured_centre_stage
+    independent_centre_residual=scoped_ordinary_centres and len(pair)==2 and modeled_measured_residual(*pair)
+    measured_centres=natural_centre_fit or independent_centre_residual
+    centre_station_rows=None
+    if scoped_ordinary_centres:
+        centre_roles={ordinary_intermediate_role,"target_grid"} | ({"observations"} if measured_centres else set())
+        if (not ordinary_route(graph) or set(resources)!=centre_roles
+                or resources[ordinary_intermediate_role]==resources["target_grid"]
+                or sample_phase=="acceptance" or sample_window is not None):
+            raise ValueError("Scoped Ordinary centre binding needs two approved geometries and cannot read protected evaluation")
+        bind_ordinary_targets(graph,bindings,dict(resources))
+        spatial_trial=True
+
+    from .workflow_metpy_daily import (pair as metpy_daily_pair, station_network as native_station_network,
+                                       eqm_ordinary as eqm_ordinary_pair)
+    from ecodata.algorithms.metpy_measured_residual import ORDINARY_RESOURCE as EQM_ORDINARY_OBS, ORDINARY_TARGET as EQM_ORDINARY_TARGET
+    from ecodata.algorithms.native_metpy_daily import (EARLIER as NATIVE_STATION_EARLIER,
+                         RASTER as METPY_RASTER_CLIP, DYNAMIC as BARNES_DYNAMIC)
+
+    native_metpy=metpy_daily_pair(graph)
+    from .workflow_train013 import shape as c13_fit_shape, roles as c13_fit_roles
+    c13_fit=c13_fit_shape(graph)
+    c13_fit_mode=(c13_fit[2] if c13_fit and set(c13_fit_roles(c13_fit[2]))<=set(resources) else None)
+    if c13_fit_mode and (sample_window is not None or sample_phase=="acceptance"):
+        raise ValueError("C13 same-time observation residual cannot replace an existing acceptance partition")
+    c13_obs_field=resources.pop("observations") if c13_fit_mode else None
+    from .workflow_train010 import hourly_shape, fallback_shape,scoped_kriging_hourly
+
+    from ecodata.algorithms import native_cubic_intervals,selected_semantic_idw,native_monthly_minimum,native_clip_cressman
+    cubic_interval_native=((native_cubic_intervals.public(graph) or selected_semantic_idw.public(graph)) and "target_grid" in resources)
+    if cubic_interval_native and (sample_window is not None or sample_phase=="acceptance"):
+        raise ValueError("Native bounded cubic interval smoke test is not a formal acceptance cohort")
+    from ecodata.algorithms.native_cressman_calendar import PCHIP as HOURLY_PCHIP
+    hourly_scope=hourly_shape(graph)
+    hourly_native=(hourly_scope and ({"training_reference","target_grid"} if hourly_scope[0]["algorithm"]==HOURLY_PCHIP
+                   else {"observations","target_grid"})<=set(resources))
+    c13_kriging=bool(hourly_native and scoped_kriging_hourly(graph))
+    if c13_kriging or c13_horizontal:
+        from ecodata.algorithms.projected_timed_area_mean import _check_model_time_roles
+    c13_network_field=resources.pop("observations") if c13_kriging else None
+    clip_hour_scope=(native_clip_cressman.public(graph) and {"observations","target_grid"}<=set(resources))
+    if clip_hour_scope and (sample_window is not None or sample_phase=="acceptance"):
+        raise ValueError("The clipped modeled Cressman residual smoke test cannot read formal acceptance labels")
+    clip_station_field=resources.pop("observations") if clip_hour_scope else None
+    if hourly_native and (sample_window is not None or sample_phase=="acceptance"):
+        raise ValueError("The reviewed bounded native UTC station tile is not a formal acceptance cohort")
+    eqm_station_native=(eqm_ordinary_pair(graph) and
+                        {EQM_ORDINARY_OBS,EQM_ORDINARY_TARGET,"historical_simulation","training_reference"}<=set(resources))
+    eqm_station_field=resources.pop(EQM_ORDINARY_OBS) if eqm_station_native else None
+    if eqm_station_native and (sample_window is not None or sample_phase=="acceptance"):
+        raise ValueError("A one-epoch native EQM residual is a real prediction, not a fabricated acceptance cohort")
+    native_station_fields={}
+    if native_metpy is not None:
+        native_station_fields={r:resources.pop(r) for r in ("observations",NATIVE_STATION_EARLIER) if r in resources}
+    elif NATIVE_STATION_EARLIER in resources:
+        raise ValueError("Earlier original station data are admitted only on the exact native Linear/QDM route")
+    terminal_geometry = scoped_geometry_role(graph)
+    staged_geometries = set(resources) & SECONDARY_GEOMETRIES
+    if staged_geometries:
+        if (staged_geometries != {terminal_geometry} or not resources.get("target_grid")
+                or resources[terminal_geometry] == resources["target_grid"] or sample_phase == "acceptance"
+                or sample_window is not None):
+            raise ValueError("Scoped staged resampling needs separate approved geometry on the modeled trial, not locked acceptance")
+        spatial_trial = True
+    from ecodata.algorithms.projected_native_spatial import AREA, RASTER, public_pair as native_projection_pair
+
+    native_exact_spatial = (
+        (staged_geometries == {"cubic_target_grid"} and operations==("spatial.xarray_median","spatial.xarray_cubic"))
+        or ("target_grid" in resources and operations==(RASTER,AREA) and native_projection_pair(graph))
+    )
+    if native_exact_spatial and (sample_phase=="acceptance" or sample_window is not None):
+        raise ValueError("A native scalar-time modeled snapshot is never a formal acceptance split")
+    from ecodata.algorithms import station_snapshot_fallback as exact_fallback
+
+    snapshot_fallback=exact_fallback.public_roots(graph)
+    if snapshot_fallback is not None:
+        spec,geom_ref,primary_ref=snapshot_fallback
+        if (any(ref not in supplied for ref in (geom_ref,primary_ref))
+                or supplied[primary_ref].get("resource_role")!=exact_fallback.ROLE):
+            snapshot_fallback=None  # Leave unrelated legacy explicitly paired graphs unchanged.
+        elif (sample_phase=="acceptance" or sample_window is not None
+              or any(supplied[ref].get("training_view") for ref in (geom_ref,primary_ref))):
+            raise ValueError("Verified snapshot fallback must stay on one original instant, not a formal evaluation window")
+    from ecodata.algorithms import fallback_snapshot_affine as modeled_affine
+
+    modeled_affine_pair=modeled_affine.public_pair(graph)
+    if modeled_affine_pair is not None and supplied[modeled_affine_pair[1]].get("resource_role")==modeled_affine.DONOR:
+        members=[supplied[ref].get("member_token") for ref in modeled_affine_pair[:2]]
+        if not all(members) or len(set(members))!=2 or sample_window is not None or sample_phase=="acceptance":
+            raise ValueError("Native fallback affine needs separate original files at one actual UTC, not a locked training population")
     affine_snapshot_source = None
+    affine_snapshot_extra = ()
+    native_point_affine = False
     affine_snapshot_projected = False
     sampled_affine_snapshot = (len(pair) == 3
         and [node["algorithm"] for node in pair] == [
@@ -668,12 +896,25 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
     if sampled_affine_snapshot:
         affine_snapshot_source = pair[0]["parents"][0]
     if (len(pair) == 2 and pair[0]["algorithm"] in {
-            "bridge.reproject_crs", "station.metpy_barnes", "station.pykrige_universal", "fusion.idw"}
+            "bridge.reproject_crs", "station.metpy_barnes", "station.pykrige_universal", "fusion.idw",
+            "units.harmonize", "raster_task.station.metpy_linear", "raster_task.pchip", "spatial.xarray_median",
+            "raster_task.spatial.nearest", "raster_task.nonnegative", "raster_task.fusion.idw", "spatial.xarray_mean",
+            "constraint.declared_range_projection", "spatial.regrid.nearest", "bridge.points_to_grid",
+            "quality.robust_spike_mask", "raster_task.station.pykrige_ordinary", "spatial.median_filter",
+            "spatial.regrid.bilinear", "spatial.nearest"}
             and pair[1]["algorithm"] == "bias.station_affine"
             and len(pair[0]["parents"]) == 1 and pair[0]["parents"][0].startswith("source:")
             and pair[1]["parents"] == [pair[0]["id"]]):
         affine_snapshot_source = pair[0]["parents"][0]
         affine_snapshot_projected = pair[0]["algorithm"] == "bridge.reproject_crs"
+        native_point_affine = pair[0]["algorithm"] == "bridge.points_to_grid"
+    if (len(pair)==2 and pair[0]["algorithm"] in {"fusion.primary_weighted_mean","fusion.series_missing_fallback"}
+            and pair[1]["algorithm"]=="bias.station_affine" and pair[1]["parents"]==[pair[0]["id"]]
+            and len(pair[0]["parents"])==2 and len(set(pair[0]["parents"]))==2
+            and all(parent.startswith("source:") for parent in pair[0]["parents"])
+            and (pair[0]["algorithm"]=="fusion.primary_weighted_mean" or any(
+                supplied[parent].get("resource_role")=="native_affine_fallback_donor" for parent in pair[0]["parents"]))):
+        affine_snapshot_extra = tuple(pair[0]["parents"])
     if (len(pair) == 2 and pair[0]["algorithm"] == "units.harmonize"
             and pair[1]["algorithm"] in {"raster_task.spatial.nearest",
                 "raster_task.spatial.xarray_cubic", "raster_task.nonnegative"}
@@ -702,6 +943,8 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                 patch_multiple = lcm(patch_multiple or 1, size)
     referenced = [supplied[ref] for ref in used] + [b for b in bindings if b["field_id"] in resources.values()]
     scoped = any(b.get("training_view") for b in referenced)
+    if scoped and c13_fit_mode:
+        raise ValueError("C13 residual only admits distinct original physical files before the sample trial")
     if scoped and full:
         raise ValueError("站点训练窗口只用于试跑；完整执行仍需独立绑定应用期输入")
     if scoped and (not all(b.get("training_view") for b in referenced) or task_parameters):
@@ -712,7 +955,30 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
     from ecodata.algorithms.station_grid_fusion import STATION_GRID_ALGORITHMS, check_daily_station_parent
 
     observation_sources = set() if scoped else residual_observation_sources(graph)
+    from ecodata.algorithms.semantic_interval_residual import public_native as native_residual_inputs
+
+    native_interval_pair=native_residual_inputs(graph)
+    if native_interval_pair:
+        profile=supplied[native_interval_pair[0]].get("field_profile") or {}
+        if (profile.get("temporal_semantics")!="interval_mean" or profile.get("physical_variable")!="air_temperature"):
+            native_interval_pair=None
+    if native_interval_pair:
+        checks=[supplied[ref] for ref in native_interval_pair]
+        members=[q.get("member_token") for q in checks]
+        if (scoped or sample_window is not None or sample_phase=="acceptance" or not all(members)
+                or len(set(members))!=2 or any(q.get("protected") or q.get("training_view") for q in checks)):
+            raise ValueError("Original residual windows need distinct, approved original application files, not held or derived data")
+
     daily_sources = set() if scoped else station_grid_sources(graph)
+    from ecodata.algorithms import station_grid_areal_quantile as areal_quantile
+
+    from ecodata.algorithms import primary_area_eqm_prior as native_weighted_eqm
+
+    weighted_area_roots=native_weighted_eqm.public(graph) if not scoped else None
+    if weighted_area_roots and any(_field(scan,supplied[ref])[1].get("spatial_semantics")!="cell_mean"
+                                   for ref in weighted_area_roots):
+        weighted_area_roots=None
+    area_trial_roots=areal_quantile.public(graph) if not scoped else None
     daily_gauges = set() if scoped else station_grid_observation_sources(graph)
     observation_fields = {supplied[ref]["field_id"] for ref in observation_sources}
     if observation_fields.intersection(resources.values()):
@@ -734,19 +1000,79 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
         elif binding.get("protected"):
             raise ValueError(f"{binding['field_id']} is reserved for independent evaluation")
         elif identifier in observation_sources:
-            row, field, ds = _workflow_measured_parent(scan, binding, stack, full=full,
-                                                       sample_window=sample_window, sample_phase=sample_phase)
+            if native_interval_pair and identifier==native_interval_pair[1]:
+                from pyproj import CRS
+                from .workflow_resources import reject_protected
+
+                row,field=_field(scan,binding)
+                if (row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers")
+                        or field["name"]!="value" or binding.get("resource_role")!="observations"):
+                    raise ValueError("Native residual intervals require one approved original seekable measured station table")
+                raw=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+                reject_protected(raw)
+                if (raw.value.size>16384 or raw.attrs.get("ecodata_resource_role")!="observations"
+                        or not raw.attrs.get("crs")
+                        or not CRS.from_user_input(raw.attrs["crs"]).equals(CRS.from_epsg(4326),ignore_axis_order=True)
+                        or not {"interval_start","interval_end","split","qc_flag"}<=set(raw)
+                        or not (raw.split=="train").all() or not (raw.qc_flag=="VALID").all()):
+                    raise ValueError("Native residual needs complete independently measured WGS84 intervals with unchanged valid train-only rows")
+                ds=raw.assign_attrs(crs="EPSG:4326").load()
+            else:
+                row, field, ds = _workflow_measured_parent(scan, binding, stack, full=full,
+                                                           sample_window=sample_window, sample_phase=sample_phase)
         else:
             row, field = _field(scan, binding)
-            if sample_window is not None:
+            if native_interval_pair and identifier==native_interval_pair[0]:
+                from ecodata.algorithms.semantic_interval_residual import bounds as native_interval_bounds
+
+                if row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers"):
+                    raise ValueError("Original residual interval model needs seekable bounded NetCDF")
+                data=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+                native_interval_bounds(data,data[field["name"]])
+                ds=_subset(data,field,{}).load()
+            elif snapshot_fallback is not None and identifier in snapshot_fallback[1:]:
+                ds=_dataset(row,field,stack,True)
+            elif area_snapshot:
+                ds=read_area_snapshot(row,field,stack,limit=65536)
+            elif sample_window is not None:
                 from .workflow_sampling import read_window
                 ds = read_window(row, field, stack, sample_window)
             else:
-                if identifier in daily_sources and not full:
-                    ds = read_station_grid_trial(row, field, stack)
+
+                if cubic_interval_native and not full:
+                    ds=_native_cubic_interval_trial(row,field,stack)
+                elif c13_horizontal and identifier==c13_horizontal[0] and not full:
+                    from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+                    if row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers"):
+                        raise ValueError("Bounded horizontal hourly model needs its actual original NetCDF clock and geometry")
+                    raw=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+                    f=raw[field["name"]]
+                    expected=("time","point") if c13_horizontal[1]=="bridge.points_to_grid" else ("time","y","x")
+                    if (f.dims!=expected or not 4<=f.sizes["time"]<=168 or f.size>131072
+                            or f.attrs.get("temporal_semantics")!="instantaneous" or not _utc_declared(raw,f)):
+                        raise ValueError("Bounded horizontal history needs actual finite-size original UTC geometry; snapshots or unlabeled times are not allowed")
+                    _check_model_time_roles(raw, f)
+                    ds=_subset(raw,field,{}).load()
+                elif (hourly_native or clip_hour_scope) and not full:
+                    ds=_native_hourly_centre_trial(row,field,stack)
+                elif c13_fit_mode=="monthly" and not full:
+                    ds=_native_cubic_interval_trial(row,field,stack)
+                elif c13_fit_mode=="calibrated" and not full:
+                    ds=_native_exact_spatial_snapshot(row,field,stack,keep_explicit_epoch=True)
+                elif eqm_station_native and not full:
+                    ds=_native_exact_spatial_snapshot(row,field,stack,keep_explicit_epoch=True)
+                elif (native_exact_spatial or (native_metpy and native_metpy[1]["algorithm"]==METPY_RASTER_CLIP
+                        and "observations" in native_station_fields and "target_grid" in resources)) and not full:
+                    ds = _native_exact_spatial_snapshot(row,field,stack)
+                elif (identifier in daily_sources or (weighted_area_roots and identifier in weighted_area_roots)) and not full:
+                    ds = read_station_grid_trial(row, field, stack,
+                            area_quantile=bool((area_trial_roots and identifier in area_trial_roots) or
+                                               (weighted_area_roots and identifier in weighted_area_roots)))
                 else:
-                    affine_snapshot = identifier == affine_snapshot_source
+                    affine_snapshot = identifier == affine_snapshot_source or identifier in affine_snapshot_extra
                     ds = (_small_residual_snapshot(row, field, stack, projected_calibration=affine_snapshot and affine_snapshot_projected,
+                                                   point_calibration=affine_snapshot and native_point_affine,
                                                    max_cells=4096 if bounded_rf_fit and identifier==station_fit_snapshot else 2_000_000)
                           if not full and (observation_sources or affine_snapshot or identifier==station_fit_snapshot) else None)
                 if sampled_affine_snapshot and identifier == affine_snapshot_source and ds is not None:
@@ -759,6 +1085,8 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                             or "time_bounds" in ds or ds.time.attrs.get("bounds")
                             or not _utc_basis(ds.attrs, field_data.attrs, ds.time.attrs)):
                         raise ValueError("Point-sampled station affine preview needs a documented modeled instantaneous UTC background")
+                if ds is None and not full and identifier==pressure_median_root:
+                    ds=read_pressure_trial(row,field,stack,_subset)
                 if ds is None:
                     cubic_snapshot = identifier in native_cubic_sources
                     ds = _dataset(row, field, stack, full,
@@ -812,21 +1140,47 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
     managed_ids = ({"fusion.residual"} if observation_sources else set()) | (STATION_GRID_ALGORITHMS if daily_sources else set())
     resource_graph = {**executable, "nodes":[node for node in executable["nodes"]
                                               if node["algorithm"] not in managed_ids]}
+    distinct_area_point = (areal_quantile.public(executable) if daily_sources and not scoped
+                           and primary.attrs.get("spatial_semantics")=="cell_mean" else None)
+    if distinct_area_point:
+        # Managed station preparation owns all four role-specific histories;
+        # generic bias resource matching cannot interchange the two old fits.
+        resource_graph={**resource_graph,"nodes":[]}
     generic_resources = dict(resources)
+    if weighted_area_roots:
+        if set(generic_resources)-{"historical_simulation","training_reference",native_weighted_eqm.SECOND}:
+            raise ValueError("Weighted area EQM only takes the two separate original prior models and the independent area reference")
+        resource_graph={**resource_graph,"nodes":[]}
+        generic_resources={}
+    if distinct_area_point and set(generic_resources)-{"training_reference","historical_simulation"}:
+        raise ValueError("Area-to-point replay uses only its uniquely matched oldest area and separate station resources")
     if daily_sources and not any(registry.get(node["algorithm"]).spec.requires_training
                                  for node in resource_graph["nodes"] if registry is not None):
         for role in ("training_reference", "historical_simulation", "fitted_state"):
             generic_resources.pop(role, None)
     required_roles = needed_resources(resource_graph, registry)
-    required_roles -= station_fit_resources.keys()
+    required_roles -= station_fit_resources.keys() | native_station_fields.keys()
+    if eqm_station_native or clip_hour_scope or c13_kriging or c13_fit_mode:
+        required_roles.discard("observations")
     training_nodes = [node for node in resource_graph["nodes"]
                       if registry is not None and registry.get(node["algorithm"]).spec.requires_training]
+    from ecodata.algorithms.station_grid_area_affine import A as AREA_AFFINE, CONSUMERS as AREA_CONSUMERS
+
+    fixed_area_affine = bool(len(training_nodes)==1 and len(executable["nodes"])==2
+                             and training_nodes[0]["algorithm"]==AREA_AFFINE
+                             and any(node["algorithm"] in AREA_CONSUMERS
+                                     and len(node["parents"])==2 and node["parents"][0]==training_nodes[0]["id"]
+                                     for node in executable["nodes"]))
     fixed_ratio_stage = bool(daily_sources and len(used) - len(daily_gauges) == 1
                              and "fitted_state" in generic_resources and len(training_nodes) == 1
-                             and training_nodes[0]["algorithm"] in {
-                                 "bias.prior_series_ratio", "bias.prior_series_monthly_ratio"}
+                             and (training_nodes[0]["algorithm"] in {
+                                 "bias.prior_series_ratio", "bias.prior_series_monthly_ratio"} or fixed_area_affine)
                              and len(training_nodes[0]["parents"]) == 1
                              and training_nodes[0]["parents"][0].startswith("source:"))
+    from ecodata.algorithms import prior_affine_weighted as weighted_affine
+
+    fixed_weighted_affine = (weighted_affine.index_roots(executable) if registry is not None and not scoped
+                and not daily_sources and len(bundles)==2 and set(generic_resources)=={"fitted_state"} else None)
     fixed_fallback_roots = (_monthly_fallback_roots(executable) if registry is not None and not scoped
                             and not daily_sources and len(bundles) == 2
                             and set(generic_resources) <= {"fitted_state"} else None)
@@ -834,6 +1188,18 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
 
     calendar_donor = (public_donor_index(executable) if registry is not None and not scoped
                       and not daily_sources and len(bundles) == 2 else None)
+    from ecodata.algorithms import hourly_pair_to_calendar
+
+    hour_pair=hourly_pair_to_calendar.public(graph)
+    if hour_pair is not None:
+        hmain,hpeer=(used.index(k) for k in hour_pair)
+        if (bundles[hmain].dataset[primary_name].dims!=("time",)
+                or bundles[hmain].dataset[primary_name].attrs.get("physical_variable")!="air_temperature"):
+            hour_pair=None
+        elif set(generic_resources)!={"training_reference"}:
+            raise ValueError("Actual paired hourly calendar recovery needs one explicit independent earlier station resource")
+        else:
+            required_roles={"training_reference"}
     if calendar_donor is not None:
         if set(generic_resources) - {"training_reference"}:
             raise ValueError("Calendar fallback automatically fits only the independent earlier measured reference")
@@ -842,8 +1208,28 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
         required_roles -= {"training_reference", "historical_simulation"}
         generic_resources = {role: fid for role,fid in generic_resources.items()
                              if role not in {"training_reference", "historical_simulation"}}
-    if fixed_fallback_roots:
+    if fixed_fallback_roots or fixed_weighted_affine:
         required_roles -= {"training_reference", "historical_simulation"}
+    from ecodata.algorithms import legacy_daily_conservative_station as exact_native_area
+
+    native_area_path = bool(daily_sources and not scoped and exact_native_area.public_route(executable))
+    from ecodata.algorithms.station_grid_workflow import native_geometry_path
+
+    native_station_geometry = native_geometry_path(executable) if daily_sources and not scoped else None
+    from ecodata.algorithms import monthly_area_conservative as monthly_native_area
+
+    native_monthly_area = bool(not scoped and len(bundles)==1 and monthly_native_area.route(executable) and
+                               primary.attrs.get("spatial_semantics")=="cell_mean")
+    if native_monthly_area:
+        if set(generic_resources)-{"fitted_state","target_grid"}:
+            raise ValueError("Native monthly-area route requires its retained earlier state and geometry, never live or scoring inputs")
+        required_roles = {"fitted_state","target_grid"}
+    from ecodata.algorithms import native_grid_station_prior as c12_station_prior
+
+    if not scoped and c12_station_prior.public(executable):
+        required_roles.add("target_grid")
+    if native_area_path or native_station_geometry:
+        required_roles.add("target_grid")
     missing_roles = required_roles - generic_resources.keys()
     if observation_sources and "observations" not in required_roles and "observations" in resources:
         raise ValueError("Use residual B's explicit station parent, not an unrelated observations resource")
@@ -861,10 +1247,14 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
         # The bridge sees only the validated phase assignment, not a list of
         # successfully loaded labels that could hide missing in-window data.
         parameters["_workflow_calendar_window"] = (sample_window.start, sample_window.stop, sample_window.members)
-        from ecodata.algorithms.prior_graph_replay import CALENDAR_REPLAY_ALGORITHMS, OPT_IN
+        from ecodata.algorithms import hourly_min_nearest
+        if sample_phase=="acceptance" and root_for(graph,hourly_min_nearest.A,hourly_min_nearest.B):
+            parameters[hourly_min_nearest.LOCKED_WINDOW]=sample_window
+        from ecodata.algorithms.prior_graph_replay import CALENDAR_REPLAY_ALGORITHMS, OPT_IN, selected_station_affine_graph
         if (any(node["algorithm"] == "bridge.select_time" for node in executable["nodes"])
-                and any(node["algorithm"] in CALENDAR_REPLAY_ALGORITHMS
-                        and node["parameters"].get(OPT_IN) is True for node in executable["nodes"])):
+                and (selected_station_affine_graph(executable)
+                     or any(node["algorithm"] in CALENDAR_REPLAY_ALGORITHMS
+                            and node["parameters"].get(OPT_IN) is True for node in executable["nodes"]))):
             from .workflow_sampling import _clock
             if len(used) != 1:
                 raise ValueError("Calendar replay requires one verified original application source")
@@ -967,8 +1357,15 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                     raise ValueError("独立校准观测不能同时送入上游格网或与上游训练观测复用")
                 # The measured reader checks original file metadata, split, time,
                 # quantity, station IDs, coordinate reference and QC.
+                checked_fallback=(modeled_affine_pair is not None and
+                           supplied[modeled_affine_pair[1]].get("resource_role")==modeled_affine.DONOR)
+                definition=primary_ds[primary_name].attrs.get("physical_definition") if checked_fallback else None
+                if checked_fallback and not definition:
+                    raise ValueError("Fallback affine needs the stated physical surface quantity of the original model")
                 _, _, measured = _workflow_measured_parent(scan, {**candidate,"resource_role":"observations"},
-                    stack, full=full, sample_window=sample_window, sample_phase=sample_phase)
+                    stack, full=full, sample_window=sample_window, sample_phase=sample_phase,
+                    strict_train=checked_fallback,exact_measured_role="calibration_observations" if checked_fallback else None,
+                    required_physical_definition=definition)
                 parameters["calibration_observations"] = measured
     elif calibration_field:
         raise ValueError("独立站点校准观测只用于相应的站点线性订正节点")
@@ -986,8 +1383,152 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
             raise ValueError(f"{fid} is reserved for independent evaluation")
         if role not in WORKFLOW_RESOURCE_ROLES:
             raise ValueError(f"Unsupported field workflow resource role: {role}")
+        if measured_centres and role=="observations":
+            from pyproj import CRS
+            from ecodata.io.structures import table_frame
+
+            _,_,cohort=_workflow_measured_parent(scan,binding,stack,full=full,sample_window=sample_window,
+                sample_phase=sample_phase,strict_train=True,exact_measured_role="observations")
+            if not CRS.from_user_input(cohort.attrs["crs"]).equals(CRS.from_epsg(4326),ignore_axis_order=True):
+                raise ValueError("Station centre workflow needs original measured WGS84 stations")
+            centre_station_rows=table_frame(cohort)
+            centre_station_rows.attrs.update(cohort.attrs,crs="EPSG:4326")
+            parameters["observation_crs"]="EPSG:4326"
+            continue
+        if scoped_ordinary_centres and role in {ordinary_intermediate_role,"target_grid"}:
+            row,field=_field(scan,binding)
+            if (scoped or binding.get("resource_role")!=role
+                    or binding.get("ecodata_resource_provenance")!="geometry"
+                    or binding.get("ecodata_resource_for")!=primary_ds.attrs.get("source_id")
+                    or binding.get("ecodata_resource_variable")!=primary_name
+                    or row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers")):
+                raise ValueError("Ordinary centres need checked independent original NetCDF geometry-only fields")
+            raw=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row))))
+            reject_protected(raw[[field["name"]]])
+            if (raw.attrs.get("ecodata_resource_role")!=role
+                    or raw.attrs.get("ecodata_resource_provenance")!="geometry"
+                    or raw.attrs.get("ecodata_resource_for")!=primary_ds.attrs.get("source_id")
+                    or raw.attrs.get("ecodata_resource_variable")!=primary_name):
+                raise ValueError("Ordinary centre source file does not match its approved geometry role")
+            from ecodata.algorithms.metpy_centre_handoff import AREA,_geometry, _axes
+
+            real_area=(graph["nodes"][0]["algorithm"] in AREA and role==ordinary_intermediate_role)
+            ds=raw[field["name"]].coords.to_dataset().assign_attrs(raw.attrs)
+            if real_area:
+                for axis in ("lat","lon"):
+                    c=ds.coords.get(axis)
+                    name=(c.attrs.get("bounds") or c.encoding.get("bounds")) if c is not None else None
+                    if (not name or name not in raw or raw[name].ndim!=2 or raw[name].size>512
+                            or raw[name].dims[0]!=axis):
+                        raise ValueError("Conservative centre geometry needs explicit approved native footprints")
+                    reject_protected(raw[[name]])
+                    ds[name]=raw[name]
+            ds=_geometry(ds,"Declared raster target",allow_area_bounds=real_area)
+            y,x=_axes(ds)
+            parameters[role]=ds
+            if role=="target_grid":target_lat,target_lon=tuple(y),tuple(x)
+            continue
+        if (role=="target_grid" and native_metpy is not None
+                and native_metpy[0]["algorithm"]=="station.metpy_cressman"
+                and native_metpy[1]["algorithm"]=="temporal.xclim_statistics"
+                and native_metpy[1]["parameters"].get("target_frequency")=="MS"):
+            from ecodata.algorithms.native_metpy_daily import _axes
+
+            row,field=_field(scan,binding)
+            if (binding.get("resource_role")!="target_grid" or binding.get("ecodata_resource_provenance")!="geometry"
+                    or row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers")):
+                raise ValueError("Calendar Cressman needs an explicitly linked original bounded geometry file")
+            raw=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+            reject_protected(raw[[field["name"]]])
+            if (raw.attrs.get("ecodata_resource_role")!="target_grid"
+                    or raw.attrs.get("ecodata_resource_provenance")!="geometry"
+                    or raw.attrs.get("ecodata_resource_for")!=primary_ds.attrs.get("source_id")
+                    or raw.attrs.get("ecodata_resource_variable")!=primary_name):
+                raise ValueError("Calendar Cressman target does not belong to the actual model/field")
+            grid=_axes(raw[field["name"]].coords.to_dataset().assign_attrs(raw.attrs))
+            parameters["target_grid"]=grid
+            target_lat,target_lon=tuple(grid.lat.values),tuple(grid.lon.values)
+            continue
+        if role==EQM_ORDINARY_TARGET and eqm_station_native:
+            row,field=_field(scan,binding)
+            if row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers"):
+                raise ValueError("EQM Ordinary residual requires independent original NetCDF geometry")
+            target=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+            if (binding.get("resource_role")!=role or target.attrs.get("ecodata_resource_role")!=role
+                    or target.attrs.get("ecodata_resource_provenance")!="geometry"
+                    or target.attrs.get("ecodata_resource_for")!=primary_ds.attrs.get("source_id")
+                    or target.attrs.get("ecodata_resource_variable")!=primary_name):
+                raise ValueError("EQM Ordinary residual target identity or required role differs")
+            reject_protected(target[[field["name"]]])
+            par=target[field["name"]].coords.to_dataset().assign_attrs(target.attrs)
+            if set(par.coords)!={"lat","lon"} or not 4<=par.sizes["lat"]*par.sizes["lon"]<=40000:
+                raise ValueError("EQM Ordinary requires bounded independently declared target centres")
+            parameters[role]=par
+            target_lat,target_lon=tuple(par.lat.values),tuple(par.lon.values)
+            continue
+        if role in SECONDARY_GEOMETRIES:
+            row, field = _field(scan, binding)
+            if (role != terminal_geometry or scoped or binding.get("resource_role") != role
+                    or binding.get("ecodata_resource_provenance") != "geometry"
+                    or binding.get("ecodata_resource_for") != primary_ds.attrs.get("source_id")
+                    or binding.get("ecodata_resource_variable") != primary_name
+                    or row["format"] not in {"NetCDF", "HDF5", "HDF5-NetCDF"} or row["ref"][1] or row.get("containers")):
+                raise ValueError("Scoped raster target needs a checked independent geometry-only NetCDF field")
+            raw = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row))))
+            reject_protected(raw[[field["name"]]])
+            declared_coords = raw[field["name"]].coords.to_dataset()
+            if (set(declared_coords.coords) not in ({"lat", "lon"}, {"lat", "lon", "time"})
+                    or not (0 < declared_coords.sizes.get("lat",0) * declared_coords.sizes.get("lon",0) <= 40_000)):
+                raise ValueError("Scoped geometry needs a bounded native lat/lon grid, optionally at one UTC instant")
+            metadata = dict(raw.attrs)
+            if role in CUBIC_GEOMETRIES:
+                metadata.pop("workflow_staged_cubic_target_utc",None)
+                metadata["workflow_staged_cubic_target_checked"]=True
+                if "time" in declared_coords.coords:
+                    from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+                    axis = declared_coords.time
+                    if (axis.ndim or axis.dtype.kind != "M" or np.isnat(axis.values)
+                            or not _utc_declared(raw,axis)):
+                        raise ValueError("Scoped cubic target clock must be one documented UTC instant")
+                    metadata["workflow_staged_cubic_target_utc"]=str(axis.values.astype("datetime64[ns]"))
+                    declared_coords=declared_coords.drop_vars("time")
+            parameters[role] = declared_coords.assign_attrs(metadata)
+            continue
+        if role=="sample_points" and native_point_geometry is not None:
+            row,field=_field(scan,binding)
+            if (scoped or binding.get("resource_role")!=role or binding.get("ecodata_resource_provenance")!="geometry"
+                    or binding.get("ecodata_resource_for")!=primary_ds.attrs.get("source_id")
+                    or binding.get("ecodata_resource_variable")!=primary_name
+                    or row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers")):
+                raise ValueError("Hourly point sampling needs a checked linked independent geometry-only NetCDF field")
+            raw=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+            reject_protected(raw[[field["name"]]])
+            point_geometry=raw[field["name"]].coords.to_dataset().assign_attrs(raw.attrs)
+            parameters[live_temporal_geometry.SURVEY]=point_geometry
+            continue
         if role not in {"target_grid", "target_time", "sample_points"}:
-            ds = _resource_field(scan, binding, role, stack, full, bindings)
+            if area_snapshot and role=="coarse_reference":
+                row,field=_field(scan,binding)
+                ds=read_area_snapshot(row,field,stack,limit=4096)
+            else:
+                ds = _resource_field(scan,binding,"historical_simulation" if role=="fallback_donor_history" else role,
+                                      stack,full,bindings)
+            if role=="training_reference" and (c13_fit_mode=="calibrated" or native_monthly_minimum.public(graph) or (native_metpy and native_metpy[1]["algorithm"]==BARNES_DYNAMIC)):
+                # Physical sensor IDs exist in the original earlier measured
+                # centre lattice; _subset's generic value preview omits them.
+                row,_=_field(scan,binding)
+                if row["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"} or row["ref"][1] or row.get("containers"):
+                    raise ValueError("Scoped native fit needs actual earlier surveyed NetCDF sensors")
+                raw_prior=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row)),cache=False))
+                for metadata in ("station_id","qc_flag"):
+                    if metadata in raw_prior:
+                        x=raw_prior[metadata]
+                        if (not set(x.dims)<={"time","lat","lon"} or x.size>262144
+                                or any(a not in ds.dims or not np.array_equal(ds[a],x[a]) for a in x.dims)):
+                            raise ValueError("Earlier surveyed sensor metadata do not match their actual physical support")
+                        reject_protected(raw_prior[[metadata]])
+                        ds[metadata]=x
             declared[role] = (ds, dict(status="BOUND", method="declared_task_field" if role in discovered else "task_field", field_id=fid,
                                       variable_name=binding["variable"]))
             continue
@@ -1002,6 +1543,18 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                 raise ValueError("A seekable dataset is required to bind a target axis")
             raw = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(row))))
             reject_protected(raw[[field["name"]]])
+            if role=="target_time" and c13_kriging:
+                from ecodata.algorithms.native_nearest_edk import _identity
+
+                x=raw[field["name"]]
+                if (x.dims!=("time",) or set(x.coords)!={"time"} or {"time_bounds","time_bnds"}&set(raw)
+                        or not _identity(raw) or _identity(raw)==_identity(primary_ds)
+                        or raw.attrs.get("ecodata_resource_role")!="target_time"
+                        or raw.attrs.get("ecodata_resource_provenance")!="geometry"
+                        or raw.attrs.get("ecodata_resource_for")!=primary_ds.attrs.get("source_id")
+                        or raw.attrs.get("ecodata_resource_variable")!=primary_name):
+                    raise ValueError("Kriging target UTC must be an independent original time-only resource with matching declared role")
+                _check_model_time_roles(raw, x)
             ds = raw[field["name"]].coords.to_dataset().assign_attrs(raw.attrs)
             if hourly_point_scope:
                 axes = (ds.coords.get("lat"), ds.coords.get("lon"))
@@ -1043,6 +1596,19 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
             bounds = tuple(name for axis in axes
                            if (name := ds[axis].attrs.get("bounds") or ds[axis].encoding.get("bounds")) and name in ds)
             grid = ds[[*axes, *dict.fromkeys(bounds)]]
+            if staged_geometries and "time" in grid.coords:
+                # The upstream resource supplies spatial coordinates only.
+                # Verify its optional clock without giving the spatial kernel
+                # a scalar time coordinate that it might try to index.
+                from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+                given, actual = grid.time, primary_ds[source_name].coords.get("time")
+                if (actual is None or given.ndim or given.dtype.kind != "M" or actual.dtype.kind != "M"
+                        or actual.size != 1 or np.isnat(given.values) or np.isnat(actual.values).any()
+                        or not _utc_declared(grid,given) or not _utc_declared(primary_ds,primary_ds[source_name])
+                        or given.values != np.asarray(actual.values).reshape(-1)[0]):
+                    raise ValueError("Scoped resampling upstream geometry UTC differs from the native model")
+                grid = grid.drop_vars("time")
             if not full and (spatial_trial or native_fallback_cubic):
                 for axis in axes:
                     if axis not in primary_ds.coords:
@@ -1094,6 +1660,19 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
             and primary_ds.attrs.get("crs")):
         target_lat, target_lon = tuple(primary_ds.lat.values), tuple(primary_ds.lon.values)
         parameters["calibration_target_is_native_grid"] = True
+    if target_clock is not None and c13_kriging:
+        from ecodata.algorithms.raster_linear_baseline_successor import TARGETS
+        from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+        labels=target_clock.time
+        if (scoped_kriging_hourly(graph)[1]["parameters"].get(TARGETS)
+                or not _utc_declared(target_clock,labels)
+                or labels.dims!=("time",) or labels.dtype.kind!="M" or np.isnat(labels.values).any()
+                or labels.attrs.get("bounds") or labels.encoding.get("bounds")
+                or target_clock.attrs.get("temporal_semantics")!="instantaneous"):
+            raise ValueError("Hourly kriging query requires only original identified instantaneous UTC target labels, not another spatial geometry or interval clock")
+        parameters[TARGETS]=[str(pd.Timestamp(value)) for value in labels.values]
+        target_clock=None
     if target_clock is not None:
         raster_time_algorithms = {"temporal.raster_linear", "temporal.raster_nearest", "fusion.visible_anchor_residual"}
         if any(node["algorithm"] in raster_time_algorithms for node in graph["nodes"]):
@@ -1105,11 +1684,86 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
             parameters["target_grid"] = grid.assign_coords(time=target_clock.time)
         else:
             parameters["target_grid"] = target_clock
+    if snapshot_fallback is not None:
+        method,geom_ref,primary_ref=snapshot_fallback
+        if target_lat is not None or target_lon is not None or {"target_grid","target_z","vertical_unit"}&parameters.keys():
+            raise ValueError("Scoped fallback uses only the verified actual native primary geometry, never a secondary target override")
+        src=bundles[used.index(geom_ref)].dataset
+        dst=bundles[used.index(primary_ref)].dataset
+        target_lat,target_lon,model_geometry=exact_fallback.target_parameters(method,src,dst,primary_name)
+        parameters.update(model_geometry)
     kind = primary.attrs.get("data_kind") or "continuous"
     if primary.attrs.get("spatial_semantics") == "cell_total" and kind in {"continuous", "cell_total"}:
         kind = "cell_total"
-    context = AlgorithmContext(tuple(bundles), primary_name, kind,
+    if independent_centre_residual:
+        from ecodata.algorithms.metpy_measured_residual import RESOURCE,RESULT_TARGET
+
+        mid=parameters.pop(ordinary_intermediate_role)
+        final=parameters["target_grid"]
+        if "time" in mid.coords:
+            from ecodata.algorithms.metpy_centre_handoff import _checked_clock
+            from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+
+            active=primary_ds[primary_name]
+            if ("time" not in active.coords or active.time.ndim or active.time.dtype.kind!="M"
+                    or not _utc_declared(primary_ds,active) or active.attrs.get("temporal_semantics")!="instantaneous"
+                    or any(t.attrs.get("bounds") or t.encoding.get("bounds") for t in (active.time,mid.time))):
+                raise ValueError("Intermediate spatial centre geometry requires the already verified model UTC, not a second clock")
+            _checked_clock(mid,active)
+            if graph["nodes"][0]["algorithm"] in {"spatial.xarray_cubic","raster_task.spatial.xarray_cubic","spatial.xarray_mean"}:
+                # The horizontal numeric kernel receives only centre axes, never a new clock.
+                mid=mid.drop_vars("time")
+        if centre_station_rows is None or final.attrs.get("source_role")!="target_geometry":
+            raise ValueError("Scoped measured station residual needs its separate original measured table and approved target-geometry role")
+        parameters.update({RESOURCE:centre_station_rows,RESULT_TARGET:final,"target_grid":mid})
+        target_lat,target_lon=tuple(mid.lat.values),tuple(mid.lon.values)
+        centre_station_rows=None
+    context = AlgorithmContext(tuple(bundles), primary_name, kind,observations=centre_station_rows,
                                parameters=parameters, target_lat=target_lat, target_lon=target_lon)
+    from ecodata.algorithms.projected_native_spatial import projection_authority
+
+    context=projection_authority(context,executable)
+    if weighted_area_roots:
+        from .workflow_primary_area_eqm import bind as bind_weighted_area_eqm
+
+        context=bind_weighted_area_eqm(context,[mapped[k] for k in weighted_area_roots],scan,
+                            bindings,[rows_by_id[k] for k in weighted_area_roots],stack,full=full)
+
+    if (root_for(executable,pressure_nonnegative.A,pressure_nonnegative.B)
+            or root_for(executable,"constraint.series_nonnegative","vertical.metpy")
+            or root_for(executable,"raster_task.nonnegative","baseline.temporal_nearest")
+            or root_for(executable,"raster_task.nonnegative","vertical.metpy")
+            or root_for(executable,"constraint.series_nonnegative","raster_task.spatial.nearest")
+            or root_for(executable,"baseline.temporal_nearest","raster_task.nonnegative")):
+        context=pressure_nonnegative.documented_model_floor(context)
+    if (len(pair)==2 and pair[0]["algorithm"]=="raster_task.nonnegative"
+            and pair[1]["algorithm"]=="bias.station_affine" and pair[1]["parents"]==[pair[0]["id"]]
+            and pair[0]["parents"]==[affine_snapshot_source] and len(context.sources)==1
+            and parameters.get("calibration_observations") is not None):
+        from ecodata.algorithms.raster_reconstruction_task import _utc_declared
+        from ecodata.engines.units import UnitEngine
+
+        # Only this finite original modeled PM2.5 snapshot has a verified
+        # physical zero floor. Do not infer permission from a display name.
+        ds=context.sources[0].dataset
+        f=ds[primary_name]
+        if (f.dims==("lat","lon") and f.attrs.get("physical_variable")=="mass_concentration_of_pm2p5_ambient_aerosol_in_air"
+                and UnitEngine().equivalent(f.attrs.get("units"),"ug m-3")
+                and f.attrs.get("temporal_semantics")=="instantaneous" and ds.attrs.get("crs")=="EPSG:4326"
+                and ds.attrs.get("source_role") in {"model","simulation","forecast","model_estimate"}
+                and "time" in f.coords and not f.time.ndim and f.time.dtype.kind=="M" and not np.isnat(f.time.values)
+                and _utc_declared(ds,f) and not f.time.attrs.get("bounds") and "time_bounds" not in ds
+                and np.isfinite(f).all()):
+            context=replace(context,model_constraints={**context.model_constraints,"nonnegative":True})
+    from ecodata.algorithms.hourly_raster_station_successors import NONNEG, FFILL, KNN, PARTICULATE
+    f=primary_ds.get(primary_name)
+    if (not scoped and one_optional_series and operations[0]==NONNEG and operations[-1] in {FFILL,KNN}
+            and f is not None and f.dims==("time","lat","lon") and f.attrs.get("physical_variable")==PARTICULATE
+            and primary_ds.attrs.get("source_role") in {"forecast","simulation","model"}):
+        from ecodata.engines.units import UnitEngine
+
+        if UnitEngine().equivalent(f.attrs.get("units"),"ug m-3"):
+            context=replace(context,model_constraints={**context.model_constraints,"nonnegative":True,"unit":f.attrs["units"]})
     if scoped:
         from .station_workflow_views import bind_observation_port
         context = bind_observation_port(context, executable, registry)
@@ -1131,7 +1785,37 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                     yield dataset, dict(file=_field(scan, binding)[0]["name"],
                                         field_id=binding["field_id"], method="uploaded_task_field", status="BOUND")
 
-            if calendar_donor is not None:
+            if (fallback_route:=fallback_shape(executable)) is not None and "fallback_donor_history" in declared:
+                from .workflow_train010 import earlier_fallback
+
+                start,_,primary_index=fallback_route
+                indices=tuple(int(k[7:]) for k in start["parents"])
+                resources_only=[next(item.get("member_token") for item in bindings if item["field_id"]==fid)
+                                for k,fid in generic_resources.items() if k in
+                                {"fallback_donor_history","training_reference","historical_simulation"}]
+                original_members=[supplied[used[i]].get("member_token") for i in indices]
+                if not all((*resources_only,*original_members)) or len(set((*resources_only,*original_members)))!=5:
+                    raise ValueError("Fallback DQM requires physically distinct original members in all five roles")
+                context=earlier_fallback(context,declared,indices,primary_index,[rows_by_id[used[i]] for i in indices])
+            elif c13_fit_mode=="calibrated":
+                from .workflow_train013 import retain_calibration_history
+
+                context=retain_calibration_history(context,declared)
+            elif eqm_station_native:
+                from .workflow_metpy_daily import earlier_eqm_grid
+
+                context=earlier_eqm_grid(context,declared)
+            elif hour_pair is not None:
+                if set(declared)!={"training_reference"}:
+                    raise ValueError("Actual paired hourly model fallback requires one earlier thermometer")
+                earlier=next(x for x in bindings if x["field_id"]==generic_resources["training_reference"])
+                members=[x.get("member_token") for x in (*[supplied[k] for k in hour_pair],earlier)]
+                if not all(members) or len(set(members))!=3:
+                    raise ValueError("Both actual forecast files and their independent earlier thermometer must be distinct")
+                ready=attach_resources(replace(context,sources=(bundles[hmain],)),declared,scan,resource_graph,registry,
+                       rows_by_id[used[hmain]],stack,full=full,sample_window=sample_window,sample_phase=sample_phase,use_catalogue=False)
+                context=replace(ready,sources=tuple(ready.sources[0] if j==hmain else q for j,q in enumerate(bundles)))
+            elif calendar_donor is not None:
                 if set(declared) != {"training_reference"}:
                     raise ValueError("Calendar fallback requires the uniquely bound earlier measured reference for its actual donor input")
                 ref, _ = declared["training_reference"]
@@ -1146,8 +1830,84 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                          sample_window=sample_window,sample_phase=sample_phase,use_catalogue=False)
                 context = replace(ready,sources=tuple(ready.sources[0] if i==calendar_donor else bundle
                                                      for i,bundle in enumerate(bundles)))
+            elif (measured_backup := _selected_affine_measured_backup(executable)) is not None:
+                mi,bi=measured_backup
+                expected={"historical_simulation","training_reference"}
+                if set(declared)!=expected:
+                    raise ValueError("Station affine fallback needs both original earlier model and independent measured histories")
+                originals=[supplied[used[i]] for i in (mi,bi)]
+                earlier=[next(x for x in bindings if x["field_id"]==generic_resources[k]) for k in sorted(expected)]
+                members=[x.get("member_token") for x in (*originals,*earlier)]
+                if not all(members) or len(set(members))!=len(members):
+                    raise ValueError("Station affine fallback model and measured roles cannot reuse original source members")
+                ready=attach_resources(replace(context,sources=(bundles[mi],)),declared,scan,resource_graph,registry,
+                     rows_by_id[used[mi]],stack,full=full,sample_window=sample_window,sample_phase=sample_phase,
+                     use_catalogue=False)
+                context=replace(ready,sources=tuple(ready.sources[0] if i==mi else b for i,b in enumerate(bundles)))
+            elif (dual := _selected_two_model_affine(executable)) is not None:
+                vscope,mi,pi=dual
+                from ecodata.algorithms.two_original_station_affine import PEER
+                from ecodata.algorithms.prior_graph_replay import _training_only,_window
+                from ecodata.algorithms.resource_preparation import _clock
+
+                expected={"historical_simulation","training_reference",PEER}
+                if set(declared)!=expected:
+                    raise ValueError("Two-model station calibration needs both earlier original simulations and independent measured history")
+                raw=[bundles[i].dataset for i in (mi,pi)]
+                controls=[next(x for x in bindings if x["field_id"]==generic_resources[k]) for k in sorted(expected)]
+                originals=[supplied[used[i]] for i in (mi,pi)]
+                members=[x.get("member_token") for x in (*controls,*originals)]
+                if not all(members) or len(set(members))!=5:
+                    raise ValueError("Two-model station calibration needs distinct original file members for both live inputs and all three training inputs")
+                secondary,receipt=declared[PEER]
+                _training_only(secondary,primary_name,PEER)
+                if (secondary.attrs.get("source_id")!=raw[1].attrs.get("source_id")
+                        or secondary.attrs.get("ecodata_resource_for")!=raw[1].attrs.get("source_id")
+                        or secondary.attrs.get("ecodata_resource_variable")!=primary_name):
+                    raise ValueError("The secondary earlier source belongs to a different original station model")
+                ends=[]
+                for i,d in zip((mi,pi),raw):
+                    f=rows_by_id[used[i]]
+                    starts=f.get("time_coverage")
+                    ends.append(pd.Timestamp(starts[0],unit="s") if starts else _clock(d[primary_name])[0])
+                _window(secondary,primary_name,min(ends))
+                ready=attach_resources(replace(context,sources=(bundles[mi],)),
+                     {k:v for k,v in declared.items() if k!=PEER},scan,resource_graph,registry,
+                     rows_by_id[used[mi]],stack,full=full,sample_window=sample_window,sample_phase=sample_phase,
+                     use_catalogue=False)
+                prep=ready.parameters.get("resource_preparation",{})
+                context=replace(ready,sources=tuple(ready.sources[0] if i==mi else b for i,b in enumerate(bundles)),
+                    parameters={**ready.parameters,"prior_resources":{**ready.parameters["prior_resources"],PEER:secondary},
+                                "resource_preparation":{**prep,PEER:receipt}})
+            elif native_monthly_area:
+                if set(declared)!={"fitted_state"}:
+                    raise ValueError("Native monthly-area route has no unique approved earlier area fitted state")
+                context=attach_resources(replace(context,parameters={**context.parameters,"_daily_fixed_ratio_only":True}),
+                        declared,scan,resource_graph,registry,primary_row,stack,full=full,
+                        sample_window=sample_window,sample_phase=sample_phase,use_catalogue=False)
+                context=monthly_native_area.prepare(context)
+            elif fixed_weighted_affine and set(declared)=={"fitted_state"}:
+                _,mi,pi=fixed_weighted_affine
+                model_file,peer_file=(rows_by_id[used[k]] for k in (mi,pi))
+                clocks=[]
+                for image in (model_file,peer_file):
+                    if image["format"] not in {"NetCDF","HDF5","HDF5-NetCDF"}:
+                        raise ValueError("Weighted earlier affine needs both original approved NetCDF application footprints")
+                    original=stack.enter_context(xr.open_dataset(stack.enter_context(local_member(image)),cache=False))
+                    clocks.append(weighted_affine.original_clock(original))
+                if any(not np.array_equal(x,y) for x,y in zip(*clocks)):
+                    raise ValueError("Weighted earlier affine requires identical actual application UTC intervals for both original inputs")
+                state,receipt=declared["fitted_state"]
+                proof=weighted_affine.verify(context,state,fixed_weighted_affine,clocks[0][1][0,0])
+                source_context=replace(context,sources=(bundles[mi],),
+                    parameters=dict(context.parameters,_daily_fixed_ratio_only=True))
+                ready=attach_resources(source_context,{"fitted_state":(state,{**receipt,**proof})},scan,
+                    resource_graph,registry,model_file,stack,full=full,
+                    sample_window=sample_window,sample_phase=sample_phase,use_catalogue=False)
+                context=replace(ready,sources=tuple(ready.sources[0] if i==mi else bundle
+                                                    for i,bundle in enumerate(bundles)))
             elif fixed_fallback_roots and set(declared) == {"fitted_state"}:
-                _, model_index, _ = fixed_fallback_roots
+                _, model_index, _, _ = fixed_fallback_roots
                 target, bound_state = _checked_monthly_fallback_state(context, declared, fixed_fallback_roots)
                 ready_context = replace(context, sources=(bundles[model_index],),
                                         parameters=dict(context.parameters, _daily_fixed_ratio_only=True))
@@ -1166,13 +1926,89 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                                                  stack, full=full, sample_window=sample_window, sample_phase=sample_phase)
                 context = replace(ready_context, sources=tuple(
                     b if ref in daily_gauges else ready_context.sources[0] for ref,b in zip(used,bundles)))
+                if fixed_area_affine and primary.attrs.get("physical_variable")=="precipitation_amount":
+                    # A has only modeled cells. This physical rain constraint
+                    # is shared with the historical replay; B separately
+                    # preserves every actual gauge measurement.
+                    context = replace(context,model_constraints={**context.model_constraints,"nonnegative":True})
             else:
                 context = attach_resources(context, declared, scan, resource_graph, registry, primary_row, stack,
                                            full=full, sample_window=sample_window, sample_phase=sample_phase,
                                            uploaded_grid_history=uploaded_grid_history() if grid_history else None)
+    if native_monthly_area and monthly_native_area.KEY not in context.parameters:
+        raise ValueError("Native monthly-area route has no unique approved earlier area fitted state and actual geometry")
     if daily_sources:
         context = prepare_station_grid_workflow(context, executable, scan, bindings, mapped, stack,
             full=full, sample_phase=sample_phase, resource_bindings=resources)
+        if native_area_path:
+            context = replace(context,parameters={**context.parameters,exact_native_area.KEY:exact_native_area.TOKEN})
+        from ecodata.algorithms import station_grid_native_cubic as native_cubic
+
+        if native_station_geometry==native_cubic.A:
+            # Scope-check actual geometry and the bounded current work before
+            # allocating any interpolation output, not just when B is reached.
+            native_cubic.checked_geometry(primary_ds,context.parameters.get("target_grid"),source_name)
+    if c13_kriging:
+        if context.observations is not None or len(context.sources)!=1 or scoped:
+            raise ValueError("Hourly kriging needs the distinct original station network and no independent scope substitution")
+        table=native_station_network(scan,bindings,c13_network_field,"observations",primary_ds,primary_name,stack,
+                                     select_dates=False)
+        context=replace(context,observations=table,parameters={**context.parameters,"observation_crs":"EPSG:4326"})
+    if clip_hour_scope:
+        from ecodata.algorithms.metpy_measured_residual import RESOURCE as R,RESULT_TARGET as G
+        from ecodata.algorithms.native_metpy_daily import _quantity
+        if scoped or context.observations is not None or len(context.sources)!=1:
+            raise ValueError("Clipped Cressman uses one modeled PM2.5 source and its separate independently verified station residual port, not a generic fit")
+        if "target_grid" not in context.parameters or not _quantity(primary_ds[primary_name],"particulate"):
+            raise ValueError("Clipped Cressman needs approved geometry and original modeled physical PM2.5, not a signed anomaly")
+        obs=native_station_network(scan,bindings,clip_station_field,"observations",primary_ds,primary_name,stack,select_dates=False)
+        context=replace(context,parameters={**context.parameters,R:obs,G:context.parameters["target_grid"],"observation_crs":"EPSG:4326"},
+                        model_constraints={**context.model_constraints,"nonnegative":True})
+    if c13_fit_mode:
+        from ecodata.algorithms.metpy_measured_residual import RESOURCE as c13_r, RESULT_TARGET as c13_g
+        from ecodata.algorithms.barnes_verified_calendar_residual import RESOURCE as calendar_rows
+        from .workflow_train013 import read_daily_measured
+
+        if len(context.sources)!=1 or context.observations is not None or not isinstance(context.parameters.get("target_grid"),xr.Dataset):
+            raise ValueError("C13 residual needs one native model and separately owned measured/geometry resources")
+        if c13_fit_mode=="calibrated":
+            q=native_station_network(scan,bindings,c13_obs_field,"observations",primary_ds,primary_name,stack,select_dates=False)
+            patch={c13_r:q,c13_g:context.parameters["target_grid"],"observation_crs":"EPSG:4326"}
+        else:
+            q=read_daily_measured(scan,bindings,c13_obs_field,primary_ds,primary_name,stack)
+            geo=context.parameters["target_grid"]
+            patch={calendar_rows:q,"target_grid":geo.assign_attrs(source_role="target_geometry"),"observation_crs":"EPSG:4326"}
+        context=replace(context,parameters={**context.parameters,**patch})
+    if eqm_station_native:
+        if scoped or context.observations is not None or len(context.sources)!=1:
+            raise ValueError("Native EQM Ordinary residual requires one live forecast and a separate current measured residual")
+        fids=[eqm_station_field,*[generic_resources[k] for k in
+                                   (EQM_ORDINARY_TARGET,"historical_simulation","training_reference")]]
+        origin_members=[next(x.get("member_token") for x in bindings if x["field_id"]==fid) for fid in fids]
+        origin_members.append(supplied[used[0]].get("member_token"))
+        if not all(origin_members) or len(set(origin_members))!=5:
+            raise ValueError("EQM and current Ordinary measurements need distinct original application, earlier and geometry files")
+        eqm_live=native_station_network(scan,bindings,eqm_station_field,EQM_ORDINARY_OBS,primary_ds,
+                                        primary_name,stack,select_dates=False)
+        context=replace(context,parameters={**context.parameters,EQM_ORDINARY_OBS:eqm_live,"observation_crs":"EPSG:4326"})
+    if native_station_fields:
+        first,second=native_metpy
+        if "observations" not in native_station_fields or scoped or context.observations is not None or len(context.sources)!=1:
+            raise ValueError("Native MetPy needs its original uniquely linked station predictor, separate from the retained training cohorts")
+        p=context.parameters
+        live=native_station_network(scan,bindings,native_station_fields["observations"],
+               "observations",primary_ds,primary_name,stack,select_dates=True)
+        if NATIVE_STATION_EARLIER in native_station_fields:
+            fids=[native_station_fields[r] for r in ("observations",NATIVE_STATION_EARLIER)]
+            fids.extend(generic_resources[r] for r in ("historical_simulation","training_reference"))
+            members=[next(x.get("member_token") for x in bindings if x["field_id"]==fid) for fid in fids]
+            members.append(supplied[used[0]].get("member_token"))
+            if not all(members) or len(set(members))!=5:
+                raise ValueError("Earlier and current station/center observation roles need distinct original files")
+            past=native_station_network(scan,bindings,native_station_fields[NATIVE_STATION_EARLIER],
+                 NATIVE_STATION_EARLIER,primary_ds,primary_name,stack,select_dates=False)
+            p={**p,"prior_resources":{**p["prior_resources"],NATIVE_STATION_EARLIER:past}}
+        context=replace(context,observations=live,parameters={**p,"observation_crs":"EPSG:4326"})
     context = _verified_native_rain_projection(context, executable, registry)
     if station_fit_resources:
         selected={role:next(b for b in bindings if b["field_id"]==fid) for role,fid in station_fit_resources.items()}
@@ -1180,5 +2016,5 @@ def bind_workflow_inputs(scan, bindings, graph, stack: ExitStack, *, full=False,
                 b["id"] in used or b["field_id"] in resources.values() for b in selected.values()):
             raise ValueError("独立站测与地形不能复用上游数值字段")
         context=bind_distinct_stations(context,scan,selected,stack,primary_ds,primary_name,full=full,
-                                 sample_window=sample_window,sample_phase=sample_phase)
+                                 sample_window=sample_window,sample_phase=sample_phase,terrain_affine=terrain_affine)
     return context, executable, receipts

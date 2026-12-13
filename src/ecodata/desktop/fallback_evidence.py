@@ -162,11 +162,14 @@ def metadata(row, field):
 
 def numerical_rows(row, field):
     """Yield positional rows. Missing values retain their mask; identifiers stay local."""
-    from .sample_values import numeric, perturb
+    from .sample_values import numeric
+    from ecodata.core.outbound_samples import OrderedMask
+    mask = OrderedMask()
 
     def value(item):
         number = next(numeric([item]))
-        return perturb([number])[0] if number is not None else ""
+        shifted = mask(number) if number is not None else None
+        return shifted if shifted is not None else ""
 
     if row["format"] == "GeoTIFF":
         import rasterio

@@ -69,6 +69,7 @@ class FileTools:
         self.signature = tuple(inventory(self.root))
         self.events = []
         self.api_receipts = []
+        self.request_stage = "file_classification"
         self._session=TemporaryDirectory(prefix="ecodata-agent-session-")
         self._responses={}
         self.rows = {}
@@ -382,7 +383,7 @@ def inspect_locally(scan, summary, reason, progress, tools, *, bind_verified=Tru
             if not archived or streamed_table or card['bytes'] <= 512*1024**2:
                 headers.append(card)
             else:archive_deferred += 1
-    failures = [dict(stage='线上识别',reason=reason,
+    failures = [dict(stage='线上识别',request_stage=tools.request_stage,reason=reason,
         action_required='已继续核验可读取的本地资料；只有依赖线上判断的步骤待核实。')]
     controls.sort(key=lambda card: (Path(card['path'] or tools.root.name).suffix.casefold() in {'.json','.md'},
                                     card['path'].casefold()))
@@ -458,8 +459,9 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     classifications = dict(api_receipts=receipts, failures=[], reused_batches=0)
     kinds = classify(scan, summary, cache, mock, key, progress, feedback, classifications,
                      request=dict(stage="file_classification", target_model=summary["target_model"], files=sampled))
-    if not kinds and classifications["failures"]:
-        progress("线上文件分类未完成；保留所有文件的未知角色，继续按可核对的结构与工程证据识别")
+    if files and not kinds and classifications["failures"]:
+        raise ValueError("DeepSeek 文件类型判断未完成：" + classifications["failures"][0]["reason"])
+    tools.request_stage = "file_tools"
     scope = dict(indexed=len(files), requested=len(sampled), returned=len(kinds),
                  deferred=len(files)-len(sampled), failed_batches=len(classifications["failures"]),
                  scope="structural classification, not deep inspection")
@@ -480,10 +482,21 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     final = None
     calls = 0
     format_repair_requested=False
+    tool_retry_requested=False
     source_header_followup=False
     for turn in range(12):
         progress(f'DeepSeek按需检查文件 · 第{turn + 1}轮')
-        message, receipt = service.tool_turn(messages, TOOLS, key, progress)
+        try:
+            message, receipt = service.tool_turn(messages, TOOLS, key, progress)
+        except service.ReplyTruncated:
+            if tool_retry_requested or turn == 11:
+                raise
+            tool_retry_requested=True
+            assert_current(scan)
+            progress('DeepSeek 文件检查回复达到输出长度上限，保留已读资料，改为小批请求…')
+            messages.append(dict(role='user', content='上轮回复被截断，未执行其中的请求。保留已读证据，'
+                '每轮最多请求两个尚未检查的工具操作。最终只给简短的完整 JSON 结论，不重复原文。'))
+            continue
         receipts.append(receipt)
         messages.append(message)
         transcript.append(dict(message=message, receipt=receipt))
@@ -584,13 +597,20 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     if descriptions:
         decision_input["numeric_sampling_strata"] = descriptions
     decision = service.preview(decision_input)
-    answer = service.send(decision, decision.digest, api_key=key, on_progress=progress,
-        on_receipt=receipts.append)
+    tools.request_stage = "decision"
+    def current():
+        assert_current(full)
+    failures = classifications["failures"]
+    answer = catalog_decision.send_fields(decision, mock, key, progress, current, receipts.append, failures)
     from .decision_checks import LocalChecks
     checker = LocalChecks(full, {})
+    tools.request_stage = "field_followup"
     answer = catalog_decision.answer_single_field_questions(
         decision_input, set(originals), answer, lambda fid: checker.field_question(originals[fid]),
-        mock, key, progress, lambda: assert_current(full), receipts.append)
+        mock, key, progress, current, receipts.append, failures)
+    current()
+    full['file_agent_audit']['failures'] = failures
+    tools.request_stage = "decision"
     candidates, approved, dialogue = catalog_decision.materialize(full, catalogue, originals, details,
         [(set(originals), answer)], ask_implicit=False)
     decisions = [row for item in dialogue.values() for row in item['decisions']]

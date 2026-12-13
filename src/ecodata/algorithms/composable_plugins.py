@@ -258,12 +258,18 @@ class EDKKrigingPlugin:
 
             context, _ = scoped(context)
             context, _ = nearest_scope(context)
+            from .edk_centre_mean import scope as mean_scope
+            context, _ = mean_scope(context)
+            from .unit_edk_epoch import scope as unit_scope
+
+            context, _ = unit_scope(context)
             from .native_recovered_edk import scope as interior_scope
             context, _, _ = interior_scope(context)
             from .station_rf_edk_epoch import edk_forest_scope as rf_scope
             context, _ = rf_scope(context)
-            from .station_rf_surface_edk import KEY as EDK_JOINT, prepare_edk
-            if context.parameters.get(EDK_JOINT) is True:
+            from .station_rf_surface_edk import KEY as EDK_JOINT, AFFINE_SCOPE as EDK_AFFINE, prepare_edk
+            from .edk_primary_peer import KEY as EDK_PRIMARY
+            if any(context.parameters.get(k) is True for k in (EDK_JOINT,EDK_AFFINE,EDK_PRIMARY)):
                 context, _, _ = prepare_edk(context)
             drift, name = _resolve_drift_dataset(context)
             context, pressure = self._pressure_drift_context(context, drift, name)
@@ -291,13 +297,19 @@ class EDKKrigingPlugin:
 
         context, dqm_epoch = scoped(context)
         context, nearest_epoch = nearest_scope(context)
+        from .edk_centre_mean import scope as mean_scope
+        context, mean_epoch=mean_scope(context)
+        from .unit_edk_epoch import scope as unit_scope
+
+        context, unit_epoch = unit_scope(context)
         from .native_recovered_edk import scope as interior_scope
         context, interior_epoch, repair_receipt = interior_scope(context)
         from .station_rf_edk_epoch import edk_forest_scope as rf_scope
         context, rf_epoch = rf_scope(context)
-        from .station_rf_surface_edk import KEY as EDK_JOINT, prepare_edk, finish_edk
+        from .station_rf_surface_edk import KEY as EDK_JOINT, AFFINE_SCOPE as EDK_AFFINE, prepare_edk, finish_edk
         forest_native=forest_fit=None
-        if context.parameters.get(EDK_JOINT) is True:
+        from .edk_primary_peer import KEY as EDK_PRIMARY, FLAG as EDK_PRIMARY_PROOF
+        if any(context.parameters.get(k) is True for k in (EDK_JOINT,EDK_AFFINE,EDK_PRIMARY)):
             context,forest_native,forest_fit=prepare_edk(context)
         drift_ds, drift_var = _resolve_drift_dataset(context)
         context,pressure = self._pressure_drift_context(context,drift_ds,drift_var)
@@ -387,8 +399,11 @@ class EDKKrigingPlugin:
         # This EDK evaluates a predictive value at each query coordinate.
         # A cell-area drift covariate supplies information, not areal support
         # for the prediction itself (no destination-area integration occurs).
+        from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
         spatial_support = "point" if out_dims == ("point",) else "grid_estimate"
         attrs.update(spatial_semantics=spatial_support, source_role="model_estimate",
+                     areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
                      ecodata_resource_provenance="model_estimate",
                      spatial_support_basis="point predictions at query coordinates; no destination-area integration")
         if "spatial_statistic" in attrs:
@@ -400,6 +415,7 @@ class EDKKrigingPlugin:
             },
             coords=out_coords,
             attrs=dict(src_ds.attrs, fusion_method="external_drift_kriging", spatial_semantics=spatial_support,
+                       areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
                        source_role="model_estimate", ecodata_resource_provenance="model_estimate"),
         )
         diag=dict(diag,parent_input_role="numeric_external_drift" if drift_ds is src_ds and drift_var==context.variable else "target_geometry",
@@ -420,6 +436,16 @@ class EDKKrigingPlugin:
             out_ds = out_ds.assign_coords(time=nearest_epoch)
             out_ds.attrs["time_basis"] = "UTC"
             diag.update(measured_epoch=str(nearest_epoch.values),actual_verified_nearest_drift=True)
+        if mean_epoch is not None:
+            out_ds=out_ds.assign_coords(time=mean_epoch).drop_vars("uncertainty")
+            out_ds.attrs["time_basis"]="UTC"
+            diag.update(actual_same_utc_measured_EDK_before_centre_mean=True,
+                        conditional_kriging_uncertainty_not_published=True)
+        if unit_epoch is not None:
+            out_ds=out_ds.assign_coords(time=unit_epoch).drop_vars("uncertainty")
+            out_ds.attrs["time_basis"]="UTC"
+            diag.update(measured_epoch=str(unit_epoch.values),actual_verified_unit_drift=True,
+                        conditional_kriging_uncertainty_not_published=True)
         if rf_epoch is not None:
             out_ds = out_ds.assign_coords(time=rf_epoch).drop_vars("uncertainty")
             out_ds.attrs.update(time_basis="UTC", algorithm_id=self.spec.id, data_role="external_drift_model_estimate")
@@ -437,6 +463,10 @@ class EDKKrigingPlugin:
                         measured_epoch=str(src_ds.time.values))
         if forest_native is not None:
             out_ds=finish_edk(out_ds,diag,forest_native,forest_fit)
+            if context.parameters.get(EDK_PRIMARY) is True:
+                diag[EDK_PRIMARY_PROOF]=True
+        if context.parameters.get(EDK_AFFINE) is True:
+            out_ds.attrs.update(algorithm_id=self.spec.id,edk_named_affine_requires_live_parent=True)
         rec = TransformRecord(self.spec.id, diag, len(ovals), int(grid_field.size), perf_counter() - started)
         if pressure is not None:
             # Keep only pseudonymous identities in the live record; the
@@ -507,13 +537,17 @@ class DynamicRegimeCalibrationPlugin:
         try:
             from .s2_dynamic_sample_clock import scope as s2_clock
 
+            from .primary_dynamic_prior import active as primary_prior
+
+            prior=primary_prior(context) if context.sources and context.variable in context.sources[0].dataset else None
             s2_clock(context)
             context,_=self._pressure_context(context)
             ox, oy, observed = _extract_training_observations(context)
             if context.sources and context.variable in context.sources[0].dataset:
                 ds = context.sources[0].dataset
                 field = ds[context.variable]
-                field = field.mean('time', skipna=True) if 'time' in field.dims else field
+                field = (prior.background if prior is not None
+                         else field.mean('time', skipna=True) if 'time' in field.dims else field)
                 if {'lat', 'lon'} <= set(ds.dims):
                     background = _sample_2d_at(field, 'lon', 'lat', ox, oy)
                 elif 'point' in ds.dims and 'lat' in ds and 'lon' in ds:
@@ -528,7 +562,9 @@ class DynamicRegimeCalibrationPlugin:
         return Compatibility(not reasons, tuple(reasons))
 
     def run(self, context: AlgorithmContext) -> AlgorithmResult:
-        from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy, run_dynamic_regime_workflow
+        from ecodata.algorithms.dynamic_regime_selection import (apply_frozen_policy, run_dynamic_regime_workflow,
+                                                                split_honest_blocks)
+        from .primary_dynamic_prior import active as primary_prior
 
         check = self.compatibility(context)
         if not check.eligible:
@@ -538,6 +574,7 @@ class DynamicRegimeCalibrationPlugin:
         from .s2_dynamic_sample_clock import scope as s2_clock, verify_output as validate_s2_output
 
         optical=s2_clock(context)
+        prior=primary_prior(context)
         context,pressure=self._pressure_context(context)
         ox, oy, ovals = _extract_training_observations(context)
         ds = context.sources[0].dataset.copy(deep=True)
@@ -547,7 +584,8 @@ class DynamicRegimeCalibrationPlugin:
 
         # Sample model background at training station positions.
         if "lat" in ds.dims and "lon" in ds.dims:
-            bg_field = field.mean(dim="time", skipna=True) if "time" in dims else field
+            bg_field = (prior.background if prior is not None
+                        else field.mean(dim="time", skipna=True) if "time" in dims else field)
             bg_at_obs = _sample_2d_at(bg_field, "lon", "lat", ox, oy)
             lon_grid = np.asarray(ds["lon"].values, dtype=float)
             lat_grid = np.asarray(ds["lat"].values, dtype=float)
@@ -575,13 +613,22 @@ class DynamicRegimeCalibrationPlugin:
             raise SchemaError("有效训练配对样本不足或背景场恒定，无法执行动态状态选择")
         bg_tr, y_tr, lon_tr, lat_tr = bg_at_obs[ok], ovals[ok], ox[ok], oy[ok]
 
-        thr_bg = float(np.median(bg_tr))
         n = len(bg_tr)
-        block_ids = (np.arange(n) // max(1, n // 8)).astype(int)
-        disc_mask = block_ids < max(2, int(0.5 * (int(block_ids.max()) + 1)))
-        conf_mask = block_ids >= max(3, int(0.66 * (int(block_ids.max()) + 1)))
-
-        sl_g, ic_g = np.polyfit(bg_tr, y_tr, 1)
+        if prior is not None:
+            block_ids = prior.block_ids[ok]
+            conf_mask = None
+            discovery = split_honest_blocks(block_ids,seed=20261205)
+            disc_mask = discovery["discovery"]
+            if np.count_nonzero(disc_mask)<8 or np.std(bg_tr[disc_mask])<1e-9:
+                raise SchemaError("Earlier surveyed discovery groups do not support a varying primary background fit")
+            fit = disc_mask
+        else:
+            block_ids = (np.arange(n) // max(1, n // 8)).astype(int)
+            disc_mask = block_ids < max(2, int(0.5 * (int(block_ids.max()) + 1)))
+            conf_mask = block_ids >= max(3, int(0.66 * (int(block_ids.max()) + 1)))
+            fit = np.ones(n,dtype=bool)
+        thr_bg = float(np.median(bg_tr[fit]))
+        sl_g, ic_g = np.polyfit(bg_tr[fit], y_tr[fit], 1)
 
         def _checked_slope(slope):
             if optical is not None and optical.toa and (not np.isfinite(slope) or not .1<=slope<=10.):
@@ -649,6 +696,10 @@ class DynamicRegimeCalibrationPlugin:
                 if not np.isfinite(raw_factor).all() or np.any((raw_factor<.1)|(raw_factor>10.)):
                     raise SchemaError("Dynamic L1C TOA fit cannot apply an undefined or clipped optical adjustment")
                 ratio_2d=raw_factor
+            elif prior is not None:
+                ratio_2d = cal_2d/base_2d
+                if not np.isfinite(ratio_2d).all() or np.any((ratio_2d<.1)|(ratio_2d>10.)):
+                    raise SchemaError("Earlier declared-weighted Kelvin calibration cannot apply an undefined or clipped factor")
             else:
                 ratio_2d = np.where(np.isfinite(base_2d), np.clip(cal_2d / base_2d, 0.1, 10.0), 1.0)
             out_arr = np.asarray(field.values, dtype=float) * ratio_2d[None, ...]
@@ -656,14 +707,21 @@ class DynamicRegimeCalibrationPlugin:
             out_arr = cal_spatial.reshape(arr.shape)
         if optical is not None:
             validate_s2_output(out_arr,optical)
+        elif prior is not None:
+            if not np.isfinite(out_arr).all() or np.any(out_arr<=0):
+                raise SchemaError("Declared-weighted dynamic calibration must retain finite positive Kelvin estimates")
         elif context.model_constraints.get("nonnegative"):
             out_arr = np.maximum(0.0, out_arr)
 
         ds[context.variable] = xr.DataArray(out_arr, dims=dims, coords=field.coords, attrs=dict(field.attrs))
-        if optical is not None:
+        if optical is not None or prior is not None:
             role=dict(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
             ds.attrs.update(role)
             ds[context.variable].attrs.update(role)
+        if prior is not None:
+            # Fixed coefficients never establish a model-error covariance or
+            # an uncertainty to propagate through this nonlinear fit.
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
         ds.attrs["bias_adjustment_applied"] = self.spec.id
         report = {"decision": res.get("decision"), "verdict": res.get("verdict"), "threshold": thr_bg,
                   "bias_adjustment_applied": self.spec.id}
@@ -674,6 +732,12 @@ class DynamicRegimeCalibrationPlugin:
                               independent_toa_measurement_fingerprint=optical.measured_source_fingerprint,
                               optical_calibration_scope="development_only",
                               test_used_for_fitting_or_scoring=False,physical_optical_clipping_used=False)
+        if prior is not None:
+            receipt_key=("verified_native_areal_dynamic" if prior.receipt.get("independent_native_areal_dynamic")
+                         else "verified_primary_dynamic")
+            report.update({receipt_key:prior.receipt},
+                          earlier_disjoint_discovery_validation_confirmation=discovery["block_counts"],
+                          fit_scope="earlier_development_only",external_acceptance_scored=False)
         if pressure is not None:
             report.update(selected_pressure=dict(coordinate=pressure.name,value=float(pressure.item()),unit=pressure.attrs["units"]),
                           independently_bound_measured_snapshot=True,observed_pressure_fit_scope="train_only")

@@ -7,7 +7,7 @@ from . import sample_values
 
 
 CHECKS = {
-    "numeric_samples": "指定字段的随机小数扰动数值样本",
+    "numeric_samples": "指定字段的保序相对扰动样本",
     "metadata": "物理量、单位换算、网格角色与分辨率",
     "field_context": "字段说明、工程引用、坐标参考及标识或类别声明",
     "time_coverage": "时间支持、间隔和覆盖重叠关系",
@@ -27,8 +27,8 @@ CATEGORICAL = {"dominant_land_use_category", "land_water_mask"}
 
 def consent():
     return dict(checks=CHECKS, max_rounds=MAX_ROUNDS, max_questions=MAX_QUESTIONS,
-                scope="可以按已审核字段 ID 请求数值样本。平台在读取的真值上加随机小数，再仅回传样本和核验结果。"
-                      "不发送原始数值、位置、精确时刻、文件路径或完整观测序列。")
+                scope="仅按已审核字段 ID 请求有限样本。保留零值和顺序，非零值做相对扰动。"
+                      "不发送位置、精确时刻、文件路径或完整观测序列。")
 
 
 def parse_reply(raw):
@@ -174,7 +174,7 @@ class LocalChecks:
         if check=="numeric_samples":
             sources=[self.field_question(item) for item in (left,right)]
             return dict(status="checked" if any(source["status"]=="checked" for source in sources) else "unavailable",
-                        basis="random_decimal_perturbation",sample_fields=sources)
+                        basis="ordered_relative_v1",sample_fields=sources)
         durations=[resolution(row)[0] for row in rows]
         if check=="time_coverage":
             relationship=overlap(*rows)

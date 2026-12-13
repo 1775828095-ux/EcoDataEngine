@@ -96,6 +96,10 @@ class ResidualFieldFusion:
             # the cells. The adjusted field has no verified areal support.
             output[variable].attrs["spatial_semantics"] = "grid_estimate"
             output.attrs["spatial_semantics"] = "grid_estimate"
+            from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+            for meta in (output.attrs,output[variable].attrs):
+                meta["areal_support_status"]=UNVERIFIED_CENTRE_SUPPORT
             output["background_value"].attrs["spatial_semantics"] = support
         output["residual_correction"].attrs.update(
             {"units": background_unit, "long_name": "interpolated observation minus background residual"}

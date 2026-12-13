@@ -1212,6 +1212,10 @@ class Window(QMainWindow):
             selector.setCurrentIndex(index)
 
     def show_decision_feedback(self,event):
+        if event.get("phase") == "inspection_failure":
+            self.archive_experiment(dict(mode="file_identification", stage=event["stage"]),
+                                    event["model"], error=event["error"])
+            return
         if event.get("phase") == 4:
             self.recommend_json.setPlainText(event.get("notice") or "正在后台准备算法方案。")
             return
@@ -1282,7 +1286,7 @@ class Window(QMainWindow):
                                       and self.decision_model is not None and (has_key or mock or self.scan.get('on_demand')))
         lines=["开始后自动完成目录检查、按需读取与方案核验；在第二步确认方案后执行处理。",
                "先发每个文件的结构与脱敏片段。DeepSeek 给出分类后，平台发送完整字段目录、变量引用和对应的脱敏工程说明。",
-               "证据足够时直接生成算法组合。证据不足时，DeepSeek 一次列出全部问题，平台补充指定字段的完整元数据和随机小数扰动样本。",
+               "推荐优先使用扰动统计摘要。证据不足时，DeepSeek 可请求指定字段的元数据和有限保序扰动样本，零值保留。",
                "原始观测序列、精确时刻与位置留在本机。各阶段优先整包发送，官网明确拒绝容量时自动分批。"]
         if self.scan is not None and self.scan.get('on_demand'):
             lines=["开始后，DeepSeek在本次输入范围内按需列目录、读表头、查说明和工程依赖。",
@@ -1642,7 +1646,21 @@ class Window(QMainWindow):
         self.refresh_recommendation_action()
         def decide(log,feedback):
             from .three_phase import run
-            reply,checked,gated,candidates,approved,full_scan=run(scan,summary,self.batch_replies,mock,key,log,feedback)
+            def record_failure(stage, reason):
+                if not mock and key:
+                    feedback(dict(phase="inspection_failure", stage=stage, model=summary["target_model"]["id"],
+                                  error=reason))
+            try:
+                reply,checked,gated,candidates,approved,full_scan=run(scan,summary,self.batch_replies,mock,key,log,feedback)
+            except Exception as exc:
+                record_failure("", exc)
+                raise
+            # Report only terminal failures. A recovered length limit is not
+            # a failed experiment. Later engineering work has its own receipt.
+            failure=next((row for row in reply.get("failures",[]) if isinstance(row,dict)
+                          and row.get("stage")=="线上识别"),None)
+            if failure:
+                record_failure(failure.get("request_stage",""), failure["reason"])
             if full_scan.get('file_agent_audit'):
                 (Path(self.task.name)/'file-inspection.json').write_text(s.dump(dict(
                     inspection=full_scan['file_agent_audit'], rows=full_scan['rows'])), encoding='utf8')
@@ -1768,6 +1786,8 @@ class Window(QMainWindow):
         busy=self.recommendation_review_busy
         available=[row for row in self.recommendation_rows if selectable(row) and not row.get('advisory_only')]
         hidden=len(self.recommendation_rows)-len(available)
+        online_issue=next((row['problem'] for row in self.current_issues if row.get('stage')=='线上识别'), '')
+        note=f'线上识别未完成。{online_issue.rstrip("。")}。\n' if online_issue else ''
         self.recommendation_cards_view.setVisible(not busy and bool(available))
         self.recommendation_details_button.setVisible(bool(hidden or self.current_issues))
         self.recommendation_details_button.setText(f'查看检查详情（{hidden}项未采用或待核验）' if hidden else '查看具体检查问题')
@@ -1784,18 +1804,19 @@ class Window(QMainWindow):
             self.search_button.setText('请选择相同对齐方法的起点')
             self.search_button.setEnabled(False)
         elif available:
-            self.recommendation_status.setText(f'自动检查已结束，{len(available)}个方案可以继续。请核对处理依据后继续，实际效果仍由本地执行和复核决定。')
+            self.recommendation_status.setText(note+f'自动检查已结束，{len(available)}个方案可以继续。请核对处理依据后继续，实际效果仍由本地执行和复核决定。')
             self.search_button.setText('继续处理')
             self.search_button.setEnabled(True)
         elif self.original_background_ready():
-            self.recommendation_status.setText('数据方案暂未通过检查，但已识别独立工程或组件入口，可以继续核验工程；不代表融合已通过。')
+            self.recommendation_status.setText(note+'数据方案暂未通过检查，但已识别独立工程或组件入口，可以继续核验工程；不代表融合已通过。')
             self.search_button.setText('继续工程核验')
             self.search_button.setEnabled(True)
         else:
             from .release_gate import explanation
             reasons=list(dict.fromkeys(explanation(row['execution_release']).removeprefix('待放行 · ')
                 for row in self.recommendation_rows if row.get('execution_release',{}).get('blockers')))
-            reasons=list(dict.fromkeys([row['problem'].removeprefix('待放行 · ') for row in self.current_issues]+reasons))
+            reasons=list(dict.fromkeys(([online_issue] if online_issue else [])+
+                [row['problem'].removeprefix('待放行 · ') for row in self.current_issues]+reasons))
             self.recommendation_status.setText('暂不能继续：'+('；'.join(reasons[:3]) or '没有通过契约与评价条件检查的处理方案。请查看检查详情。'))
             self.search_button.setText('暂不能继续')
             self.search_button.setEnabled(False)

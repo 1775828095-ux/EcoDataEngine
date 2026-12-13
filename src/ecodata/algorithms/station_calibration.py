@@ -197,6 +197,19 @@ class StationAffineCalibrationPlugin:
         context, recovered_instant = self._exact_recovered_instant(context)
         source_bundle=context.sources[0]
         original=source_bundle.dataset
+        from .prior_graph_replay import DOUBLE_CORRECTION, is_bias_correction
+
+        previous=original.attrs.get("bias_adjustment_applied")
+        if (original.attrs.get("calibration_signature")
+                or isinstance(previous,str) and is_bias_correction(previous)
+                or original.attrs.get("algorithm_id")=="bias.station_affine"):
+            raise SchemaError(DOUBLE_CORRECTION)
+        if original.attrs.get("edk_named_affine_requires_live_parent") in (True,1):
+            from .station_rf_surface_edk import RECEIPT
+
+            if (not source_bundle.history or source_bundle.history[-1].method!="fusion.kriging_edk"
+                    or not source_bundle.history[-1].parameters.get(RECEIPT)):
+                raise SchemaError("EDK station affine requires the actual disjoint fit, not a detached artifact")
         is_background_forest=(original.attrs.get("algorithm_id") in RF_AFFINE_PARENTS
                               or bool(source_bundle.history and source_bundle.history[-1].method in RF_AFFINE_PARENTS))
         if is_background_forest and context.parameters.get(RF_AFFINE_KEY) is not RF_AFFINE_TOKEN:
@@ -211,6 +224,19 @@ class StationAffineCalibrationPlugin:
         context, pressure = selected_metpy_pressure(context)
         source = context.sources[0].dataset
         selected = context.parameters.get("calibration_observations")
+        upstream = context.sources[0].history
+        if upstream and upstream[-1].method == "fusion.uncertainty_weighted":
+            weights = upstream[-1].parameters
+            contributors = weights.get("direct_weighted_source_identities", ())
+            identities = {item.strip().casefold() for item in contributors
+                          if isinstance(item, str) and item.strip()}
+            if (selected is None or source.attrs.get("fusion_method") != "inverse_variance"
+                    or len(identities) != weights.get("source_count") or len(identities) < 2):
+                raise SchemaError("Weighted affine needs confirmed actual weighted contributors and an independent named station calibration source")
+            name = selected.attrs.get("source_id") if isinstance(selected, (xr.Dataset, pd.DataFrame)) else None
+            if (not isinstance(name, str) or not name.strip()
+                    or name.strip().casefold() in identities | {"unknown", "none", "nan"}):
+                raise SchemaError("Weighted affine needs a distinct station calibration source, not any of the weighted contributors")
         from .station_rf_separate_model_fit import AFFINE_INPUT_KEY, verified_affine_original
 
         if context.parameters.get(AFFINE_INPUT_KEY) is True:
@@ -304,6 +330,41 @@ class StationAffineCalibrationPlugin:
                     and _checked_raw_station(original,field) and len(original)==len(train)):
                 receipt["_verified_station_affine_native_fit"]=dict(
                     cohort_receipt(local,train),epoch=str(source.time.values))
+        from .spatial_affine_exact import (TOKEN as LIVE_SPATIAL_AFFINE, ConfirmedSpatialAffine,
+                                          VERIFY as CERTIFIED_AREA, qualified_native_area)
+        from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+        spatial=context.parameters.get(LIVE_SPATIAL_AFFINE)
+        if isinstance(spatial,ConfirmedSpatialAffine):
+            if receipt.get("verified_station_affine_utc")!=spatial.epoch:
+                raise SchemaError("Affine output must preserve the actual scoped model and measured UTC")
+            receipt["verified_live_spatial_affine_input"]={"producer":spatial.operation,
+                                                          "upstream_support":spatial.a_support}
+            if spatial.operation=="spatial.xarray_mean":
+                for attrs in (output.attrs,output[context.variable].attrs):
+                    attrs.update(spatial_semantics="grid_estimate",source_role="model_estimate",
+                                 spatial_statistic="station_fit_from_model_sample_mean",
+                                 areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
+            if spatial.a_support=="cell_max":
+                for attrs in (output.attrs,output[context.variable].attrs):
+                    attrs.update(spatial_semantics="grid_estimate",source_spatial_semantics="cell_max",
+                                 spatial_statistic="station_fit_from_model_maximum",
+                                 source_role="model_estimate",areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
+        if field.attrs.get("spatial_semantics")=="cell_mean" and field.attrs.get("physical_variable")=="air_temperature":
+            native_area = qualified_native_area(context,source,field,
+                    verified_station_epoch(train,local) if "verified_station_affine_utc" in receipt else None,
+                    network_id,slope,intercept)
+            if native_area is not None:
+                receipt[CERTIFIED_AREA]=native_area
+                for attrs in (output.attrs,output[context.variable].attrs):
+                    attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                                 modelled_cell_mean_under_uniform_station_affine="verified_live")
+            else:
+                for attrs in (output.attrs,output[context.variable].attrs):
+                    attrs.pop("modelled_cell_mean_under_uniform_station_affine",None)
+                    attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate",
+                                 areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
+                                 spatial_support_basis="station affine without independent original native area footprint proof")
         if context.parameters.get(RF_AFFINE_KEY) is RF_AFFINE_TOKEN:
             if "verified_station_affine_utc" not in receipt:
                 raise SchemaError("Background RF affine must preserve the checked actual single UTC")
@@ -337,6 +398,10 @@ class StationAffineCalibrationPlugin:
         if name in output:
             output[name] = abs(slope) * source[name]
             output[name].attrs = dict(source[name].attrs, uncertainty_scope="scaled input uncertainty only; excludes calibration parameter error")
+        from .fallback_snapshot_affine import confirmed_count
+
+        if (native_count:=confirmed_count(context)):
+            receipt["actual_native_same_utc_fallback"]=native_count
         return finish(context, self.spec, output, dict(slope=slope, intercept=intercept,
             training_count=len(train), fit_split="train", reference_used=False,
             scoped_calibration_observations=context.parameters.get("calibration_observations") is not None,

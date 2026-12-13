@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 from time import perf_counter
 
 import numpy as np
@@ -74,6 +75,27 @@ def _quality_epoch(value, bases):
     return stamp.tz_localize("UTC") if labels and labels <= _UTC_LABELS else None
 
 
+# Conservative known identities only. Free-form/custom descriptors and old
+# fields without a declaration do not become a guessed quantity. This check
+# is not a converter and does not establish matching footprints or levels.
+_QA_KNOWN_QUANTITIES={
+    "PM2.5": {"pm25","pm2p5","pm25massconcentration","pm2p5massconcentration",
+               "surfacemassconcentrationpm25","massconcentrationofpm25ambientaerosolinair",
+               "massconcentrationofpm2p5ambientaerosolinair","massconcentrationofpm2p5ambientaerosolparticlesinair",
+               "massconcentrationofpm25ambientaerosolparticlesinair"},
+    "PM10": {"pm10","pm10massconcentration","massconcentrationofpm10ambientaerosolinair",
+               "massconcentrationofpm10ambientaerosolparticlesinair"},
+    "air_temperature": {"airtemperature"},
+}
+
+
+def _declared_qa_quantity(value):
+    if isinstance(value,str):
+        normalized=re.sub(r"[^a-z0-9]+","",value.strip().casefold())
+        return next((name for name,aliases in _QA_KNOWN_QUANTITIES.items() if normalized in aliases),None)
+    return None
+
+
 def _quality_observation_metadata(context, observations, fields):
     """Reject declared conflicts without changing the historical recipe with no metadata."""
     from pyproj import CRS
@@ -82,6 +104,22 @@ def _quality_observation_metadata(context, observations, fields):
     strict = context.parameters.get("require_verified_quality_observations") is True
     rows = observations[observations.split.isin({"train", "validation", "test"})]
     if strict:
+        # Equal units do not make different particulate fractions interchangeable.
+        # Compare only recognized, explicit declarations, never column names.
+        keys = ("physical_variable", "standard_name")
+        confirmed = {name for _, field in fields for key in keys
+                     if (name := _declared_qa_quantity(field.attrs.get(key)))}
+        observed = set()
+        for key in (*keys, "variable"):
+            if name := _declared_qa_quantity(observations.attrs.get(key)):
+                observed.add(name)
+            if key in rows:
+                observed.update(_declared_qa_quantity(value) for value in rows[key].dropna().unique())
+        observed.discard(None)
+        if len(confirmed)>1:
+            reasons.append("Known QA model physical quantities conflict: " + ", ".join(sorted(confirmed)))
+        elif len(confirmed | observed) > 1:
+            reasons.append("Known QA observation physical quantities conflict: " + ", ".join(sorted(confirmed | observed)))
         protected = {"test", "final_test", "holdout", "heldout", "formal", "validation",
                      "validation_reference", "independent_validation", "acceptance", "evaluation"}
         labels = ("partition", "role", "source_role", "data_split")

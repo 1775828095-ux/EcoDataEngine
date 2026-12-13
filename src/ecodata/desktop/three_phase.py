@@ -89,6 +89,7 @@ def classify(scan,summary,cache,mock,key,progress,feedback,reply,*, request=None
         except (OSError,ValueError,TypeError,KeyError) as exc:
             failure=dict(batch=index,ids=list(batch.ids),reason=str(exc),blocked=False)
         if failure:
+            failure.update(stage="线上识别", request_stage="file_classification")
             reply["failures"].append(failure)
         reply["api_receipts"].extend(receipts)
         feedback(dict(batch=index,request_batch=batch,rows=response,failure=failure,notice=notice,phase=1))

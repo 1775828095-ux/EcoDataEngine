@@ -428,6 +428,37 @@ class GridToPointsBridge:
         return axis
 
     @staticmethod
+    def _original_model_centres(context, ds, field):
+        """Recognize declared native model estimates without certifying unknown point roles."""
+        from .native_modeled_fallback import _declared_model
+        from .native_nearest_edk import _identity
+        from .native_preprocessed_ratio import _held
+
+        if (len(context.sources) != 2 or context.sources[0].history or context.semantic_type != "continuous"
+                or any(context.parameters.get(k) is not None for k in ("points_lat", "points_lon"))
+                or field.dims != ("time", "lat", "lon") or not ds.attrs.get("crs")
+                or not _identity(ds) or not all(field.attrs.get(key) for key in
+                    ("units", "physical_variable", "physical_definition", "temporal_semantics"))
+                or not _declared_model(ds, field)):
+            return False
+        geometry = context.sources[1].dataset
+        if (_point_coords(geometry) is None or not geometry.attrs.get("crs")
+                or _held(geometry, geometry)):
+            return False
+        target_time = geometry.coords.get("time")
+        if target_time is not None and not target_time.equals(field.time):
+            return False
+        # Spatial QC cannot be transferred by interpolating its categorical codes.
+        # Unresolved CF ancillary requirements also preclude certifying the new input.
+        ancillary = str(field.attrs.get("ancillary_variables", "")).split()
+        if set(ancillary) - {"qc_flag"} or ("qc_flag" in ancillary and "qc_flag" not in ds):
+            return False
+        if "qc_flag" in ds:
+            qc = ds["qc_flag"]
+            return qc.dims in ((), ("time",)) and bool(np.isin(qc, ["VALID", "FUSED_VALID"]).all())
+        return True
+
+    @staticmethod
     def _live_station_forest(context, dataset, field):
         """A live RF predicts a modeled value, not a measured point or area total."""
         from .station_rf_native_roles import A as WEATHER, BACKGROUND, JOINT, CLOCK, _is_surface, _protected
@@ -597,6 +628,12 @@ class GridToPointsBridge:
                            spatial_support_basis="recovered model values sampled at approved points, not observations")
             attrs.update(support)
             global_attrs.update(support)
+        elif source_support == "grid_estimate" and self._original_model_centres(context, ds, field):
+            support = dict(spatial_semantics="point_estimate", source_spatial_semantics="grid_estimate",
+                           source_role="model_estimate", ecodata_resource_provenance="model_estimate",
+                           spatial_support_basis="sampled original model grid-centre estimates at target points")
+            attrs.update(support)
+            global_attrs.update(support)
         elif attrs.get("spatial_semantics") == "grid_estimate":
             attrs["spatial_semantics"] = "point"
         out = xr.Dataset({context.variable: (sampled.dims, np.asarray(sampled.values, float), attrs)},
@@ -604,7 +641,24 @@ class GridToPointsBridge:
         from ecodata.algorithms.unchanged_time_support import preserve_unchanged_time_support
 
         out = preserve_unchanged_time_support(ds, out)
+        if "qc_flag" in ds and ds.qc_flag.dims in ((), ("time",)) and set(ds.qc_flag.dims) <= set(out.dims):
+            out["qc_flag"] = ds.qc_flag.variable
         receipt = {"method": method, "point_count": len(plat)}
+        if out[context.variable].dims == ("time", "point"):
+            from .native_preprocessed_ratio import _FIELDS as role_fields
+
+            unresolved = []
+            for name in sorted(role_fields.intersection(ds.variables) - {context.variable}):
+                roles = ds[name]
+                if roles.dims == () or (
+                    roles.dims == ("time",) and roles.get_index("time").equals(out.get_index("time"))
+                ):
+                    # Spatial sampling preserves this clock. Role codes are categorical.
+                    out[name] = roles.variable
+                else:
+                    unresolved.append(name)
+            if unresolved:
+                out.attrs["unresolved_sampled_role_fields"] = ",".join(unresolved)
         if height is not None:
             receipt["selected_height_m"] = height
         if feature is not None:
@@ -843,8 +897,11 @@ class PointsToGridBridge:
         sampled_model=bool(history and history[-1].method=="bridge.grid_to_points"
                            and history[-1].parameters.get(SAMPLES))
         measured_forest_scope=context.parameters.get(FOREST_POINT_GRID) is True
+        from .point_grid_total_error import KEY as SIGMA_SCOPE, proof as sigma_proof
+
+        measured_sigma_scope=context.parameters.get(SIGMA_SCOPE) is True
         scoped_points = (original_point_fit(context, ds, field, method)
-                         if measured_forest_scope and not sampled_model else None)
+                         if (measured_forest_scope or measured_sigma_scope) and not sampled_model else None)
         power = float(context.parameters.get("power") or 2.0)
         glon, glat = np.meshgrid(tlon, tlat)
         query = np.column_stack([glon.ravel(), glat.ravel()])
@@ -895,10 +952,12 @@ class PointsToGridBridge:
                                                        attrs=dict(physical_level.attrs))
         # Interpolation places a point estimate at each target centre. A
         # point-measured flux density still is not an area-integrated flux.
-        attrs = dict(field.attrs, spatial_semantics="grid_estimate")
-        dataset_attrs = {**ds.attrs, "crs": target_crs, "spatial_semantics": "grid_estimate"}
+        from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
+
+        attrs = dict(field.attrs, spatial_semantics="grid_estimate",areal_support_status=UNVERIFIED_CENTRE_SUPPORT)
+        dataset_attrs = {**ds.attrs, "crs": target_crs, "spatial_semantics": "grid_estimate",
+                         "areal_support_status":UNVERIFIED_CENTRE_SUPPORT}
         if context.semantic_type == "categorical" or field.attrs.get("data_kind") == "categorical":
-            from ecodata.spatial.regridding import UNVERIFIED_CENTRE_SUPPORT
 
             support = dict(spatial_semantics="category_point_estimate", source_role="model_estimate",
                            ecodata_resource_provenance="model_estimate", areal_support_status=UNVERIFIED_CENTRE_SUPPORT,
@@ -927,6 +986,8 @@ class PointsToGridBridge:
             out.attrs.update(provenance)
             out[context.variable].attrs.update(provenance)
             detail[PROOF]=scoped_points
+        if measured_sigma_scope:
+            detail.update(sigma_proof(context,ds,field,out,scoped_points,method,power))
         from .calendar_modeled_points import RKEY, attest_point_grid
 
         if rain_points:=attest_point_grid(context,ds,field,out,method):
@@ -984,6 +1045,7 @@ class ExactTimeWindowBridge:
             "station.pykrige_ordinary3d": ("Ordinary3D Kriging", "ORDINARY3D_KRIGING"),
             "fusion.kriging_edk": ("Selected-pressure EDK", "EDK_PRESSURE"),
             "fusion.idw": ("Verified instantaneous IDW", "IDW"),
+            "station.metpy_natural_neighbor": ("Verified instantaneous Natural Neighbor", "METPY_NATURAL_NEIGHBOR"),
             "fusion.gp_residual": ("Verified instantaneous GP residual", "GP_RESIDUAL"),
             "fusion.station_rf_background": ("Verified synchronous background station forest", "BACKGROUND_STATION_RF"),
             "fusion.station_rf_joint": ("Verified synchronous joint station forest", "JOINT_STATION_RF"),
@@ -1039,6 +1101,22 @@ class ExactTimeWindowBridge:
             if record.parameters.get("selected_pressure") != dict(coordinate=level.name,
                     value=float(level.item()), unit=level.attrs["units"]):
                 return None
+        if parent == "station.metpy_natural_neighbor":
+            from .gp_observation_interpolation_parent import RECEIPT
+            from .native_nearest_edk import _protected
+
+            record=source.history[-1] if source.history else None
+            audit=record.parameters if record and record.method==parent else {}
+            fit=audit.get(RECEIPT) or {}
+            if (not fit.get("source_fingerprint") or not fit.get("station_keys")
+                    or ds.attrs.get("station_interpolation_origin")!=parent
+                    or audit.get("verified_observation_epoch")!=str(time.values)
+                    or field.attrs.get("source_role")!="model_estimate"
+                    or field.attrs.get("spatial_semantics")!="point_estimate"
+                    or field.attrs.get("temporal_semantics")!="instantaneous"
+                    or "time_bounds" in ds or time.attrs.get("bounds") or time.encoding.get("bounds")
+                    or _protected(ds.attrs,field.attrs) or audit.get("outside_station_hull_fraction")!=0.):
+                return None
         if parent == "fusion.idw":
             record=next((item for item in reversed(source.history) if item.method==parent),None)
             if (record is None or record.parameters.get("verified_observation_epoch")!=str(time.values)
@@ -1092,7 +1170,7 @@ class ExactTimeWindowBridge:
         desired = context.parameters.get("timestamps")
         if not isinstance(desired, (tuple, list)) or len(desired) != 1:
             return None
-        if parent in {"fusion.gp_residual","fusion.quality_aware","fusion.station_rf_background","fusion.station_rf_joint","fusion.station_rf_weather"}:
+        if parent in {"station.metpy_natural_neighbor","fusion.gp_residual","fusion.quality_aware","fusion.station_rf_background","fusion.station_rf_joint","fusion.station_rf_weather"}:
             import re
 
             if not isinstance(desired[0],str) or not re.search(r"[T ]\d{2}:\d{2}",desired[0]):

@@ -68,6 +68,7 @@ class Plan:
     windows: tuple[Window, ...] = ()
     lock: Lock | None = None
     reason: str = ""
+    native_fields: tuple[str, ...] = ()  # Entire bounded clocks used in a native trial.
 
 
 def requirements(row, registry):
@@ -207,11 +208,51 @@ def _reference(scan, row, fields):
     return binding, record, field
 
 
+def _selected_affine_days(graph, clocks, requirements):
+    """For the exact station-calibration route, reserve dates A actually keeps."""
+    from ecodata.algorithms.prior_graph_replay import (
+        MIN_SELECTED_STATION_AFFINE_DAYS, selected_station_affine_graph,
+    )
+    if not selected_station_affine_graph(graph):
+        return ()
+    from pandas import DatetimeIndex, to_datetime
+
+    selector = graph["nodes"][0]
+    params = selector.get("parameters", {})
+    root = selector["parents"][0] if len(selector["parents"]) == 1 else None
+    requested = params.get("timestamps")
+    if (root not in clocks or set(params) != {"timestamps"} or not isinstance(requested, (tuple,list))
+            or not requested or len(requested) > 366):
+        raise SamplePlanError("固定站先期仿射需要原始站点时间轴和明确的 UTC 日选择")
+    clock = clocks[root]
+    wanted = DatetimeIndex(to_datetime(requested, errors="raise"))
+    labels = DatetimeIndex(clock["labels"])
+    if (wanted.tz is not None or wanted.hasnans or not wanted.is_unique or not wanted.is_monotonic_increasing
+            or not wanted.isin(labels).all() or not np.all(np.diff(wanted.to_numpy()) == np.timedelta64(1, "D"))):
+        raise SamplePlanError("固定站先期仿射必须选择原始资料中真实、连续的 UTC 日；不补造日期")
+    needed = MIN_SELECTED_STATION_AFFINE_DAYS
+    if len(wanted) < 2 * needed:
+        raise SamplePlanError(f"固定站先期仿射的开发和独立验收各需要至少 {needed} 个已选 UTC 日")
+    requirements["minimum"][root] = max(needed, requirements["minimum"][root])
+    return tuple(map(str, wanted.to_numpy(dtype="datetime64[D]")))
+
+
 def prepare(scan, row, registry, *, locked=None):
     """Create or recheck a plan using only declared roles and coordinate labels."""
     from .workflow_inputs import _field, residual_observation_sources
     from .workflow_station_grid import station_grid_observation_sources
     req = requirements(row, registry)
+    source_ids = {item["field_id"] for item in req["fields"]}
+    resources = set(row.get("resource_bindings", {}).values())
+    def bounded_trial(reason):
+        # Native routes read the original clock, not a sub-window. The lock key
+        # includes a task ID, so inspect the other tasks' reservations as well.
+        fields = source_ids | resources
+        for other in scan.get("_workflow_sample_locks", {}).values():
+            if other.reference in fields or any(fid in fields for fid, _ in other.sources):
+                raise SamplePlanError("原生整段试跑的字段或辅助资源已用于其他任务的锁定验收，不能读取")
+        return Plan(req, reason=reason, native_fields=tuple(sorted(fields)))
+
     if station_grid_observation_sources(row["graph"]):
         if locked or row.get("acceptance_reference"):
             raise SamplePlanError("站点格网应用与评分标签须单独隔离，当前不能用本任务的保留期实测补缺并评分")
@@ -242,12 +283,108 @@ def prepare(scan, row, registry, *, locked=None):
         clocks[item["id"]] = clock
         field_ids[item["id"]] = item["field_id"]
         seen.update(_exposed(scan, item, field, clock))
+    from ecodata.algorithms.semantic_interval_residual import public_native as native_interval_residual
+
+    if (scope:=native_interval_residual(row["graph"])) and scope[0] in clocks:
+        raw=next(item for item,_,_ in application_rows if item["id"]==scope[0])
+        profile=raw.get("field_profile") or {}
+        if profile.get("temporal_semantics")=="interval_mean" and profile.get("physical_variable")=="air_temperature":
+            reserved={fid for lock in scan.get("_workflow_sample_locks",{}).values() for fid,_ in lock.sources}
+            if (locked or reference or seen or reserved & {item["field_id"] for item,_,_ in source_rows}
+                    or len(clocks)!=1 or not 4<=len(clocks[scope[0]]["labels"])<=192):
+                raise SamplePlanError("原始同 UTC 区间实测只能作为明确应用输入；不替换任何冻结/已用验收分区")
+            return bounded_trial("保留真实原时界和独立原站测资料；此次只验证执行，不宣称验收评分")
+    from ecodata.algorithms.station_series import public_horizontal_hourly_median
+
+    if (horizontal:=public_horizontal_hourly_median(row["graph"])) and "training_reference" in row.get("resource_bindings",{}):
+        reserved={fid for lock in scan.get("_workflow_sample_locks",{}).values() for fid,_ in lock.sources}
+        if (locked or reference or seen or reserved & {item["field_id"] for item,_,_ in source_rows}
+                or set(clocks)!={horizontal[0]} or not 4<=len(clocks[horizontal[0]]["labels"])<=168):
+            raise SamplePlanError("真实原始格和独立先期测站只作有界运行验证，不能绕过锁定验收")
+        return bounded_trial("保留真实分阶段地理和完整 UTC 小时，独立先期观测补缺；不宣称正式评分")
+    from .workflow_train010 import hourly_shape,fallback_shape
+    from ecodata.algorithms.native_extreme_bilinear import public as native_grid_extreme
+
+    from ecodata.algorithms.native_cressman_calendar import PCHIP as HOURLY_PCHIP
+    hourly_scope=hourly_shape(row["graph"])
+    if hourly_scope and ({"target_grid","training_reference"} if hourly_scope[0]["algorithm"]==HOURLY_PCHIP
+                         else {"target_grid","observations"})<=row.get("resource_bindings",{}).keys():
+        if locked or reference or len(clocks)!=1 or not 3<=len(next(iter(clocks.values()))["labels"])<=168:
+            raise SamplePlanError("有界站点小时估计是独立执行检查，不替换已锁定的正式验收日")
+        return bounded_trial("有界的实际原始小时站测和 UTC 时点；不宣称独立验收评分")
+    from .workflow_train013 import shape as c13_fit_shape,roles as c13_fit_roles
+
+    if (fit:=c13_fit_shape(row["graph"])) and set(c13_fit_roles(fit[2]))<=set(row.get("resource_bindings",{})):
+        native_count=len(next(iter(clocks.values()))["labels"]) if len(clocks)==1 else 0
+        if (locked or reference or seen or
+                (native_count!=1 if fit[2]=="calibrated" else native_count not in range(28,32))):
+            raise SamplePlanError("真实独立站测残差只作整链试跑，不替换已有试跑隔离/正式验收数据")
+        return bounded_trial("保留原始匹配 UTC 和独立站测，核验实际数值连接；未评分")
+    from ecodata.algorithms import native_cubic_intervals
+
+    if native_cubic_intervals.public(row["graph"]) and "target_grid" in row.get("resource_bindings",{}):
+        if locked or reference or len(clocks)!=1 or not 4<=len(next(iter(clocks.values()))["labels"])<=168:
+            raise SamplePlanError("有界真实小时立方和时段平均只作执行验证，不更换原来锁定的正式验收资料")
+        return bounded_trial("用完整原始 UTC 小时边界核验立方和时段平均；不宣称正式评分")
+
+    from .workflow_metpy_daily import eqm_ordinary as eqm_ordinary_snapshot
+    from ecodata.algorithms.metpy_measured_residual import ORDINARY_RESOURCE,ORDINARY_TARGET
+
+    if (eqm_ordinary_snapshot(row["graph"])
+            and {ORDINARY_RESOURCE,ORDINARY_TARGET,"historical_simulation","training_reference"}
+                  <=set(row.get("resource_bindings",{}))):
+        if locked or reference:
+            raise SamplePlanError("先期订正后的单一实际 UTC 时点只能验证实际链，不作为正式验收样本")
+        if len(clocks)!=1 or len(next(iter(clocks.values()))["labels"])!=1:
+            raise SamplePlanError("当前核验的 EQM 到 Ordinary 仅限一个有真实 UTC 的原生时点")
+        return bounded_trial("已声明的单一原生 UTC 时点和当前独立站测，另有先期训练；不假装有独立验收期")
+    from ecodata.algorithms import selected_semantic_idw,native_monthly_minimum,native_clip_cressman
+    if native_clip_cressman.public(row["graph"]) and {"observations","target_grid"}<=set(row.get("resource_bindings",{})):
+        if locked or reference or len(clocks)!=1 or not 3<=len(next(iter(clocks.values()))["labels"])<=24:
+            raise SamplePlanError("真实 PM2.5 现场测量残差只核验特定 UTC，不能替换锁定验收窗口")
+        return bounded_trial("有限实际原始时点的模拟裁剪和独立当前站测残差；不宣称正式评分")
+    if selected_semantic_idw.public(row["graph"]) and "target_grid" in row.get("resource_bindings",{}):
+        if locked or reference or len(clocks)!=1 or not 4<=len(next(iter(clocks.values()))["labels"])<=168:
+            raise SamplePlanError("明确选中的真实短时段 IDW 是运行核验，不替换已锁验收窗口")
+        return bounded_trial("保留完整原始小时边界，先实际聚合、再选一个明确 UTC 时段，不宣称正式评分")
     if not clocks:
         if locked or reference:
             raise SamplePlanError("当前算法没有可继承的时间验收窗口")
         return Plan(req, reason="无时间轴；未证明通用整链验收分区")
 
+    # Conversely, never reserve for scoring what an earlier full-clock trial
+    # already consumed. Shared geometry and prior-only inputs remain reusable.
+    native_fields = scan.get("_workflow_native_trial_fields", set())
+    if source_ids & native_fields or row.get("acceptance_reference") in native_fields:
+        raise SamplePlanError("该字段已在原生整段试跑中使用，不能重新划为独立验收样本")
+    chosen_affine_days = _selected_affine_days(row["graph"], clocks, req)
+    from ecodata.algorithms import monthly_xclim_station_affine
+
+    monthly_station=monthly_xclim_station_affine.public(row["graph"])
+    from .workflow_metpy_daily import pair as native_metpy_pair
+    from ecodata.algorithms.native_metpy_daily import STATS as NATIVE_STATION_STATS
+    import re
+
+    station_scope=native_metpy_pair(row["graph"])
+    from ecodata.algorithms import native_median_extreme,native_range_eqm
+
+    native_controls=bool(station_scope or native_grid_extreme(row["graph"]) or fallback_shape(row["graph"])
+        or native_median_extreme.public(row["graph"]) or native_monthly_minimum.public(row["graph"])
+        or any(native_range_eqm.public(row["graph"],node) for node in row["graph"]["nodes"]))
+    station_fields=set(row.get("resource_bindings",{}).values()) if native_controls else set()
+    group_width=None
+    if (station_scope and station_scope[1]["algorithm"]==NATIVE_STATION_STATS
+            and {"observations","target_grid"}<=set(row.get("resource_bindings",{}))):
+        n=station_scope[1]["parameters"].get("target_frequency")
+        if station_scope[0]["algorithm"]=="station.metpy_cressman" and n=="MS":
+            monthly_station=True
+        elif isinstance(n,str) and re.fullmatch(r"[2-9][0-9]*D|1[0-9]+D",n) and int(n[:-1])<=128:
+            group_width=int(n[:-1])
+        else:
+            raise SamplePlanError("已核验的日站点相位统计需明确的有界日组")
     application_days = set.intersection(*(set(map(str, np.unique(c["days"][c["allowed"]]))) for c in clocks.values()))
+    if chosen_affine_days:
+        application_days.intersection_update(chosen_affine_days)
     common = application_days.copy()
     if reference:
         item, source, field = reference
@@ -259,7 +396,17 @@ def prepare(scan, row, registry, *, locked=None):
     min_days = scan.get("workflow_min_acceptance_days", MIN_ACCEPTANCE_DAYS)
     if isinstance(min_days, bool) or not isinstance(min_days, int) or min_days < MIN_ACCEPTANCE_DAYS:
         raise SamplePlanError(f"整链验收至少需要 {MIN_ACCEPTANCE_DAYS} 个独立 UTC 日")
-    identities = tuple(sorted((item["field_id"], item.get("member_token") or "") for item, _, _ in source_rows))
+    identities = tuple(sorted({**{item["field_id"]:item.get("member_token") or "" for item,_,_ in source_rows},
+                               **{item["field_id"]:item.get("member_token") or "" for item in row["field_bindings"]
+                                  if item["field_id"] in station_fields}}.items()))
+    if locked and station_fields and dict(locked.sources)!=dict(identities):
+        raise SamplePlanError("日站点工作流冻结后的原始站网/先期资料/几何不能替换")
+    if locked and monthly_station:
+        old_blocks=monthly_xclim_station_affine.month_blocks(locked.days)
+        if len(old_blocks)<2 or tuple(day for block in old_blocks for day in block)!=locked.days:
+            raise SamplePlanError("不能用不完整的已锁窗口重建月样本；保留旧窗口，新的月图要独立验收")
+    if locked and group_width and len(locked.days)%group_width:
+        raise SamplePlanError("日站点统计的新分组不能覆盖原先冻结的完整 UTC 日组")
     if locked:
         if locked.reference != reference_id or not set(locked.days) <= common - seen:
             raise SamplePlanError("新版算法无法覆盖已锁定的验收样本；没有换样")
@@ -276,6 +423,8 @@ def prepare(scan, row, registry, *, locked=None):
         def count(root, start, stop):
             clock = clocks[root]
             days = clock["days"]
+            if chosen_affine_days:
+                return len(Window(start, stop, chosen_affine_days).indices(clock["labels"], clock["bounds"]))
             if clock["bounds"] is not None:
                 return len(Window(start, stop).indices(clock["labels"], clock["bounds"]))
             return int(np.searchsorted(days, np.datetime64(stop)) - np.searchsorted(days, np.datetime64(start)))
@@ -294,8 +443,25 @@ def prepare(scan, row, registry, *, locked=None):
         second_development_day = sorted(application_days)[1] if len(application_days) > 1 else None
         max_with_development = sum(day > second_development_day for day in eligible) if second_development_day else 0
         selected = None
-        for size in (max(low, min(max_with_development, ceil(len(application_days) / 5))), low):
+        sizes=(max(low,min(max_with_development,ceil(len(application_days)/5))),low)
+        if group_width:
+            sizes=tuple(dict.fromkeys(ceil(size/group_width)*group_width for size in sizes))
+        if monthly_station:
+            months=monthly_xclim_station_affine.month_blocks(eligible)
+            sizes=(tuple(len(eligible)-eligible.index(block[0]) for block in reversed(months[:-1]))
+                   if months and months[-1][-1]==eligible[-1] else ())
+        for size in sizes:
+            if monthly_station:
+                group=eligible[-size:]
+                ms=monthly_xclim_station_affine.month_blocks(group)
+                month_days=[d for m in ms for d in m]
+                if len(ms)<2 or month_days!=group or len(group)<low or size>max_with_development:
+                    continue
+            if group_width and (size>max_with_development or size>len(eligible)):
+                continue
             tail = Window(eligible[-size], end)
+            if group_width and any(count(root,tail.start,tail.stop)!=size for root in clocks):
+                continue
             if all(count(root, tail.start, tail.stop) * c["per_time"] <= MAX_FIELD_CELLS for root,c in clocks.items()):
                 selected = (tail, eligible[-size:])
                 break
@@ -325,13 +491,23 @@ def prepare(scan, row, registry, *, locked=None):
     first = max(str(c["days"][0]) for c in clocks.values())
     # Expand only into development dates, keeping native coordinates and a deterministic bound.
     windows = []
-    for size in sorted({min(limit, len(early_common)) for limit in (8,32,128,512,len(early_common))}):
+    sizes={min(limit,len(early_common)) for limit in (8,32,128,512,len(early_common))}
+    if group_width:
+        sizes={size//group_width*group_width for size in sizes if size>=group_width}
+    if monthly_station:
+        months=monthly_xclim_station_affine.month_blocks(early_common)
+        sizes={early_common.index(b[-1])+1 for b in months[1:]}
+    for size in sorted(sizes):
+        if monthly_station:
+            group=early_common[:size]
+            if [d for m in monthly_xclim_station_affine.month_blocks(group) for d in m]!=group:
+                continue
         start = max(first, early_common[0])
         end = min(stop, str(np.datetime64(early_common[size - 1]) + np.timedelta64(1, "D")))
-        window = Window(start, end)
+        window = Window(start, end, chosen_affine_days)
         counts = {root:len(window.indices(c["labels"], c["bounds"])) for root,c in clocks.items()}
         if any(n < req["minimum"][root] or n * clocks[root]["per_time"] > MAX_FIELD_CELLS
-               for root,n in counts.items()):
+               or (group_width and n!=size) for root,n in counts.items()):
             continue
         if window not in windows:
             windows.append(window)
@@ -418,8 +594,19 @@ def score(scan, row, lock, product, *, resources=None):
     if not lock.reference:
         return dict(status="not_scored", reason="没有绑定独立实测参考；验收窗口只检验整链能否运行")
     reference = _reference(scan, row, requirements_fields(row))
+    proof = (resources or {}).get("prior_graph_replay", {})
+    geometry_proof = proof.get("verified_native_spatial_quantile") or {}
     with ExitStack() as stack:
         _, source, field = reference
+        data = None
+        if geometry_proof.get("held_reference_policy")=="exact_measured_target_areas":
+            from ecodata.algorithms.spatial_quantile_prior import require_held_area_measurement_origin
+
+            data = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(source)), cache=False))
+            try:
+                require_held_area_measurement_origin(data,field["name"],product,proof)
+            except ValueError as exc:
+                raise SamplePlanError(str(exc)) from exc
         actual = read_window(source, field, stack, lock.window, reference=True)
         predicted = product[row["scope"]["variable"]]
         held = np.asarray(lock.days, dtype="datetime64[D]")
@@ -428,7 +615,6 @@ def score(scan, row, lock, product, *, resources=None):
             raise SamplePlanError("正式评分需要标明 UTC 时间坐标的产物及独立参考")
         predicted = predicted.isel(time=np.flatnonzero(np.isin(predicted.time.values.astype("datetime64[D]"), held)))
         actual = actual.isel(time=np.flatnonzero(np.isin(actual.time.values.astype("datetime64[D]"), held)))
-        proof = (resources or {}).get("prior_graph_replay", {})
         scoped_station_pair=(predicted.attrs.get("spatial_semantics")=="point_estimate"
                              and actual.attrs.get("spatial_semantics")=="point"
                              and proof.get("status")=="REFITTED_ON_REPLAYED_HISTORY"
@@ -472,8 +658,18 @@ def score(scan, row, lock, product, *, resources=None):
                     or any("time_bounds" in d for d in (ds,product))
                     or not (_utc_declared(ds,actual) and _utc_declared(product,predicted))):
                 raise SamplePlanError("格点验收必须比较独立实测的同一实际 UTC 整时温度，不得冒用训练源或其他观测口径")
+        scoped_daily_centre_pair = False
+        if geometry_proof.get("held_reference_policy"):
+            from ecodata.algorithms.spatial_quantile_prior import checked_held_support
+
+            if data is None:
+                data = stack.enter_context(xr.open_dataset(stack.enter_context(local_member(source)), cache=False))
+            try:
+                scoped_daily_centre_pair = checked_held_support(actual,predicted,data,product,proof,geometry_proof)
+            except ValueError as exc:
+                raise SamplePlanError(str(exc)) from exc
         for name in ("physical_variable", "spatial_semantics", "temporal_semantics"):
-            if name=="spatial_semantics" and (scoped_station_pair or scoped_centre_pair):
+            if name=="spatial_semantics" and (scoped_station_pair or scoped_centre_pair or scoped_daily_centre_pair):
                 continue
             if not predicted.attrs.get(name) or predicted.attrs.get(name) != actual.attrs.get(name):
                 raise SamplePlanError(f"验收产物和独立观测的 {name} 不一致")

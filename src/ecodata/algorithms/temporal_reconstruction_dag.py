@@ -35,13 +35,28 @@ class TemporalBaseline:
             capabilities=("temporal_missing_recovery",),input_contract={"source_arity":1,"targets":"absent from inputs",
                 "time":"unique increasing labels; unknown timezone preserved","units":"native, unconfirmed allowed only for restoration",
                 "requires_fitted_state":support=="training","requires_resources":["entity_history"] if support=="training" else [],
-                **({"parameter_domains":{"raster_successor_target_timestamps":{"type":"array","items":{"type":"string"},"minItems":1}}}
+                **({"parameter_domains":{
+                    "raster_successor_target_timestamps":{"type":"array","items":{"type":"string"},"minItems":1},
+                    **({"nearest_max_donor_hours":{"type":"integer","minimum":1,"maximum":24}}
+                       if method=="nearest" else {})}}
                    if method in {"nearest","linear","ffill"} else {})},
             output_contract={"kind":"time_series","support":support,"observation_evidence":("none" if support=="training" else "both" if support in {"both","either"} else support),
                 "uses_future":support in {"both","either"},
                 "not_supported":"spatial reconstruction or physical unit conversion"})
 
     def compatibility(self,context):
+        from .bounded_hourly_station_nearest import RADIUS, original as bounded_original
+
+        if self.method=="nearest" and RADIUS in context.parameters:
+            from ecodata.core.exceptions import EcoDataError
+
+            try:
+                if context.semantic_type!="continuous":
+                    raise DAGError("Bounded station nearest only supports continuous physical values")
+                bounded_original(context)
+            except (DAGError,EcoDataError,ValueError,TypeError,KeyError) as error:
+                return Compatibility(False,(str(error),))
+            return Compatibility(True,())
         from ecodata.algorithms.raster_linear_baseline_successor import scope
 
         if context.semantic_type=="continuous":
@@ -56,7 +71,7 @@ class TemporalBaseline:
             from ecodata.core.exceptions import EcoDataError
 
             try:
-                verified_native_hourly(context)
+                verified_native_hourly(context,method=self.method)
             except (DAGError,EcoDataError,ValueError,TypeError,KeyError) as error:
                 return Compatibility(False,("Continuous per-entity time series or verified native hourly grid required: " + str(error),))
             return Compatibility(True,())
@@ -171,6 +186,7 @@ class TemporalBaseline:
             return recover_native_hourly(context,self.method,self.spec.id)
         source=context.sources[0].dataset
         result=source.copy()
+        bounded={}
         if self.spec.input_contract["requires_fitted_state"]:
             from .mixed_gap_dag import predict
 
@@ -178,6 +194,11 @@ class TemporalBaseline:
             if missing.any():values[missing]=predict(batch,self.method,states)
         else:
             values=reconstruct(source[context.variable].to_series(),self.method).to_numpy()
+            from .bounded_hourly_station_nearest import RADIUS, original as bounded_original, restrict
+
+            if self.method=="nearest" and RADIUS in context.parameters:
+                original_values,radius=bounded_original(context)
+                values,bounded=restrict(original_values,values,radius)
         variable = context.variable
         input_values = np.asarray(source[variable].values)
         result[variable]=("time",values)
@@ -208,9 +229,13 @@ class TemporalBaseline:
                 recovered |= mask.values.astype(bool)
             result[mask_name] = ("time", recovered.astype("uint8"))
             result[variable].attrs["recovery_mask"] = mask_name
+            if (self.method in {"linear","ffill"} and result[variable].attrs.get("units")=="mm/day"
+                    and result[variable].attrs.get("physical_variable")=="precipitation_amount"):
+                # A detached filled series is not verified earlier replay.
+                result[variable].attrs[f"native_baseline_{self.method}_rainfill"]=1
         report = dict(method=self.method, native_units_only=True, filled=filled,
                       remaining_missing=int((~np.isfinite(values)).sum()), no_op=bool(np.isfinite(input_values).all()),
-                      input_spatial_semantics=source[variable].attrs.get("spatial_semantics"), **confidence)
+                      input_spatial_semantics=source[variable].attrs.get("spatial_semantics"), **confidence, **bounded)
         record = TransformRecord(self.spec.id, report, source[variable].size, result[variable].size)
         return AlgorithmResult(EcoDataBundle(result, context.sources[0].history + (record,)), self.spec.id, report)
 

@@ -167,7 +167,10 @@ class DailyRecovery:
 
                     estimated = bool(actual_modeled_site(context))
                 else:
-                    estimated = verified_station_estimate(bundle, context.variable, "daily_precipitation")
+                    from .scaled_daily_station_recovery import scope as native_scaled_station
+
+                    estimated = (verified_station_estimate(bundle, context.variable, "daily_precipitation")
+                                 or (self.method=="linear" and bool(native_scaled_station(context))))
                 # Weighted point fusion normalizes a real station to a time axis
                 # with scalar location. Admit that representation only after
                 # verifying the station and its complete daily UTC support.
@@ -214,6 +217,10 @@ class DailyRecovery:
         return Compatibility(not reasons,tuple(reasons))
 
     def no_operation(self, context):
+        if self.method=="nearest" and "_workflow_calendar_window" in context.parameters:
+            from .native_preprocessed_ratio import NEAR_PHASE
+            if context.parameters.get(NEAR_PHASE) is True:
+                return None  # A frozen phase without gaps stays unchanged while the earlier ratio can run.
         cutoff = context.parameters.get("max_gap_days")
         if cutoff is not None and (type(cutoff) != int or cutoff < 1):
             return None
@@ -252,6 +259,14 @@ class DailyRecovery:
         else:prediction=reconstruct(pd.Series(values,index=times),self.method).to_numpy()
         selected=~finite
         if cutoff is not None:selected &= gap_lengths(values)<=cutoff
+        from .daily_grid_station_statistics import extrema_gap_limit
+
+        if (bounded_extrema:=extrema_gap_limit(context,self.method)) is not None:
+            visible=np.flatnonzero(finite)
+            if visible.size<2:
+                raise ValueError("Extremum-to-daily recovery needs actual visible station-model donors on both sides")
+            steps=np.arange(len(values))
+            selected &= (gap_lengths(values)<=bounded_extrema)&(steps>visible[0])&(steps<visible[-1])
         values[selected]=prediction[selected]
         output=ds.copy(deep=True)
         output[var].values=values.reshape(ds[var].shape)
@@ -279,6 +294,9 @@ class DailyRecovery:
                 recovered |= previous.values.astype(bool)
             output[mask_name] = (ds[var].dims, recovered.astype("uint8"))
             output[var].attrs["recovery_mask"] = mask_name
+            if self.method=="nearest":
+                from .native_preprocessed_ratio import DAILY_NEAR_MARKER
+                output[var].attrs[DAILY_NEAR_MARKER] = "native_daily_nearest_replacement"
         report = dict(method=self.method,max_gap_days=cutoff,filled=int(np.isfinite(values).sum()-finite.sum()),
             input_spatial_semantics=ds[var].attrs.get("spatial_semantics"), retained_values_unchanged=True,
             remaining_missing=int((~np.isfinite(values)).sum()), no_op=bool(finite.all()),

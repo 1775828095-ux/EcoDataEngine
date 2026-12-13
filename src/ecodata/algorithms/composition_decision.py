@@ -206,16 +206,34 @@ class PrimaryWeightedMean:
             reasons.append("At least two sources and an explicit primary index required")
         if not isinstance(share,(int,float)) or not .5<share<1:
             reasons.append("A dominant primary share in (.5,1) required")
+        from .station_ratio_primary import plan as recovered_station_plan, verified_native_modeled_ratio_peers
+
         station_grid_products = {"station_grid_prior_" + method for method in ("ratio", "monthly_ratio", "affine")}
         if any(str(source.dataset.attrs.get(key, "")) in station_grid_products
                 for source in context.sources for key in ("fusion_method", "calibration_signature")):
-            # This product intentionally retains real gauge observations beside
-            # estimates. Averaging the entire field would change those records
-            # and can erase their recovery mask. A separate estimate channel
-            # needs its own physical contract; do not just drop that provenance.
-            reasons.append("Station-grid products protect retained observations; a separate modeled estimate field is required for averaging")
+            # This product retains real gauge observations. Only the narrowly
+            # verified live ratio product may be blended, and only at its
+            # actual modeled recoveries, with a distinct original peer.
+            if not reasons:
+                try:
+                    if recovered_station_plan(context) is not None:
+                        return Compatibility(True,())
+                    reasons.append("Station-grid products protect retained observations; a separate modeled estimate field is required for averaging")
+                except (SchemaError,SemanticError,ValueError) as exc:
+                    reasons.append(str(exc))
         if not reasons:
             try:
+                from .live_sampled_point_primary import verified_live_sample_point_peers
+
+                from .calibrated_native_fusion import check_visible_fixed_peer
+                from .edk_primary_peer import check as check_edk_original_peer
+
+                check_visible_fixed_peer(context)
+                check_edk_original_peer(context)
+                from .cressman_primary_model_peer import check as check_cressman_original_peer
+                check_cressman_original_peer(context)
+                verified_live_sample_point_peers(context)
+                verified_native_modeled_ratio_peers(context)
                 self._verified_kriging_peers(context)
                 self._verified_extreme_station_peers(context)
                 self._verified_calendar_peers(context)
@@ -232,6 +250,14 @@ class PrimaryWeightedMean:
         from ecodata.fusion.weighted import UncertaintyWeightedFusion, WeightedFusionConfig, support_names
         check = self.compatibility(context)
         if not check.eligible:raise ValueError(str(check.reasons))
+        from .station_ratio_primary import plan as recovered_station_plan, weighted_result, verified_native_modeled_ratio_peers
+        from .live_sampled_point_primary import verified_live_sample_point_peers
+
+        station_plan=recovered_station_plan(context)
+        if station_plan is not None:
+            return weighted_result(context, station_plan)
+        live_points=verified_live_sample_point_peers(context)
+        live_ratio=verified_native_modeled_ratio_peers(context)
         n=len(context.sources);index=context.parameters["primary_index"];share=context.parameters["primary_share"]
         weights=[share if i==index else (1-share)/(n-1) for i in range(n)]
         sources=[]
@@ -242,7 +268,7 @@ class PrimaryWeightedMean:
             original = source.dataset
             supports = sorted(name for name in support_names(original[context.variable]) if name in original)
             ds=original[[context.variable, *supports]].copy()
-            ds["_mix_scale"]=xr.full_like(ds[context.variable],1/np.sqrt(weight))
+            ds["_mix_scale"]=xr.full_like(ds[context.variable],1/np.sqrt(weight),dtype=np.float64)
             ds["_mix_scale"].attrs["units"]="declared coefficient scale; not observational uncertainty"
             sources.append(EcoDataBundle(ds))
         result=UncertaintyWeightedFusion(WeightedFusionConfig(context.variable,"_mix_scale")).apply(sources).data
@@ -280,12 +306,43 @@ class PrimaryWeightedMean:
         from .quality_declared_primary import RECEIPT, native_primary_model_ids
 
         history = result.history
+        if live_points or live_ratio:
+            detail.update(actual_timed_model_point_support_verified=True, distinct_model_sources_verified=True)
+            if live_ratio:
+                methods={bundle.history[-1].method for bundle in context.sources if bundle.history}
+                detail.update(actual_same_daily_model_site=True)
+                if methods&{"bias.prior_series_ratio","bias.prior_series_monthly_ratio"}:
+                    detail["actual_ratio_and_same_daily_model_site"]=True
+                if "constraint.series_nonnegative" in methods:
+                    detail["actual_nonnegative_and_same_daily_model_site"]=True
+            ds.attrs.update(source_role="model_estimate", ecodata_resource_provenance="model_estimate")
+            ds[context.variable].attrs.update(source_role="model_estimate", ecodata_resource_provenance="model_estimate")
+            ds.attrs.pop("uncertainty_covariance_assumption", None)
+            chain=tuple(r for source in context.sources for r in source.history)
+            history=(*chain,replace(history[-1],method=self.spec.id,parameters={**detail}))
         if identities := native_primary_model_ids(context):
             # The inverse-variance implementation is only reused as a
             # linear-combination kernel; its record is not this estimator.
+            from .calibrated_native_fusion import fixed_blend
+
             detail[RECEIPT] = identities
+            detail.update(fixed_blend(context,ds,identities,weights))
             ds.attrs.pop("uncertainty_covariance_assumption", None)
             history = (replace(history[-1], method=self.spec.id, parameters={**detail}),)
+        from .calibrated_native_fusion import check_visible_fixed_peer
+        if check_visible_fixed_peer(context):
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
+            detail["verified_independent_original_visible_model_peer"]=True
+        from .edk_primary_peer import check as check_edk_original_peer
+        if check_edk_original_peer(context):
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
+            detail["verified_distinct_original_EDK_model_peer"]=True
+        from .cressman_primary_model_peer import check as check_cressman_original_peer
+        if check_cressman_original_peer(context):
+            ds.attrs.pop("uncertainty_covariance_assumption",None)
+            ds.attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            ds[context.variable].attrs.update(source_role="model_estimate",ecodata_resource_provenance="model_estimate")
+            detail["verified_distinct_original_Cressman_model_peer"]=True
         return AlgorithmResult(EcoDataBundle(ds,history),self.spec.id,detail)
 
 

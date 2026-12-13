@@ -4,6 +4,7 @@ from pyproj import CRS, Transformer
 
 WARP = "bridge.reproject_crs"
 MEAN = "spatial.xarray_mean"
+MEDIAN = "spatial.xarray_median"
 
 
 def _original_forecast(dataset, variable):
@@ -79,3 +80,10 @@ def verify_sampled_mean(raw, station, variable, windows):
     expected = raw[variable].isel(**windows).mean(("lat","lon")).values
     if not np.allclose(expected, station[variable].values[:,0,0], rtol=0, atol=1e-9):
         raise ValueError("Actual station estimate differs from the arithmetic mean of its compared original model centers")
+
+
+
+def verify_sampled_median(raw, station, variable, windows):
+    expected = raw[variable].isel(**windows).median(("lat","lon"),skipna=False).values
+    if not np.allclose(expected, station[variable].values[:,0,0], rtol=0, atol=1e-9):
+        raise ValueError("Actual station estimate differs from the median of its compared original model centers")

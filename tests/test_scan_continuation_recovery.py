@@ -25,7 +25,9 @@ def test_prefix_header_uses_shared_compound_decoder_and_retains_full_size(tmp_pa
         assert fields['TMP']['noaa_compound']
         assert a['result']['row']['bytes']==len(payload)
         assert row.strip() not in json.dumps(a['result'])
-        assert '观测记录须经抽样' in a['result']['sample_scope']
+        assert '原始观测记录留在本地' in a['result']['sample_scope']
+        assert a['result']['header_lines'] == [header.strip()]
+        assert '+0200,1' not in json.dumps(a['result'])
     finally:tools.close()
     assert not folder.exists()
 
@@ -86,7 +88,10 @@ def test_record_unit_evidence_is_not_promoted_to_global_unit(tmp_path):
     result=inspect(p,'read_header',dict(path=''))
     f=next(f for f in result['row']['fields'] if f['name']=='Sample Measurement')
     assert f['unit']=='' and f['unit_column']=='Units of Measure'
-    assert f['sampled_unit_values']==[]
+    # The bounded profile inspects the first 16 records. That prefix must
+    # neither disclose the holdout unit nor become a table-wide assertion.
+    assert f['sampled_unit_values']==['Parts per million']
+    assert 'prefix sample only' in f['unit_evidence']
     held=sample(result['row'],f,holdout=True)
     values,units=convert_holdout(result['row'],f,held,'ppm')
     assert units==['Parts per billion'] and len(values)==8

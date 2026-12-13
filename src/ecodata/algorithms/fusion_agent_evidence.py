@@ -1,5 +1,6 @@
 """Bounded statistics over a retained development input, with no holdout handles."""
 import numpy as np
+from ecodata.core.outbound_samples import masked_column
 
 TOOLS = {
     "pairing": "共同配对数、偏差、绝对误差和相关性",
@@ -31,9 +32,9 @@ class Evidence:
         if not size:
             return []
         indices = np.linspace(0, size - 1, min(size, count), dtype=int)
-        return [dict(sample=i+1, values={key: round(float(v.flat[index]), 5)
-                     if np.isfinite(v.flat[index]) else None for key, v in self.values.items()})
-                for i, index in enumerate(indices)]
+        columns = {key: masked_column(v.flat[indices]) for key, v in self.values.items()}
+        return [dict(sample=i+1, values={key: column[i] for key, column in columns.items()})
+                for i in range(len(indices))]
 
     def inventory(self):
         return {key: dict(total=int(value.size), finite=int(np.isfinite(value).sum()),

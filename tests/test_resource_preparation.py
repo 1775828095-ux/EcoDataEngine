@@ -81,12 +81,24 @@ def test_prior_pair_derives_only_same_source_coefficients():
     assert "source_id" in invalid.parameters["resource_preparation"]["fitted_state"]["reason"]
 
 
-def test_retained_hourly_observations_build_the_existing_baseline_state():
+@pytest.mark.parametrize("located", [True, False], ids=["located-station", "unknown-location"])
+def test_retained_hourly_observations_build_the_existing_baseline_state(located):
+    from ecodata.algorithms.dag import DAGError
+
     times = pd.date_range("2020-01-01",periods=24*31,freq="h")
-    observed = series(times,280+times.hour.to_numpy(),daily=False).assign_attrs(split="train")
+    observed = series(times,280+times.hour.to_numpy(),daily=False,source="station-A-gauge").assign_attrs(
+        split="train",source_role="measured")
     current = series(pd.date_range("2020-02-01",periods=4,freq="h"),[280,np.nan,282,283],daily=False)
+    current.attrs["source_role"] = "simulation"
+    if located:
+        observed = observed.assign_coords(lat=32., lon=110.).assign_attrs(crs="EPSG:4326")
+        current = current.assign_coords(lat=32., lon=110.).assign_attrs(crs="EPSG:4326")
     context,_,_ = make_context([("primary",current),("training_reference",observed)],temporal_request("K"))
     assert context.parameters["resource_preparation"]["entity_history"]["records"] == len(times)
+    if not located:
+        with pytest.raises(DAGError, match="Station locator lacks declared coordinates"):
+            execute_field_graph(single("baseline.temporal_hour_median"), platform_registry(), context)
+        return
     for operation in ("baseline.temporal_hour_median","baseline.temporal_calendar_knn"):
         output,_ = execute_field_graph(single(operation),platform_registry(),context)
         assert np.isfinite(output.v).all()

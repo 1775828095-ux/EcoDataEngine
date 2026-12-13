@@ -109,7 +109,7 @@ def test_cubic_cannot_run_doubtful_prior_support(problem,reason):
     with pytest.raises(Exception,match=reason):
         run(app,graph(P[1][1],True),geo=target,priors=(hist,ref))
 
-@pytest.mark.parametrize("sink,extra",[("bias.xsdba_dqm",False),(B,True)])
+@pytest.mark.parametrize("sink,extra",[("bias.xsdba_dqm",False),(B,True),("bias.xsdba_qdm",True)])
 def test_cubic_replay_does_not_generalize_to_intermediate_or_other_bias_method(sink,extra):
     from ecodata.algorithms.prior_graph_replay import compile_prefix
     records=dict(source=dict(operation="source",parents=[],parameters={"source":"source0"}),
@@ -118,7 +118,12 @@ def test_cubic_replay_does_not_generalize_to_intermediate_or_other_bias_method(s
     if extra:
         records["units"]=dict(operation="units.harmonize",parents=["source"],parameters={"target_unit":"K"})
         records["cubic"]["parents"]=["units"]
-    with pytest.raises(ValueError,match="only for one ordinary xarray cubic stage"):
+    # The new exact QDM direct route still does not permit intermediates
+    # or extend the direct cubic stage to DQM.
+    with pytest.raises(ValueError,match=(
+        r"Cubic historical replay is verified only for one ordinary finite xarray cubic stage "
+        r"before Scaling or QDM, or one cubic then the verified daily station affine bridge"
+    )):
         compile_prefix(records,"correction")
 
 @pytest.mark.parametrize("ordinal,producer",[(43,"bias.xsdba_eqm"),(67,"bias.xsdba_scaling")])

@@ -16,10 +16,10 @@ def test_recommendation_context_budget_trims_samples_and_keeps_metadata(monkeypa
                    tasks=[dict(context=dict(pair_details=[dict(id=fid, header='降水', unit='mm/day',
                               perturbed_samples=list(range(48))) for fid in field_ids]),
                               pretrial_evidence=dict(source_sample_counts=dict.fromkeys(field_ids, 48)))])
+    # The payload budget still has to trim paired retained rows after summarization.
+    summary['retained_samples'] = [dict(sample=i,values={'source':i}) for i in range(48)]
     expected = deepcopy(summary)
-    for field in expected['tasks'][0]['context']['pair_details']:
-        field['perturbed_samples'] = field['perturbed_samples'][:6]
-    expected['tasks'][0]['pretrial_evidence']['source_sample_counts'] = dict.fromkeys(field_ids, 6)
+    expected['retained_samples'] = expected['retained_samples'][:6]
     reference = service.preview(expected)
     reserved = json.loads(reference.body)['max_tokens'] + service.DEEPSEEK_CHAT_OVERHEAD
     monkeypatch.setattr(service, 'DEEPSEEK_CONTEXT_LIMIT', len(reference.body) + reserved)
@@ -50,9 +50,12 @@ def test_initial_recommendation_uses_48_permitted_grid_samples_in_actual_message
     recommendations.attach_samples(scan, [pair])
     request = service.preview(dict(stage='recommendation', tasks=[dict(context=pair)]))
     body = json.loads(request.body)
-    samples = json.loads(body['messages'][1]['content'])['tasks'][0]['context']['pair_details'][0]['perturbed_samples']
-    assert len(samples) == 48
-    assert {int(value) // 100 for value in samples} == {0, 1, 2}
+    published = json.loads(body['messages'][1]['content'])['tasks'][0]['context']['pair_details'][0]
+    samples = pair['pair_details'][0]['perturbed_samples']
+    assert len(samples) == published['sample_summary']['n'] == 48
+    assert 'perturbed_samples' not in published
+    assert all(any(100*i*.98 <= value <= (100*i+99)*1.02 for value in samples) for i in range(3))
+    assert max(samples) <= 299*1.02
     assert len(request.body) + body['max_tokens'] + service.DEEPSEEK_CHAT_OVERHEAD <= 1_000_000
 
 

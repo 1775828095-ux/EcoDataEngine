@@ -29,11 +29,28 @@ HOURLY_STATION_GRID_EDGES = {
     "spatial.regrid.bilinear": ("spatial.regrid.bilinear", "bilinear",
                                frozenset({"baseline.temporal_linear", "baseline.temporal_nearest"})),
     "bridge.reproject_crs": ("bridge.reproject_crs", "nearest",
-                             frozenset({"baseline.temporal_linear", "baseline.temporal_ffill"})),
+                             frozenset({"baseline.temporal_linear", "baseline.temporal_ffill", "baseline.temporal_hour_median"})),
     "bridge.points_to_grid": ("bridge.points_to_grid", "linear",
-                              frozenset({"baseline.temporal_nearest", "baseline.temporal_ffill", "baseline.temporal_linear"})),
+                              frozenset({"baseline.temporal_nearest", "baseline.temporal_ffill", "baseline.temporal_linear", "baseline.temporal_hour_median"})),
     "fusion.residual": ("fusion.residual", None, frozenset({"baseline.temporal_nearest", "baseline.temporal_linear"})),
 }
+
+
+def public_horizontal_hourly_median(graph):
+    """Exact requested spatial bridge followed by the verified fixed station and median."""
+    by={n["id"]:n for n in graph["nodes"]}
+    b=by.get(graph["output"])
+    if not b or b["algorithm"]!="baseline.temporal_hour_median" or b["parameters"] or len(b["parents"])!=1:
+        return None
+    a=by.get(b["parents"][0])
+    if a and a["algorithm"]==BRIDGE and a["parameters"]=={"series_kind":"hourly"} and len(a["parents"])==1:
+        a=by.get(a["parents"][0])
+    if (not a or len(a["parents"])!=1 or not a["parents"][0].startswith("source:") or len(by) not in {2,3}
+            or not ((a["algorithm"]=="bridge.points_to_grid" and a["parameters"]=={"method":"linear"})
+                    or (a["algorithm"]=="bridge.reproject_crs"
+                        and a["parameters"]=={"resampling":"nearest","target_crs":"EPSG:4326"}))):
+        return None
+    return a["parents"][0],a["algorithm"]
 
 
 def scoped_hourly_station_grid_edge(producer, consumer):
@@ -48,6 +65,24 @@ def verified_hourly_station_grid_edge(context, consumer):
                     and consumer in allowed for actual_id, method, allowed in HOURLY_STATION_GRID_EDGES.values())
     if not supported:
         return False
+    if consumer=="baseline.temporal_hour_median":
+        from .native_nearest_edk import _identity
+
+        ds=source.dataset
+        f=ds.get(context.variable)
+        desired=context.parameters.get("verified_station_target")
+        if (f is None or f.dims!=("time","lat","lon") or f.attrs.get("spatial_semantics") not in {"grid_estimate","point_estimate"}
+                or ds.attrs.get("source_role") not in {"forecast","simulation","model_estimate"}
+                or not _identity(ds) or not isinstance(desired,dict)
+                or not isinstance(desired.get("source_id"),str) or not desired["source_id"].strip()
+                or desired["source_id"].strip().casefold()==_identity(ds)):
+            return False
+        try:
+            _not_protected(ds,f)
+            t=_regular_times(ds,f,np.timedelta64(1,"h"))
+            _hourly_definition(ds,f,t)
+        except _ERRORS:
+            return False
     if receipt.method == "bridge.reproject_crs":
         try:
             origin = _as_crs(receipt.parameters.get("from_crs"))
@@ -365,6 +400,14 @@ class StationSeriesBridge:
         target = context.parameters.get("verified_station_target")
         axes = next(((y, x) for y, x in _AXES if set(field.dims) == {"time", y, x}), ())
         mode = context.parameters.get("series_kind")
+        if mode=="hourly":
+            from .hourly_raster_station_successors import check_station_bridge
+
+            check_station_bridge(source,var,target)
+        if mode=="daily_precipitation":
+            from .daily_grid_station_statistics import verify_bridge
+
+            verify_bridge(source,target,var)
         if mode not in {"hourly", "daily_precipitation"}:
             raise SchemaError("Station-series mode must be hourly or daily_precipitation")
         if (mode == "hourly" or field.dims == ("time","point")) and (
@@ -533,6 +576,44 @@ def validate_station_history_binding(dataset, primary, variable, target, *, cuto
     _history_binding(dataset, primary, variable, target, cutoff)
 
 
+def prebound_horizontal_hourly_median(context):
+    """Recognize a factual live extraction with its already approved earlier input.
+
+    This does not search for data or certify a fit. The existing history
+    preparation still checks the date, physical quantity, exact measured site
+    and training partition before fitting anything.
+    """
+    from .native_nearest_edk import _identity
+
+    if len(context.sources)!=1 or context.parameters.get("allow_training") is not True:
+        return False
+    source,=context.sources
+    if len(source.history)!=2 or not verified_station_estimate(source,context.variable,"hourly"):
+        return False
+    a,_=source.history
+    if a.method=="bridge.points_to_grid":
+        if a.parameters.get("method")!="linear":
+            return False
+    elif a.method=="bridge.reproject_crs":
+        try:
+            if (a.parameters.get("method")!="nearest" or not _as_crs(a.parameters.get("from_crs")).is_projected
+                    or not _as_crs(a.parameters.get("to_crs")).equals(CRS.from_epsg(4326))):
+                return False
+        except _ERRORS:
+            return False
+    else:
+        return False
+    before=(context.parameters.get("prior_resources") or {}).get("training_reference")
+    if before is None:
+        before=context.parameters.get("training_reference")
+    d=source.dataset
+    return (isinstance(before,xr.Dataset) and bool(_identity(d)) and bool(_identity(before))
+            and _identity(before)!=_identity(d) and before.attrs.get("ecodata_resource_for")==d.attrs.get("source_id")
+            and before.attrs.get("ecodata_resource_variable")==context.variable
+            and before.attrs.get("ecodata_resource_provenance") in _MEASURED
+            and before.attrs.get("source_id")==d.attrs.get("station_location_source_id"))
+
+
 def prepare_station_history(context):
     """Fit/check hourly history against the actual located application parent."""
     if len(context.sources) != 1:
@@ -549,6 +630,16 @@ def prepare_station_history(context):
     try:
         site = _station_location(source, var)
         target = source[var]
+        from .hourly_raster_station_successors import LABELS
+        from .native_nearest_edk import _identity
+
+        if any(source.attrs.get(k) for k in LABELS.values()):
+            original=source.attrs.get("source_id")
+            if (not original or _identity(reference)==_identity(source)
+                    or reference.attrs.get("ecodata_resource_for")!=original
+                    or reference.attrs.get("ecodata_resource_variable")!=var
+                    or source.attrs.get("station_location_source_id")!=reference.attrs.get("source_id")):
+                raise SchemaError("Hourly modeled raster needs the actual independent earlier measured source at its verified station")
         if _metadata(source, target, "spatial_semantics") != "point" and not verified_station_estimate(context.sources[0], var, "hourly"):
             raise SchemaError("Hourly history must attach to an actual station or verified modeled station extraction")
         if target.dims != ("time",):

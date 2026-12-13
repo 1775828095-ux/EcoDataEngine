@@ -2,8 +2,8 @@
 import csv
 from io import TextIOWrapper
 from itertools import islice, product, zip_longest
-from math import ceil, isfinite, nextafter
-from secrets import randbelow
+from math import ceil, isfinite
+from ecodata.core.outbound_samples import masked_column
 
 from .scan import AXES, local_member, open_tabular_member
 
@@ -39,15 +39,7 @@ def field_values(values,field):
 
 
 def perturb(values):
-    result=[]
-    for value in values:
-        if value is None:
-            continue
-        shifted=value+(randbelow(999)+1)/1000
-        if shifted==value or not isfinite(shifted):
-            shifted=nextafter(value,0.0)
-        result.append(shifted)
-    return result
+    return [v for v in masked_column(list(numeric(values))) if v is not None]
 
 
 def numeric_grid(variable):
@@ -207,8 +199,8 @@ def field_sample(row,field,*,outbound=False):
 def export_sample(values, *, limit=SAMPLE_SIZE):
     if values is None:
         return dict(status="unavailable",basis="sample_format_unavailable")
-    sample=perturb(islice((value for value in values if value is not None),limit))
+    sample=perturb(islice((value for value in numeric(values) if value is not None),limit))
     return dict(status="checked" if sample else "unavailable",
-                basis="random_decimal_perturbation" if sample else "no_numeric_samples",
+                basis="ordered_relative_v1" if sample else "no_numeric_samples",
                 perturbed_samples=sample)
 

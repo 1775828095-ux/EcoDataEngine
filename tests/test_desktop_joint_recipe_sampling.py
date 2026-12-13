@@ -603,7 +603,7 @@ def test_first_recommendation_checks_a_real_grid_pair_without_deep_read(tmp_path
         calls.append(body)
         if len(calls) == 1:
             assert body["can_request_recommendation_evidence"]
-            assert all(len(field["perturbed_samples"]) == 48
+            assert all("perturbed_samples" not in field and field["sample_summary"]["n"] == 48
                        for field in body["tasks"][0]["context"]["pair_details"])
             output = dict(evidence_requests=[dict(task=task["id"], kind=kind, target=target) for kind,target in (
                 ("field_metadata", field_id), ("numeric_samples", field_id),
@@ -628,9 +628,9 @@ def test_first_recommendation_checks_a_real_grid_pair_without_deep_read(tmp_path
         assert supplemented[0]["pretrial_assessment"]["outlook"] == "uncertain"
         assert "execution_release" not in supplemented[0]
         assert execution["locked_holdout"]["window"] == [0, 64, 64, 16]
-    with pytest.raises(ValueError, match="未收到有效推荐"):
-        recommendations.validate(dict(recommendations=[dict(task=task["id"], recipe="registry_advice",
-                                 algorithms=["spatial.blend"])]), plan)
+    advice, = recommendations.validate(dict(recommendations=[dict(task=task["id"], recipe="registry_advice",
+                                       algorithms=["spatial.blend"])]), plan)
+    assert advice["advisory_only"] and advice["steps"] == []
     recipes, _ = recommendations.recommend_plan(plan, [], mock=True)
     assert len(recipes) == 1 and recipe_trials.FILL in recipes[0]["steps"]
     recommendations.review_holdouts(scan, approved, plan, recipes, gated)

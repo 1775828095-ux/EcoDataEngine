@@ -12,16 +12,38 @@ from .station_rf_edk_epoch import DIRECT, RESOURCE, FIT, _fingerprint, scope
 from .station_rf_native_roles import A as WEATHER, JOINT, _is_surface
 from .workflow_station_ports import MEASURED
 
-PARENTS={WEATHER,JOINT}
+EDK="fusion.kriging_edk"
+NATURAL="station.metpy_natural_neighbor"
+PARENTS={WEATHER,JOINT,EDK,NATURAL}
 KEY="_executor_live_forest_prior_before_qp"
 B_STATIONS="qp_independent_station_observations"
 
 
 def bind(context):
+    from .universal3d_area_qp import KEY as UNIVERSAL_QP, bind as bind_universal
+
+    if context.parameters.get(UNIVERSAL_QP) is not None:
+        return bind_universal(context,B_STATIONS)
+    from .qp_hourly_nearest_prior import KEY as HOURLY_QP, bind as bind_hourly
+
+    if context.parameters.get(HOURLY_QP) is not None:
+        return bind_hourly(context,B_STATIONS)
+    from .qp_nearest_center_prior import KEY as EXACT_NEAREST, bind as bind_nearest
+
+    if context.parameters.get(EXACT_NEAREST) is not None:
+        return bind_nearest(context,B_STATIONS)
     producer=context.parameters.get(KEY)
+    if producer == NATURAL:
+        from .qp_measured_metpy_prior import bind
+
+        return bind(context,B_STATIONS)
+    if producer == EDK:
+        from .qp_edk_prior import bind
+
+        return bind(context,B_STATIONS)
     if producer not in PARENTS:
         if B_STATIONS in context.parameters:
-            raise SchemaError("QP independent station resources need the actual live forest initial field in this registered graph")
+            raise SchemaError("QP independent station resources need a verified live model initial field in this registered graph")
         return context,None,None
     source,=context.sources
     d=source.dataset

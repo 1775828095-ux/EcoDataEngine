@@ -140,7 +140,13 @@ def test_ordinary_guard_cannot_be_bypassed_via_registered_legacy_state(bridge):
     parameters={"target_unit":"mm"} if bridge=="units.harmonize" else {"timestamps":list(map(str,raw.time.values))}
     proposed["nodes"].insert(1,dict(id="bridge",algorithm=bridge,parents=["a"],parameters=parameters))
     proposed["nodes"][-1]["parents"]=["bridge"]
-    with pytest.raises(ValueError,match="deterministic single-source"):
+    # Unit conversion is still an unsupported multi-step prefix. Exact
+    # direct UTC selection is now supported on an original model with its
+    # own earlier inputs, so this indirect legacy-state attempt must fail
+    # one step earlier via the dedicated original-source/old-state guard.
+    reason = ("deterministic single-source" if bridge == "units.harmonize" else
+              "Selected station ratio requires a live exact UTC selector on one original model, not stale state")
+    with pytest.raises(ValueError,match=reason):
         run(c,proposed)
 
 

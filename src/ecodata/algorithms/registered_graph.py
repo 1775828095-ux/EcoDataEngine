@@ -1012,6 +1012,13 @@ def execute_field_graph(graph, registry, context, *, auto_bridge=False, prebridg
     from ecodata.core.schemas import EcoDataBundle
 
     graph = validate(graph, registry, len(context.sources), max_nodes=16 if prebridged else 8)
+    from .projected_timed_area_mean import check_requested_raw_pair
+    from ecodata.core.exceptions import SchemaError
+
+    try:
+        check_requested_raw_pair(context,graph)
+    except SchemaError as exc:
+        raise DAGError(str(exc),details={"kind":"input_contract"}) from exc
     executor = Executor(context, registry, account=account, phase=phase, resource_acquisition=resource_acquisition,
                         defer_resource_preparation=auto_bridge)
     budget = 16
