@@ -87,7 +87,14 @@ def test_public_limited_support_continues_and_initial_is_measured_best(monkeypat
     assert result['initial_best']['metrics']['objective']<=min(r['metrics']['objective'] for r in initial)+tolerance
     final=result['best']['metrics']
     assert final['objective']<=result['initial_best']['metrics']['objective']+tolerance
-    assert final['complete_required_folds'] and result['final_validation_best_delivered']
+    assert final['complete_required_folds']
+    if result['final_validation_best_delivered']:
+        assert result['delivered_best']['key']==result['validation_best']['key']
+    else:
+        assert result['delivery_status']=='BASELINE_RETAINED'
+        assert result['recommendation_review']['recommended'] is False
+        assert result['delivered_best']['key']==result['initial_best']['key']
+        assert result['candidate_product']
 
 
 def test_zero_valid_folds_do_not_start_random_search(monkeypatch,tmp_path):

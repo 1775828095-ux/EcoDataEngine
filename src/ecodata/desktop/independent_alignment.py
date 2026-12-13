@@ -331,6 +331,35 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
                         if scope and not report["development_only"] and report["status"] == "pending" else ""))
 
 
+def reserve_swat_confirmation(task, available, *, minimum_days=3):
+    """Top up with unexposed complete days before any candidate scores are seen."""
+    import pandas as pd
+
+    reserve = task['mutation_reservation']
+    earlier = pd.DatetimeIndex(reserve.get('recommendation_review_times', ())).normalize()
+    available = pd.DatetimeIndex(available).normalize().unique().sort_values()
+    allowed = available.intersection(pd.DatetimeIndex(task['locked_holdout']['days']).normalize())
+    if len(earlier):
+        allowed = allowed[allowed > earlier.max()]
+    # Keep enough earlier complete days for development before protecting more dates.
+    possible = allowed[allowed > available[minimum_days-1]] if len(available) >= minimum_days else allowed[:0]
+    fixed = possible.intersection(pd.DatetimeIndex(task.get('mutation_confirmation_times', ())).normalize())
+    if len(fixed) < minimum_days:
+        fixed = fixed.union(possible.difference(fixed)[-(minimum_days-len(fixed)):])
+    if len(fixed):
+        # All later eligible days belong to the held suffix, keeping selection strictly earlier.
+        fixed = available[available >= fixed.min()].intersection(allowed)
+        # A later day outside the declared reserve cannot enter selection or confirmation here.
+        if not available[available >= fixed.min()].isin(fixed).all():
+            fixed = fixed[:0]
+    added = fixed.difference(pd.DatetimeIndex(task.get('mutation_confirmation_times', ())).normalize())
+    metadata = dict(reserve, status='RESERVED' if len(fixed) >= minimum_days and len(earlier) else 'INSUFFICIENT',
+                    confirmation_times=[t.isoformat() for t in fixed],
+                    confirmation_days_added=len(added), confirmation_days_shortfall=max(0, minimum_days-len(fixed)),
+                    frozen_before_candidate_scoring=True)
+    return metadata
+
+
 def run(scan, tasks, folder, progress=None, *, model_id=None):
     import numpy as np
     import xarray as xr
@@ -352,6 +381,38 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
         has_gaps = any(not np.isfinite(ds.precipitation).all() for ds in aligned)
         fusion_requested = task.get("route") == "independent_grid_search"
         graphs = task.get("recommended_graphs") or []
+        from .gap_comparison import MODEL_IDS
+        if model_id in MODEL_IDS and fusion_requested and task.get("dual_source_gap_recovery"):
+            from .wrf_grid_gaps import run as compare_grid_gaps
+
+            frequency = task.get("target_frequency") or task.get("target_time_frequency")
+            if frequency:
+                from ecodata.temporal.semantic import normalize_frequency
+
+                if normalize_frequency(frequency) != "1D":
+                    raise ValueError("降水双源补缺需要同一 UTC 日累计区间；请先完成声明支持的时间尺度转换")
+            prepared = [aligned[i].assign(precipitation=aligned[i].precipitation.assign_attrs(
+                physical_variable="precipitation", physical_definition="UTC daily accumulated precipitation on common grid",
+                data_kind="continuous")) for i in (primary,1-primary)]
+            gap_task = dict(task,quantity="precipitation",unit="mm",nonnegative=True)
+            if model_id == "swat_plus" and task.get("mutation_reservation") and "days" in task.get("locked_holdout", {}):
+                complete = np.isfinite(prepared[0].precipitation).all(("lat", "lon"))
+                complete &= np.isfinite(prepared[1].precipitation).all(("lat", "lon"))
+                from ecodata.evaluation.blocked_confirmation import POLICY
+
+                reserve = reserve_swat_confirmation(task, prepared[0].time.values[complete.values],
+                    minimum_days=POLICY["blocks"] * POLICY["min_times_per_block"])
+                gap_task["gap_confirmation_times"] = reserve["confirmation_times"]
+                gap_task["gap_confirmation_reservation"] = reserve
+            comparison = compare_grid_gaps(scan,task_id,gap_task,prepared,folder/f"gap-{number}",progress,
+                                           model_id=model_id,prepared_alignment=alignment)
+            files.extend((f"pair-{number}-{name}", content) for name,content in comparison["files"])
+            artifacts.extend(dict(item,name=f"pair-{number}-{item['name']}") for item in comparison["local"]["artifacts"])
+            for report in comparison["original_report"]:
+                gap_trial = report.get("dual_source_gap_trial") or report.get("wrf_gap_trial")
+                gap_trial["default_file"] = f"pair-{number}-{gap_trial['default_file']}"
+                reports.append(dict(report, conversion=conversion, alignment=alignment, gap_filling=gap_trial))
+            continue
         if not fusion_requested and graphs:
             from ecodata.algorithms.contracts import AlgorithmContext
             from ecodata.algorithms.pipeline import UnifiedAlgorithmPipeline
@@ -432,8 +493,17 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
                 from ecodata.algorithms.platform_search import with_frozen_graphs
                 request=with_frozen_graphs(request,task['recommended_graphs'])
             if task.get('mutation_reservation'):
-                request['recommendation_isolation']=task['mutation_reservation']
-                request['confirmation_times']=task.get('mutation_confirmation_times',[])
+                if model_id in {'swat_plus', 'swat', 'swat+'} and 'days' in task.get('locked_holdout', {}):
+                    available = paired.values if has_gaps else outputs[0][1].time.values
+                    reserve = reserve_swat_confirmation(task, available)
+                    request['recommendation_isolation'] = reserve
+                    request['confirmation_times'] = reserve['confirmation_times']
+                    if progress:
+                        progress(f"独立确认补充 {reserve['confirmation_days_added']} 天；"
+                                 f"时间覆盖还缺 {reserve['confirmation_days_shortfall']} 天")
+                else:
+                    request['recommendation_isolation']=task['mutation_reservation']
+                    request['confirmation_times']=task.get('mutation_confirmation_times',[])
             request['completed_preparation']=[] if target_spec and not has_gaps else [
                 dict(operation='spatial.regrid.conservative', status='PASS', record=alignment)]
             if target_spec and not has_gaps:request['target_grid']=target_spec

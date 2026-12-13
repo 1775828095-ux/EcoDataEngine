@@ -11,6 +11,7 @@ class AlgorithmRegistry:
     def __init__(self):
         self._plugins: dict[str, AlgorithmPlugin] = {}
         self._task_adapters: dict[str, dict] = {}
+        self.extension_failures: list[dict[str, str]] = []
 
     def register(self, plugin: AlgorithmPlugin, *, replace: bool = False) -> AlgorithmPlugin:
         algorithm_id = plugin.spec.id
@@ -48,10 +49,16 @@ class AlgorithmRegistry:
 
     def load_entry_points(self) -> tuple[str, ...]:
         loaded = []
-        for item in entry_points(group="ecodata.algorithms"):
-            plugin = item.load()()
-            self.register(plugin)
-            loaded.append(plugin.spec.id)
+        for item in sorted(entry_points(group="ecodata.algorithms"), key=lambda entry: (entry.name, entry.value)):
+            try:
+                plugin = item.load()()
+                if not callable(getattr(plugin, "compatibility", None)) or not callable(getattr(plugin, "run", None)):
+                    raise TypeError("An algorithm plugin needs compatibility and run methods")
+                self.register(plugin)
+            except Exception as exc:
+                self.extension_failures.append(dict(entry_point=item.name, failure_type=type(exc).__name__, reason=str(exc)))
+            else:
+                loaded.append(plugin.spec.id)
         return tuple(loaded)
 
 

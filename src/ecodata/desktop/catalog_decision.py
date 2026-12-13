@@ -139,6 +139,75 @@ def local_fields(scan,summary):
     return originals,approved
 
 
+def send_fields(draft, mock, key, progress, current, on_receipt, failures):
+    """Split the requested *answer*, not the set of possible source combinations."""
+    def ask(request):
+        return service.send(request, request.digest, mock, api_key=key,
+                            on_receipt=on_receipt, on_progress=progress)
+
+    current()
+    try:
+        return ask(draft)
+    except service.ReplyTruncated:
+        sent = json.loads(draft.summary)
+        order = {field["id"]: i for i, field in enumerate(fields(sent["sources"]))}
+        if not order:
+            raise
+
+    # Preserve the exact approved evidence across retries. Never resample or
+    # feed truncated JSON back to the model. At most 2 + 4 additional sends.
+    evidence = sent.get("local_check_results")
+    stage = "field_followup" if evidence is not None else "decision"
+    pending = deque()
+    def split(ids, depth):
+        middle = (len(ids) + 1) // 2
+        pending.append((ids[:middle], depth))
+        if ids[middle:]:
+            pending.append((ids[middle:], depth))
+
+    split(list(order), 1)
+    merged = dict(decisions=[], questions=[], field_uses=[])
+    incomplete = []
+    last_error = None
+    completed = 0
+    while pending:
+        focus, depth = pending.popleft()
+        progress(f"DeepSeek 字段判断回复达到输出长度上限，保留已核验资料，分批重试 {len(focus)} 个字段…")
+        retry = service.preview(dict(sent, decision_focus=focus), local_evidence=evidence)
+        current()
+        try:
+            answer = ask(retry)
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, service.ReplyTruncated) and depth < 2 and len(focus) > 1:
+                split(focus, depth + 1)
+                continue
+            last_error = exc
+            incomplete.append(dict(stage="线上识别", request_stage=stage, ids=focus,
+                                   reason=f"{exc}，分批后仍有 {len(focus)} 个字段待核实",
+                                   action_required="已保留其他批次的完整判断。请查看未完成的字段编号，重新核验该批。"))
+            continue
+        owners = set(focus)
+        for name in merged:
+            rows = answer.get(name)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                refs = [row.get("field")] if name == "field_uses" else row.get("fields")
+                if (isinstance(refs, list) and refs and all(isinstance(fid, str) and fid in order for fid in refs)
+                        and min(refs, key=order.get) in owners):
+                    merged[name].append(row)
+        completed += 1
+    if not completed:
+        if not isinstance(last_error, service.ReplyTruncated):
+            raise last_error
+        raise service.ReplyTruncated("DeepSeek 回复达到输出长度上限，分批重试后仍未取得完整字段判断")
+    failures.extend(incomplete)
+    progress(f"DeepSeek 字段判断已完成 {completed} 批，仍有 {len(incomplete)} 批待核实。")
+    return merged
+
+
 def read_catalogue(batches,cache,mock,key,progress,feedback,current,reply,*,sample_field=None):
     responses=[]
 
@@ -169,14 +238,20 @@ def read_catalogue(batches,cache,mock,key,progress,feedback,current,reply,*,samp
                 reply["reused_batches"]+=1
                 cached=True
             else:
-                answer=service.send(draft,draft.digest,mock,api_key=key,on_receipt=markers.append,on_progress=progress)
+                before=len(reply["failures"])
+                answer=send_fields(draft,mock,key,progress,current,markers.append,reply["failures"])
                 if sample_field is not None:
                     answer=answer_single_field_questions(sent,allowed,answer,sample_field,
-                                                        mock,key,progress,current,markers.append)
-                cache[draft.digest]=answer
+                                                        mock,key,progress,current,markers.append,reply["failures"])
+                if len(reply["failures"]) == before:
+                    cache[draft.digest]=answer
             reply.setdefault("local_checks",[]).extend(answer.get("field_checks",[]))
             rows=answer.get("decisions",[]) or answer.get("questions",[])
             responses.append((allowed,answer))
+        except service.ReplyTruncated as exc:
+            failure=dict(batch=index,ids=list(batch.ids),reason=str(exc),blocked=True,
+                         stage="线上识别",request_stage="decision")
+            reply["failures"].append(failure)
         except service.RequestCapacityError as exc:
             if request_batches.enqueue_smaller(pending,batch,attempted):
                 progress("DeepSeek 确认请求超限，正在自动分批重试…")
@@ -196,7 +271,7 @@ def read_catalogue(batches,cache,mock,key,progress,feedback,current,reply,*,samp
     return responses
 
 
-def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,progress,current,on_receipt):
+def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,progress,current,on_receipt,failures):
     from .decision_checks import MAX_QUESTIONS, MAX_ROUNDS
     from .sampling_strata import choose
     evidence={}
@@ -223,25 +298,111 @@ def answer_single_field_questions(sent,allowed,answer,sample_field,mock,key,prog
                      final_round=turn+1==MAX_ROUNDS or len(evidence)>=MAX_QUESTIONS,
                      previous_decisions=answer.get("decisions",[]))
         continuation=service.preview(sent,local_evidence=context)
+        prior_failures=len(failures)
         try:
-            followup=service.send(continuation,continuation.digest,mock,api_key=key,on_receipt=on_receipt,on_progress=progress)
+            followup=send_fields(continuation,mock,key,progress,current,on_receipt,failures)
+        except service.ReplyTruncated:
+            raise
         except service.RequestCapacityError:
             lean=dict(sent,engineering_documents=[
                 {k:v for k,v in doc.items() if k!="text"} for doc in sent.get("engineering_documents",[])])
             if lean["engineering_documents"]==sent.get("engineering_documents",[]):
                 raise
             continuation=service.preview(lean,local_evidence=context)
-            followup=service.send(continuation,continuation.digest,mock,api_key=key,on_receipt=on_receipt,on_progress=progress)
+            followup=send_fields(continuation,mock,key,progress,current,on_receipt,failures)
         previous=[row for row in answer.get("questions",[]) if isinstance(row,dict)
                   and isinstance(row.get("fields"),list) and len(row["fields"])==2]
-        answer=dict(followup,decisions=followup.get("decisions") or answer.get("decisions",[]),
+        # Never revive provisional decisions for fields whose follow-up failed.
+        fallback=answer.get("decisions",[]) if len(failures)==prior_failures else []
+        answer=dict(followup,decisions=followup.get("decisions") or fallback,
                     questions=[*previous,*followup.get("questions",[])])
     return dict(answer,field_checks=list(evidence.values()))
 
-def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
+def verified_station_pair(scan, originals):
+    """Resolve an unambiguous field binding for a two-source gain evaluation."""
+    from .station_grid import eligible
+
+    by_source = defaultdict(list)
+    for index, fid, field in originals.values():
+        if not field.get("axis"):
+            by_source[index].append((fid, field))
+    if len(by_source) != 2:
+        return None
+    left, right = by_source
+    a, b = scan["rows"][left], scan["rows"][right]
+    match = None
+    for aid, af in by_source[left]:
+        quantity, _ = discovery.field_identity(a, af)
+        if not quantity or not af.get("unit"):
+            continue
+        for bid, bf in by_source[right]:
+            if (not bf.get("unit") or discovery.field_identity(b, bf)[0] != quantity
+                    or not (eligible(a, af, b) or eligible(b, bf, a))):
+                continue
+            if discovery.pair_units(a, af, b, bf)["status"] not in {"equivalent", "convertible"}:
+                continue
+            if match is not None:
+                return None
+            match = (aid, bid)
+    return match
+
+
+def verified_local_pairs(scan, originals, model):
+    """Bind independent comparisons only. Never guess among competing observation fields."""
+    from .station_grid import grid_geometry_eligible
+
+    sources = defaultdict(dict)
+    for fid, item in originals.items():
+        if not item[2].get("axis"):
+            sources[item[0]][fid] = item
+    grids = [i for i, group in sources.items()
+             if any(grid_geometry_eligible(scan["rows"][i], f) for _, _, f in group.values())]
+    tables = [i for i in sources if i not in grids]
+    if len(tables) == 1 and len(grids) >= 2:
+        table = tables[0]
+        bindings = []
+        for grid in grids:
+            subset = {**sources[grid], **sources[table]}
+            pair = verified_station_pair(scan, subset)
+            if not pair:
+                return []
+            bindings.append(pair)
+        if len({pair[1] for pair in bindings}) == 1:
+            return [(pair, "verified_station_grid_fields") for pair in bindings]
+    if len(sources) == 2:
+        left, right = sources
+
+        def grid_kind(row, field):
+            # Station eligibility deliberately excludes a static lat × lon raster.
+            # For a grid pair check the axes directly, without inventing a time dimension.
+            dims = [str(d).casefold() for d in field.get("dimensions", ())]
+            if (row["format"] in {"NetCDF", "HDF5-NetCDF"} and len(dims) == 2
+                    and set(dims) & {"lat", "latitude"} and set(dims) & {"lon", "longitude"}):
+                return "static"
+            if model == "data_only" and grid_geometry_eligible(row, field):
+                return "series"
+            return None
+
+        matches = []
+        for aid, (_, _, a) in sources[left].items():
+            for bid, (_, _, b) in sources[right].items():
+                ar, br = scan["rows"][left], scan["rows"][right]
+                if not (grid_kind(ar, a) and grid_kind(ar, a) == grid_kind(br, b)
+                        and a.get("unit") and b.get("unit") and a.get("standard_name")
+                        and a["standard_name"] == b.get("standard_name")):
+                    continue
+                if discovery.pair_units(ar, a, br, b)["status"] in {"equivalent", "convertible"}:
+                    matches.append(((aid, bid), "verified_grid_fields"))
+        if len(matches) == 1:
+            return matches
+    return []
+
+
+def materialize(scan,summary,originals,details,responses,*,ask_implicit=True,local_fallback=False):
     evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     single_evidence=defaultdict(lambda: dict(decisions=[],questions=[]))
     field_groups={}
+    excluded_fields = set()
     for allowed,response in responses:
         for key in ("decisions","questions"):
             for item in response.get(key,[]):
@@ -253,6 +414,8 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
                 ):
                     continue
                 if len(refs)==1:
+                    if key == "decisions" and item.get("action") in {"reject", "direct"}:
+                        excluded_fields.add(refs[0])
                     if key=="decisions" and item.get("action") in {"align_time","align_space","convert_units","preprocess","quality_screen","direct"}:
                         single_evidence[refs[0]][key].append(item)
                     elif key=="questions" and isinstance(item.get("check"),str) and item["check"] in CHECKS:
@@ -268,6 +431,22 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
                 if key=="questions" and (not isinstance(item.get("check"),str) or item["check"] not in CHECKS):
                     continue
                 evidence[pair][key].append(item)
+    verified = {}
+    goal = summary.get("task_goal")
+    if (goal == "evaluate_gain" or (local_fallback and goal == "gap_fill")) and not evidence and not field_groups:
+        single = verified_station_pair(scan, originals) if goal == "evaluate_gain" else None
+        if single:
+            verified[single] = "verified_station_grid_fields"
+        elif local_fallback and not single_evidence:
+            verified.update(verified_local_pairs(scan, originals, summary["target_model"]["id"]))
+        for binding, basis in verified.items():
+            if goal == "gap_fill" and basis != "verified_grid_fields":
+                continue
+            if excluded_fields.isdisjoint(binding) and any(set(binding) <= allowed for allowed, _ in responses):
+                evidence[binding]["decisions"].append(dict(
+                    fields=list(binding), action="fusion", goal=goal,
+                    reason="本地核对同物理量的网格字段，交给对齐和试跑流程检查。" if basis == "verified_grid_fields"
+                           else "本地核对站点观测与网格字段，交给配对和试跑流程检查。"))
     candidates={}
     pairs=[]
     dialogue={}
@@ -279,6 +458,10 @@ def materialize(scan,summary,originals,details,responses,*,ask_implicit=True):
             continue
         pair,local=discovery.describe_pair(
             scan,cid,*(originals[fid] for fid in refs),summary["target_model"]["id"],details)
+        if refs in verified:
+            pair["match_basis"] = verified[refs]
+            for decision in decisions:
+                decision["origin"] = verified[refs]
         pairs.append(pair)
         candidates[cid]=local
         actions={row["action"] for row in decisions}

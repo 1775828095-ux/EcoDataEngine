@@ -78,6 +78,22 @@ def test_pykrige_excludes_heldout_values_and_outputs_variance(method):
     assert first.report["training_count"] == 12
 
 
+@pytest.mark.parametrize("method", ["ordinary3d", "universal3d"])
+def test_pykrige_3d_accepts_one_height_and_rejects_invalid_levels(method):
+    context = station_context()
+    obs = context.observations.assign(z=np.random.default_rng(71).uniform(85., 150., len(context.observations)))
+    context = replace(context, observations=obs,
+                      parameters={**context.parameters, "target_z": 110., "vertical_unit": "m"})
+    plugin = PyKrigePlugin(method)
+    output = plugin.run(context).data.dataset
+    np.testing.assert_array_equal(output.z, [110.])
+    assert output.z.attrs["units"] == "m"
+    assert np.isfinite(output[context.variable]).all()
+    for bad in ([], [100., 100.], [[100.]], [np.nan]):
+        invalid = replace(context, parameters={**context.parameters, "target_z": bad})
+        assert not plugin.compatibility(invalid).eligible
+
+
 def test_pykrige_missing_units_duplicate_coordinates_and_z_are_blocked():
     context = station_context()
     assert not PyKrigePlugin("ordinary3d").compatibility(context).eligible

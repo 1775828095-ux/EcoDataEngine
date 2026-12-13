@@ -67,14 +67,24 @@ def inspection_checks(scan, model, reply):
         item("工程入口核验", row.get("file"), row["message"])
         for row in probe.get("issues", ()) if row.get("message")
     ]
-    conclusion = (reply.get("file_agent") or {}).get("result") or {}
+    audit = reply.get("file_agent") or scan.get("file_agent_audit") or {}
+    for check in audit.get("dependency_completion", ()):
+        if check.get("ok") is False and check.get("error"):
+            result.append(item("输入文件核验", check.get("target") or check.get("path"), check["error"],
+                               "请核对任务引用的文件路径及文件是否可读。"))
+    for row in scan.get("rows", ()):
+        if reason := row.get("asos_pending"):
+            result.append(item("站点字段核验", row["name"], reason,
+                               "请核对与该观测表对应的原始下载参数或字段说明。"))
+    conclusion = audit.get("result") or {}
     unknowns = conclusion.get("unknowns", ())
     if isinstance(unknowns, list):
         for row in unknowns:
-            if isinstance(row, dict) and isinstance(row.get("item"), str) and row["item"].strip():
+            reason = (row.get("item") or row.get("evidence")) if isinstance(row, dict) else None
+            if isinstance(reason, str) and reason.strip():
                 path = row.get("path")
                 result.append(item("资料核验", path if isinstance(path, str) else None,
-                                   row["item"].strip()[:800],
+                                   reason.strip()[:800],
                                    "请用本次工程的控制文件、依赖数据或原始说明核实。", "待核实"))
     return result
 

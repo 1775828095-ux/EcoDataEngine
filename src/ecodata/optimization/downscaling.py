@@ -59,11 +59,146 @@ class DownscalingConfig:
     eps_rel: float = 1e-5
 
 
+def _refinement(ds, config):
+    factors = []
+    for axis in ("lat", "lon"):
+        coord = ds.coords.get(axis)
+        if coord is None or coord.dims != (axis,):
+            raise SchemaError(f"QP requires an explicit one-dimensional {axis} coordinate")
+        source = np.sort(np.asarray(coord, dtype=float))
+        target = np.asarray(getattr(config, f"target_{axis}"), dtype=float)
+        if (len(source) < 2 or target.ndim != 1 or len(target) < 2
+                or not np.isfinite(source).all() or not np.isfinite(target).all()
+                or not np.all(np.diff(source) > 0) or not np.all(np.diff(target) > 0)):
+            raise SchemaError(f"QP requires finite unique coarse {axis} and strictly increasing target {axis}")
+        factor, extra = divmod(len(target), len(source))
+        if not factor or extra:
+            raise SchemaError("Target grid must be an integer uniform refinement of the coarse grid")
+        source_step, target_step = np.diff(source), np.diff(target)
+        if (not np.allclose(source_step, source_step[0], atol=1e-8, rtol=1e-6)
+                or not np.allclose(target_step * factor, source_step[0], atol=1e-8, rtol=1e-6)
+                or not np.allclose(target.reshape(-1, factor).mean(axis=1), source, atol=1e-7, rtol=0)):
+            raise SchemaError(f"QP target {axis} cells do not evenly partition the actual coarse grid footprint")
+        factors.append(factor)
+    if factors[0] != factors[1]:
+        raise SchemaError("Target grid must be an integer uniform refinement of the coarse grid")
+    return factors[0]
+
+
+def _verified_times(ds, field, observations):
+    if observations.time.isna().any() or observations.station_id.isna().any():
+        raise SchemaError("QP requires complete station identifiers and time labels")
+    if pd.api.types.is_numeric_dtype(observations.time):
+        raise SchemaError("QP requires labelled station timestamps, not numeric time offsets")
+    normalized = pd.to_datetime(observations.time, errors="raise", utc=True).dt.tz_localize(None)
+    if normalized.isna().any() or observations.assign(time=normalized).duplicated(["time", "station_id"]).any():
+        raise SchemaError("QP requires unique valid station rows per station ID and actual time")
+    observed_times = pd.DatetimeIndex(normalized.unique()).sort_values()
+    if "time" in ds.coords:
+        coord = ds.time
+        expected = ("time",) if "time" in field.dims else ()
+        if coord.dims != expected or coord.dtype.kind != "M":
+            raise SchemaError("QP needs actual labelled 2D grid epochs; time axis is not verified")
+        times = pd.DatetimeIndex(np.atleast_1d(coord.values))
+    elif "time" in field.dims or ds.attrs.get("station_interpolation_origin"):
+        raise SchemaError("QP needs an explicit matching epoch on the upstream grid; do not infer it from station rows")
+    else:
+        # Preserve native static-grid compatibility when all rows label one single batch.
+        times = observed_times
+        if len(times) != 1:
+            raise SchemaError("Undated static QP grid only supports a single observation batch")
+    if not len(times) or times.hasnans or not times.is_unique or not times.equals(observed_times):
+        raise SchemaError("QP coarse grid and train observations require the same actual time labels")
+    by_id = observations.groupby("station_id")[["latitude", "longitude"]].nunique()
+    if (by_id > 1).any().any() or len(observations) != len(by_id) * len(times):
+        raise SchemaError("QP requires one fixed, complete cohort of stations at every grid epoch")
+    return times, normalized
+
+
+def _verified_observation_intervals(ds, field, observations, times, normalized):
+    """Explicit station intervals must match actual model support, not just labels."""
+    from datetime import datetime
+    import re
+
+    names = ("interval_start", "interval_end")
+    if not any(name in observations for name in names):
+        return  # Preserve the existing contract for unannotated observations.
+    if not all(name in observations for name in names):
+        raise SchemaError("QP measured time support requires both interval_start and interval_end")
+
+    def bases(*groups):
+        return {str(attrs[key]).strip().casefold() for attrs in groups
+                for key in ("time_basis", "timezone") if attrs.get(key)}
+
+    utc = {"utc", "etc/utc", "z", "+00:00"}
+    clock = ds.coords.get("time")
+    if clock is None or not ((model_clock := bases(ds.attrs, field.attrs, clock.attrs)) and model_clock <= utc):
+        raise SchemaError("QP explicit measured intervals need an actual UTC model clock")
+    key = clock.attrs.get("bounds") or clock.encoding.get("bounds")
+    if not key or key not in ds:
+        raise SchemaError("QP explicit measured intervals need actual declared model CF time bounds")
+    boundaries = ds[key]
+    if (boundaries.dims[:clock.ndim] != clock.dims or boundaries.ndim != clock.ndim + 1
+            or boundaries.shape != (*clock.shape, 2) or boundaries.dtype.kind != "M"):
+        raise SchemaError("QP explicit measured intervals need valid model CF time bounds")
+    support = np.asarray(boundaries.values).reshape(-1, 2).astype("datetime64[ns]")
+    labels = times.to_numpy(dtype="datetime64[ns]")
+    if (np.isnat(support).any() or not np.all(support[:, 0] < support[:, 1])
+            or not np.all((support[:, 0] <= labels) & (labels <= support[:, 1]))):
+        raise SchemaError("QP model CF bounds must be ordered and contain each actual label")
+    declared = bases(observations.attrs)
+    if declared - utc:
+        raise SchemaError("QP observed interval clock disagrees with the UTC model")
+
+    def parse_column(name):
+        column = observations[name]
+        message = "QP measured interval endpoints and labels need actual verified UTC datetimes"
+        if column.isna().any():
+            raise SchemaError(message)
+        if not pd.api.types.is_datetime64_any_dtype(column.dtype):
+            if not all(isinstance(v, (datetime, np.datetime64))
+                       or isinstance(v, str) and re.search(r"[T ]\d{2}:\d{2}", v) for v in column):
+                raise SchemaError(message)
+        try:
+            if not declared and not isinstance(column.dtype, pd.DatetimeTZDtype):
+                if not all(pd.Timestamp(v).tzinfo is not None for v in column):
+                    raise SchemaError(message)
+            return pd.to_datetime(column, errors="raise", utc=True).dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise SchemaError(message) from exc
+
+    station_labels = parse_column("time")
+    if not np.array_equal(station_labels, normalized.to_numpy(dtype="datetime64[ns]")):
+        raise SchemaError("QP measured interval labels conflict with the UTC station clock")
+    positions = times.get_indexer(station_labels)
+    measured = np.column_stack([parse_column(name) for name in names])
+    if (np.any(positions < 0) or not np.array_equal(measured, support[positions])):
+        raise SchemaError("QP measured interval endpoints differ from actual model CF time bounds")
+
+
+def _vertical_support(ds, observations):
+    origin = str(ds.attrs.get("station_interpolation_origin", ""))
+    axes = {"z", "level", "height", "pressure", "lev"}
+    scalar = [name for name in axes if name in ds.coords]
+    if not scalar and not (origin.startswith("station.pykrige_") and origin.endswith("3d")):
+        return
+    if len(scalar) != 1:
+        raise SchemaError("QP requires an explicit single physical layer and matching observation level")
+    name = scalar[0]
+    coord = ds[name]
+    unit = coord.attrs.get("units")
+    if (coord.ndim or coord.dtype.kind not in "iuf" or not np.isfinite(coord.values)
+            or not unit or observations.attrs.get("vertical_unit") != unit or name not in observations
+            or not np.allclose(observations[name].to_numpy(dtype=float), float(coord.values), atol=1e-8, rtol=0)):
+        raise SchemaError("QP selected grid layer and training observations must match the same explicit physical level and units")
+
+
 class ConstrainedDownscaler:
     name = "downscale.peak_aware"
 
-    def __init__(self, config: DownscalingConfig):
+    def __init__(self, config: DownscalingConfig, *, verified_area=None):
         self.config = config
+        self._verified_area = verified_area
 
     def validate_input(self, coarse: EcoDataBundle, observations: pd.DataFrame) -> None:
         config = self.config
@@ -83,6 +218,16 @@ class ConstrainedDownscaler:
         var = self.config.variable
         if var not in ds or not {"lat", "lon"}.issubset(ds[var].dims):
             raise SchemaError("Downscaling requires a value field on lat/lon dimensions")
+        if set(ds[var].dims) not in ({"lat", "lon"}, {"time", "lat", "lon"}):
+            raise SchemaError("QP requires actual 2D lat/lon slices; vertical layers need an explicitly selected physical level and matching observations")
+        for axis in ("lat", "lon"):
+            positions = np.asarray(ds[axis], dtype=float)
+            steps = np.diff(positions)
+            if not (np.all(steps > 0) or np.all(steps < 0)):
+                raise SchemaError(f"QP coarse {axis} coordinate must be monotonic")
+        _refinement(ds, config)
+        if not np.isfinite(ds[var].values).all():
+            raise SchemaError("QP coarse constraints need finite values; restore missing input cells before solving")
         if ds[var].attrs.get("data_kind", ds.attrs.get("data_kind")) != "continuous":
             raise SemanticError("Constrained downscaling requires continuous data")
         required = {"time", "station_id", "latitude", "longitude", "variable", "value", "unit", "split"}
@@ -98,29 +243,56 @@ class ConstrainedDownscaler:
             raise SemanticError("Coarse field and observations use different units")
         if (self.config.adaptive_smoothing or self.config.trusted_peak_constraints) and "qc_flag" not in observations:
             raise SchemaError("Adaptive P3.2 methods require qc_flag on training observations")
-        if self.config.observation_tolerance < 0 or self.config.soft_constraint_penalty <= 0:
-            raise SchemaError("Peak tolerance must be non-negative and soft-constraint penalty positive")
+        if not np.isfinite(observations[["latitude", "longitude", "value"]].to_numpy(dtype=float)).all():
+            raise SchemaError("QP requires finite training coordinates and measured values")
+        times, normalized = _verified_times(ds, ds[var], observations)
+        _verified_observation_intervals(ds, ds[var], observations, times, normalized)
+        _vertical_support(ds, observations)
+        from ecodata.spatial.regridding import uses_unverified_centre_support
 
-    def apply(self, coarse: EcoDataBundle, observations: pd.DataFrame) -> TransformResult:
+        # Fixing the vertical level does not turn a station point prediction
+        # into the coarse-cell statistic imposed by the equality constraints.
+        support = ds[var].attrs.get("spatial_semantics", ds.attrs.get("spatial_semantics"))
+        # IDW's independently located station values are interpolated to cell
+        # centres; its older result format describes that as grid_estimate.
+        # Keep that same guard even when the product has been saved and read back.
+        actual_idw_centres = (support == "grid_estimate"
+                              and str(ds.attrs.get("fusion_method", "")).casefold() == "idw")
+        actual_quality_centres = (support == "grid_estimate"
+                                  and ds.attrs.get("fusion_method") == "fusion.quality_aware")
+        if (support in {"point", "point_sample", "point_estimate"} or actual_idw_centres or actual_quality_centres
+                or uses_unverified_centre_support(ds, var)):
+            raise SemanticError("QP needs actual areal coarse values, not point estimates or centre reconstructions")
+
+    def apply(self, coarse: EcoDataBundle, observations: pd.DataFrame, *, model_prior=None) -> TransformResult:
         self.validate_input(coarse, observations)
         started = perf_counter()
-        ds = coarse.dataset
+        ds, _ = normalize_grid_axes(coarse.dataset)
         var = self.config.variable
-        coarse_data = ds[var]
+        coarse_data = ds[var].transpose(..., "lat", "lon")
+        times, normalized = _verified_times(ds, coarse_data, observations)
         has_time = "time" in coarse_data.dims
+        has_scalar_time = "time" in coarse_data.coords and not has_time
         if not has_time:
-            coarse_data = coarse_data.expand_dims(time=[pd.Timestamp(observations["time"].iloc[0])])
-        times = pd.DatetimeIndex(coarse_data["time"].values)
-        observations = observations.copy()
-        observations["time"] = pd.to_datetime(observations["time"])
+            coarse_data = coarse_data.expand_dims(time=times)
+        observations = observations.assign(time=normalized)
 
-        factor_y = len(self.config.target_lat) / coarse_data.sizes["lat"]
-        factor_x = len(self.config.target_lon) / coarse_data.sizes["lon"]
-        if factor_y != factor_x or not float(factor_y).is_integer():
-            raise SchemaError("Target grid must be an integer uniform refinement of the coarse grid")
-        factor = int(factor_y)
+        factor = _refinement(ds, self.config)
         fine_shape = (len(self.config.target_lat), len(self.config.target_lon))
-        a_matrix = aggregation_operator((coarse_data.sizes["lat"], coarse_data.sizes["lon"]), factor)
+        if model_prior is not None:
+            if (self._verified_area is None or len(times)!=1 or model_prior.dims!=("lat","lon")
+                    or model_prior.shape!=fine_shape or "time" not in model_prior.coords
+                    or model_prior.time.ndim or model_prior.time.values!=times.values[0]
+                    or any(not np.array_equal(model_prior[axis],target) for axis,target in
+                           (("lat",self.config.target_lat),("lon",self.config.target_lon)))
+                    or not np.isfinite(model_prior).all() or (model_prior<0).any()):
+                raise SchemaError("A QP model prior needs exact verified independent coarse areas and actual fine UTC geometry")
+        if self._verified_area is not None:
+            a_matrix, area_target, area_bounds = self._verified_area
+            if a_matrix.shape != (coarse_data.sizes["lat"]*coarse_data.sizes["lon"], int(np.prod(fine_shape))):
+                raise SchemaError("QP approved cell-area operator does not fit the actual grid")
+        else:
+            a_matrix = aggregation_operator((coarse_data.sizes["lat"], coarse_data.sizes["lon"]), factor)
         e_matrix, edge_cells = difference_operator(fine_shape)
 
         station_meta = observations.drop_duplicates("station_id").sort_values("station_id")
@@ -169,19 +341,23 @@ class ConstrainedDownscaler:
         nonnegative_violations: list[float] = []
         for time in times:
             coarse_slice = coarse_data.sel(time=time)
-            initial = supported_regrid(
-                EcoDataBundle(coarse_slice.to_dataset(name=var)),
+            initial = (np.asarray(model_prior.values,dtype=float) if model_prior is not None else supported_regrid(
+                EcoDataBundle(coarse_slice.to_dataset(name=var).assign_attrs(ds.attrs)),
                 self.config.initial_method,
                 self.config.target_lat,
                 self.config.target_lon,
                 var,
-            ).dataset[var].values
+            ).dataset[var].values)
             time_obs = observations.loc[observations["time"].eq(time)].copy()
             if set(time_obs["station_id"]) != set(station_ids):
                 raise SchemaError(f"Training observations are incomplete at {time}")
             time_obs["_order"] = time_obs["station_id"].map(station_order)
             time_obs = time_obs.sort_values("_order")
             z = time_obs["value"].to_numpy(dtype=float)
+            if initial.shape != fine_shape or coarse_slice.shape != (coarse_data.sizes["lat"], coarse_data.sizes["lon"]) or z.shape != (h_matrix.shape[0],):
+                raise SchemaError("QP input shapes do not match the declared fine grid, coarse cell and station operators")
+            if not np.isfinite(initial).all():
+                raise SchemaError("QP initialization produced incomplete target cells")
             peak_mask = z >= self.config.peak_threshold if self.config.adaptive else np.zeros_like(z, dtype=bool)
             obs_weights = np.ones_like(z)
             obs_weights[peak_mask] = self.config.peak_observation_multiplier
@@ -258,7 +434,14 @@ class ConstrainedDownscaler:
             },
         )
         if not has_time:
-            output = output.isel(time=0, drop=True)
+            output = output.isel(time=0, drop=not has_scalar_time)
+        for layer in ("z", "level", "height", "pressure", "lev"):
+            if layer in ds.coords and ds[layer].ndim == 0:
+                output = output.assign_coords({layer: ds[layer]})
+        if "time" in output.coords and "time" in ds.coords:
+            time_bounds = ds.time.attrs.get("bounds")
+            if time_bounds and time_bounds in ds:
+                output[time_bounds] = ds[time_bounds]
         for coordinate in output.coords:
             if coordinate in ds.coords:
                 output[coordinate].attrs.update(ds[coordinate].attrs)
@@ -285,6 +468,26 @@ class ConstrainedDownscaler:
             }
         )
         output[var].attrs.update(ds[var].attrs)
+        if self._verified_area is not None:
+            if max(consistency_errors) > max(1e-7, 2*self.config.eps_abs):
+                raise SchemaError("QP output does not satisfy the verified spherical-area constraint")
+            for axis, name in area_bounds.items():
+                output[name] = area_target[name].variable
+                output[axis].attrs.clear()
+                output[axis].attrs.update(area_target[axis].attrs, bounds=name)
+                output[axis].encoding.pop("bounds", None)
+            attrs = dict(coarse_consistency_operator="verified_spherical_cell_area",
+                         source_role="model_estimate", spatial_semantics="cell_mean")
+            output.attrs.update(attrs)
+            output[var].attrs.update(attrs)
+        else:
+            # These newly solved fine coordinates are not the native coarse
+            # cells whose CF attrs were copied above. The legacy equal-weight
+            # solver has not established an explicit spherical fine footprint.
+            for axis in ("lat","lon"):
+                for metadata in (output[axis].attrs,output[axis].encoding):
+                    if (name:=metadata.get("bounds")) and name not in output:
+                        metadata.pop("bounds")
         record = TransformRecord(
             method=f"downscale.{method}",
             parameters={

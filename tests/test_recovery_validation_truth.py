@@ -9,6 +9,32 @@ from ecodata.algorithms import platform_search as search
 from ecodata.desktop import research_dispatch
 
 
+@pytest.mark.parametrize(("key", "mock", "expected"), [("test", False, True), ("test", True, False), (None, False, False)])
+def test_declared_search_uses_prepared_recommender(tmp_path, monkeypatch, key, mock, expected):
+    from ecodata.algorithms.registered_graph import has_recommender
+    from ecodata.desktop import service
+
+    class Resources:
+        def __init__(self, scan, file):
+            pass
+
+        def preflight(self, specs, records):
+            pass
+
+    def execute(task, data, stage, progress):
+        assert has_recommender() is expected
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(research_dispatch, "assert_current", lambda scan: None)
+    monkeypatch.setattr(research_dispatch, "Resources", Resources)
+    monkeypatch.setattr(service, "prepared_graph_provider", lambda api_key, progress: lambda payload: {})
+    monkeypatch.setattr(research_dispatch, "platform_search", execute)
+    entry = dict(file="task.json", tool="platform_search", label="test", request={"inputs": []})
+    result = research_dispatch.run({}, [entry], tmp_path / "run", api_key=key, mock=mock)
+    assert result["research_records"][0]["status"] == "PASS"
+    assert not has_recommender()
+
+
 def recovered():
     return xr.Dataset(
         {'v': ('time', [1., 1000., np.nan, 4., 5., 6.],
@@ -149,3 +175,21 @@ def test_uploaded_sibling_mask_is_available_to_both_evaluators(client, tmp_path,
     else:
         result = search.submit_file_request(config, tmp_path)
     assert result == [4, 4]
+
+@pytest.mark.parametrize(("goal", "declared", "expected"), [
+    ("spatial_fusion", None, 300),
+    ("spatial_fusion", 500, 300),
+    ("spatial_fusion", 240, 240),
+    ("spatial_fusion", 190, 190),
+    ("gap_fill", None, 200),
+])
+def test_desktop_spatial_fusion_call_allowance(tmp_path, monkeypatch, goal, declared, expected):
+    monkeypatch.setattr(search, "process_current_input",
+                        lambda inputs, request, stage, *, budget, progress: budget)
+    config = dict(inputs=[], decision_policy="current_input",
+                  request=dict(task="multisource", processing_goal=goal))
+    if declared is not None:
+        config["budget"] = dict(search.CURRENT_INPUT_BUDGET, total_call_limit=declared)
+    budget = research_dispatch.platform_search(config, {}, tmp_path, None)
+    assert budget == dict(objective_limit=200, proposal_limit=200, wall_seconds=120,
+                          total_call_limit=expected, probe_call_limit=200)

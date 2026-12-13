@@ -44,6 +44,15 @@ def describe(path, size, prefix=b""):
         widths = [len(next(csv.reader([line], delimiter=delimiter))) for line in head[:3]]
         if len(widths) >= 2 and widths[0] >= 2 and len(set(widths)) == 1:
             card.update(basis="tabular_prefix", columns=widths[0])
+            if suffix in {".csv", ".tsv"}:
+                header = next(csv.reader([head[0]], delimiter=delimiter))
+                following = next(csv.reader([head[1]], delimiter=delimiter))
+                # A header claim requires both identifier-like labels and a numeric record below it.
+                if (len(header) <= 64 and all(0 < len(label.strip()) <= 80
+                        and any(ch.isalpha() for ch in label) for label in header)
+                        and any(cell.strip().replace(".", "", 1).lstrip("+-").isdigit() for cell in following)):
+                    card["data_profile"] = dict(fields=[label.strip() for label in header],
+                                                basis="bounded_header_probe", coverage_continuity="unverified")
         elif any(line.startswith("# ") for line in head):
             card["basis"] = "heading_prefix"
     return card
@@ -55,6 +64,31 @@ def check_signature(name, prefix):
         raise ValueError(f"文件签名为 {card['observed_signature']}，与扩展名声明的 {card['declared_format']} 冲突")
 
 
+def netcdf_header(path):
+    """Read only declared variable and axis metadata from a directly accessible file."""
+    from itertools import islice
+    try:
+        from netCDF4 import Dataset
+        with Dataset(path) as header:
+            attrs = header.__dict__
+            def scalar(value):
+                return value if value is None or isinstance(value, (str, int, float)) else str(value)
+            fields = []
+            for name, field in islice(header.variables.items(), 64):
+                attrs_field = field.__dict__
+                fields.append(dict(variable=name, dimensions=field.dimensions, shape=field.shape,
+                                   unit=scalar(attrs_field.get("units")), standard_name=scalar(attrs_field.get("standard_name")),
+                                   calendar=scalar(attrs_field.get("calendar")), statistics=scalar(attrs_field.get("cell_methods"))))
+            return dict(basis="netcdf_header", dimensions={key: len(value)
+                        for key, value in islice(header.dimensions.items(), 64)}, fields=fields,
+                        declared_time_extent=[scalar(attrs.get(key)) for key in ("time_coverage_start", "time_coverage_end")],
+                        declared_spatial_extent={axis: scalar(attrs.get(axis)) for axis in
+                            ("geospatial_lat_min", "geospatial_lat_max", "geospatial_lon_min", "geospatial_lon_max")},
+                        coverage_continuity="unverified")
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+        return None
+
+
 def local_cards(root, signature, *, excluded=()):
     """Index every plain file and first-level ZIP member. Prefix bytes stay local."""
     from .file_tools import entries
@@ -63,7 +97,7 @@ def local_cards(root, signature, *, excluded=()):
     probes = 0
     blocked = {path.casefold() for path in excluded}
 
-    def add(locator, name, size, opener=None):
+    def add(locator, name, size, opener=None, local_path=None):
         nonlocal probes
         from .csv_index import SUFFIX
         from .raster_reference import MANIFEST
@@ -80,13 +114,18 @@ def local_cards(root, signature, *, excluded=()):
             except (BadZipFile, OSError, RuntimeError, NotImplementedError):
                 pass
         card = describe(name, size, prefix)
+        if (local_path is not None and prefix and card["basis"] == "file_signature"
+                and card["format"] == "NetCDF"):
+            profile = netcdf_header(local_path)
+            if profile is not None:
+                card["data_profile"] = profile
         card["path"] = locator
         cards.append(card)
 
     for path, size, *_ in signature:
         locator = path.relative_to(root).as_posix() if root.is_dir() else ""
         if locator or not kind(path):
-            add(locator, locator or path.name, size, lambda: path.open("rb"))
+            add(locator, locator or path.name, size, lambda: path.open("rb"), local_path=path)
         if kind(path) == "zip":
             try:
                 with ZipFile(path) as archive:

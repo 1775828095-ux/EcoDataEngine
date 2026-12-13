@@ -180,6 +180,18 @@ class SemanticTimeResampler:
         else:
             output = self._interval_resample(data.dataset, semantics)
             action = "overlap_weighted"
+            # The kernel has emitted actual interval endpoints. CF readers
+            # need the explicit link, not merely a sibling array with a name
+            # resembling bounds. Preserve only clock declarations, not source
+            # encodings or a pointer to different source bounds.
+            bounds = _validated_bounds(output)
+            if (np.isnat(bounds).any()
+                    or not np.array_equal(output["time"].values.astype("datetime64[ns]"), bounds[:, 1])):
+                raise SchemaError("Resampled time labels do not match the actual output interval ends")
+            clock_attrs = data.dataset["time"].attrs
+            output["time"].attrs.update({key: clock_attrs[key] for key in
+                ("axis", "standard_name", "time_basis", "timezone") if key in clock_attrs})
+            output["time"].attrs["bounds"] = "time_bounds"
 
         output.attrs.update(data.dataset.attrs)
         output.attrs.update(
@@ -190,6 +202,21 @@ class SemanticTimeResampler:
             }
         )
         output[self.config.variable].attrs.update(data.dataset[self.config.variable].attrs)
+        if semantics == "instantaneous":
+            self._preserve_forest_recovery(data, output)
+        if (semantics == "mean" and data.history
+                and data.history[-1].method in {"baseline.temporal_hour_median","baseline.temporal_calendar_knn"}):
+            from .hour_median_daily_provenance import carry_daily_mean
+
+            carry_daily_mean(data, output, self.config.variable, _validated_bounds(data.dataset), _validated_bounds(output))
+        if (semantics == "mean" and data.history and data.history[-1].method == "reconstruction.grid_gap_nearest"
+                and data.history[-1].parameters.get("areal_recovery_mask")
+                and 0 < data.dataset[self.config.variable].size <= 2_000_000
+                and output[self.config.variable].size <= 2_000_000):
+            from .spatial_recovery_intervals import retain_nearest_recovered_areas
+
+            retain_nearest_recovered_areas(data, output, self.config.variable,
+                                           _validated_bounds(data.dataset), _validated_bounds(output))
         record = TransformRecord(
             method=self.name,
             parameters={
@@ -204,6 +231,38 @@ class SemanticTimeResampler:
         )
         bundle = EcoDataBundle(output, data.history + (record,))
         return TransformResult(bundle, record)
+
+    def _preserve_forest_recovery(self, data: EcoDataBundle, output: xr.Dataset) -> None:
+        """A synthetic time sample cannot be passed off as an original observed cell."""
+        var = self.config.variable
+        name = output[var].attrs.pop("prior_grid_forest_recovery_mask", None)
+        if not data.history or data.history[-1].method != "reconstruction.prior_grid_forest":
+            return
+        source = data.dataset
+        mask = source.get(name) if name else None
+        if (name != "prior_grid_forest_recovered" or mask is None
+                or mask.dims != ("time", "lat", "lon") or mask.dtype.kind not in "biu"
+                or not np.isin(mask.values, [0, 1]).all()
+                or "forest_input_time" in output or name in output):
+            raise SchemaError("Live prior grid forest requires its original binary recovery provenance")
+        real = source.time.values.astype("datetime64[ns]")
+        wanted = output.time.values.astype("datetime64[ns]")
+        if np.isnat(real).any() or np.isnat(wanted).any() or wanted.min() < real[0] or wanted.max() > real[-1]:
+            raise SchemaError("Forest recovery support does not cover the requested times")
+        left = np.searchsorted(real, wanted, side="right") - 1
+        right = np.searchsorted(real, wanted, side="left")
+        before, after = mask.values[left].astype(bool), mask.values[right].astype(bool)
+        if self.config.interpolation == "nearest":
+            use_left = wanted - real[left] <= real[right] - wanted
+            used = np.where(use_left[:, None, None], before, after)
+        else:
+            used = before | after
+        sampled = "temporal_uses_prior_grid_forest_estimate"
+        output[name] = mask.rename({"time": "forest_input_time"})
+        output[name].attrs.update(provenance_axis="forest_input_time only; not the resampled time axis")
+        output[sampled] = (("time", "lat", "lon"), (used & np.isfinite(output[var].values)).astype("uint8"))
+        output[sampled].attrs["long_name"] = "A prior-grid forest estimate feeds this actual resampled value"
+        output[var].attrs.update(prior_grid_forest_input_recovery_mask=name, forest_estimate_contribution_mask=sampled)
 
     def _instantaneous(self, dataset: xr.Dataset) -> xr.Dataset:
         source_time = pd.DatetimeIndex(dataset["time"].values)

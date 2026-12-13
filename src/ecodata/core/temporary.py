@@ -15,6 +15,9 @@ SCHEMA = 'ecodata.owned-temporary.v1'
 
 
 def scratch_root():
+    configured = os.environ.get('ECODATA_SCRATCH_ROOT')
+    if configured:
+        return Path(configured).absolute()
     base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / '.cache')
     return base / 'EcoDataEngine' / 'temporary-v1'
 

@@ -109,6 +109,8 @@ class ResultCards(QWidget):
                 body.addWidget(label(row['task'], 'selectionScope'))
             title=(row.get('selection_label', '本次选中')+' · ' if metrics else
                    '已执行 · ' if row.get('performed') else '')+row['title']
+            if row.get("source_type"):
+                title += " · " + row["source_type"]
             body.addWidget(label(title, 'recommendationTitle'))
             if metrics:
                 fields=[('RMSE','RMSE'),('MAE','MAE'),('count','样本')]
@@ -169,15 +171,17 @@ class ResultCards(QWidget):
                 self.cards.addWidget(label(name, "recommendationTitle"))
             card = QFrame()
             card.setObjectName("recommendationCard")
-            if row["selected"] and row["metrics"]:
+            if row["selected"] and (row["metrics"] or row.get("selection_label") == "默认交付"):
                 card.setProperty("winner", True)
             layout = QVBoxLayout(card)
             layout.setContentsMargins(14, 10, 14, 11)
             layout.setSpacing(5)
             heading = row["title"]
             if row["metrics"] and row.get('rank') is not None:
-                heading = f"第 {row['rank']} 名 · {heading} · {row['family']}"
-            if row["selected"] and row["metrics"]:
+                heading = f"第 {row['rank']} 名 · {heading}"
+            if detail := row.get("source_type") or row.get("family"):
+                heading += " · " + detail
+            if row["selected"] and (row["metrics"] or row.get("selection_label") == "默认交付"):
                 heading += ' · '+row.get('selection_label','本次最优')
             elif row.get("performed"):
                 heading += " · 已执行"

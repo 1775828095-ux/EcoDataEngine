@@ -289,7 +289,118 @@ def tabular(row, blob, complete):
                         noaa_component=True,temporal_semantics="instantaneous",
                         long_name=f"NOAA Global Hourly {source} decoded observation"))
             row["basis"].append("NOAA Global Hourly 复合列已登记数值分量；保留原表头与质控码")
+    station_table_profile(row, samples)
     row["basis"].append(f"表头及最多 {len(samples)} 条记录；间隔为样本估计，站点间距不当作网格分辨率")
+
+def station_table_profile(row, samples):
+    """Associate a canonical observation value column with its own explicit table metadata."""
+    from math import isfinite
+    from ecodata.models.scientific_schema import identity
+
+    by_name = {}
+    for field in row["fields"]:
+        by_name.setdefault(field["name"].strip().casefold(), []).append(field)
+
+    def find(*names):
+        fields = [field for name in names for field in by_name.get(name, ())]
+        return fields[0] if len(fields) == 1 else None
+
+    def column(field):
+        return [sample[field["column"]].strip() for sample in samples] if field is not None else []
+
+    def uniform(field):
+        values = set(column(field))
+        return next(iter(values)) if len(values) == 1 and "" not in values else None
+
+    value = find("value")
+    station = find("station_id")
+    clock = find("time_utc") or find("time", "timestamp", "datetime")
+    lon, lat = find("longitude", "lon"), find("latitude", "lat")
+    variable = find("variable")
+    if (not samples or not all((value, station, clock, lon, lat, variable))
+            or value["type"] not in {"number", "integer"}):
+        return
+    quantities = {identity(label, {})[0] for label in column(variable)}
+    if len(quantities) != 1 or None in quantities:
+        return
+    if not all(column(station)):
+        return
+    try:
+        if any(not isfinite(float(item)) or not -limit <= float(item) <= limit
+               for axis, limit in [(lon, 180), (lat, 90)] for item in column(axis)):
+            return
+    except ValueError:
+        return
+
+    import pandas as pd
+
+    times = pd.to_datetime(column(clock), errors="coerce", format="mixed", utc=True)
+    if times.isna().any():
+        return
+    quantity, = quantities
+    profile = dict(scope="bounded_table_prefix", checked_records=len(samples),
+                   columns=dict(value=value["original_header"], station=station["original_header"],
+                                time=clock["original_header"], longitude=lon["original_header"],
+                                latitude=lat["original_header"], variable=variable["original_header"]),
+                   spatial_structure="station_points", temporal_coverage="unverified")
+    if clock["name"].casefold() == "time_utc" or all(re.search(r"(?:Z|[+-]\d{2}:?\d{2})$", t) for t in column(clock)):
+        profile["time_basis"] = "explicit_timezone"
+    else:
+        profile["time_basis"] = "unconfirmed"
+    unit = find("unit", "units")
+    if observed_unit := uniform(unit):
+        value.update(unit_column=unit["original_header"], sampled_unit_values=[observed_unit],
+                     unit_evidence="Per-record unit agreed within the inspected prefix")
+        if value["unit"] and value["unit"] != observed_unit:
+            from ecodata.models.scientific_schema import compare_units
+
+            if compare_units(quantity, value["unit"], quantity, observed_unit)["status"] != "equivalent":
+                value.update(unit="", unit_evidence="Header and inspected per-record units disagree")
+    if temporal := uniform(find("temporal_semantics")):
+        if temporal in {"instantaneous", "accumulation", "mean", "minimum", "maximum"}:
+            value["temporal_semantics"] = temporal
+    if declared_crs := uniform(find("crs")):
+        from pyproj import CRS
+        from pyproj.exceptions import CRSError
+
+        try:
+            crs = CRS.from_user_input(declared_crs)
+            authority = crs.to_authority() if crs.is_geographic else None
+        except CRSError:
+            authority = None
+        if authority:
+            profile["crs"] = ":".join(authority)
+            row["coordinate_reference"] = dict(status="declared", basis="station_table_prefix",
+                                               authority=profile["crs"], kind="geographic")
+    clock["type"] = "time"
+    value.update(physical_variable=quantity, station_table_profile=profile)
+    if "observations" not in row["roles"]:
+        row["roles"].append("observations")
+
+
+def check_station_table_labels(frame, field):
+    """A sampled declaration must agree with the rows actually passed to an algorithm."""
+    if not (profile := field.get("station_table_profile")):
+        return
+    from ecodata.models.scientific_schema import compare_units, identity
+
+    names = {str(name).casefold(): name for name in frame}
+    def declared_values(column):
+        key = names.get(column.casefold())
+        if key is None or not frame.columns.is_unique:
+            raise ValueError(f"站点表缺少唯一的物理声明列：{column}")
+        return {str(value).strip() for value in frame[key].unique()}
+
+    labels = declared_values(profile["columns"]["variable"])
+    quantities = {identity(label, {})[0] for label in labels}
+    if quantities != {field["physical_variable"]}:
+        raise ValueError("站点值列的实际物理量与画像不一致，请先按变量绑定观测记录")
+    if field.get("unit") and field.get("unit_column"):
+        quantity, unit = field["physical_variable"], field["unit"]
+        if any(compare_units(quantity, unit, quantity, value)["status"] != "equivalent"
+               for value in declared_values(field["unit_column"])):
+            raise ValueError("站点值列的实际逐行单位与画像不一致，请先按单位规范化观测记录")
+
 
 def netcdf_support(row, dataset, *, read_values=True):
     from datetime import datetime, timedelta, timezone
@@ -462,7 +573,7 @@ def original_fields(row, content):
         for name,variable in dataset.variables.items():
             if name==GEOMETRY:
                 continue
-            keys=("standard_name","physical_variable","long_name","var_desc","temporal_semantics")
+            keys=("standard_name","physical_variable","long_name","var_desc","temporal_semantics","spatial_semantics")
             metadata={key:str(variable.attrs[key]) for key in keys if variable.attrs.get(key) is not None}
             attributes={key:str(variable.attrs[key]) for key in (*REFERENCE_ATTRIBUTES,*REFERENCE_METADATA)
                         if variable.attrs.get(key) is not None}
@@ -530,7 +641,9 @@ def scientific(row, path):
                     variables={name:{} for name in ("Times","TFLAG") if name in ds.variables})
             row["metadata"] = {k:str(ds.getncattr(k))[:300] for k in
                                ("title","Conventions","crs","source","source_id","source_role","institution","naming_authority",
-                                "product_version","version") if k in ds.ncattrs()}
+                                "product_version","version","ecodata_resource_role","ecodata_resource_for",
+                                "ecodata_resource_variable","ecodata_resource_provenance","split","protected") if k in ds.ncattrs()}
+            row["resource_metadata_scanned"] = True
             row["native_product"]=str(getattr(ds,"product",""))
             grid_attrs=("GDTYP","P_ALP","P_BET","P_GAM","XCENT","YCENT",
                         "XORIG","YORIG","XCELL","YCELL","NCOLS","NROWS")
@@ -542,7 +655,7 @@ def scientific(row, path):
                 row["declared_time_resolution"]=declared
             from ecodata.models.scientific_schema import REFERENCE_ATTRIBUTES
             from .soil_depth import netcdf_depth_axes, netcdf_support as soil_support
-            from .time_metadata import cell_methods
+            from .time_metadata import cell_methods, netcdf_reporting_clock
             facts={name:dict(dimensions=list(var.dimensions),attributes={
                 key:str(getattr(var,key)) for key in (*REFERENCE_ATTRIBUTES,*REFERENCE_METADATA) if key in var.ncattrs()})
                 for name,var in ds.variables.items()}
@@ -553,11 +666,15 @@ def scientific(row, path):
             coordinate_kinds={name:coordinate_kind(name,{key:getattr(var,key,"") for key in ("axis","standard_name","units")})
                               for name,var in ds.variables.items()}
             time_axes={"time"}
+            clocks_by_dimension = {}
+            clock_attrs = dict(source=row["metadata"].get("source"), time_basis=getattr(ds, "time_basis", None))
             for name,var in ds.variables.items():
                 if coordinate_kinds[name]=="time":
                     time_axes.add(name)
                     if var.ndim==1:
                         time_axes.update(var.dimensions)
+                        clock = netcdf_reporting_clock(clock_attrs, getattr(var, "bounds", None), ds.variables)
+                        clocks_by_dimension.setdefault(var.dimensions[0], []).append(clock)
             for k,v in ds.variables.items():
                 coordinate=coordinate_kinds[k]
                 if coordinate and v.ndim in (1,2,3):
@@ -567,7 +684,13 @@ def scientific(row, path):
                     getattr(companion,"source_scale_factor",None) is not None or
                     getattr(v,"source_fill_value",None) is not None)
                 row["fields"].append(dict(name=k,type=str(v.dtype),unit=str(getattr(v,"units","")).strip(),
-                    standard_name=str(getattr(v,"standard_name","")), physical_variable=str(getattr(v,"physical_variable","")), long_name=str(getattr(v,"long_name","")).strip(), var_desc=str(getattr(v,"var_desc","")).strip(), raw_companion=raw_companion, temporal_semantics=str(getattr(v,"temporal_semantics","")), dimensions=list(v.dimensions), axis=bool(coordinate) or k.casefold() in AXES or (k.casefold()=="tflag" and tuple(d.casefold() for d in v.dimensions)==("tstep","var","date-time")) or k in bounds or k.casefold().endswith(("_bounds","_bnds")) or v.dimensions==(k,)))
+                    standard_name=str(getattr(v,"standard_name","")), physical_variable=str(getattr(v,"physical_variable","")), long_name=str(getattr(v,"long_name","")).strip(), var_desc=str(getattr(v,"var_desc","")).strip(), raw_companion=raw_companion, temporal_semantics=str(getattr(v,"temporal_semantics","")), spatial_semantics=str(getattr(v,"spatial_semantics","")),
+                    dimensions=list(v.dimensions), shape=list(v.shape), axis=bool(coordinate) or k.casefold() in AXES or (k.casefold()=="tflag" and tuple(d.casefold() for d in v.dimensions)==("tstep","var","date-time")) or k in bounds or k.casefold().endswith(("_bounds","_bnds")) or v.dimensions==(k,)))
+                row["fields"][-1].update({key: str(v.getncattr(key))[:80] for key in ("role", "split", "protected")
+                                          if key in v.ncattrs()})
+                clocks = [clock for dim in v.dimensions for clock in clocks_by_dimension.get(dim, ())]
+                if clocks and all(clock == clocks[0] for clock in clocks):
+                    row["fields"][-1]["reporting_clock"] = clocks[0]
                 if methods:=cell_methods(getattr(v,"cell_methods",""),time_axes):
                     row["fields"][-1]["time_cell_methods"]=methods
                 if k not in depth_axes and k not in bounds and not row["fields"][-1]["axis"]:
@@ -669,7 +792,10 @@ def scientific(row, path):
         import pyarrow.parquet as pq
         row["fields"]=[]
         pf = pq.ParquetFile(path)
-        for field in pf.schema_arrow:
+        from .time_metadata import parquet_reporting_clock
+        schema = pf.schema_arrow
+        row["reporting_clock"] = parquet_reporting_clock(schema)
+        for field in schema:
             attributes = {name: (field.metadata or {}).get(name.encode(), b"").decode("utf-8", errors="replace")
                           for name in ("units", "physical_variable", "standard_name", "temporal_semantics")}
             row["fields"].append(dict(name=field.name, type=str(field.type), unit=attributes.pop("units"),
@@ -1019,6 +1145,17 @@ def mark_engineering_netcdf(rows, docs):
             row["engineering_probe"]=True
 
 
+def member_identity(row, revisions):
+    """Opaque confirmation of the scanned archive member and its source revision."""
+    import hashlib
+    import json
+    ref = row.get("ref")
+    if not ref or ref[0] not in revisions:
+        return None
+    value = (ref, row.get("containers", ()), row.get("bytes"), revisions[ref[0]])
+    return hashlib.sha256(json.dumps(value, default=str).encode("utf8")).hexdigest()
+
+
 def assert_current(scan, exclude=None):
     kept = () if exclude is None else [p for p, *_ in scan["signature"]]
     if tuple(inventory(scan["path"], exclude=exclude, keep=kept))!=scan["signature"]:
@@ -1090,6 +1227,10 @@ def open_tabular_member(row):
         else:
             local=stack.enter_context(materialize_member((path,kind,name,offset),row["bytes"]))
             yield stack.enter_context(local.open("rb"))
+
+
+AUTOMATIC_DEEP_READ_MIB = 100
+AUTOMATIC_DEEP_READ_BYTES = AUTOMATIC_DEEP_READ_MIB * 1024**2
 
 
 def read_selected(row, limit=256*1024**2):

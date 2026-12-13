@@ -79,11 +79,20 @@ def cf_series(stack, row, field, unit, *, short_windows=False):
     return Table([axis, field["name"]], groups, "day" if by_day else "month", held, read, 1, 0, None, scale, offset)
 
 
-def columns(header, field):
+def columns(header, field, *, station_clock=None):
     names = [normalized(name) for name in header]
     target = field.get("source_column") or field.get("original_header") or field["name"]
     time = next((i for i, name in enumerate(names) if name in TIME_NAMES), None)
     station = next((i for i, name in enumerate(names) if name in STATION_NAMES), None)
+    if station_clock:
+        # Only the station reader can interpret the documented local clock.
+        # "valid" alone could mean a quality flag. Never add it to TIME_NAMES.
+        key = station_clock.get("time_column")
+        if (not key or not station_clock.get("timezone") or header.count(key) != 1
+                or station is None or header[station] != "station" or header.count("station") != 1
+                or header.count(target) != 1 or target in (key, "station")):
+            raise ValueError("站点分组索引与已核实的站点、观测时间或数值列不一致")
+        time = header.index(key)
     if target not in header or time is None:
         raise ValueError("联合表格方案需能从表头核对数值列和时间键")
     return header.index(target), time, station
@@ -120,13 +129,13 @@ def workbook_frame(stack, row, field):
     return header, groups, sorted(initial_months), read
 
 
-def indexed_csv(stack, row, field):
+def indexed_csv(stack, row, field, *, station_clock=None):
     cached_path = None
     for encoding in ("utf-8-sig", "gb18030"):
         try:
             with records(row, field, encoding) as (rows, _, __):
                 header = list(next(rows, ()))
-            _, _, station = columns(header, field)
+            _, _, station = columns(header, field, station_clock=station_clock)
         except UnicodeDecodeError:
             continue
         index = csv_index.load(row, encoding, header)
@@ -241,7 +250,9 @@ def parquet_frame(stack, row, field):
     return header, groups, set(groups) - outbound, read, read_groups
 
 
-def table(stack, row, field, unit):
+def table(stack, row, field, unit, *, station_clock=None):
+    if station_clock and (row.get("station_clock") != station_clock or row.get("asos_pending")):
+        raise ValueError("站点实测时间定义与原始文件不一致，请重新检查来源说明")
     if row["format"] in {"NetCDF", "HDF5"}:
         return cf_series(stack, row, field, unit)
     scale, offset = UnitEngine().affine(field.get("unit"), unit)
@@ -251,8 +262,8 @@ def table(stack, row, field, unit):
     elif row["format"] == "Parquet":
         header, groups, withheld, read, read_groups = parquet_frame(stack, row, field)
     else:
-        header, groups, months, read = indexed_csv(stack, row, field)
-    value, time, station = columns(header, field)
+        header, groups, months, read = indexed_csv(stack, row, field, station_clock=station_clock)
+    value, time, station = columns(header, field, station_clock=station_clock)
     if row["format"] == "Parquet":
         held = withheld
     elif station is None:
@@ -431,6 +442,27 @@ def review(scan, task, steps, *, independent=False):
 def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
     from ecodata.io.structures import export_structure, table_dataset
 
+    from .gap_comparison import MODEL_IDS, combine_series_reports, compare_series, donor_graph, series_result
+
+    if model_id in MODEL_IDS and task.get("dual_source_gap_recovery"):
+        outputs, evidence = [], []
+        with ExitStack() as stack:
+            left, right = pair(stack, scan, task)
+            groups = sorted(set(left.groups) & set(right.groups))
+            reserved = set(task["locked_holdout"]["groups"]) if task.get("locked_holdout") else None
+            for group in groups:
+                a,b = rows_for(left,group), rows_for(right,group)
+                if a.empty:
+                    continue
+                scores = a.index.union(b.index)[:0] if reserved is not None and group not in reserved else None
+                output, report = compare_series(a,b,variable=task["quantity"],unit=task["unit"],
+                                                graph=donor_graph(task),scored_index=scores)
+                outputs.append(output)
+                evidence.append(report)
+        if not outputs:
+            raise ValueError("表格双源补缺没有可核验的共同分组")
+        return series_result(outputs,combine_series_reports(evidence,outputs),task_id=task_id,variable=task["quantity"],
+                             unit=task["unit"],formats=[scan["rows"][index]["format"] for index, _ in task["fields"]])
     if task.get("search_after_rejection") or task.get('recommended_graphs') or task.get('allow_grouped_regime_mutation'):
         return run_search(scan, task_id, task, folder, progress, regime_key=regime_key)
     steps, = task["recipes"]

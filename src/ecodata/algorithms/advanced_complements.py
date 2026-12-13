@@ -96,15 +96,19 @@ class DineofRaster:
             output_contract=dict(observed_values_preserved=True,accuracy_gain='UNKNOWN'),
             notes='No entirely missing time or pixel traces. Internal holdout uses supplied visible values only; not external validation labels.')
     def compatibility(self,context):
+        unavailable = ('R runtime and pinned sinkr source required',) if self.spec.status!='available' else ()
         try:
-            if self.spec.status!='available':raise ValueError('R runtime and pinned sinkr source required')
-            _,a=timed(context);v=a.values.reshape(len(a.time),-1);valid=np.isfinite(v)
-            if len(a.time)<4 or (valid.sum(0)<3).any() or (valid.sum(1)<3).any():raise ValueError('At least four dates and three observations per time/pixel trace required; entirely hidden dates unsupported')
+            _,a=timed(context)
+            support='At least four dates and three observations per time/pixel trace required; entirely hidden dates unsupported'
+            if len(a.time)<4:raise ValueError(support)
+            if unavailable:return Compatibility(False,unavailable)
+            v=a.values.reshape(len(a.time),-1);valid=np.isfinite(v)
+            if (valid.sum(0)<3).any() or (valid.sum(1)<3).any():raise ValueError(support)
             if valid.all() or np.nanstd(v)==0:raise ValueError('Nonconstant incomplete raster required')
             k=context.parameters.get('max_modes');seed=context.parameters.get('internal_seed')
             if type(k)!=int or not 1<=k<min(v.shape) or type(seed)!=int or seed<0:raise ValueError('Valid mode bound and nonnegative internal seed required')
             return Compatibility(True,())
-        except (ValueError,KeyError,TypeError) as exc:return Compatibility(False,(str(exc),))
+        except (ValueError,KeyError,TypeError) as exc:return Compatibility(False,(*unavailable,str(exc)))
     def parameter_proposals(self,context,rng):
         try:_,a=timed(context)
         except (ValueError,KeyError):return []

@@ -46,7 +46,7 @@ def test_empty_selection_continues_bound_project_and_reports_blocked_recipe(wind
         assert recommendations==()
         return dict(continuation=receipt([],['工程核验']))
     monkeypatch.setattr(service,'run_original_workbench',run)
-    monkeypatch.setattr(window,'work',lambda job,done:done(job(lambda _:None)))
+    monkeypatch.setattr(window,'work',lambda job,done,*,experiment_model=None:done(job(lambda _:None)))
     monkeypatch.setattr(window,'show_result',lambda output,_:captured.append(output))
     window.continue_recommendations()
     assert window.tabs.currentIndex()==2
@@ -71,7 +71,7 @@ def test_empty_selection_can_run_independent_research_despite_failed_advice(wind
         assert not tasks
         return dict(continuation=receipt([],['独立任务']))
     monkeypatch.setattr(selected_processing,'run',independent)
-    monkeypatch.setattr(window,'work',lambda job,done:done(job(lambda _:None)))
+    monkeypatch.setattr(window,'work',lambda job,done,*,experiment_model=None:done(job(lambda _:None)))
     monkeypatch.setattr(window,'show_result',lambda output,_:captured.append(output))
     window.continue_recommendations()
     assert captured[0]['continuation']['completed_steps']==['独立任务']
@@ -125,7 +125,7 @@ def test_offline_window_runs_declared_noaa_component_and_exports(window,monkeypa
         archive.writestr(name,original)
     monkeypatch.setattr(window,'effective_api_key',lambda:'')
     monkeypatch.setattr(service,'send',lambda *a,**k:(_ for _ in ()).throw(AssertionError('offline')))
-    def sync(fn,finish,*,feedback=None):
+    def sync(fn,finish,*,feedback=None,experiment_model=None):
         finish(fn(lambda _:None,feedback) if feedback else fn(lambda _:None))
     monkeypatch.setattr(window,'work',sync)
     window.set_decision_model('calpuff');window.path.setText(str(package))
@@ -208,7 +208,7 @@ def scanned_rain_component(window, monkeypatch, tmp_path):
             operation='precipitation',input=name,configuration=json.loads((source/'config_NOAA.json').read_text()))))
     fingerprint=hashlib.sha256(package.read_bytes()).hexdigest()
     monkeypatch.setattr(window,'effective_api_key',lambda:'')
-    def sync(fn,finish,*,feedback=None):
+    def sync(fn,finish,*,feedback=None,experiment_model=None):
         finish(fn(lambda _:None,feedback) if feedback else fn(lambda _:None))
     monkeypatch.setattr(window,'work',sync)
     window.set_decision_model('calpuff');window.path.setText(str(package))

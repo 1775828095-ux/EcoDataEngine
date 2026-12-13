@@ -58,7 +58,8 @@ class SearchAccount:
     def after(self, token, *, error=None):
         event=self.events[token];event['seconds']=perf_counter()-self.pending.pop(token)
         event['status']='FAIL' if error else 'PASS'
-        if error:event['error']=str(error)
+        if error:
+            event.update(error=str(error), failure_type=type(error).__name__)
         else:self.timings[event['algorithm']].append(event['seconds'])
 
     def estimated_cost(self, operations):

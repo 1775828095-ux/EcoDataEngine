@@ -55,7 +55,7 @@ def _ring_profile(values,t,y,x,template,scale):
     return np.array([np.median(v),np.std(v),np.mean(changes)])/scale
 
 
-def check_lineage(inputs,primary):
+def check_lineage(inputs,primary,variable=None):
     from ecodata.algorithms.platform_search import parse_inputs
     parsed,_=parse_inputs(inputs);root=primary.attrs.get('source_id')
     dependencies={}
@@ -67,7 +67,7 @@ def check_lineage(inputs,primary):
         if isinstance(declared,str):declared=[declared]
         if not isinstance(declared,(tuple,list)) or any(not isinstance(x,str) for x in declared):
             raise ValueError('Structured source-ID lineage required')
-        dependencies[ds.attrs.get('source_id',item.filename)]=set(declared)
+        dependencies.setdefault(ds.attrs.get('source_id',item.filename),set()).update(declared)
     if not root and any(dependencies.values()):
         raise ValueError('VALIDATION_EVIDENCE_INSUFFICIENT: primary source_id required to isolate declared derived inputs')
     affected={root} if root else set()
@@ -79,10 +79,36 @@ def check_lineage(inputs,primary):
         sid=ds.attrs.get('source_id',item.filename)
         if dependencies.get(sid,set())&affected:
             raise ValueError('VALIDATION_EVIDENCE_INSUFFICIENT: derived input '+sid+' requires replay after masking, not masking its already-computed output')
-        if role in {'state','training_reference','historical_simulation'}:
-            end=ds.attrs.get('training_end')
-            if end is None or np.datetime64(end)>=np.asarray(primary.time.values).min():
-                raise ValueError('VALIDATION_EVIDENCE_INSUFFICIENT: fitted resources need independent prior training provenance')
+        if role not in {'state','training_reference','historical_simulation'}:continue
+        try:
+            cutoff=np.asarray(primary.time.values,dtype='datetime64[ns]').min()
+            declared=ds.attrs.get('training_end')
+            if role=='state' or variable is None:
+                if declared is None or not np.datetime64(declared)<cutoff:
+                    raise ValueError('an explicit earlier training_end is required for a saved fitted state')
+                continue
+            from ecodata.algorithms.resource_preparation import _clock
+            field=ds[variable]
+            roles={value for value in (ds.attrs.get('split'),field.attrs.get('split')) if value is not None}
+            if roles!={'train'}:
+                raise ValueError('raw history must carry an explicit, consistent train split')
+            dates=_clock(field)
+            end=dates[-1].to_datetime64()
+            if not end<cutoff or (declared is not None and not end<=np.datetime64(declared)<cutoff):
+                raise ValueError('observed training dates or declared cutoff overlap application dates')
+            if 'time_bounds' in ds or 'time_bounds' in primary:
+                if 'time_bounds' not in ds or 'time_bounds' not in primary:
+                    raise ValueError('both prior and application observation intervals must be bound')
+                prior=np.asarray(ds.time_bounds.values,dtype='datetime64[ns]')
+                active=np.asarray(primary.time_bounds.values,dtype='datetime64[ns]')
+                if (prior.shape!=(len(dates),2) or active.shape!=(primary.sizes['time'],2)
+                        or np.isnat(prior).any() or np.isnat(active).any()
+                        or not (np.diff(prior,axis=1)>np.timedelta64(0,'ns')).all()
+                        or not (np.diff(active,axis=1)>np.timedelta64(0,'ns')).all()
+                        or prior[:,1].max()>active[:,0].min()):
+                    raise ValueError('training observation intervals overlap application support or are invalid')
+        except (ValueError,KeyError,AttributeError,TypeError) as exc:
+            raise ValueError('VALIDATION_EVIDENCE_INSUFFICIENT: fitted resources need independent prior training provenance: '+str(exc)) from exc
 
 
 def _identity(changed,request,kind):
@@ -302,7 +328,7 @@ def _scale(inputs,sources,index,ds,request,context,account):
             raise
         else:
             if account:account.after(token)
-        adjusted.append(SearchInput(item.filename,item.role,clean(degraded).to_netcdf(),item.metadata))
+        adjusted.append(item.with_netcdf(clean(degraded).to_netcdf()))
     q=dict(request,target_lat=a.lat.values.tolist(),target_lon=a.lon.values.tolist(),
         target_times=[str(t) for t in a.time.values],parameters=dict(request.get('parameters',{}),
             raster_target_times=[str(t) for t in a.time.values],reference_support='fixed_finite_reference',require_complete_output=True))
@@ -319,7 +345,7 @@ def _scale(inputs,sources,index,ds,request,context,account):
 def plan(inputs,request,context,account=None):
     from ecodata.algorithms.current_input import _raster_source,raster_validation_folds
     sources,source_index,index,ds,a=_raster_source(inputs,request,context)
-    check_lineage(inputs,ds)
+    check_lineage(inputs,ds,context.variable)
     target=[context.target_lat,context.target_lon]
     scaling=all(v is not None and len(v)>1 for v in target) and any(
         np.median(abs(np.diff(v)))<np.median(abs(np.diff(a[c])))*(1-1e-6) for c,v in zip(('lat','lon'),target))

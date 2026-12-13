@@ -233,6 +233,7 @@ def evaluate_revision_sample(population, unit, test, scope):
     new = scope["development_new"]
     participating = set(old) | set(new)
     if (len(participating) != len(old) + len(new) or population != scope["population"]
+            or (scope.get("unit") is not None and unit != scope["unit"])
             or any(not 0 <= index < population for index in participating)):
         raise ValueError("回检单元与锁定总体不一致")
     if tuning:

@@ -47,6 +47,21 @@ def test_portrait_formula_shared_and_need_changes_order(tmp_path):
     finally:e.close()
 
 
+def test_deferred_graph_is_reexecuted_on_development_support(tmp_path):
+    e = engine(tmp_path)
+    try:
+        key = e.intern('fusion.series_missing_fallback',['s0','s1'],dict(primary_index=0))
+        records = {node:e.records[node] for node in e.nodes(key)}
+        # Simulate a new search loading the saved graph instead of an old score.
+        del e.records[key]
+        e.request['_resume_candidate_plan'] = dict(keys=[key],graphs=records)
+        e.initialize()
+        assert e.evaluated[key]['origin'] == 'continued_development_candidate'
+        assert e.evaluated[key]['status'] == 'ELIGIBLE_OUTPUT'
+    finally:
+        e.close()
+
+
 def test_alns_executes_actual_parent_child_changes_and_keeps_best(tmp_path):
     e=engine(tmp_path)
     try:
