@@ -53,9 +53,10 @@ def test_desktop_export(tmp_path, monkeypatch, sample, solve):
             raise errors[0]
 
     try:
-        assert "modflow6" in ui.discovery.MODELS and "modflow6" in w.profiles
+        assert ui.discovery.MODELS["modflow6"] == "MODFLOW 6" and "modflow6" in w.profiles
         w.path.setText(str(sample))
         w.set_decision_model("modflow6")
+        assert w.model_button.text() == "目标模型 · MODFLOW 6"
         w.start_workflow()
         wait()
         assert w.tabs.currentIndex() == 1 and w.search_button.isEnabled()

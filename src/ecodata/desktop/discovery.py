@@ -37,7 +37,7 @@ def resolution(row):
 
 # Public model input roles, from the teammate's preparation profiles.
 MODELS={"data_only":"仅数据处理（融合/对齐，不生成模型工程）","swat_plus":"SWAT+","wrf":"WRF","cmaq":"CMAQ","camx":"CAMx","calpuff":"CALPUFF"}
-MODELS["modflow6"] = "MODFLOW 6（地下水流、溶质与热量输运）"
+MODELS["modflow6"] = "MODFLOW 6"
 MODEL_USES={
     "swat_plus":{"precipitation":"气象驱动：降水","air_temperature":"气象驱动：气温"},
     "wrf":{"air_temperature":"气象分析或初始及边界资料：气温，具体类别待核验"},

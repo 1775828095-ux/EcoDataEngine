@@ -1,4 +1,5 @@
 """Desktop preparation and export for structured and vertex-based coupled domains."""
+from datetime import datetime
 from hashlib import sha256
 import json
 
@@ -26,9 +27,25 @@ def _read(row):
         return ds.load(),row["name"],digest.hexdigest()
 
 
+def _check_initial_state(target, ds, field):
+    origin = target.attrs.get("period_origin")
+    require(isinstance(origin, str) and origin == ds.attrs.get("period_origin"),
+            field+" 需要相同的 period_origin 起始时刻")
+    try:
+        datetime.fromisoformat(origin)
+    except ValueError:
+        raise ValueError(field+" 需要 ISO 8601 格式的 period_origin") from None
+    if field.startswith("initial_concentration"):
+        name = target[field].attrs.get("solute_name")
+        require(isinstance(name, str) and name.strip() and ds[field].attrs.get("solute_name")==name,
+                field+" 需要明确且一致的 solute_name")
+
+
 def _aligned(domain, ds, field):
     target = domain.ds
     a = ds[field]
+    if field.startswith("initial_"):
+        _check_initial_state(target, ds, field)
     require(not ds.attrs.get("split") and not ds.attrs.get("ecodata_resource_role")
             and not a.attrs.get("split") and not a.attrs.get("recovery_mask")
             and a.attrs.get("physical_variable",field)==field and a.dtype.kind in "iuf",
@@ -55,15 +72,16 @@ def _aligned(domain, ds, field):
         if domain.disu:
             require(not np.isfinite(a.reindex_like(target[field]).values[:,target.node_layer.values>0]).any(),
                     "DISU 辅助补给仅可绑定顶层")
-    if a.attrs.get("units")!="m/day":
+    unit = target[field].attrs["units"]
+    if a.attrs.get("units")!=unit:
         from ecodata.engines.units import UnitEngine
         require(a.attrs.get("units"),field+" 缺少单位")
-        a = UnitEngine().convert(a,"m/day")
+        a = UnitEngine().convert(a,unit)
     return a.reindex_like(target[field]).astype(float)
 
 
 def _fuse(domain, records, provider, progress):
-    from .modflow6_fusion import fuse
+    from .modflow6_fusion import _check, fuse
     from .modflow6_sources import Field
     from .service import ProviderAccountError, RequestCapacityError
     ds = domain.ds.copy(deep=True)
@@ -83,9 +101,13 @@ def _fuse(domain, records, provider, progress):
             raise OSError(error) from exc
 
     rows = []
-    for key,axis in (("hydraulic_conductivity","layer"),("recharge","period")):
+    keys = ["hydraulic_conductivity", "recharge", "initial_head", "initial_temperature"]
+    keys.extend("initial_concentration"+spec["suffix"] for spec in domain.species.values())
+    # Validate every source before asking the provider about the first layer.
+    jobs = {}
+    for key in keys:
         group = [(source,path,digest) for source,path,digest in records if key in source]
-        if len(group)==1:
+        if len(group)<2:
             continue
         inputs = {}
         for source,path,digest in group:
@@ -93,11 +115,15 @@ def _fuse(domain, records, provider, progress):
             identity = str(source.attrs.get("source_id","")).strip()
             require(identity, path+" 需要 source_id")
             values = ds[key].astype(float) if role=="primary" else _aligned(domain,source,key)
+            _check(values,key)
             inputs.setdefault(role,[]).append((identity,values,path,digest,source.attrs))
         require(len(inputs.get("support",()))==1 and len(inputs.get("reference",()))<=1,
                 key+" 需要一个辅助源和至多一个参考场")
         owners = [inputs[r][0][0] for r in ("primary","support","reference") if r in inputs]
         require(len(set(owners))==len(owners),key+" 不能重复使用相同来源")
+        jobs[key] = inputs
+    for key,inputs in jobs.items():
+        axis = "period" if key=="recharge" else "layer"
         ds[key] = ds[key].astype(float)
         for i in range(domain.layers if axis=="layer" else domain.periods):
             indices = {axis:i}
@@ -118,13 +144,20 @@ def _fuse(domain, records, provider, progress):
             base, = fields("primary")
             peer, = fields("support")
             ref = next(iter(fields("reference")),None)
+            extra = fields("supplement")
+            bindings = [f.record() for f in (base,peer,ref,*extra) if f is not None]
             scope = {axis:i}
+            if key.startswith("initial_"):
+                scope["period_origin"] = ds.attrs["period_origin"]
+                if key.startswith("initial_concentration"):
+                    scope["solute_name"] = ds[key].attrs["solute_name"]
             if key=="recharge":
                 scope["elapsed_days"] = float(ds.period_length[:i+1].sum())
             grid = base.values.to_dataset(name=key).assign_attrs(crs=ds.attrs["crs"])
-            output, row = fuse(grid,(base,peer,ref,fields("supplement")),
+            output, row = fuse(grid,(base,peer,ref,extra),
                                guarded if provider and not error else None,progress,centers=locations,scope=scope)
             row["scope"] = scope
+            row["inputs"] = bindings
             if error:
                 row["provider_error"] = error
             require(not row["original_gaps"] or row.get("confirmation"),
@@ -139,7 +172,9 @@ def _field_summary(row):
     scope = row["scope"]
     label = f"第 {scope['layer']+1} 层" if "layer" in scope else f"第 {scope['period']+1} 个应力期"
     name = row["field"]
-    title = "水力传导系数" if name=="hydraulic_conductivity" else "补给强度"
+    titles = {"hydraulic_conductivity":"水力传导系数", "recharge":"补给强度",
+              "initial_head":"初始水头", "initial_temperature":"初始温度"}
+    title = titles.get(name, "初始浓度 · "+scope.get("solute_name",name))
     return label+" · "+_summary(row).replace(name,title,1)
 
 
@@ -161,7 +196,10 @@ def prepare_if_advanced(grids, progress, provider):
             require(source.attrs.get("provenance") in ("measured","synthetic_benchmark"),
                     "参考场需标记 provenance")
         fields = set(source.data_vars)-{"top","bottom","cell_vertices","vertex_x","vertex_y","period_length","node_layer"}
-        require(fields and fields<={"hydraulic_conductivity","recharge"},path+" 辅助场未正确绑定")
+        require(fields and fields <= set(primary.data_vars) and all(
+            key in {"hydraulic_conductivity","recharge","initial_head","initial_temperature"}
+            or key.startswith("initial_concentration") for key in fields),
+            path+" 辅助场未正确绑定")
         allowed.update(fields)
     d = Domain(primary,allow_missing=allowed)
     rows = []

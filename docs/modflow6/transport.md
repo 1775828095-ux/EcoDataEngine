@@ -27,6 +27,14 @@
 
 ## 输入约定与限制
 
+### 初始场多源融合
+
+扩展工程可按层融合初始水头 `initial_head`（m）、初始温度 `initial_temperature`（degC）及各溶质 `initial_concentration`、`initial_concentration_2` 等（kg/m3）。辅助场可采用能换算的单位，例如 K 和 mg/L。主源与辅助源须声明相同的 ISO 8601 起始时刻 `period_origin`，例如 `2020-01-01T00:00:00Z`。浓度字段须逐个标注一致的 `solute_name`。
+
+辅助文件沿用主工程的网格、层面、投影和高程基准，声明独立的 `source_id` 与 `modflow_role=support`。同源补充文件用 `supplement` 并保留被补来源编号。按层核对来源、单位和分块复核结果可查看 `modflow6_fusion.json`。生成工程后回读各模型的 IC 初始值。遮点验证评估恢复能力，真实区域精度需要独立观测。
+
+### 网格与输运设置
+
 沿用[扩展 NetCDF 约定](advanced.md)。新增字段均在[示例生成脚本](../../tools/generate_modflow6_transport.py)中给出。
 
 - [多种溶质](../../examples/modflow6/two-solutes.nc)。第一个 GWT 使用原字段，后续物种按 _2、_3 等连续后缀分别提供初始浓度、边界浓度、扩散和弥散参数。每种初始浓度注明唯一 solute_name。体积干密度 bulk_density (kg/m³) 和 distribution_coefficient (m³/kg) 启用线性吸附。decay_rate (1/day) 启用一级衰减，吸附同时开启时需提供 sorbed_decay_rate (1/day)。溶质独立求解，未模拟物种间反应、反应链或密度反馈。
