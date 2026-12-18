@@ -54,7 +54,8 @@ def test_disagreeing_added_panel_cannot_authorize_a_split():
     assert result["confirmation_fingerprint"]==split["confirmation_fingerprint"]
 
 
-def test_desktop_expands_local_fit_without_additional_network_requests(monkeypatch):
+@pytest.mark.parametrize("on_request,expected", [(None, []), (lambda draft: None, [1])])
+def test_desktop_expands_local_fit_without_additional_network_requests(monkeypatch, on_request, expected):
     from ecodata.desktop import recommendations, service
     x,p,y,b = example()
     b = np.repeat(np.arange(8),36)
@@ -63,8 +64,8 @@ def test_desktop_expands_local_fit_without_additional_network_requests(monkeypat
         requests.append(1)
         raise OSError("offline test")
     monkeypatch.setattr(service, "preview", reject_network)
-    report = recommendations.recommend_regime_plan(x,p,y,b,refine_groups=True,seed=11)
-    assert requests == [1]
+    report = recommendations.recommend_regime_plan(x,p,y,b,refine_groups=True,seed=11,on_request=on_request)
+    assert requests == expected
     assert report["discovery_added_rows"]>0
     assert report["discovery_fit_rows"]==report["discovery_profile_rows"]+report["discovery_added_rows"]
 

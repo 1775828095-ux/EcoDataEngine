@@ -1793,7 +1793,7 @@ def recommend_regime_plan(
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
     from ecodata.algorithms.dynamic_regime_selection import (
-        RegimeNode, split_honest_blocks, representative_rows, refine_proposed_groups,
+        RegimeNode, split_honest_blocks, representative_rows, discovery_pilot, refine_proposed_groups,
         UnobservableConditionError,
         resolve_scale_budget,
         rules_to_tree,
@@ -1814,7 +1814,14 @@ def recommend_regime_plan(
     blocks = np.asarray(block_ids)
     splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
     discover = splits["discovery"]
-    sample = representative_rows(discover, blocks, budget, seed) if refine_groups else np.flatnonzero(discover)
+    reserve = None
+    if refine_groups:
+        planned = representative_rows(discover, blocks, budget, seed)
+        sample = discovery_pilot(planned, budget)
+        reserve = np.zeros(len(discover), dtype=bool)
+        reserve[planned] = True
+    else:
+        sample = np.flatnonzero(discover)
     summaries = summarize_observable_features(X_obs[obs_cols].iloc[sample])
     from ecodata.algorithms.group_racing import WindowPrediction
     if refine_groups and (len(predictions) < 2 or
@@ -1951,7 +1958,9 @@ def recommend_regime_plan(
         from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
         _, labels = assign_tree_candidates(proposed_tree, X_obs[obs_cols], mask=discover)
         for leaf in set(labels[discover]):
-            sampled_fit[representative_rows(discover & (labels == leaf), blocks, budget, seed)] = True
+            planned = representative_rows(discover & (labels == leaf), blocks, budget, seed)
+            reserve[planned] = True
+            sampled_fit[discovery_pilot(planned, budget)] = True
         proposed_tree, group_log = refine_proposed_groups(
             proposed_tree, X_obs[obs_cols], predictions, np.asarray(y_true), blocks, sampled_fit,
             budget, ask, seed=seed, baseline=base)
@@ -1974,6 +1983,7 @@ def recommend_regime_plan(
         max_boundary_jump_ratio=max_boundary_jump_ratio,
         respect_explicit_leaves=respect_explicit_leaves,
         fallback_to_honest_sklearn_on_collapse=not respect_explicit_leaves,
+        discovery_reserve=reserve,
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
     )

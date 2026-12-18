@@ -893,6 +893,12 @@ def representative_rows(mask, blocks, budget, seed):
     return np.array(selected, dtype=int)
 
 
+def discovery_pilot(ordered_rows, budget):
+    """Use the balanced prefix, retaining support for two potential leaves."""
+    count = max(2 * budget.min_leaf_samples, (len(ordered_rows) + 1) // 2)
+    return ordered_rows[:count]
+
+
 def _discovery_leaves(node, features, mask):
     """Include empty proposed leaves so a missing group cannot pass by omission."""
     if node.condition is None:
@@ -1016,6 +1022,7 @@ def run_dynamic_regime_workflow(
     respect_explicit_leaves: bool = False,
     fallback_to_honest_sklearn_on_collapse: bool = False,
     discovery_sample=None,
+    discovery_reserve=None,
     adaptive_sampling: bool = False,
     independent_groups: bool = False,
     seed: int = 20261205,
@@ -1050,6 +1057,12 @@ def run_dynamic_regime_workflow(
         if sampled_mask.shape != disc_mask.shape or not sampled_mask.any() or np.any(sampled_mask & ~disc_mask):
             raise ValueError("Development sample must stay inside discovery blocks")
         disc_mask = sampled_mask
+    pool_mask = splits["discovery"]
+    if discovery_reserve is not None:
+        pool_mask = np.asarray(discovery_reserve, dtype=bool)
+        if (pool_mask.shape != disc_mask.shape or np.any(disc_mask & ~pool_mask)
+                or np.any(pool_mask & ~splits["discovery"])):
+            raise ValueError("Discovery reserve must contain the pilot and stay inside discovery blocks")
     val_mask = splits["honest_validation"]
     conf_mask = splits["confirmation"]
 
@@ -1086,25 +1099,28 @@ def run_dynamic_regime_workflow(
 
     pilot_mask = disc_mask
     sampling = []
-    if adaptive_sampling and len(predictions) > 1 and discovery_sample is not None and raw_tree.condition:
-        # Under-supported partitions still use the original two-panel procedure below.
+    use_sampling = adaptive_sampling and len(predictions) > 1 and discovery_sample is not None
+    if use_sampling and (discovery_reserve is not None or raw_tree.condition):
         if all(subset.sum() >= budget.min_leaf_samples and
                len(np.unique(blocks[subset])) >= budget.min_independent_units
                for _, subset in _discovery_leaves(raw_tree, X_obs, pilot_mask)):
             disc_mask = pilot_mask.copy()
-            for j, (leaf, pool) in enumerate(_discovery_leaves(raw_tree, X_obs, splits["discovery"])):
+            for j, (leaf, pool) in enumerate(_discovery_leaves(raw_tree, X_obs, pool_mask)):
                 rows, log = sample_group(predictions, y_arr, blocks, pool, pool & pilot_mask,
                                          budget, seed + j, min_relative_gain)
                 disc_mask[rows] = True
                 sampling.append(dict(leaf=leaf.node_id, **log))
-            if np.any(disc_mask & ~pilot_mask) and proposer_origin == "sklearn_honest_tree":
-                raw_tree = propose_honest_sklearn_tree(
-                    X_obs, predictions, y_arr, disc_mask, observable_features=obs_cols,
-                    baseline_id=base, budget=budget, seed=seed,
-                )
+        elif discovery_reserve is not None:
+            # Restore the planned panel before the existing support check.
+            disc_mask = pool_mask.copy()
+        if np.any(disc_mask & ~pilot_mask) and proposer_origin == "sklearn_honest_tree":
+            raw_tree = propose_honest_sklearn_tree(
+                X_obs, predictions, y_arr, disc_mask, observable_features=obs_cols,
+                baseline_id=base, budget=budget, seed=seed,
+            )
 
     initial_mask = disc_mask
-    if adaptive_sampling and len(predictions) > 1 and discovery_sample is not None:
+    if use_sampling:
         disc_mask = _expand_discovery(raw_tree, X_obs, initial_mask, splits["discovery"],
                                       predictions, y_arr, blocks, budget, seed)
     added_mask = disc_mask & ~initial_mask
