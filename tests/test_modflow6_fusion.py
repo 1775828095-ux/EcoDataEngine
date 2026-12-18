@@ -89,7 +89,10 @@ def test_no_paid_retries_on_account_error():
     assert row["selected_origin"] == "registry" and row["default"] == "fusion"
 
 
-def test_confirmation_perturbation_does_not_change_search(tmp_path):
+def test_confirmation_perturbation_does_not_change_search(tmp_path, monkeypatch):
+    # Hold the outbound mask constant for this paired test only. Otherwise
+    # identical development rows receive different random perturbations.
+    monkeypatch.setattr("ecodata.core.outbound_samples.randbelow", lambda n: n // 2)
     calls = []
     def stop(message):
         calls.append(json.dumps(message["retained_samples"], sort_keys=True))

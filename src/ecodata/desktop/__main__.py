@@ -1040,7 +1040,7 @@ class Window(QMainWindow):
             path = self.path.text().strip().strip('"').strip("'")
             self.reset_presentation()
             self.reset_path()
-            key = self.workflow_api_key() if not self.mock.isChecked() else ""
+            key = self.effective_api_key() if not self.mock.isChecked() else ""
             def inspect_grid(log):
                 scan, metrics = self.scanner.scan(path, log, shallow=True)
                 provider = s.prepared_graph_provider(key,log) if key else None
