@@ -29,6 +29,10 @@ def _check(a, name):
         raise ValueError(f"{name} 含无效值或非正传导系数")
     if name == "recharge" and (data < 0).any():
         raise ValueError("补给强度不能为负")
+    if name.startswith("initial_concentration") and (data < 0).any():
+        raise ValueError("初始溶质浓度不能为负")
+    if name == "initial_temperature" and (data < -273.15).any():
+        raise ValueError("初始温度低于绝对零度")
 
 
 def supplement(job):
@@ -145,9 +149,15 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
     task["comparison_source"] = comparator_source
     task["baseline"] = _metrics(comparator)
     registry = platform_registry()
+    concentration = name.startswith("initial_concentration")
+    nonnegative = concentration or name in {"hydraulic_conductivity","recharge"}
     attrs = dict(physical_variable=name, units=unit, data_kind="continuous",
                  spatial_semantics=a.attrs.get("spatial_semantics","grid_estimate"),
                  temporal_semantics=a.attrs.get("temporal_semantics","steady_state"))
+    if scope and "period_origin" in scope:
+        attrs.update(temporal_semantics="instantaneous", period_origin=scope["period_origin"])
+        if concentration:
+            attrs["solute_name"] = scope["solute_name"]
     def data(v):
         if centers is not None:
             return xr.Dataset({name:(("cell",),v.values,attrs)},
@@ -158,7 +168,7 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
     def context(left, right):
         return AlgorithmContext(tuple(EcoDataBundle(data(v)) for v in (left,right)),name,"continuous",
                                 parameters=dict(grid_gap_recovery=bool(gap.any())),
-                                model_constraints=dict(unit=unit,nonnegative=name in {"hydraulic_conductivity","recharge"}))
+                                model_constraints=dict(unit=unit,nonnegative=nonnegative))
 
     def apply(graph, left, right, *, frozen=False):
         ds, trace = execute_field_graph(graph, registry, context(left,right),
@@ -215,7 +225,8 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
         exposed = ~(select | final)
         samples = Evidence({"source:0":dev.values[exposed],"source:1":b.values[exposed]},
                            xy[exposed.ravel()], {}, {})
-        protocol = dict(model="MODFLOW 6 GWF", field=name, unit=unit, scope=scope,
+        model = "GWT" if concentration else "GWE" if name=="initial_temperature" else "GWF"
+        protocol = dict(model="MODFLOW 6 "+model, field=name, unit=unit, scope=scope,
                         grid="same projected x/y in metres" if centers is None else "matching polygon centroids (metres)",
                         goal="blend two estimates against withheld references" if ref else
                              "fill missing source:0 cells from source:1 while retaining original primary values",

@@ -24,6 +24,80 @@ def results(files):
     return xr.load_dataset(io.BytesIO(files["simulation_results.nc"]),engine="scipy",decode_timedelta=False)
 
 
+def initial_fields():
+    ds = dynamic_lake(24,30)
+    ds.attrs["period_origin"] = "2020-01-01T00:00:00Z"
+    fields = ["initial_head","initial_temperature","initial_concentration","initial_concentration_2"]
+    support = ds[["top","bottom","node_layer","vertex_x","vertex_y","cell_vertices",*fields]].copy(deep=True)
+    support.attrs.update(source_id="synthetic-support",modflow_role="support")
+    index = np.arange(ds.sizes["node"])
+    pattern = np.sin(index * 1.73)
+    for name, center, amplitude, unit, scale, offset in zip(
+            fields, [11.,15.,.001,.002], [.1,1.,.0001,.0002],
+            ["m","K","mg/L","mg/L"], [1,1,1000,1000], [0,273.15,0,0]):
+        ds[name].values[:] = center + amplitude*pattern
+        support[name].values[:] = (ds[name].values + amplitude*.001)*scale + offset
+        support[name].attrs["units"] = unit
+        ds[name].values[index%20==1] = np.nan
+    return ds,support
+
+
+def scan_initial(tmp_path, ds, support):
+    path = tmp_path/"initial.zip"
+    with ZipFile(path,"w") as z:
+        for key, data in (("primary",ds),("support",support)):
+            z.writestr(key+".nc",bytes(data.to_netcdf(engine="scipy")))
+    return Scanner().scan(str(path),shallow=True)[0]
+
+
+@native
+def test_initial_field_fusion_written_to_native_models(tmp_path):
+    from flopy.mf6 import MFSimulation
+    ds,support = initial_fields()
+    scan = scan_initial(tmp_path,ds,support)
+    messages = []
+    def stop(message):
+        messages.append(message["modflow6"])
+        return {"action":"stop"}
+    prepared = prepare(scan,lambda _:None,provider=stop)
+    assert {m["model"] for m in messages} == {"MODFLOW 6 GWF","MODFLOW 6 GWE","MODFLOW 6 GWT"}
+    files = dict(execute(scan,prepared,lambda _:None,solve=True)["files"])
+    rows = json.loads(files["modflow6_fusion.json"])["fields"]
+    assert len(rows)==8
+    assert all(r["default"]=="fusion" and not r["overlap"] and r["changed_cells"] for r in rows)
+    assert {r["scope"].get("solute_name") for r in rows} == {None,"Tracer A","Tracer B"}
+    manifest = json.loads(files["modflow6_manifest.json"])
+    assert manifest["validation"]["official_model_run"]
+    for name in manifest["files"]:
+        (tmp_path/name).write_bytes(files[name])
+    sim = MFSimulation.load(sim_ws=tmp_path,verbosity_level=0)
+    for model,field,donor in (
+            ("gwf","initial_head",support.initial_head),
+            ("gwe","initial_temperature",support.initial_temperature-273.15),
+            ("gwt","initial_concentration",support.initial_concentration/1000),
+            ("gwt2","initial_concentration_2",support.initial_concentration_2/1000)):
+        np.testing.assert_allclose(sim.get_model(model).ic.strt.array,ds[field].fillna(donor).values,rtol=1e-7)
+
+
+@pytest.mark.parametrize("fault,reason", [("time","period_origin"),("species","solute_name"),
+                                          ("negative","浓度不能为负"),("unit","单位")])
+def test_initial_fields_require_matching_definitions(tmp_path,fault,reason):
+    ds,support = initial_fields()
+    if fault=="time":
+        support.attrs["period_origin"]="2020-01-02T00:00:00Z"
+    if fault=="species":
+        support.initial_concentration.attrs["solute_name"]="Tracer B"
+    if fault=="negative":
+        support.initial_concentration.values[0]=-1
+    if fault=="unit":
+        support.initial_temperature.attrs["units"]="m/day"
+    from ecodata.core.exceptions import SchemaError
+    messages = []
+    with pytest.raises((ValueError,SchemaError),match=reason):
+        prepare(scan_initial(tmp_path,ds,support),lambda _:None,provider=messages.append)
+    assert not messages
+
+
 def test_disu_faces_and_reciprocity():
     d = Domain(refined())
     g = d.geometry
