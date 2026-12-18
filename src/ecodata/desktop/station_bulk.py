@@ -531,6 +531,7 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
             confirmation_shortfalls=missing['confirmation_shortfalls'])
     files, artifacts, native, reports = [], [], [], []
     fixed_files = []
+    group_pools = {}
     limits = task.get("mutation_budget") or {}
     search_enabled = not fixed and all(limits.get(k, 1) > 0 for k in ("wall_seconds", "objective_limit", "total_call_limit")) and limits.get("proposal_limit", 4) >= 4
     search_statuses = []
@@ -593,6 +594,29 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                                                and nearest is not None and key in nearest.indices else None)
                                 selected_frame, plan = supplement_fitting_history(full, selected_frame, plan, request, task,
                                                                                   nearest=alternative)
+                                if search_enabled and plan['split']['selection_end']<len(selected_frame):
+                                    # Save only unused earlier pairs, subject to the same cross-task exclusions.
+                                    from .shared_samples import independent_station_rows
+                                    from .station_shared_scope import outside_other_reviews
+                                    reserved = reserved_station_keys(task, ('shared_development_keys','station_screening_keys',
+                                        'station_preflight_protected_keys','station_screening_score_keys','station_other_review_keys'))
+                                    first = selected_frame.iloc[plan['split']['train_end']:]
+                                    pools = {}
+                                    for pairing, source_rows in ((plan['method'],full),(station_grid.NEAREST,alternative)):
+                                        if source_rows is None or (source_rows is alternative and request.get('temporal_semantics','instantaneous')!='instantaneous'):
+                                            continue
+                                        spare = source_rows[(source_rows.grid_time<first.grid_time.min()) &
+                                            (source_rows.time<first.time.min()) &
+                                            ~source_rows.grid_time.isin(selected_frame.grid_time) &
+                                            ~source_rows.time.isin(selected_frame.time)]
+                                        spare = independent_station_rows(outside_other_reviews(spare,task),
+                                            dict(shared_development_keys=reserved))
+                                        if not spare.empty:
+                                            path = temp / f"group-{len(group_pools)}-{len(pools)}.parquet"
+                                            spare.to_parquet(path,index=False)
+                                            pools[pairing] = path
+                                    if pools:
+                                        group_pools[key] = pools
                                 batch_plans[key] = plan
                                 parts.append(selected_frame)
                                 if (plan.get('confirmation_sealed') and plan['can_confirm']
@@ -722,7 +746,9 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                 result = run_paired(scan, task_id, station_task, part, station_request, sub, progress, station_queue,
                                     source_indices=indices, regime_key=False if developmental else regime_key,
                                     include_native=bool(model_id and model_id != "data_only"), digest_cache=digest_cache,
-                                    persist_scores=False)
+                                    persist_scores=False,
+                                    **({"group_history":{m:pd.read_parquet(path) for m,path in group_pools[key].items()}}
+                                       if key in group_pools else {}))
             except (EcoDataError, ValueError, RuntimeError, OSError, KeyError, TypeError) as error:
                 records[key].update(search_status="SEARCH_ERROR", search_reason=f"{type(error).__name__}: {error}")
                 search_statuses.append("SEARCH_ERROR")

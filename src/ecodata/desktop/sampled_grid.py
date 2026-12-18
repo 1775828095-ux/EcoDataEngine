@@ -68,18 +68,34 @@ def _summaries(scores, unit):
     return pair
 
 
-def _groups(panels, predictions, task, key, progress, geo=None):
+def _stream_graph(graph, positive):
+    """Compile only already aligned operations that commute with slicing."""
+    from ecodata.algorithms.streaming_deployment import TIME_SEPARABLE
+    ids = {"source:0":"s0","source:1":"s1"}
+    records = {f"s{i}":dict(operation="source",parents=[],parameters=dict(source=f"source{i}")) for i in range(2)}
+    for i,node in enumerate(graph["nodes"]):
+        op = node["algorithm"]
+        if op not in TIME_SEPARABLE or (op=="constraint.series_nonnegative" and not positive):
+            raise ValueError("Operation requires unsliced data or a different physical contract")
+        name = f"n{i}"
+        records[name] = dict(operation=op,parents=[ids[k] for k in node["parents"]],parameters=node["parameters"])
+        ids[node["id"]] = name
+    return dict(key=ids[graph["output"]],records=records)
+
+
+def _groups(panels, predictions, task, key, progress, geo=None, *, execute=None,positive=False):
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from .recommendations import recommend_regime_plan
     days = pd.DatetimeIndex([p[0].split('/')[0] for p in panels]).normalize()
     unique = days.unique().sort_values()
     if len(unique) < 6:
         return dict(verdict='UNAVAILABLE', development_days=len(unique))
-    rows, dates, truth = [], [], []
+    rows, dates, truth, locations = [], [], [], []
     preds = {k: [] for k in predictions}
     for i, (_, inputs, reference) in enumerate(panels):
         valid = np.flatnonzero(np.isfinite(reference))
         pos = valid[np.linspace(0, len(valid)-1, min(64,len(valid)), dtype=int)]
+        locations.append(pos)
         rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs],
             extra=geo(panels[i][0],reference.shape,pos) if geo else None))
         dates.extend([days[i]] * len(pos))
@@ -87,10 +103,16 @@ def _groups(panels, predictions, task, key, progress, geo=None):
         for name, values in predictions.items():
             preds[name].extend(values[i].flat[pos])
     dates = pd.DatetimeIndex(dates)
+    from .group_graph_trials import GraphTrials, grid_seeds
+    def evaluate(key,graph):
+        values = execute(key,_stream_graph(graph,positive))
+        return np.concatenate([v.flat[p] for v,p in zip(values,locations,strict=True)]),dict(frames=len(values))
+    trials = GraphTrials(task["quantity"],task["unit"],2,evaluate,list(grid_seeds()),positive=positive,
+        api_key=key,progress=progress,context=dict(role="aligned_grids",requires_time_separability=True)) if execute else None
     return recommend_regime_plan(pd.concat(rows, ignore_index=True), {k:np.asarray(v) for k,v in preds.items()},
         truth, dates.astype(str).tolist(), confirmation_mask=dates >= unique[-len(unique)//3],
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
-        task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
+        task_id='windowed_grid_fusion', graph_trials=trials, candidate_descriptions={k:[k] for k in preds},
         task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress)
 
 
@@ -242,13 +264,18 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
                         raise ValueError(reason)
                     scores[key].append(dict(unit=name,issue=reason,**metrics))
                     predictions[key].append(values)
+    extra_branches = {}
+    def evaluate_branch(key,graph):
+        values = [predict(context(inputs),graph) for _,inputs,_ in panels]
+        extra_branches[key] = graph
+        return values
     try:
-        grouping = _groups(panels,predictions,task,regime_key,progress,geo)
+        grouping = _groups(panels,predictions,task,regime_key,progress,geo,execute=evaluate_branch,positive=positive)
     except (ValueError,KeyError,OSError) as exc:
         grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
     if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
-        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
+        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches={**graphs,**extra_branches},grid_features=True,
                                  mixes=grouping.get('group_optimization',{}).get('recipes',{}))
         scores['dynamic'] = []
         for name, inputs, truth in panels:
@@ -257,6 +284,21 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
             if not metrics:
                 raise ValueError(reason)
             scores['dynamic'].append(dict(unit=name,**metrics))
+    # Rank uniform retries on the same development panels as the original
+    # candidates. Local trials must remain scoped to their frozen leaves.
+    for trial_record in grouping.get("development_feedback", {}).get("graph_trials", []):
+        key = trial_record.get("key")
+        if trial_record["status"] != "SCORED" or key not in extra_branches:
+            continue
+        rows = []
+        for name, inputs, truth in panels:
+            metrics, reason = score(predict(context(inputs), extra_branches[key]), inputs, truth)
+            if not metrics:
+                trial_record["panel_failure"] = reason
+                break
+            rows.append(dict(unit=name, issue=reason, **metrics))
+        else:
+            graphs[key], scores[key] = extra_branches[key], rows
     ranking = {k:float(np.mean([s['candidate']['RMSE'] for s in rows])) for k,rows in scores.items()}
     chosen = min(ranking,key=ranking.get)
     freeze = dict(seed=seed,development_units=[p[0] for p in panels],graphs=graphs,

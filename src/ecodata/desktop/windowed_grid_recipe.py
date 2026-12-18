@@ -478,7 +478,16 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
              "secondary_grid": features["source_1"].to_numpy()}
     for key in candidates:
         preds[key] = WindowPrediction(frames, lambda index, k=key: evaluate(index, k))
-    report = recommend_regime_plan(features, preds, references, dates,
+    from .group_graph_trials import GraphTrials, grid_seeds
+    def execute(key, graph):
+        candidates[key] = graph
+        values = WindowPrediction(frames,lambda index: evaluate(index,key))
+        preds[key] = values
+        return values,dict(support="aligned_grid",planner="auto_bridge")
+    trials = GraphTrials(task["quantity"],task["unit"],2,execute,
+        [*candidates.values(),*grid_seeds()],positive=bool(task.get("nonnegative")),
+        api_key=api_key,progress=progress,context=dict(role="aligned_grids",time_support=getattr(a,"temporal",None)))
+    report = recommend_regime_plan(features, preds, references, dates,graph_trials=trials,
         confirmation_mask=np.asarray(seals), fixed_strata=pd.DatetimeIndex(dates).quarter,
         variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
         candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
@@ -487,8 +496,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     report["reference_basis"] = "reduced_scale_grid_proxy"
     report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
     report["available_frames"] = len(times)
-    report["candidate_graphs"] = candidates
-    if report["verdict"] != "DYNAMIC_VALIDATED":
+    report["candidate_graphs"] = dict(candidates)
+    if report["verdict"] not in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"}:
         return report, None
     from ecodata.algorithms.dynamic_regime_selection import RegimeNode, assign_tree_candidates
     tree = RegimeNode(**report["frozen_tree"])
@@ -528,7 +537,48 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     if len(processed)!=out.sizes["time"]:
         raise ValueError("分组输出未覆盖完整时轴")
     out.attrs["evaluation_basis"] = "reduced_scale_grid_proxy"
+    out.attrs["group_policy"] = "frozen_before_confirmation"
+    if report.get("batch_review",{}).get("status")=="checked":
+        from ecodata.algorithms.dynamic_regime_selection import split_honest_blocks, _policy_predictions
+        from ecodata.algorithms.group_optimization import Blend
+        from ecodata.evaluation import blocked_confirmation
+        from .sampled_grid import _summaries
+        samples = dict(preds)
+        for k,spec in mixes.items():
+            x,y = spec["parents"]
+            samples[k] = Blend(samples[x],samples[y],spec["weight"])
+        masks = split_honest_blocks(np.asarray(dates),confirmation_mask=np.asarray(seals),seed=20261205)
+        def summaries(mask):
+            predicted,_,_ = _policy_predictions(tree,features,samples,mask)
+            scores = []
+            for date in np.unique(np.asarray(dates)[mask]):
+                use = mask & (np.asarray(dates)==date)
+                truth = np.asarray(references)[use]
+                baseline = min((preds[k][use] for k in ("primary_grid","secondary_grid")),
+                               key=lambda v:np.sum((v-truth)**2))
+                metrics,reason = recipe_trials.score(predicted[use],baseline,truth,"reduced_scale_grid_proxy",
+                    retained=baseline,request=task.get("scoring_request"))
+                if not metrics:
+                    raise ValueError(reason)
+                scores.append(dict(unit=date,**metrics))
+            return _summaries(scores,task["unit"])
+        gate = blocked_confirmation.review(*summaries(masks["honest_validation"]),
+            *summaries(masks["confirmation"]),quality_pass=bool(np.isfinite(out[task["quantity"]]).all()),
+            risk_limits=task.get("review_risk_limits"))
+        gate.update(accuracy_recommended=False,reference_basis="reduced_scale_grid_proxy")
+        report["delivery_review"] = gate
     return report, out
+
+
+def promote_grouped(task,report,search,model_id):
+    # A reconstruction score cannot supersede an independent observation
+    # requirement, a model-specific gate or a previously accepted winner.
+    return bool(model_id=="data_only" and not task.get("validation_station_tasks")
+        and task.get("mutation_reservation",{}).get("frozen_before_recommendation_review")
+        and (search or {}).get("delivery_status")=="BASELINE_RETAINED"
+        and report.get("verdict") in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"}
+        and report.get("batch_review",{}).get("status")=="checked"
+        and report.get("delivery_review",{}).get("recommended"))
 
 
 def check_grid_memory(window, times):
@@ -678,7 +728,16 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                     valid_times, shared_fields, ds, method, api_key=regime_key, progress=progress,
                     deployment=all_frames())
                 if grouped is not None:
-                    grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
+                    if promote_grouped(task,review,search,model_id):
+                        ds = grouped
+                        execution.update(delivery_status="GROUP_POLICY_ACCEPTED",
+                            mutation_status="分组组合通过缩尺度重建复核，已交付完整分组网格，实测精度未确认。")
+                        if search is not None:
+                            search["previous_delivery_status"] = search.get("delivery_status")
+                            search["delivery_status"] = "GROUP_POLICY_ACCEPTED"
+                            search["group_policy"] = review
+                    else:
+                        grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review

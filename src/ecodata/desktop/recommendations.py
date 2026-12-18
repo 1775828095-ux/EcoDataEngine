@@ -1789,6 +1789,7 @@ def recommend_regime_plan(
     candidate_descriptions=None,
     initial_classification=None,
     review_unit=None,
+    graph_trials=None,
     seed=20261205,
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
@@ -1823,6 +1824,12 @@ def recommend_regime_plan(
             or not np.isfinite(np.asarray(y_true)).all()):
         raise ValueError("Group comparison requires two complete predictions on the same finite cohort")
     group_log = []
+    feedback = None
+    if graph_trials is not None:
+        from .group_graph_trials import development_feedback
+        predictions = dict(predictions)
+        feedback = development_feedback(X_obs[obs_cols],predictions,y_true,base,sample,budget,graph_trials)
+        candidate_ids = list(predictions)
 
     payload = {
         "stage": "regime_partition",
@@ -1917,6 +1924,10 @@ def recommend_regime_plan(
             proposed_tree = None
             rule_origin = "sklearn_fallback"
 
+    if feedback and feedback["action"]=="local_search" and (proposed_tree is None or proposed_tree.condition is None):
+        proposed_tree = RegimeNode(node_id="localized",candidate_id=base,condition=feedback["condition"],
+            left=RegimeNode(node_id="left",candidate_id=base),right=RegimeNode(node_id="right",candidate_id=base))
+        rule_origin = "localized_discovery_failures"
     sampled_fit = None
     if refine_groups:
         sampled_fit = np.zeros(len(discover), dtype=bool)
@@ -1975,15 +1986,24 @@ def recommend_regime_plan(
         respect_explicit_leaves=respect_explicit_leaves,
         fallback_to_honest_sklearn_on_collapse=not respect_explicit_leaves,
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
+        graph_trials=graph_trials,
+        global_retry_ids=tuple(t["key"] for t in (feedback or {}).get("graph_trials", [])
+                               if t["status"] == "SCORED" and review_unit is not None),
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
     )
-    if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
+    if graph_trials is not None:
+        receipts.extend(graph_trials.receipts)
+        report["group_recommendation_calls"] = graph_trials.calls
+        report["development_feedback"] = feedback
+    if report["verdict"] in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"} and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never
         # return to a search or a recommendation prompt.
         from . import recipe_trials
         from ecodata.algorithms.dynamic_regime_selection import _policy_predictions
         from ecodata.algorithms.group_optimization import Blend
         frozen = dict(predictions)
+        if graph_trials is not None:
+            frozen.update({k:v[0] for k,v in graph_trials.cache.items()})
         for key, spec in report["group_optimization"]["recipes"].items():
             a,b = spec["parents"]
             frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])

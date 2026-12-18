@@ -33,7 +33,7 @@ def materialize(values, recipes, needed):
             values[key] = blend_fields(values[a], values[b], recipe["weight"])
 
 
-def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction):
+def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction, *, graph_trials=None):
     """Use discovery only to optimize. Veto each frozen choice once on other blocks."""
     from .dynamic_regime_selection import evaluate_condition, _best_candidate_on_mask
     original = list(preds)
@@ -67,12 +67,20 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
         loss = scores[global_id]["RMSE"]
         entry["failures"] = int(np.count_nonzero(
             np.abs(preds[global_id][train]-truth[train]) > np.abs(preds[base][train]-truth[train])+1e-6))
+        # New graphs see only development losses. Never select an alternative
+        # after observing this group's validation score.
+        if graph_trials is not None and incumbent >= loss*(1-margin) and incumbent > 0:
+            extra = graph_trials(entry,features,train,truth,original,budget)
+            preds.update(extra)
+            if extra:
+                best,scores = _best_candidate_on_mask(preds,truth,train,original+list(extra),baseline_id=base)
+                incumbent = scores[best]["RMSE"]
         # Keep successful groups. For the others fit convex combinations of the
         # strongest graph with up to three alternative graph outputs.
         if incumbent >= loss*(1-margin) and incumbent > 0:
             anchor = best
             a = np.asarray(preds[anchor][train],float)
-            others = sorted((k for k in original if k!=anchor),key=lambda k:scores[k]["RMSE"])
+            others = sorted((k for k in scores if k!=anchor),key=lambda k:scores[k]["RMSE"])
             for other in others[:MAX_ROUNDS]:
                 b = np.asarray(preds[other][train],float)
                 diff = a-b
@@ -96,7 +104,11 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
             return choose(global_id,"no_local_gain")
         ref = truth[val]
         previous = (preds[global_id][val]-ref)**2
-        candidate = (preds[best][val]-ref)**2
+        try:
+            candidate = (preds[best][val]-ref)**2
+        except (ValueError,KeyError,RuntimeError,OSError) as exc:
+            entry["validation_error"] = str(exc)[:200]
+            return choose(global_id,"invalid_validation_output")
         _, ids = np.unique(blocks[val],return_inverse=True)
         wins = np.mean(np.bincount(ids,weights=candidate)<=np.bincount(ids,weights=previous))
         old, new = float(np.sqrt(previous.mean())),float(np.sqrt(candidate.mean()))

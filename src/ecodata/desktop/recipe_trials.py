@@ -107,6 +107,33 @@ def combine(aligned, variable, steps):
     return output, evidence
 
 
+def resolution_floor(variable,unit):
+    # Numerical equivalence only. Units without a documented scale use the conservative default.
+    key = str(variable).lower()
+    families = (
+        (("temperature","temp2","t2m","tas"),{"K":1e-6,"degC":1e-6,"°C":1e-6}),
+        (("precip","rain","runoff","evap"),{"mm":1e-8,"mm/day":1e-8,"m":1e-11}),
+        (("pressure","psfc"),{"Pa":1e-5,"hPa":1e-7}),
+        (("humidity","moisture"),{"%":1e-7,"1":1e-9}),
+        (("wind","velocity"),{"m/s":1e-8,"m s-1":1e-8}),
+        (("head","elevation","water_level"),{"m":1e-9,"mm":1e-6}),
+        (("concentration","pm25","pm2.5"),{"ug/m3":1e-9,"µg/m³":1e-9,"mg/m3":1e-12}),
+    )
+    return next((units[unit] for names,units in families if unit in units and
+                 any(name in key for name in names)),1e-12)
+
+
+def loss_tolerance(request,values,epsilon,policy,loss):
+    request = request or {}
+    floor = resolution_floor(request.get("variable"),request.get("unit"))
+    epsilon = min(epsilon,float(np.finfo(np.float32).eps))
+    magnitude = float(np.linalg.norm(values.astype(float))/np.sqrt(values.size))
+    absolute = max(floor,2*epsilon*magnitude)
+    relative = max(2*epsilon,1e-9)*abs(loss)
+    normalized = absolute * sum(w/policy["scales"][k] for k,w in policy["weights"].items())
+    return absolute,relative,max(policy["delta"],policy["roundoff_tolerance"],normalized+relative)
+
+
 def score(candidate, baseline, truth, reference, *, retained, request=None):
     from ecodata.evaluation.metrics import paired_score_arrays
     # Losses are normalized. Convert the measured dtype resolution to that
@@ -127,20 +154,7 @@ def score(candidate, baseline, truth, reference, *, retained, request=None):
     measured = [aggregate([dict(fold_id="group", status="PASS", metrics=metrics)], policy, ["group"])
                 for metrics in observed]
     gain = common_gain(*measured, policy)
-    variable = str((request or {}).get("variable","")).lower()
-    unit = (request or {}).get("unit","")
-    if "temperature" in variable and unit in ("K","degC","°C"):
-        floor = 1e-6
-    elif ("precip" in variable or "rain" in variable) and unit in ("mm","mm/day"):
-        floor = 1e-8
-    else:
-        floor = 1e-12
-    epsilon = min(epsilon,float(np.finfo(np.float32).eps))
-    magnitude = float(np.linalg.norm(baseline[expected].astype(float))/np.sqrt(expected.sum()))
-    absolute = max(floor,2*epsilon*magnitude)
-    relative = max(2*epsilon,1e-9)*abs(gain["baseline_loss"])
-    normalized = absolute * sum(w/policy["scales"][k] for k,w in policy["weights"].items())
-    tolerance = max(policy["delta"],policy["roundoff_tolerance"],normalized+relative)
+    absolute,relative,tolerance = loss_tolerance(request,baseline[expected],epsilon,policy,gain["baseline_loss"])
     result = dict(candidate=observed[0], baseline=observed[1], count=int(expected.sum()), reference=reference,
                   candidate_loss=gain["candidate_loss"], baseline_loss=gain["baseline_loss"],
                   baseline_median=float(np.median(baseline[expected])),
@@ -202,6 +216,13 @@ def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
                "insufficient_fusion_score_support": "缺少双源同时有效、参考值未进入融合输入的配对时刻",
                "insufficient_score_support": "缺少能在相同位置比较方案与单源基线的参考值"}
     report["feedback"] = audit_feedback(report, scores)
+    if report["feedback"]["action"]=="check_reference":
+        report["reference_check"] = dict(scored=report["scored"],unscored=report["unscored"],
+            required="finite independent reference and single-source predictions at matching coordinates",
+            status="BLOCKED",missing_rules=sorted(missing))
+    if report["feedback"]["action"]=="expand_sample":
+        report["feedback"]["limits"] = report.get("sampling_limits",[])
+        report["feedback"]["exhausted"] = not report.get("remaining_after_review",0)
     return dict(status=report["status"], basis=basis, count=sum(item["count"] for item in scores),
                 checks=["fixed_alignment_gap_fusion_trial"], acceptance_sampling=report, sampled_scores=scores,
                 reason="；".join(reasons[code] for code in sorted(missing)) if report["status"] == "pending" else "")

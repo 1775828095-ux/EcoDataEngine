@@ -71,7 +71,7 @@ def pareto_comparison(rankings):
 
 
 def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *, source_indices, regime_key=None,
-               include_native=True, digest_cache=None, persist_scores=True):
+               include_native=True, digest_cache=None, persist_scores=True, group_history=None):
     """Common real paired-series mutation and product export, no selection policy."""
     from pathlib import Path
     import json
@@ -100,7 +100,8 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
             from ecodata.core.exceptions import EcoDataError
             local = folder / "mutation" / f"station-{index}"
             try:
-                report, grouped = evaluate(frame, station, request, local, api_key=regime_key, progress=progress)
+                report, grouped = evaluate(frame, station, request, local, api_key=regime_key, progress=progress,
+                                           **({"history":group_history} if group_history else {}))
             except (ValueError, OSError, KeyError, EcoDataError) as exc:
                 report, grouped = dict(verdict="UNAVAILABLE", reason=str(exc)), None
             station["regime_decision"] = report["verdict"]
