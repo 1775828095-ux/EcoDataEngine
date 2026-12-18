@@ -1025,6 +1025,8 @@ def run_dynamic_regime_workflow(
     discovery_reserve=None,
     adaptive_sampling: bool = False,
     independent_groups: bool = False,
+    graph_trials=None,
+    global_retry_ids=(),
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
@@ -1149,7 +1151,8 @@ def run_dynamic_regime_workflow(
                 baseline_id=base,budget=budget,seed=seed)
         if fitted_tree.condition is not None:
             fitted_tree,local = optimize(fitted_tree,X_obs,predictions,y_arr,blocks,
-                                        disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction)
+                                        disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction,
+                                        graph_trials=graph_trials)
     pruned_tree, pruned_log = prune_honest_tree(
         fitted_tree,
         X_obs,
@@ -1271,6 +1274,11 @@ def run_dynamic_regime_workflow(
                 min_relative_gain=min_relative_gain,min_block_win_fraction=min_block_win_fraction,
                 max_boundary_jump_ratio=max_boundary_jump_ratio,prune_on_boundary_jump=prune_on_boundary_jump)
             pruned_log.extend(extra_log)
+    # Freeze a uniform retry before looking at any confirmation losses.
+    # Never switch to it on failure of an already frozen split.
+    uniform_retry = pruned_tree.condition is None and global_best_id in global_retry_ids
+    if uniform_retry:
+        pruned_tree = RegimeNode(node_id="global_retry", candidate_id=global_best_id)
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 
@@ -1316,7 +1324,11 @@ def run_dynamic_regime_workflow(
     active_candidates = sorted({str(c) for c in dyn_cands[conf_mask] if c is not None})
     is_collapsed_to_single = len(active_candidates) <= 1 or pruned_tree.condition is None
 
-    if is_collapsed_to_single:
+    if uniform_retry:
+        original = _metrics_from_errors(predictions[base], y_arr, conf_mask)
+        verdict = ("GLOBAL_RETRY_VALIDATED" if global_metrics["RMSE"] < original["RMSE"]
+                   else "GLOBAL_RETRY_FAILED")
+    elif is_collapsed_to_single:
         verdict = "PRUNED_TO_GLOBAL"
     elif (
         dynamic_metrics["RMSE"] < global_metrics["RMSE"]

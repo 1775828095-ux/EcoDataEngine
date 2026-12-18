@@ -75,7 +75,18 @@ def candidate_options(result):
     """List scored candidates with a saved path for deploying the exact graph."""
     from .output_review import search_alignment, searches
     options = []
+    def add_default(task, delivery, product):
+        from .output_review import delivery_card
+        if product and Path(product).is_file() and scored_metrics(delivery["metrics"]):
+            card = delivery_card(task,delivery,"NetCDF")
+            options.append(dict(task=task, key="regime.dynamic_partition", rank=1, phase="grouped",
+                metrics=card["metrics"], steps=card["steps"], title=card["title"],
+                source_type=card["source_type"], parameters={}, selected=True, trial=False,
+                reference_basis=delivery["basis"], product=product, default_product=product,
+                trace=card["steps"]))
     for task, search in searches(result).items():
+        if delivery := search.get("group_delivery"):
+            add_default(task, delivery, search.get("default_product"))
         if not search.get("search_folder"):
             continue
         folder = Path(search["search_folder"])
@@ -94,6 +105,7 @@ def candidate_options(result):
                 rank=row["rank"], metrics=score, steps=steps, title=plan_name(steps, row["family"]),
                 source_type=FAMILY_NAMES.get(row["family"], "来源待核验"), parameters=row.get("parameters", {}),
                 selected=row["selected"], phase=row["phase"],
+                comparison_product=search.get("default_product"),
                 reference_basis=search.get("evidence", {}).get("reference_basis", "UNKNOWN")))
     for group in result.get("original_report", ()):
         if not isinstance(group, dict) or not isinstance(group.get("report"), list):
@@ -102,7 +114,9 @@ def candidate_options(result):
             run = detail.get("mutation_search") or {}
             best = run.get("best") or {}
             default = run.get("product")
-            chosen = run.get("candidate_product") or default
+            if delivery := run.get("group_delivery"):
+                add_default(f"{group['task']} · 站点 {run['station']}",delivery,default)
+            chosen = run.get("candidate_product") or (None if run.get("group_delivery") else default)
             review = run.get("recommendation_review") or {}
             if (not default or not chosen or not Path(chosen).is_file() or not Path(default).is_file()
                     or not scored_metrics(best.get("metrics") or {})
@@ -168,7 +182,7 @@ def export_station_candidate(row, destination):
     return write_candidate_archive(chosen, report, dict(executed_steps=row["trace"]), destination)
 
 
-def export_evaluated_candidate(folder,key,destination):
+def export_evaluated_candidate(folder,key,destination, *, comparison_product=None):
     """Deploy a user-chosen, passed graph; keep the default engineering ZIP intact."""
     from ecodata.core.temporary import TemporaryDirectory
     import hashlib,math
@@ -197,6 +211,8 @@ def export_evaluated_candidate(folder,key,destination):
         raw=path.read_bytes()
         if hashlib.sha256(raw).hexdigest()!=record['sha256']:raise ValueError('候选输入指纹已变化，不能复用旧评分')
         inputs.append(SearchInput(record['filename'],record['role'],raw,record.get('metadata')))
+    if comparison_product:
+        protected.add(Path(comparison_product).resolve())
     if destination in protected or destination.is_relative_to(folder):
         raise ValueError('不能覆盖搜索证据或输入')
     with TemporaryDirectory(prefix='ecodata-candidate-') as temporary:
@@ -204,14 +220,14 @@ def export_evaluated_candidate(folder,key,destination):
         if receipt.get('status','PASS')!='PASS':raise ValueError('所选方案产品未通过质量核验')
         import numpy as np
         import xarray as xr
-        with xr.open_dataset(folder/'product.nc') as default,xr.open_dataset(receipt['product']) as chosen:
+        with xr.open_dataset(comparison_product or folder/'product.nc') as default,xr.open_dataset(receipt['product']) as chosen:
             from ecodata.evaluation.metrics import align_score_fields
             right,left=align_score_fields(chosen[protocol['request']['variable']],default[protocol['request']['variable']])
             values=right.values.astype(float)-left.values.astype(float);finite=values[np.isfinite(values)]
             comparison=dict(same_values=bool(np.array_equal(left.values,right.values,equal_nan=True)),
                 max_abs_difference=float(np.max(np.abs(finite))) if len(finite) else None,
                 scope='同一输入上的产品数值差异，不是独立精度评价')
-        report=dict(selection='USER_SELECTED',automatic_winner=summary['best']['key'],chosen_key=key,
+        report=dict(selection='USER_SELECTED',automatic_winner='regime.dynamic_partition' if comparison_product else summary['best']['key'],chosen_key=key,
             validation_metrics=selected['metrics'],reference_basis=summary['selection_comparison'].get('selection_reference_basis',summary['selection_comparison']['reference_basis']),
             same_evaluation_support=True,original_engineering_archive_changed=False,native_writeback=False,native_model_executed=False,
             note='所选方案的数据产品；不替换默认工程包，不代表独立实测精度提升',deployment=receipt,
@@ -268,6 +284,12 @@ def describe(result):
         return recipe_name([operation])
 
     for task, search in searches.items():
+        if delivery := search.get("group_delivery"):
+            from .output_review import delivery_card
+            card = delivery_card(task, delivery, "NetCDF")
+            lines.extend(["",f"{task} · {card['title']} · {card['source_type']}",
+                          f"复核 RMSE {card['metrics']['RMSE']:.4g}。{card['reason']}"])
+            continue
         best = search["best"]
         evidence = search["evidence"]
         records = search["selected_graph"]["records"]

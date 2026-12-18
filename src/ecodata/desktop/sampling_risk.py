@@ -279,18 +279,32 @@ def evaluate_revision_sample(population, unit, test, scope):
             probability = float(20 * len(failures) < population)
     else:
         best_possible = stratified_posterior(sizes, (quota, quota), (0, 0)) if quota else None
-        for pair in zip(*queues):
-            for stratum, index in enumerate(pair):
-                inspect(index, stratum)
+        # Keep the first random draw unchanged. Extend the same frozen
+        # strata, never substituting a new unit for a failed measurement.
+        ceiling = tuple(min(n, 2 * BAYESIAN_CHECKPOINT) for n in sizes)
+        limits = [tuple(map(len, queues))]
+        used = [0, 0]
+        while quota:
+            for k, queue in enumerate(queues):
+                if used[k] < len(queue):
+                    inspect(queue[used[k]], k)
+                    used[k] += 1
+            failed_counts = [item["failed"] for item in strata]
             if not unscored:
-                probability = stratified_posterior(sizes, [item["scored"] for item in strata],
-                                                   [item["failed"] for item in strata])
+                probability = stratified_posterior(sizes, used, failed_counts)
                 if probability >= BAYESIAN_TARGET:
                     break
-                if failures:
-                    optimistic = stratified_posterior(sizes, (quota, quota), [item["failed"] for item in strata])
-                    if optimistic < BAYESIAN_TARGET:
-                        break
+                if failures and stratified_posterior(sizes, ceiling, failed_counts) < BAYESIAN_TARGET:
+                    break
+            if tuple(used) != limits[-1]:
+                continue
+            if unscored or tuple(used) == ceiling:
+                break
+            target = tuple(min(cap, 2*n) for cap,n in zip(ceiling,used))
+            queues[0].extend(rng.sample(sorted(participating.difference(queues[0])),target[0]-used[0]))
+            queues[1].extend(sample_other_units(population, participating.union(queues[1]),target[1]-used[1],rng))
+            limits.append(target)
+            best_possible = stratified_posterior(sizes, target, (0,0))
     passed = probability is not None and not unscored and probability >= BAYESIAN_TARGET
     insufficient = best_possible is not None and best_possible < BAYESIAN_TARGET
     return dict(status="checked" if passed else "pending" if tuning or unscored or not checked or insufficient else "failed",
@@ -302,6 +316,7 @@ def evaluate_revision_sample(population, unit, test, scope):
                 unscored=len(unscored), unscored_units=unscored, inspected_indices=checked,
                 posterior_probability=None if unscored else probability, posterior_target=BAYESIAN_TARGET,
                 rejectable_share=0.05, revision_required=False, strata=strata,
+                sampling_limits=[] if tuning or census else limits, remaining_after_review=population-len(checked),
                 development_only=tuning, census=census, best_possible_probability=best_possible)
 
 

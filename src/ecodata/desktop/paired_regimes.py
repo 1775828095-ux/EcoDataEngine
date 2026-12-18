@@ -21,7 +21,7 @@ def observable_features(rows, clock, background):
     return features
 
 
-def evaluate(frame, station, request, directory, *, api_key, progress=None):
+def evaluate(frame, station, request, directory, *, api_key, progress=None, history=None):
     protocol = station["paired_protocol"]
     variable = request["variable"]
     if request.get("temporal_semantics", "instantaneous") not in ("instantaneous", "accumulation", "mean"):
@@ -87,58 +87,77 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
             descriptions[correction] = dict(groups=option["proposed_groups"],steps=option["steps"])
     options = [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]
     candidate_graphs = {}
-    if options:
-        from ecodata.algorithms.paired_station_search import predict_partition
-        from ecodata.algorithms.registered_graph import graph_signature
-        from ecodata.core.exceptions import EcoDataError
-        columns = ["station","grid_time","background"] + [c for c in ("latitude","longitude") if c in rows]
-        semantics = request.get("temporal_semantics", "instantaneous")
-        if semantics != "instantaneous":
-            if not protocol.get("intervals_verified") or protocol.get("temporal_semantics") != semantics:
-                raise ValueError("Grouped interval predictions require verified matching time support")
-            columns.extend(["interval_start", "interval_end"])
-            if "temporal_semantics" in rows:
-                columns.append("temporal_semantics")
-        query = rows.set_index("grid_time").loc[clock].rename_axis("grid_time").reset_index()[columns]
-        keys = pd.MultiIndex.from_frame(query[["station","grid_time"]])
-        seen = set()
-        for option in options:
-            graph = option["graph"]
-            key = graph_signature(graph)
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                values = predict_partition(graph, training, query, variable,
-                                           request["unit"], temporal_semantics=semantics,
-                                           nonnegative=request.get("nonnegative")).reindex(keys).to_numpy(float)
-                if request.get("nonnegative") and np.any(values < 0):
-                    raise ValueError("Negative output violates declared contract")
-                if not np.isfinite(values).all():
-                    raise ValueError("Incomplete application coverage")
-                if not any(np.array_equal(values, old) for old in predictions.values()):
-                    predictions[key] = values
-                    candidate_graphs[key] = graph
-                    descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
-            except (ValueError, KeyError, EcoDataError) as exc:
-                rejected[key] = str(exc)
-    if len(predictions) < 2:
+    from ecodata.algorithms.paired_station_search import predict_partition
+    from ecodata.algorithms.registered_graph import graph_signature
+    from ecodata.core.exceptions import EcoDataError
+    columns = ["station","grid_time","background"] + [c for c in ("latitude","longitude") if c in rows]
+    semantics = request.get("temporal_semantics", "instantaneous")
+    if semantics != "instantaneous":
+        if not protocol.get("intervals_verified") or protocol.get("temporal_semantics") != semantics:
+            raise ValueError("Grouped interval predictions require verified matching time support")
+        columns.extend(["interval_start", "interval_end"])
+        if "temporal_semantics" in rows:
+            columns.append("temporal_semantics")
+    query = rows.set_index("grid_time").loc[clock].rename_axis("grid_time").reset_index()[columns]
+    keys = pd.MultiIndex.from_frame(query[["station","grid_time"]])
+    from types import SimpleNamespace
+    from .group_graph_trials import GraphTrials, station_seeds
+    from .station_recommendation import fit_graph_history
+    from ecodata.algorithms.paired_station_search import station_training_minimum, infer_nonnegative
+    positive = infer_nonnegative(variable,unit=request["unit"],explicit=request.get("nonnegative"))
+    seeds = list(station_seeds(positive))
+    support = {}
+    def execute(key, graph):
+        option = dict(graph=graph,time_matching=request.get("time_matching"))
+        fit = fit_graph_history(SimpleNamespace(fitting_history=history or {}),training,
+            dict(request,recommended_graphs=[option],recommended_recipes=[]),option,query,station_training_minimum)
+        if pd.DatetimeIndex(fit.grid_time).normalize().intersection(clock[sealed].normalize()).size:
+            raise ValueError("Training supplement overlaps sealed dates")
+        series = predict_partition(graph,fit,query,variable,request["unit"],
+            temporal_semantics=semantics,nonnegative=positive)
+        values = series.reindex(keys).to_numpy(float)
+        if not np.isfinite(values).all() or (positive and (values<0).any()):
+            raise ValueError("Missing or physically invalid station predictions")
+        candidate_graphs[key] = graph
+        predictions[key] = values
+        support[key] = dict(training_pairs=len(fit),added_pairs=len(fit)-len(training),
+                            routes=series.attrs.get("execution_routes",[]))
+        return values[eligible],support[key]
+
+    for option in [*options,*(dict(graph=g) for g in seeds[:2])]:
+        graph = option["graph"]
+        key = graph_signature(graph)
+        if key in predictions or key in rejected:
+            continue
+        try:
+            execute(key,graph)
+            descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
+        except (ValueError,KeyError,ImportError,RuntimeError,EcoDataError) as exc:
+            rejected[key] = str(exc)
+    if len(predictions)<2:
         raise ValueError("No distinct complete frozen candidates on this cohort")
+    trials = GraphTrials(variable,request["unit"],1,execute,[*candidate_graphs.values(),*seeds],
+        positive=positive,api_key=api_key,progress=progress,
+        context=dict(temporal_semantics=semantics,role="station_background",
+                     training_pairs=len(training),additional_pairs_by_method={m:len(v) for m,v in (history or {}).items()}))
     scored = {k: v[eligible] for k, v in predictions.items()}
     report = recommend_regime_plan(
         features.loc[eligible].reset_index(drop=True), scored, obs[eligible], days[eligible],
         confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
         candidate_descriptions={k:descriptions[k] for k in predictions},
-        initial_classification=request.get("initial_classification"),
+        graph_trials=trials,initial_classification=request.get("initial_classification"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     report["candidate_graph_key"] = cid
+    report["candidate_steps"] = station["best"].get("steps") or [
+        row["operation"] for row in station["best"].get("trace", ()) if "operation" in row]
     report["candidate_graphs"] = candidate_graphs
     report["excluded_graphs"] = rejected
+    report["graph_support"] = support
     report["reference_basis"] = request.get("reference_basis", "held_out_station_measurements")
     report["deployment_scope"] = "observed station locations and application timestamps only"
     product = None
-    if report["verdict"] == "DYNAMIC_VALIDATED":
+    if report["verdict"] in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"}:
         from ecodata.algorithms.group_optimization import materialize
         mixes = report.get("group_optimization",{}).get("recipes",{})
         materialize(predictions,mixes,mixes)
@@ -162,6 +181,9 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         apply_recommendation_isolation(gate, isolation)
         report["delivery_review"] = gate
         if gate["recommended"]:
+            difference = values.reshape(-1)[eligible & sealed] - obs[eligible & sealed]
+            report["confirmation_metrics"] = dict(count=len(difference),
+                RMSE=float(np.sqrt(np.mean(difference**2))), MAE=float(np.mean(np.abs(difference))))
             path = directory / "regime_product.nc"
             output.to_netcdf(path, engine="h5netcdf")
             with xr.open_dataset(path) as reread:

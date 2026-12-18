@@ -13,7 +13,7 @@ from rasterio.windows import Window, transform
 from ecodata.algorithms.contracts import AlgorithmContext
 from ecodata.algorithms.paired_station_search import infer_nonnegative
 from ecodata.algorithms.platform_search import platform_registry
-from ecodata.algorithms.streaming_deployment import predict_frozen, stream_frozen_graph
+from ecodata.algorithms.streaming_deployment import predict_frozen, stream_frozen_graph, _layout
 from ecodata.core.schemas import EcoDataBundle
 from ecodata.evaluation import blocked_confirmation as confirmation
 from ecodata.spatial.regridding import reconstruction_grid_input
@@ -68,18 +68,34 @@ def _summaries(scores, unit):
     return pair
 
 
-def _groups(panels, predictions, task, key, progress, geo=None):
+def _stream_graph(graph, positive):
+    """Compile only already aligned operations that commute with slicing."""
+    from ecodata.algorithms.streaming_deployment import TIME_SEPARABLE
+    ids = {"source:0":"s0","source:1":"s1"}
+    records = {f"s{i}":dict(operation="source",parents=[],parameters=dict(source=f"source{i}")) for i in range(2)}
+    for i,node in enumerate(graph["nodes"]):
+        op = node["algorithm"]
+        if op not in TIME_SEPARABLE or (op=="constraint.series_nonnegative" and not positive):
+            raise ValueError("Operation requires unsliced data or a different physical contract")
+        name = f"n{i}"
+        records[name] = dict(operation=op,parents=[ids[k] for k in node["parents"]],parameters=node["parameters"])
+        ids[node["id"]] = name
+    return dict(key=ids[graph["output"]],records=records)
+
+
+def _groups(panels, predictions, task, key, progress, geo=None, *, execute=None,positive=False):
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from .recommendations import recommend_regime_plan
     days = pd.DatetimeIndex([p[0].split('/')[0] for p in panels]).normalize()
     unique = days.unique().sort_values()
     if len(unique) < 6:
         return dict(verdict='UNAVAILABLE', development_days=len(unique))
-    rows, dates, truth = [], [], []
+    rows, dates, truth, locations = [], [], [], []
     preds = {k: [] for k in predictions}
     for i, (_, inputs, reference) in enumerate(panels):
         valid = np.flatnonzero(np.isfinite(reference))
         pos = valid[np.linspace(0, len(valid)-1, min(64,len(valid)), dtype=int)]
+        locations.append(pos)
         rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs],
             extra=geo(panels[i][0],reference.shape,pos) if geo else None))
         dates.extend([days[i]] * len(pos))
@@ -87,11 +103,18 @@ def _groups(panels, predictions, task, key, progress, geo=None):
         for name, values in predictions.items():
             preds[name].extend(values[i].flat[pos])
     dates = pd.DatetimeIndex(dates)
+    from .group_graph_trials import GraphTrials, grid_family_seeds
+    def evaluate(key,graph):
+        values = execute(key,_stream_graph(graph,positive))
+        return np.concatenate([v.flat[p] for v,p in zip(values,locations,strict=True)]),dict(frames=len(values))
+    trials = GraphTrials(task["quantity"],task["unit"],2,evaluate,grid_family_seeds(),positive=positive,
+        api_key=key,progress=progress,continuation=task.get("search_after_rejection"),
+        context=dict(role="aligned_grids",requires_time_separability=True)) if execute else None
     return recommend_regime_plan(pd.concat(rows, ignore_index=True), {k:np.asarray(v) for k,v in preds.items()},
         truth, dates.astype(str).tolist(), confirmation_mask=dates >= unique[-len(unique)//3],
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
-        task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
-        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress)
+        task_id='windowed_grid_fusion', graph_trials=trials, candidate_descriptions={k:[k] for k in preds},
+        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress, review_unit=task['unit'])
 
 
 def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key):
@@ -123,9 +146,23 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
                        for d in arr.dimensions)):
             return None
     dev, sealed = _partition(task, a, b, window, times)
-    frames = min(4, budget // (cells * 256))
+    # Whole-frame operators need their original support. Pointwise DAGs and
+    # finite-radius medians can use bounded strips even if one slab is too big.
+    frames = max(1,min(4, budget // (cells * 256)))
+    rows_per_chunk = budget // (a.width * 256)
+    def strip_size(graph):
+        full, halo = _layout(graph)
+        if full:
+            if cells * 512 > budget:
+                raise ValueError("Whole spatial frame exceeds the filter memory budget")
+            return None
+        if rows_per_chunk >= a.height:
+            return None
+        if rows_per_chunk-2*halo<3:
+            raise ValueError("Insufficient memory for the registered spatial halo")
+        return rows_per_chunk-2*halo
     folder.mkdir(exist_ok=True, parents=True)
-    if frames < 1 or shutil.disk_usage(folder).free < ref.size * ref.dtype.itemsize + 2**26:
+    if rows_per_chunk < 3 or shutil.disk_usage(folder).free < ref.size * ref.dtype.itemsize + 2**26:
         raise ValueError('单帧工作内存或网格输出磁盘空间不足')
     if progress:
         progress('大网格按时空块抽样选优，确认时段保持封存')
@@ -184,23 +221,21 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     if any(not np.isfinite(p[2]).any() for p in panels):
         raise ValueError('开发块缺少共同参考，无法公平比较方案')
     graphs = dict(primary_grid=_graph(0,positive),secondary_grid=_graph(1,positive))
+    from .recommendations import validate_graph_option
+    from ecodata.core.exceptions import EcoDataError
+    rejected = {}
     for n, proposal in enumerate(task.get('recommended_graphs', [])):
-        spec = proposal['graph']
-        nodes = spec['nodes']
-        if len(nodes) != 1 + int(positive) or spec['output'] != nodes[-1]['id']:
-            continue
-        op = nodes[0]
-        if op['parents'] != ['source:0','source:1'] or (positive and (
-                nodes[1]['algorithm'] != 'constraint.series_nonnegative'
-                or nodes[1]['parents'] != [op['id']] or nodes[1]['parameters'])):
-            continue
-        params = op['parameters']
-        if params.get('primary_index') not in (0,1):
-            continue
-        candidate = _graph(params['primary_index'],positive,params.get('primary_share'))
-        fusion = candidate['records']['f']
-        if op['algorithm'] == fusion['operation'] and params == fusion['parameters']:
-            graphs[f'recommendation_{n}'] = candidate
+        # Admit any validated chain of time-separable operations, including
+        # branches and repeated combinations. Never slice an unverified op.
+        key = f"recommendation_{n}"
+        try:
+            graph = validate_graph_option(dict(graph=proposal["graph"]),
+                dict(variable=task["quantity"],unit=task["unit"],source_count=2))["graph"]
+            candidate = _stream_graph(graph, positive)
+            strip_size(candidate)
+            graphs[key] = candidate
+        except (KeyError,TypeError,ValueError,RuntimeError,EcoDataError) as exc:
+            rejected[key] = str(exc)[:300]
     plugin = registry.get('fusion.primary_weighted_mean')
     for params in plugin.parameter_proposals(context(panels[0][1]),rng):
         i, share = params['primary_index'],params['primary_share']
@@ -209,11 +244,18 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     predictions = {k:[] for k in graphs}
     for name, inputs, truth in panels:
         ctx = context(inputs)
-        for key, graph in graphs.items():
-            values = predict(ctx,graph)
-            metrics, reason = score(values,inputs,truth)
-            if not metrics:
-                raise ValueError(reason)
+        for key, graph in list(graphs.items()):
+            try:
+                values = predict(ctx,graph)
+                metrics, reason = score(values,inputs,truth)
+                if not metrics or (positive and (values<0).any()):
+                    raise ValueError(reason or "Negative output")
+            except (KeyError,TypeError,ValueError,RuntimeError,EcoDataError) as exc:
+                if not key.startswith("recommendation_"):
+                    raise
+                rejected[key] = str(exc)[:300]
+                del graphs[key],scores[key],predictions[key]
+                continue
             scores[key].append(dict(unit=name,issue=reason,**metrics))
             predictions[key].append(values)
     uniform = min(scores,key=lambda k:np.mean([s['candidate']['RMSE'] for s in scores[k]]))
@@ -242,14 +284,23 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
                         raise ValueError(reason)
                     scores[key].append(dict(unit=name,issue=reason,**metrics))
                     predictions[key].append(values)
+    extra_branches = {}
+    def evaluate_branch(key,graph):
+        strip_size(graph)
+        values = [predict(context(inputs),graph) for _,inputs,_ in panels]
+        extra_branches[key] = graph
+        return values
     try:
-        grouping = _groups(panels,predictions,task,regime_key,progress,geo)
-    except (ValueError,KeyError,OSError) as exc:
+        grouping = _groups(panels,predictions,task,regime_key,progress,geo,execute=evaluate_branch,positive=positive)
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError,EcoDataError) as exc:
         grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
-    if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
-        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
-                                 mixes=grouping.get('group_optimization',{}).get('recipes',{}))
+    if grouping.get("verdict") in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"} and grouping.get("batch_review",{}).get("status")=="checked":
+        from ecodata.algorithms.streaming_deployment import frozen_branches
+        mixes = grouping.get('group_optimization',{}).get('recipes',{})
+        branches, mixes = frozen_branches(grouping["frozen_tree"],{**graphs,**extra_branches},mixes)
+        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],
+                                 branches=branches,grid_features=True,mixes=mixes)
         scores['dynamic'] = []
         for name, inputs, truth in panels:
             values = predict(context(inputs),graphs['dynamic'],name)
@@ -257,9 +308,25 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
             if not metrics:
                 raise ValueError(reason)
             scores['dynamic'].append(dict(unit=name,**metrics))
+    # Rank uniform retries on the same development panels as the original
+    # candidates. Local trials must remain scoped to their frozen leaves.
+    for trial_record in grouping.get("development_feedback", {}).get("graph_trials", []):
+        key = trial_record.get("key")
+        if (trial_record["status"] != "SCORED" or key not in extra_branches
+                or grouping.get("verdict") in {"GROUP_AUDIT_FAILED","GLOBAL_RETRY_FAILED"}):
+            continue
+        rows = []
+        for name, inputs, truth in panels:
+            metrics, reason = score(predict(context(inputs), extra_branches[key]), inputs, truth)
+            if not metrics:
+                trial_record["panel_failure"] = reason
+                break
+            rows.append(dict(unit=name, issue=reason, **metrics))
+        else:
+            graphs[key], scores[key] = extra_branches[key], rows
     ranking = {k:float(np.mean([s['candidate']['RMSE'] for s in rows])) for k,rows in scores.items()}
     chosen = min(ranking,key=ranking.get)
-    freeze = dict(seed=seed,development_units=[p[0] for p in panels],graphs=graphs,
+    freeze = dict(seed=seed,rejected_graphs=rejected,development_units=[p[0] for p in panels],graphs=graphs,
                   mean_block_rmse=ranking,selected=chosen,group_review=grouping,
                   candidate_origin='local_registered_pointwise_search',reference='reduced_scale_grid_proxy')
     frozen = folder/'selection_freeze.json'
@@ -284,11 +351,31 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     deployed = chosen if gate['recommended'] else 'primary_grid'
     status = 'BASELINE_RETAINED' if deployed == 'primary_grid' else 'PROXY_CONFIRMED'
     output = folder/'grid.nc'
-    receipt = stream_frozen_graph(paths,variable,graphs[deployed],output,block_frames=frames,
-        model_constraints=constraints,registry=registry,progress=progress)
+    reverse_axes = tuple(axis for axis,flag in (("lat","native_y_reversed"),("lon","native_x_reversed"))
+                         if getattr(a,flag,False))
+    receipt = stream_frozen_graph(paths,variable,graphs[deployed],output,block_frames=frames,reverse_axes=reverse_axes,
+        model_constraints=constraints,registry=registry,progress=progress,block_rows=strip_size(graphs[deployed]))
     report = dict(task=task_id,status=status,deployed=deployed,selected=chosen,accuracy_established=False,
                   assignment_counts=receipt.get('assignment_counts',{}),
-                  confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'])
+                  confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'],
+                  block_rows=receipt['block_rows'],halo_rows=receipt['halo_rows'],full_frames=receipt['requires_full_frame'])
+    from .group_delivery import pooled_metrics
+    from .output_review import collect_steps
+    deployed_graph = graphs[deployed]
+    steps = []
+    if deployed == "dynamic":
+        for graph in deployed_graph["branches"].values():
+            steps.extend(collect_steps(graph["key"],graph["records"]))
+        if deployed_graph["mixes"]:
+            steps.append("spatial.blend")
+    else:
+        steps = collect_steps(deployed_graph["key"],deployed_graph["records"])
+    family = "MULTISOURCE" if all(receipt["differs_from_sources"]) else "SINGLE_SOURCE"
+    # The best comparison source can change by tile. Never display its score as the primary.
+    score = pooled_metrics(checked) if deployed == chosen else {}
+    report.update(delivery_status=status,group_delivery=dict(default_file=output.name,
+        status=status, steps=list(dict.fromkeys(steps)), family=family, metrics=score,
+        basis="reduced_scale_grid_proxy", streamed=True, deployed=deployed))
     details = dict(report=report,gate=gate,accuracy=recipe_trials.require_external_reference(audit),
                    development_days=len(first),confirmation_days=len(last),independent_days=independent_days,
                    sampling_status=audit['status'])

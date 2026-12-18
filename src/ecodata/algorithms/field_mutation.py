@@ -284,6 +284,12 @@ class GraphMutation:
         return rebuild(sink)
 
     def options(self, spec, parents):
+        from .prior_graph_replay import SERIES_BIAS_ALGORITHMS
+        # A raw source has no preprocessing prefix. Use its bound training
+        # state; keep all replay requirements for transformed parents and
+        # leave user-specified graphs untouched.
+        if spec.id in SERIES_BIAS_ALGORITHMS and len(parents) == 1 and parents[0] in self.roots:
+            return [{}]
         local=replace(self.context,sources=tuple(EcoDataBundle(self.states[p]) for p in parents),
                       validation_reference=None)
         plugin=self.registry.get(spec.id)

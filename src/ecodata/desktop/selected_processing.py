@@ -93,7 +93,8 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 result = gap_search.run(scan,task_id,task,stage,model_id,progress)
             elif route in {"independent_grid_search","independent_alignment","native_reference_search"}:
                 backend = reference_search if route == "native_reference_search" else independent_alignment
-                result = backend.run(scan,[(task_id,dict(task,seeds=seeds))],stage,progress,model_id=model_id)
+                result = backend.run(scan,[(task_id,dict(task,seeds=seeds))],stage,progress,model_id=model_id,
+                                     **(task_regime_options if route == "independent_grid_search" else {}))
             elif task.get("action") == "fusion" and "state" in task:
                 result = run_station_batch([(task_id,task["state"],seeds)],stage,model_id,progress)
             else:
@@ -146,6 +147,9 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                             input_runtime_checks=runtime_report))
         for key, value in (result.get("grid_searches") or result.get("batch_searches") or {}).items():
             searches[key] = dict(value,backend=route or "station_search")
+            if value.get("group_delivery"):
+                searches[key]["group_delivery"] = next(row["group_delivery"] for row in report
+                    if row.get("task") == key and row.get("group_delivery"))
         files.extend((prefix+name,raw) for name,raw in result["files"])
         if "grid_product" in result:
             product = result["grid_product"]

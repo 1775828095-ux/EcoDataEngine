@@ -203,6 +203,13 @@ def convert_result_outputs(result: dict, target_format: str, variable: str | Non
 
         result["original_report"] = rename_default_file(
             result["original_report"], lambda name: converted_map.get(name, name))
+    if result.get("grid_searches"):
+        result["grid_searches"] = dict(result["grid_searches"])
+        for key, search in result["grid_searches"].items():
+            if delivery := search.get("group_delivery"):
+                name = delivery["default_file"]
+                result["grid_searches"][key] = dict(search, group_delivery=dict(
+                    delivery, default_file=converted_map.get(name, name)))
     local = dict(result.get("local", {}))
     local["artifacts"] = [*converted_artifacts, *existing_artifacts]
     local["reason"] = f"{local.get('reason', '')} 已按用户指定输出为 {target_format}。".strip()

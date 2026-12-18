@@ -19,6 +19,22 @@ def _summary(row):
         "单源最近邻补缺" if row["original_gaps"] else "保留主源")
     names = {"fusion.series_missing_fallback":"辅助源补缺","fusion.primary_weighted_mean":"主辅源加权平均"}
     steps = " → ".join(names.get(n["algorithm"],n["algorithm"]) for n in row.get("selected_graph",{}).get("nodes",[]))
+    if row.get("selected_origin") == "spatial_policy":
+        policy = row["spatial_policy"]
+        counts = policy.get("assignment_counts",{})
+        recipes = policy["group_optimization"]["recipes"]
+        def label(key):
+            if key in recipes:
+                return "分组加权（"+"、".join(label(k) for k in recipes[key]["parents"])+"）"
+            if key in {"primary","support","outside_support"}:
+                return {"primary":"主源","support":"辅助源","outside_support":"共同覆盖外保留原方案"}[key]
+            graph = policy["resolved_graphs"][key]
+            return " → ".join(names.get(n["algorithm"],n["algorithm"]) +
+                (f"（输入 {n['parameters']['primary_index']+1} 占 {n['parameters']['primary_share']:.1%}）"
+                 if n["algorithm"]=="fusion.primary_weighted_mean"
+                 and {"primary_index","primary_share"} <= n.get("parameters",{}).keys() else "")
+                 for n in graph["nodes"])
+        steps = "空间分组 " + "、".join(f"{label(k)} {n} 个单元" for k,n in counts.items() if n) if counts else "空间分组候选"
     check = row["review"]
     line = (f"{row['field']} · {result} · 配对 {row['pairs_before']} → {row['pairs_after']}。"
             f"最优候选 {steps or '无'}。")
@@ -34,7 +50,9 @@ def _summary(row):
         line += row["provider_error"] + "已转入本地对照。"
     elif row.get("agent"):
         line += f"推荐交互 {len(row['agent']['turns'])} 轮。"
-    if "selected_origin" in row:
+    if row.get("selected_origin") == "spatial_policy":
+        line += "按冻结的空间分组规则选择组合。"
+    elif "selected_origin" in row:
         line += "候选来自线上提案。" if row["selected_origin"]=="provider" else "候选来自本地算法库。"
     return line + check.get("reason","已通过分块复核。" if check.get("recommended") else "双源未通过复核。")
 
@@ -61,12 +79,15 @@ def prepare(scan, progress, *, provider=None):
         account_error = None
         def guarded(payload):
             nonlocal account_error
+            if account_error:
+                raise OSError(account_error)
             try:
                 return provider(payload)
             except (ProviderAccountError, RequestCapacityError) as exc:
                 account_error = str(exc)
                 progress(account_error + " 后续使用本地候选。")
                 raise OSError(account_error) from exc
+        guarded.supports_group_graphs = getattr(provider,"supports_group_graphs",False) is True
         for key, job in jobs.items():
             values, report = fuse(ds,job,guarded if provider and not account_error else None,progress)
             if account_error:

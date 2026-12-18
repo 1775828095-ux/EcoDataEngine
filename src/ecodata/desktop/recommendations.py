@@ -1085,6 +1085,24 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
         numeric = []
         for row in rejected:
             reports = row.get("local_holdout_review", ())
+            # The reference and control are shared by every variant. A
+            # confirmed data defect cannot be solved by another graph.
+            if any((report.get(key) or {}).get("feedback",{}).get("reference_issues")
+                   for report in reports for key in ("acceptance_sampling","diagnostic_sampling")):
+                continue
+            if (after_revision and task.get("route") == "windowed_grid_recipe"
+                    and row.get("recommendation_origin") == "platform_fallback" and reports
+                    and all(r.get("basis") == "external_accuracy_reference_required"
+                            and r.get("diagnostic_sampling", {}).get("inspected_indices")
+                            and (r.get("diagnostic_basis") == "recipe_numeric_rejected" or (
+                                r.get("diagnostic_basis") == "recipe_scoring_reference_insufficient"
+                                and r["diagnostic_sampling"].get("unscored_units")
+                                and all(unit.get("rule") in UNSCORED
+                                        for unit in r["diagnostic_sampling"]["unscored_units"])))
+                            for r in reports)):
+                # Recover only the preparation. No proxy score can release the rejected recipe.
+                numeric.append(row)
+                continue
             if (after_revision and row.get('graph') is not None and reports and
                     all(report.get('diagnostic_basis')=='recipe_numeric_rejected'
                         or report.get('basis')=='joint_grid_holdout_unavailable' for report in reports)):
@@ -1110,9 +1128,18 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
         insufficient=any(r.get('execution_release',{}).get('status')=='pending' and
                          not any(rep.get('diagnostic_basis')=='recipe_numeric_rejected'
                                  for rep in r.get('local_holdout_review',())) for r in numeric)
+        # Only carry a routing hint. Never propagate labels, thresholds,
+        # locations or a rejected candidate into a fresh optimization.
+        actions = {((rep.get(key) or {}).get("feedback") or {}).get("action") for row in numeric
+                   for rep in row.get("local_holdout_review",())
+                   for key in ("acceptance_sampling","diagnostic_sampling")}
+        hint = next((action for action in ("global_search","local_search","check_reference","expand_sample")
+                     if action in actions),None)
         admission = dict(protocol="rejected-recipe-search-v1", route=task["route"],
                          rejected_ids=[row["id"] for row in numeric],
                          status="SEARCH_ONLY", reason="insufficient_reference_exploration_only" if insufficient else "numeric_recipe_failure_not_task_incompatibility")
+        if hint:
+            admission["feedback_action"] = hint
         task["search_after_rejection"] = admission
         rows.append(dict(task=task_id, id="legal_candidate_search", steps=preparation,
                          name="合法候选变异寻优（推荐未通过）",
@@ -1789,6 +1816,7 @@ def recommend_regime_plan(
     candidate_descriptions=None,
     initial_classification=None,
     review_unit=None,
+    graph_trials=None,
     seed=20261205,
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
@@ -1830,6 +1858,12 @@ def recommend_regime_plan(
             or not np.isfinite(np.asarray(y_true)).all()):
         raise ValueError("Group comparison requires two complete predictions on the same finite cohort")
     group_log = []
+    feedback = None
+    if graph_trials is not None:
+        from .group_graph_trials import development_feedback
+        predictions = dict(predictions)
+        feedback = development_feedback(X_obs[obs_cols],predictions,y_true,base,sample,budget,graph_trials)
+        candidate_ids = list(predictions)
 
     payload = {
         "stage": "regime_partition",
@@ -1924,6 +1958,10 @@ def recommend_regime_plan(
             proposed_tree = None
             rule_origin = "sklearn_fallback"
 
+    if feedback and feedback["action"]=="local_search" and not respect_explicit_leaves:
+        proposed_tree = RegimeNode(node_id="localized",candidate_id=base,condition=feedback["condition"],
+            left=RegimeNode(node_id="left",candidate_id=base),right=RegimeNode(node_id="right",candidate_id=base))
+        rule_origin = "localized_discovery_failures"
     sampled_fit = None
     if refine_groups:
         sampled_fit = np.zeros(len(discover), dtype=bool)
@@ -1985,15 +2023,24 @@ def recommend_regime_plan(
         fallback_to_honest_sklearn_on_collapse=not respect_explicit_leaves,
         discovery_reserve=reserve,
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
+        graph_trials=graph_trials,
+        global_retry_ids=tuple(t["key"] for t in (feedback or {}).get("graph_trials", [])
+                               if t["status"] == "SCORED" and review_unit is not None),
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
     )
-    if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
+    if graph_trials is not None:
+        receipts.extend(graph_trials.receipts)
+        report["group_recommendation_calls"] = graph_trials.calls
+        report["development_feedback"] = feedback
+    if report["verdict"] in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"} and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never
         # return to a search or a recommendation prompt.
         from . import recipe_trials
         from ecodata.algorithms.dynamic_regime_selection import _policy_predictions
         from ecodata.algorithms.group_optimization import Blend
         frozen = dict(predictions)
+        if graph_trials is not None:
+            frozen.update({k:v[0] for k,v in graph_trials.cache.items()})
         for key, spec in report["group_optimization"]["recipes"].items():
             a,b = spec["parents"]
             frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])
