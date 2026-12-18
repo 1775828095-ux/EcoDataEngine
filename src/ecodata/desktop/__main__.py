@@ -897,7 +897,9 @@ class Window(QMainWindow):
                 self.wrf_nomination_view.appendPlainText(str(error))
                 self.search_button.setText('重新开始小样本推荐')
                 self.search_button.setEnabled(True)
-            if self.tabs.currentIndex()==2 and self.result is None:
+            if self.decision_model == "modflow6" and self.modflow_prepared:
+                self.tabs.setCurrentIndex(1)
+            elif self.tabs.currentIndex()==2 and self.result is None:
                 self.result_cards.render_selection([dict(
                     title='转换未完成' if self.conversion_only.isChecked() else '本地处理未完成 · 未选出算法',
                     reason='尚未生成通过核验的转换产品，请查看具体缺项。' if self.conversion_only.isChecked() else '本次没有可用评分。请到第二步「处理依据与方案」查看失败原因。')])
@@ -924,6 +926,8 @@ class Window(QMainWindow):
         self.page_label.clear()
 
     def reset_target(self,*_):
+        self.modflow_prepared=None
+        self.modflow_solve=None
         if self.scan is not None:
             self.scan.pop("_model_preprocessing_permission", None)
         self.present_issues([])
@@ -1031,6 +1035,18 @@ class Window(QMainWindow):
             self.browse_file()
             if not self.path.text().strip():return
         if self.decision_model is None:raise ValueError("请选择需要接收处理结果的目标模型")
+        if self.decision_model == "modflow6":
+            from .modflow6 import prepare
+            path = self.path.text().strip().strip('"').strip("'")
+            self.reset_presentation()
+            self.reset_path()
+            key = self.workflow_api_key() if not self.mock.isChecked() else ""
+            def inspect_grid(log):
+                scan, metrics = self.scanner.scan(path, log, shallow=True)
+                provider = s.prepared_graph_provider(key,log) if key else None
+                return scan, metrics, prepare(scan, log, provider=provider)
+            self.work(inspect_grid, self.show_modflow_scan)
+            return
         if self.conversion_only.isChecked():
             if self.decision_model=='data_only':raise ValueError('仅转换需要选择目标模型；仅融合请选择仅数据处理')
             self.reset_presentation()
@@ -1454,12 +1470,16 @@ class Window(QMainWindow):
         menu.exec(self.model_button.mapToGlobal(self.model_button.rect().bottomLeft()))
 
     def set_decision_model(self, model_id):
-        if model_id=='data_only':self.conversion_only.setChecked(False)
+        if model_id in ('data_only','modflow6'):self.conversion_only.setChecked(False)
         if model_id==self.decision_model:
             return
+        if 'modflow6' in (model_id, self.decision_model):
+            self.reset_path()
+        for widget in (self.conversion_only, self.replay_button, self.regime_button):
+            widget.setVisible(model_id != 'modflow6')
         self.reset_presentation()
         self.decision_model=model_id
-        show_constraints = (not self.conversion_only.isChecked()) and (model_id is not None)
+        show_constraints = (not self.conversion_only.isChecked()) and model_id not in (None, 'modflow6')
         self.target_grid_row.setVisible(show_constraints)
         self.target_time_row.setVisible(show_constraints)
         self.target_fmt_row.setVisible(show_constraints)
@@ -1492,6 +1512,30 @@ class Window(QMainWindow):
         self.target_grid_row.setVisible(show_constraints)
         self.target_time_row.setVisible(show_constraints)
         self.target_fmt_row.setVisible(show_constraints)
+
+    def show_modflow_scan(self, value):
+        from .modflow6_solver import installed_solver
+        self.scan, self.scan_metrics, self.modflow_prepared = value
+        self.clear_recommendation_cards()
+        for text in self.modflow_prepared[-1]:
+            label = QLabel(text)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            self.recommend_cards.addWidget(label)
+        outputs = ["水头"]
+        models = getattr(self.modflow_prepared[0], "models", ())
+        if "gwt" in models:
+            outputs.append("浓度")
+        if "gwe" in models:
+            outputs.append("温度")
+        self.modflow_solve=QCheckBox("同时运行本机 MODFLOW 6，导出" + "、".join(outputs) + "和对应收支")
+        if not installed_solver():
+            self.modflow_solve.setEnabled(False)
+            self.modflow_solve.setText("仅导出输入。可设置 ECODATA_MF6_EXE 为本机求解器绝对路径后重启。")
+        self.recommend_cards.addWidget(self.modflow_solve)
+        self.recommendation_status.setText("MODFLOW 6 · 请核对输入与边界，点击「继续处理」生成模型输入。")
+        self.search_button.setEnabled(True)
+        self.tabs.setCurrentIndex(1)
 
     def show_conversion_scan(self,value):
         self.scan,self.scan_metrics=value
@@ -1781,6 +1825,9 @@ class Window(QMainWindow):
 
     def refresh_recommendation_action(self):
         from .release_gate import selectable
+        if self.decision_model == "modflow6":
+            self.search_button.setEnabled(self.modflow_prepared is not None and self.thread is None)
+            return
         if self.conversion_only.isChecked():
             return
         busy=self.recommendation_review_busy
@@ -2604,6 +2651,19 @@ class Window(QMainWindow):
     def continue_recommendations(self):
         if self.recommendation_review_busy or self.thread is not None:
             raise ValueError('后台检查和补充推荐尚未完成，请稍候。')
+        if self.decision_model == 'modflow6':
+            from .modflow6 import execute
+            scan, prepared = self.scan, self.modflow_prepared
+            if not scan or not prepared:
+                raise ValueError('请先核验 MODFLOW 6 输入')
+            self.tabs.setCurrentIndex(2)
+            self.export_button.setEnabled(False)
+            self.result = None
+            self.result_cards.reset('正在生成并核验地下水模型原生输入…', processing=True)
+            solve = self.modflow_solve.isChecked()
+            self.work(lambda log: execute(scan, prepared, log, solve=solve),
+                      lambda result: self.show_result(result, 'modflow6'), experiment_model='modflow6')
+            return
         if self.conversion_only.isChecked():
             self.execute_conversion_only()
             return
@@ -3254,6 +3314,10 @@ class Window(QMainWindow):
         self.set_candidate_options(result)
         self.export_button.setText('下载结果与检查记录')
         self.export_button.setEnabled(True)
+        if result.get("mode") == "modflow6":
+            self.result_cards.update_check(check, notice=result["local"]["reason"])
+            self.report_milestone(result["local"]["reason"])
+            return
         if self.wrf_nomination_running:
             self.wrf_nomination_running=False
             title, details = output_review.station_gap_nomination(result)
@@ -3390,6 +3454,8 @@ class Window(QMainWindow):
             return
         self.result=self.prepared=self.approved=self.plan_reply=self.review_reply=None
         self.scan=self.scanner.cached=None
+        self.modflow_prepared=None
+        self.modflow_solve=None
         self.selected={};self.candidates={}
         self.table.setRowCount(0)
         self.batch_timer.stop()

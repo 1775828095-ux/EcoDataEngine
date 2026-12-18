@@ -1,0 +1,71 @@
+{
+  "case": "synthetic single-layer GWF desktop export",
+  "input_sha256": "d67cae7ffa99e6267885676bcd4fecd5379ea96c0db5d0a7c39abdaebae2ba42",
+  "mf6_exe_sha256": "1a77461fe94bdacbb6c02f1b1fb85f5508c192fd6b39bfdd21c0d557e5423e55",
+  "flopy": "3.12.0",
+  "grid": {
+    "nlay": 1,
+    "nrow": 3,
+    "ncol": 5,
+    "delr": 100.0,
+    "delc": 100.0
+  },
+  "native_files": [
+    "ecodata.ims",
+    "ecodata.tdis",
+    "groundwater.chd",
+    "groundwater.dis",
+    "groundwater.ic",
+    "groundwater.nam",
+    "groundwater.npf",
+    "groundwater.oc",
+    "groundwater.rcha",
+    "mfsim.nam"
+  ],
+  "checks": {
+    "standardized_preprocessing": true,
+    "native_format_output": true,
+    "flopy_reload": true,
+    "official_software_read": true,
+    "official_model_run": true
+  },
+  "solver": {
+    "version": "6.8.2",
+    "normal_termination": true,
+    "final_time_days": 1.0,
+    "boundary_match": true,
+    "head_min_m": 8.0,
+    "head_max_m": 10.0,
+    "inflow_m3_day": 33.723015606843404,
+    "outflow_m3_day": 33.723132961772244,
+    "abs_budget_discrepancy_percent": 0.0003479959384787848,
+    "limit_percent": 0.1
+  },
+  "final_heads_m_north_to_south": [
+    [
+      10.0,
+      9.539534030412891,
+      9.05563147467181,
+      8.54418588143567,
+      8.0
+    ],
+    [
+      10.0,
+      9.539512681420971,
+      9.055565733101925,
+      8.544166603564015,
+      8.0
+    ],
+    [
+      10.0,
+      9.539503105884497,
+      9.055527225769447,
+      8.544145762254384,
+      8.0
+    ]
+  ],
+  "sha256": {
+    "groundwater.hds": "f21b9de1501e9139a54f98ce784510726dda72bd4206099bc7b3efe1eda94b15",
+    "groundwater.cbc": "611575ea8e7d272dca0c2ffaacad8d353bff1581f9491a6dd0373de8b6d93e55"
+  }
+}

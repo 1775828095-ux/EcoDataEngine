@@ -1,0 +1,288 @@
+{
+  "revision": "3bae4263cf89c9a3b33d17ff138c802e28b3bdef",
+  "data": "synthetic spatial fields",
+  "runs": [
+    {
+      "case": "fusion",
+      "input_sha256": "83ae3c8eb885b38747c599b82f897bce968132087af5935a2fd65b8c38610235",
+      "archive_sha256": "bc28614758d71aa501b57ae6029c2523195a97f6c8f5553eea9c716a1b1fcf9a",
+      "native_k_sha256": "7101fd69c9ffc2c9cf96d7811726bae5598502edfa8e94929430e00589656d37",
+      "solver": {
+        "version": "6.8.2",
+        "normal_termination": true,
+        "final_time_days": 1.0,
+        "boundary_match": true,
+        "head_min_m": 8.0,
+        "head_max_m": 10.0,
+        "inflow_m3_day": 37.20590134915483,
+        "outflow_m3_day": 37.233731938330855,
+        "abs_budget_discrepancy_percent": 0.07477357946819863,
+        "limit_percent": 0.1
+      },
+      "candidate_count": 1,
+      "scored": 1,
+      "field_review": {
+        "field": "hydraulic_conductivity",
+        "unit": "m/day",
+        "supplements": [
+          {
+            "file": "additional.nc",
+            "role": "support",
+            "added": 360,
+            "duplicates": 0
+          }
+        ],
+        "pairs_before": 342,
+        "pairs_after": 684,
+        "original_gaps": 36,
+        "basis": "masked_primary_recovery",
+        "default": "fusion",
+        "provider": "offline",
+        "selection_count": 98,
+        "confirmation_count": 98,
+        "overlap": 0,
+        "confirmation_sha256": "0148750569d3c4291bf48b49876d8c02475c2f3066e39fe850cbb2041ebe96cf",
+        "comparison_source": "primary",
+        "baseline": {
+          "rmse": 0.2410728873331431,
+          "mae": 0.21639126983105197,
+          "points": 98,
+          "block_rmse": 0.2402144626356924,
+          "sufficient": true
+        },
+        "selected_graph": {
+          "nodes": [
+            {
+              "id": "combine",
+              "algorithm": "fusion.series_missing_fallback",
+              "parents": [
+                "source:0",
+                "source:1"
+              ],
+              "parameters": {
+                "primary_index": 0
+              }
+            }
+          ],
+          "output": "combine"
+        },
+        "selected_origin": "registry",
+        "confirmation": {
+          "rmse": 0.037261282025037895,
+          "mae": 0.030606366694821727,
+          "points": 98,
+          "block_rmse": 0.03631583610769383,
+          "sufficient": true
+        },
+        "confirmation_baseline": {
+          "rmse": 0.2336139494391943,
+          "mae": 0.2086621612673113,
+          "points": 98,
+          "block_rmse": 0.2311940376349771,
+          "sufficient": true
+        },
+        "review": {
+          "version": "blocked_confirmation_v2_aggregate_risk",
+          "recommended": true,
+          "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+          "decision": "RECOMMEND",
+          "confirmation_used_for_search": false,
+          "confirmation_retries": 0
+        },
+        "changed_cells": 36
+      }
+    },
+    {
+      "case": "benchmark",
+      "input_sha256": "52c64916964509c388440f506b3f092704da8265d41e243aa68f0f040a414b9c",
+      "archive_sha256": "ac365c92dfd416737592a8c60a6e4344b15a46b57a0705328718f1a52e654534",
+      "native_k_sha256": "aabeaae6a15be9de6978ce5320774cc717360d091f02452535ef5034b8490b23",
+      "solver": {
+        "version": "6.8.2",
+        "normal_termination": true,
+        "final_time_days": 1.0,
+        "boundary_match": true,
+        "head_min_m": 8.0,
+        "head_max_m": 10.0,
+        "inflow_m3_day": 36.77153528423845,
+        "outflow_m3_day": 36.801423308383534,
+        "abs_budget_discrepancy_percent": 0.08124730802405848,
+        "limit_percent": 0.1
+      },
+      "candidate_count": 10,
+      "scored": 10,
+      "field_review": {
+        "field": "hydraulic_conductivity",
+        "unit": "m/day",
+        "supplements": [
+          {
+            "file": "additional.nc",
+            "role": "support",
+            "added": 360,
+            "duplicates": 0
+          }
+        ],
+        "pairs_before": 342,
+        "pairs_after": 684,
+        "original_gaps": 36,
+        "basis": "synthetic_benchmark",
+        "default": "fusion",
+        "provider": "offline",
+        "selection_count": 240,
+        "confirmation_count": 240,
+        "overlap": 0,
+        "confirmation_sha256": "463b537abbcf6a6f4871f5f103163bdc40542619c407078c1a619c96354bca93",
+        "single_source_scores": {
+          "primary": {
+            "rmse": 0.19070393879609066,
+            "mae": 0.18645231564050355,
+            "points": 240,
+            "block_rmse": 0.19027768655945576,
+            "sufficient": true
+          },
+          "support": {
+            "rmse": 0.3013253788666938,
+            "mae": 0.30000747453661997,
+            "points": 240,
+            "block_rmse": 0.3013202235345967,
+            "sufficient": true
+          }
+        },
+        "comparison_source": "primary",
+        "baseline": {
+          "rmse": 0.19070393879609066,
+          "mae": 0.18645231564050355,
+          "points": 240,
+          "block_rmse": 0.19027768655945576,
+          "sufficient": true
+        },
+        "selected_graph": {
+          "nodes": [
+            {
+              "id": "combine",
+              "algorithm": "fusion.series_missing_fallback",
+              "parents": [
+                "source:0",
+                "source:1"
+              ],
+              "parameters": {
+                "primary_index": 0
+              }
+            },
+            {
+              "id": "blend",
+              "algorithm": "fusion.primary_weighted_mean",
+              "parents": [
+                "combine",
+                "source:1"
+              ],
+              "parameters": {
+                "primary_index": 0,
+                "primary_share": 0.6
+              }
+            }
+          ],
+          "output": "blend"
+        },
+        "selected_origin": "registry",
+        "confirmation": {
+          "rmse": 0.07247310097209209,
+          "mae": 0.03139459539294506,
+          "points": 240,
+          "block_rmse": 0.06691005784726962,
+          "sufficient": true
+        },
+        "confirmation_baseline": {
+          "rmse": 0.18755890506973635,
+          "mae": 0.18468916990602216,
+          "points": 240,
+          "block_rmse": 0.1872327903583133,
+          "sufficient": true
+        },
+        "review": {
+          "version": "blocked_confirmation_v2_aggregate_risk",
+          "recommended": true,
+          "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+          "decision": "RECOMMEND",
+          "confirmation_used_for_search": false,
+          "confirmation_retries": 0
+        },
+        "changed_cells": 720
+      }
+    }
+  ],
+  "controlled_provider_not_live": {
+    "stop": "MODEL_STOPPED",
+    "development_samples": 24,
+    "registered": 134,
+    "confirmation_sent": false,
+    "turns": [
+      {
+        "turn": 1,
+        "action": "propose",
+        "request_sha256": "8fad98bb29a04916fe3c948f0994105940482ec9502510375c96528963b0cc20"
+      },
+      {
+        "turn": 2,
+        "action": "propose",
+        "request_sha256": "e26ac22b57db92f518fcb707d39a8e8ece1df901e72c00e2d3d176e77e583480"
+      },
+      {
+        "turn": 3,
+        "action": "stop",
+        "request_sha256": "823172d85e7ea5e0f124f5de49fe16c6b58349554c9cd949bdd342f2fd279b8b"
+      }
+    ],
+    "trials": [
+      {
+        "id": "prepared-ds-graph-1",
+        "graph": {
+          "nodes": [],
+          "output": "source:0"
+        },
+        "status": "REJECTED",
+        "error": "融合输出必须绑定主源和辅助源"
+      },
+      {
+        "id": "prepared-ds-graph-2",
+        "graph": {
+          "nodes": [
+            {
+              "id": "a",
+              "algorithm": "fusion.series_missing_fallback",
+              "parents": [
+                "source:0",
+                "source:1"
+              ],
+              "parameters": {
+                "primary_index": 0
+              }
+            }
+          ],
+          "output": "a"
+        },
+        "status": "PASS",
+        "scores": {
+          "rmse": 0.03366377856678302,
+          "mae": 0.027681685419022682,
+          "points": 98,
+          "block_rmse": 0.032448217794247954,
+          "sufficient": true
+        },
+        "baseline": {
+          "rmse": 0.2410728873331431,
+          "mae": 0.21639126983105197,
+          "points": 98,
+          "block_rmse": 0.2402144626356924,
+          "sufficient": true
+        },
+        "improved": true
+      }
+    ]
+  },
+  "live_attempt_before_retry_guard": {
+    "turn": 1,
+    "request_sha256": "a79e166512cf7705ebf8c8720764f3d389dcefde4f61aa29061dea6d3100cd59",
+    "error": "DeepSeek HTTP 402：账户余额不足。"
+  }
+}

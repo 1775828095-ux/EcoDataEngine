@@ -1,0 +1,697 @@
+{
+  "synthetic": true,
+  "cases": [
+    {
+      "input": "two-solutes.nc",
+      "sha256": "7d7e353f69a415c506f67e7775ba4fced702bea1e14464d6f2d8ac585552d6ee",
+      "models": [
+        "gwf",
+        "gwt",
+        "gwt2",
+        "gwe"
+      ],
+      "grid": {
+        "kind": "DIS",
+        "nlay": 2,
+        "shape": [
+          2,
+          5,
+          8
+        ]
+      },
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 12.0,
+            "max_abs_discrepancy_percent": 4.815437694291362e-09,
+            "chd_peak_m3_day": 60.80704828938294,
+            "rch_peak_m3_day": 58.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 1.1509971517752646,
+            "lak_peak_m3_day": 6.183757498056366
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.980198495743049e-05,
+            "maximum": 0.00011754900712523013,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 3.203533275119065e-06,
+            "solute_name": "Tracer A"
+          },
+          "gwt2": {
+            "unit": "kg/m3",
+            "minimum": 8.426340429992182e-05,
+            "maximum": 9.907326091652766e-05,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 4.109174217898436e-13,
+            "solute_name": "Tracer B"
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 15.000000000054905,
+            "maximum": 15.246850631577363,
+            "max_abs_discrepancy_percent": 1.747221953379154e-11
+          }
+        },
+        "limit_percent": 0.1,
+        "lake": {
+          "mode": "constant",
+          "min_stage_m": 11.6,
+          "max_stage_m": 11.9,
+          "max_abs_discrepancy_percent": {
+            "gwf": 0.0,
+            "gwt": 0.0,
+            "gwt2": 0.0,
+            "gwe": 178.60070390384345
+          },
+          "prescribed_temperature": {
+            "closed_system_verified": false,
+            "external_energy_residual_j_day": [
+              3200497540.031431,
+              3123420097.9965277,
+              3048775698.265934,
+              2977135272.9533863,
+              2907597611.0287876,
+              2840101976.8446717
+            ]
+          }
+        },
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 4.815437694291362e-09
+      }
+    },
+    {
+      "input": "refined-disu.nc",
+      "sha256": "c4b594b524c33ccb0abf1f3b8d1cca7d53c9996196c154013d533ea8e3c3c74b",
+      "models": [
+        "gwf",
+        "gwt",
+        "gwt2",
+        "gwe"
+      ],
+      "grid": {
+        "kind": "DISU",
+        "nlay": 2,
+        "shape": [
+          60
+        ]
+      },
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 12.0,
+            "max_abs_discrepancy_percent": 1.6840753818082277e-09,
+            "chd_peak_m3_day": 72.82659116067222,
+            "rch_peak_m3_day": 58.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 1.6096319381884072,
+            "lak_peak_m3_day": 6.495478969466603
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.944455030072139e-05,
+            "maximum": 0.00037174589422179805,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 8.019734983756379e-12,
+            "solute_name": "Tracer A"
+          },
+          "gwt2": {
+            "unit": "kg/m3",
+            "minimum": 8.423097289888374e-05,
+            "maximum": 0.00015605554917985228,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 9.86684139001442e-13,
+            "solute_name": "Tracer B"
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 14.999670403156077,
+            "maximum": 15.24848805244448,
+            "max_abs_discrepancy_percent": 1.2658240260974779e-11
+          }
+        },
+        "limit_percent": 0.1,
+        "lake": {
+          "mode": "constant",
+          "min_stage_m": 11.6,
+          "max_stage_m": 11.9,
+          "max_abs_discrepancy_percent": {
+            "gwf": 0.0,
+            "gwt": 0.0,
+            "gwt2": 0.0,
+            "gwe": 170.34945470001162
+          },
+          "prescribed_temperature": {
+            "closed_system_verified": false,
+            "external_energy_residual_j_day": [
+              3200346423.304502,
+              3122764735.703494,
+              3047467688.0863013,
+              2975467016.1902084,
+              2905479042.676463,
+              2837449355.0399413
+            ]
+          }
+        },
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 1.6840753818082277e-09
+      }
+    },
+    {
+      "input": "refined-fusion.zip",
+      "sha256": "95a3775a427b19a68d48fe81c0dc3aeeff2612463a9d169703b12c1e836a540c",
+      "models": [
+        "gwf",
+        "gwt",
+        "gwt2",
+        "gwe"
+      ],
+      "grid": {
+        "kind": "DISU",
+        "nlay": 2,
+        "shape": [
+          1080
+        ]
+      },
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 13.299930179784598,
+            "max_abs_discrepancy_percent": 1.0286768640612553e-09,
+            "chd_peak_m3_day": 853.1731731174661,
+            "rch_peak_m3_day": 1342.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 4.556572867709413,
+            "lak_peak_m3_day": 28.30590505599912
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.934497628428588e-05,
+            "maximum": 0.00040791583356116683,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 9.853176878845982e-13,
+            "solute_name": "Tracer A"
+          },
+          "gwt2": {
+            "unit": "kg/m3",
+            "minimum": 8.423851814848805e-05,
+            "maximum": 0.00016601849667494556,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 1.4958889360014262e-12,
+            "solute_name": "Tracer B"
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 14.999821050772411,
+            "maximum": 15.245978898750556,
+            "max_abs_discrepancy_percent": 8.800365633560378e-11
+          }
+        },
+        "limit_percent": 0.1,
+        "lake": {
+          "mode": "constant",
+          "min_stage_m": 11.6,
+          "max_stage_m": 11.9,
+          "max_abs_discrepancy_percent": {
+            "gwf": 0.0,
+            "gwt": 0.0,
+            "gwt2": 0.0,
+            "gwe": 122.20566035889046
+          },
+          "prescribed_temperature": {
+            "closed_system_verified": false,
+            "external_energy_residual_j_day": [
+              3200757412.6417646,
+              3124521233.0918665,
+              3050490876.3186226,
+              2978748344.735957,
+              2909108952.3349466,
+              2841514184.0240993
+            ]
+          }
+        },
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 1.0286768640612553e-09
+      }
+    },
+    {
+      "input": "dynamic-lake.nc",
+      "sha256": "2b76eabdca28ce152ce09d46e9de627443a329d426fc3ad17564fd7626017152",
+      "models": [
+        "gwf",
+        "gwt",
+        "gwt2",
+        "gwe"
+      ],
+      "grid": {
+        "kind": "DISU",
+        "nlay": 2,
+        "shape": [
+          60
+        ]
+      },
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 12.0,
+            "max_abs_discrepancy_percent": 2.2304523915119378e-08,
+            "chd_peak_m3_day": 71.20477129399707,
+            "rch_peak_m3_day": 58.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 1.6188722345254192,
+            "lak_peak_m3_day": 6.321289736903168
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.94496322810993e-05,
+            "maximum": 0.00037012779388068546,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 6.3213445556053494e-12,
+            "solute_name": "Tracer A"
+          },
+          "gwt2": {
+            "unit": "kg/m3",
+            "minimum": 8.422158147580986e-05,
+            "maximum": 0.0001557832412922026,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 9.594226287854793e-13,
+            "solute_name": "Tracer B"
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 14.99997387282278,
+            "maximum": 15.087141178915145,
+            "max_abs_discrepancy_percent": 9.336276765912368e-12
+          }
+        },
+        "limit_percent": 0.1,
+        "lake": {
+          "mode": "active",
+          "min_stage_m": 11.800067871026311,
+          "max_stage_m": 11.835624295429756,
+          "max_abs_discrepancy_percent": {
+            "gwf": 9.246507493476056e-10,
+            "gwt": 3.3790967709132126e-12,
+            "gwt2": 6.6000807250057255e-12,
+            "gwe": 1.6317607563948822e-12
+          }
+        },
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 2.2304523915119378e-08
+      }
+    },
+    {
+      "input": "active-fusion.zip",
+      "sha256": "2ae4888de9e51387c03a31e0051067a2f987cca39161b53b6b4622c0455ffe7d",
+      "models": [
+        "gwf",
+        "gwt",
+        "gwt2",
+        "gwe"
+      ],
+      "grid": {
+        "kind": "DISU",
+        "nlay": 2,
+        "shape": [
+          1080
+        ]
+      },
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 12.404454655814561,
+            "max_abs_discrepancy_percent": 4.2076102938308855e-09,
+            "chd_peak_m3_day": 529.4736938623666,
+            "rch_peak_m3_day": 1342.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 3.0706005158291276,
+            "lak_peak_m3_day": 12.422687669212564
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.968947005000435e-05,
+            "maximum": 0.0002663255589592514,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 1.0026111124436617e-10,
+            "solute_name": "Tracer A"
+          },
+          "gwt2": {
+            "unit": "kg/m3",
+            "minimum": 8.426403281982351e-05,
+            "maximum": 0.00012848349690681348,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 4.884873897454616e-12,
+            "solute_name": "Tracer B"
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 14.999972848365971,
+            "maximum": 15.086033109804202,
+            "max_abs_discrepancy_percent": 1.0563599067434384e-10
+          }
+        },
+        "limit_percent": 0.1,
+        "lake": {
+          "mode": "active",
+          "min_stage_m": 11.801219669567478,
+          "max_stage_m": 11.841774134205728,
+          "max_abs_discrepancy_percent": {
+            "gwf": 8.621776110297297e-10,
+            "gwt": 4.345334181642189e-12,
+            "gwt2": 7.612034669946929e-12,
+            "gwe": 1.2669621049220939e-12
+          }
+        },
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 4.2076102938308855e-09
+      },
+      "archive_sha256": "f90960f25ef7d88f4e012e2f9edf6ab490c73beb7e01deb490d84878de17e29a",
+      "fields": [
+        {
+          "field": "hydraulic_conductivity",
+          "unit": "m/day",
+          "supplements": [
+            {
+              "file": "extra.nc",
+              "role": "support",
+              "added": 360,
+              "duplicates": 0
+            }
+          ],
+          "pairs_before": 342,
+          "pairs_after": 684,
+          "original_gaps": 36,
+          "basis": "masked_primary_recovery",
+          "default": "fusion",
+          "candidates": [
+            {
+              "origin": "registry",
+              "graph": {
+                "nodes": [
+                  {
+                    "id": "combine",
+                    "algorithm": "fusion.series_missing_fallback",
+                    "parents": [
+                      "source:0",
+                      "source:1"
+                    ],
+                    "parameters": {
+                      "primary_index": 0
+                    }
+                  }
+                ],
+                "output": "combine"
+              },
+              "status": "PASS",
+              "scores": {
+                "rmse": 0.003836428166541833,
+                "mae": 0.003514026147455175,
+                "points": 98,
+                "block_rmse": 0.0038073650456303954,
+                "sufficient": true
+              },
+              "resolved": {
+                "nodes": [
+                  {
+                    "id": "combine",
+                    "algorithm": "fusion.series_missing_fallback",
+                    "parents": [
+                      "source:0",
+                      "source:1"
+                    ],
+                    "parameters": {
+                      "primary_index": 0
+                    }
+                  }
+                ],
+                "output": "combine"
+              },
+              "route": "direct"
+            }
+          ],
+          "provider": "offline",
+          "selection_count": 98,
+          "confirmation_count": 98,
+          "overlap": 0,
+          "confirmation_sha256": "beb22eae7c3a79d82c7a5dd92d3007b4267bc67bc61b66de861d22bf9e044221",
+          "comparison_source": "primary",
+          "baseline": {
+            "rmse": 0.46490811645739094,
+            "mae": 0.36735222027483555,
+            "points": 98,
+            "block_rmse": 0.45615671716204664,
+            "sufficient": true
+          },
+          "selected_graph": {
+            "nodes": [
+              {
+                "id": "combine",
+                "algorithm": "fusion.series_missing_fallback",
+                "parents": [
+                  "source:0",
+                  "source:1"
+                ],
+                "parameters": {
+                  "primary_index": 0
+                }
+              }
+            ],
+            "output": "combine"
+          },
+          "selected_origin": "registry",
+          "confirmation": {
+            "rmse": 0.003663436802495346,
+            "mae": 0.0032766333653031906,
+            "points": 98,
+            "block_rmse": 0.0036044554301269526,
+            "sufficient": true
+          },
+          "confirmation_baseline": {
+            "rmse": 0.47334148438499446,
+            "mae": 0.3816052538266866,
+            "points": 98,
+            "block_rmse": 0.4595382796299516,
+            "sufficient": true
+          },
+          "review": {
+            "version": "blocked_confirmation_v2_aggregate_risk",
+            "recommended": true,
+            "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+            "decision": "RECOMMEND",
+            "confirmation_used_for_search": false,
+            "confirmation_retries": 0
+          },
+          "changed_cells": 36,
+          "scope": {
+            "layer": 0
+          }
+        },
+        {
+          "field": "hydraulic_conductivity",
+          "unit": "m/day",
+          "supplements": [
+            {
+              "file": "extra.nc",
+              "role": "support",
+              "added": 180,
+              "duplicates": 0
+            }
+          ],
+          "pairs_before": 171,
+          "pairs_after": 342,
+          "original_gaps": 18,
+          "basis": "masked_primary_recovery",
+          "default": "fusion",
+          "candidates": [
+            {
+              "origin": "registry",
+              "graph": {
+                "nodes": [
+                  {
+                    "id": "combine",
+                    "algorithm": "fusion.series_missing_fallback",
+                    "parents": [
+                      "source:0",
+                      "source:1"
+                    ],
+                    "parameters": {
+                      "primary_index": 0
+                    }
+                  }
+                ],
+                "output": "combine"
+              },
+              "status": "PASS",
+              "scores": {
+                "rmse": 0.003524575336190929,
+                "mae": 0.003002605318096086,
+                "points": 49,
+                "block_rmse": 0.0034715942033453993,
+                "sufficient": true
+              },
+              "resolved": {
+                "nodes": [
+                  {
+                    "id": "combine",
+                    "algorithm": "fusion.series_missing_fallback",
+                    "parents": [
+                      "source:0",
+                      "source:1"
+                    ],
+                    "parameters": {
+                      "primary_index": 0
+                    }
+                  }
+                ],
+                "output": "combine"
+              },
+              "route": "direct"
+            }
+          ],
+          "provider": "offline",
+          "selection_count": 49,
+          "confirmation_count": 49,
+          "overlap": 0,
+          "confirmation_sha256": "318ea6d801a876f78856afc3b9ccf4ca3f572accd8d022ea6a4215c4797c266b",
+          "comparison_source": "primary",
+          "baseline": {
+            "rmse": 0.20000000000000004,
+            "mae": 0.2,
+            "points": 49,
+            "block_rmse": 0.20000000000000007,
+            "sufficient": true
+          },
+          "selected_graph": {
+            "nodes": [
+              {
+                "id": "combine",
+                "algorithm": "fusion.series_missing_fallback",
+                "parents": [
+                  "source:0",
+                  "source:1"
+                ],
+                "parameters": {
+                  "primary_index": 0
+                }
+              }
+            ],
+            "output": "combine"
+          },
+          "selected_origin": "registry",
+          "confirmation": {
+            "rmse": 0.0036522278393389396,
+            "mae": 0.0032843866165322548,
+            "points": 49,
+            "block_rmse": 0.00364430371913478,
+            "sufficient": true
+          },
+          "confirmation_baseline": {
+            "rmse": 0.19999999999999996,
+            "mae": 0.19999999999999996,
+            "points": 49,
+            "block_rmse": 0.19999999999999996,
+            "sufficient": true
+          },
+          "review": {
+            "version": "blocked_confirmation_v2_aggregate_risk",
+            "recommended": true,
+            "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+            "decision": "RECOMMEND",
+            "confirmation_used_for_search": false,
+            "confirmation_retries": 0
+          },
+          "changed_cells": 18,
+          "scope": {
+            "layer": 1
+          }
+        }
+      ],
+      "lake_stages": [
+        11.801219669567478,
+        11.821337366979547,
+        11.841774134205728,
+        11.840038266779713,
+        11.838521086706058,
+        11.837205624239877
+      ]
+    }
+  ],
+  "neutral": {
+    "concentration": 0.0001016792645689634,
+    "concentration_2": 0.0001016792645689634
+  },
+  "reaction": {
+    "concentration": 0.0001016792645689634,
+    "concentration_2": 8.475107886151689e-05
+  }
+}

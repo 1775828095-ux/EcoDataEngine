@@ -61,8 +61,9 @@ class MODFLOW6FloPyAdapter(ModelAdapter):
         }
 
 
-def build_modflow6_package(dataset):
-    """Write and reload one-layer GWF input; all physical values must be supplied."""
+def validate_grid(dataset):
+    """Return arrays ordered as DIS rows (north to south) and columns (west to east)."""
+    from rasterio.crs import CRS
     missing_fields = [name for name in REQUIRED_FIELDS if name not in dataset]
     missing_attrs = [name for name in REQUIRED_ATTRS if dataset.attrs.get(name) in (None, "")]
     if missing_fields or missing_attrs:
@@ -73,7 +74,27 @@ def build_modflow6_package(dataset):
             details.append("缺少网格/时间参数：" + ", ".join(missing_attrs))
         raise SchemaError("；".join(details))
 
-    arrays = {name: _grid(dataset[name].values, name) for name in REQUIRED_FIELDS}
+    try:
+        crs = CRS.from_user_input(dataset.attrs.get("crs"))
+        metric = crs.is_projected and np.isclose(crs.linear_units_factor[1], 1.)
+    except (ValueError, TypeError) as exc:
+        raise SchemaError("MODFLOW 6 需要明确的投影坐标系 crs") from exc
+    if not metric or str(dataset.attrs["length_units"]).upper() != "METERS" or str(dataset.attrs["time_units"]).upper() != "DAYS":
+        raise SchemaError("当前场景要求米制投影、length_units=METERS、time_units=DAYS")
+    for name in REQUIRED_FIELDS:
+        if dataset[name].dims != ("y", "x"):
+            raise SchemaError(f"{name} 必须使用 (y, x) 二维网格")
+    for axis, spacing in (("x", "delr"), ("y", "delc")):
+        if axis not in dataset.coords or dataset[axis].dims != (axis,):
+            raise SchemaError(f"缺少网格中心坐标 {axis}")
+        values = np.asarray(dataset[axis], dtype=float)
+        delta = np.diff(values)
+        if (not values.size or not np.isfinite(values).all()
+                or not (np.all(delta > 0) or np.all(delta < 0))
+                or not np.allclose(abs(delta), float(dataset.attrs[spacing]), rtol=1e-7, atol=1e-7)):
+            raise SchemaError(f"{axis} 坐标必须单调且与 {spacing} 一致")
+    ordered = dataset.sortby("x").sortby("y", ascending=False)
+    arrays = {name: _grid(ordered[name].values, name) for name in REQUIRED_FIELDS}
     shape = arrays["top"].shape
     if any(value.shape != shape for value in arrays.values()):
         raise SchemaError("MODFLOW 6字段必须位于相同的二维结构网格")
@@ -88,9 +109,16 @@ def build_modflow6_package(dataset):
         raise SchemaError("constant_head 没有任何有效边界单元；平台不会编造边界条件")
 
     delr, delc = float(dataset.attrs["delr"]), float(dataset.attrs["delc"])
-    period_length, nstp = float(dataset.attrs["period_length"]), int(dataset.attrs["nstp"])
-    if min(delr, delc, period_length, nstp) <= 0:
-        raise SchemaError("delr、delc、period_length 和 nstp 必须为正值")
+    period_length, steps = float(dataset.attrs["period_length"]), float(dataset.attrs["nstp"])
+    if not np.isfinite([delr, delc, period_length, steps]).all() or min(delr, delc, period_length, steps) <= 0 or not steps.is_integer():
+        raise SchemaError("网格间距和时段长度必须有限且为正，nstp 必须是正整数")
+    return arrays, boundary, delr, delc, period_length, int(steps)
+
+
+def build_modflow6_package(dataset):
+    """Write and reload one-layer GWF input; all physical values must be supplied."""
+    arrays, boundary, delr, delc, period_length, nstp = validate_grid(dataset)
+    nrow, ncol = arrays["top"].shape
 
     try:
         import flopy
@@ -104,9 +132,9 @@ def build_modflow6_package(dataset):
                              nper=1, perioddata=[(period_length, nstp, 1.0)])
         flopy.mf6.ModflowIms(sim, complexity="SIMPLE")
         gwf = flopy.mf6.ModflowGwf(sim, modelname="groundwater", save_flows=True)
-        nrow, ncol = shape
         flopy.mf6.ModflowGwfdis(
             gwf, length_units=str(dataset.attrs["length_units"]), nlay=1,
+            xorigin=float(dataset.x.min()) - delr / 2, yorigin=float(dataset.y.min()) - delc / 2,
             nrow=nrow, ncol=ncol, delr=delr, delc=delc,
             top=arrays["top"], botm=arrays["bottom"][None, :, :],
         )
@@ -126,8 +154,19 @@ def build_modflow6_package(dataset):
         model = loaded.get_model("groundwater")
         if model is None or tuple(model.modelgrid.shape) != (1, nrow, ncol):
             raise SchemaError("FloPy回读后的MODFLOW 6网格与输入不一致")
-        np.testing.assert_allclose(np.asarray(model.npf.k.array)[0], arrays["hydraulic_conductivity"])
-        np.testing.assert_allclose(np.asarray(model.ic.strt.array)[0], arrays["initial_head"])
+        chd = np.full((nrow, ncol), np.nan)
+        for cell in model.chd.stress_period_data.get_data(0):
+            layer, row, col = cell["cellid"]
+            chd[row, col] = cell["head"]
+        restored = dict(top=model.dis.top.array, bottom=model.dis.botm.array[0],
+                        hydraulic_conductivity=model.npf.k.array[0], initial_head=model.ic.strt.array[0],
+                        recharge=model.rcha.recharge.array[0], constant_head=chd)
+        for key, expected in arrays.items():
+            if not np.allclose(restored[key], expected, equal_nan=True, rtol=1e-7, atol=0):
+                raise SchemaError(f"FloPy 回读 {key} 数值或边界位置不一致")
+        if not (np.allclose(model.modelgrid.xcellcenters[0], np.sort(dataset.x), rtol=0, atol=1e-6)
+                and np.allclose(model.modelgrid.ycellcenters[:, 0], np.sort(dataset.y)[::-1], rtol=0, atol=1e-6)):
+            raise SchemaError("FloPy 回读的网格中心位置不一致")
 
         files = {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
         if not files or any(not payload for payload in files.values()):
@@ -137,6 +176,8 @@ def build_modflow6_package(dataset):
             "target": "MODFLOW 6 block-structured text input",
             "grid": {"nlay": 1, "nrow": nrow, "ncol": ncol, "delr": delr, "delc": delc},
             "boundary_cells": len(stress), "files": sorted(files),
+            "crs": str(dataset.attrs["crs"]), "row_order": "north_to_south",
+            "field_checks": list(restored),
             "validation": {
                 "standardized_preprocessing": True,
                 "native_format_output": True,
