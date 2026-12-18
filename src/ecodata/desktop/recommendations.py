@@ -1969,7 +1969,7 @@ def recommend_regime_plan(
         max_boundary_jump_ratio=max_boundary_jump_ratio,
         respect_explicit_leaves=respect_explicit_leaves,
         fallback_to_honest_sklearn_on_collapse=not respect_explicit_leaves,
-        discovery_sample=sampled_fit, seed=seed,
+        discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
     )
     report.update(
         group_trials=group_log, discovery_profile_rows=len(sample),

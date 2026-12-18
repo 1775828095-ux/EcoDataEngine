@@ -72,14 +72,14 @@ SCALE_TIERS: dict[str, dict[str, Any]] = {
         "scale_tier": "medium",
         "trial_budget": 8,
         "min_independent_units": 3,
-        "min_leaf_samples": 16,
+        "min_leaf_samples": 24,
         "max_depth": 3,
     },
     "large": {
         "scale_tier": "large",
         "trial_budget": 16,
         "min_independent_units": 4,
-        "min_leaf_samples": 32,
+        "min_leaf_samples": 96,
         "max_depth": 3,
     },
 }
@@ -891,6 +891,36 @@ def representative_rows(mask, blocks, budget, seed):
     return np.array(selected, dtype=int)
 
 
+def _discovery_leaves(node, features, mask):
+    """Include empty proposed leaves so a missing group cannot pass by omission."""
+    if node.condition is None:
+        yield node, mask
+        return
+    left = evaluate_condition(features, node.condition)
+    yield from _discovery_leaves(node.left, features, mask & left)
+    yield from _discovery_leaves(node.right, features, mask & ~left)
+
+
+def _expand_discovery(tree, features, sample, available, predictions, truth, blocks, budget, seed):
+    """Add one disjoint development panel only if a potential split lacks support."""
+    for _, subset in _discovery_leaves(tree, features, sample):
+        ix = np.flatnonzero(subset)
+        if len(ix) >= budget.min_leaf_samples and len(np.unique(blocks[ix])) >= budget.min_independent_units:
+            if tree.condition is not None or len(ix) >= 2 * budget.min_leaf_samples:
+                continue
+        if tree.condition is None:
+            losses = np.column_stack([(np.asarray(p)[ix] - truth[ix]) ** 2 for p in predictions.values()])
+            best = np.partition(losses, 1, axis=1)
+            winners = np.argmin(losses, axis=1)[best[:, 0] < best[:, 1]]
+            if len(np.unique(winners)) < 2:
+                continue
+        extra = representative_rows(available & ~sample, blocks, budget, seed + 1)
+        expanded = sample.copy()
+        expanded[extra[:int(sample.sum())]] = True
+        return expanded
+    return sample
+
+
 def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, budget,
                            ask, *, seed, baseline):
     """One bounded visit per discovery leaf. Confirmation never enters feedback."""
@@ -984,6 +1014,7 @@ def run_dynamic_regime_workflow(
     respect_explicit_leaves: bool = False,
     fallback_to_honest_sklearn_on_collapse: bool = False,
     discovery_sample=None,
+    adaptive_sampling: bool = False,
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
@@ -1050,6 +1081,16 @@ def run_dynamic_regime_workflow(
         )
         proposer_origin = "sklearn_honest_tree"
 
+    initial_mask = disc_mask
+    if adaptive_sampling and len(predictions) > 1 and discovery_sample is not None:
+        disc_mask = _expand_discovery(raw_tree, X_obs, initial_mask, splits["discovery"],
+                                      predictions, y_arr, blocks, budget, seed)
+    added_mask = disc_mask & ~initial_mask
+    if added_mask.any() and proposer_origin == "sklearn_honest_tree":
+        raw_tree = propose_honest_sklearn_tree(
+            X_obs, predictions, y_arr, disc_mask, observable_features=obs_cols,
+            baseline_id=base, budget=budget, seed=seed,
+        )
     fitted_tree = fit_discovery_leaf_candidates(
         raw_tree,
         X_obs,
@@ -1140,6 +1181,26 @@ def run_dynamic_regime_workflow(
         if use_rescue:
             pruned_tree = sklearn_pruned
             proposer_origin = f"{proposer_origin}->sklearn_honest_rescue"
+    # Check the final partition before opening the confirmation set, including a rescued tree.
+    stability = []
+    if adaptive_sampling and pruned_tree.condition is not None:
+        for leaf, subset in _discovery_leaves(pruned_tree, X_obs, disc_mask):
+            supported = (subset.sum() >= budget.min_leaf_samples and
+                         len(np.unique(blocks[subset])) >= budget.min_independent_units)
+            selected = leaf.candidate_id
+            checks = []
+            if added_mask.any():
+                for panel in (initial_mask, added_mask):
+                    use = subset & panel
+                    checks.append(_best_candidate_on_mask(
+                        predictions, y_arr, use, candidate_order, baseline_id=base
+                    )[0] if use.any() else None)
+            stable = supported and all(w == selected for w in checks)
+            stability.append(dict(leaf=leaf.node_id, rows=int(subset.sum()), winners=checks, stable=bool(stable)))
+        if not all(item["stable"] for item in stability):
+            pruned_log.append(dict(node_id=pruned_tree.node_id, reason="insufficient_or_unstable_discovery"))
+            pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=global_best_id,
+                                     reason="insufficient_or_unstable_discovery")
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 
@@ -1206,6 +1267,8 @@ def run_dynamic_regime_workflow(
         "budget": budget.model_dump(),
         "split_blocks": splits["block_counts"],
         "discovery_fit_rows": int(disc_mask.sum()),
+        "discovery_added_rows": int(added_mask.sum()),
+        "discovery_stability": stability,
         "confirmation_fingerprint": conf_fp,
         "pruned_log": pruned_log,
         "frozen_tree": pruned_tree.model_dump(),
