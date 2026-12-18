@@ -27,6 +27,8 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.neighbors import NearestNeighbors
 from sklearn.tree import DecisionTreeRegressor
 
+from .group_racing import sample_group
+
 
 VERSION = "dynamic_regime_selection_v1_honest_tree"
 
@@ -909,7 +911,7 @@ def _expand_discovery(tree, features, sample, available, predictions, truth, blo
             if tree.condition is not None or len(ix) >= 2 * budget.min_leaf_samples:
                 continue
         if tree.condition is None:
-            losses = np.column_stack([(np.asarray(p)[ix] - truth[ix]) ** 2 for p in predictions.values()])
+            losses = np.column_stack([(p[ix] - truth[ix]) ** 2 for p in predictions.values()])
             best = np.partition(losses, 1, axis=1)
             winners = np.argmin(losses, axis=1)[best[:, 0] < best[:, 1]]
             if len(np.unique(winners)) < 2:
@@ -939,7 +941,7 @@ def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, bud
         if not active.any() or remaining == 0:
             return node
         ix = representative_rows(active, blocks, budget, seed + len(log))
-        losses = {cid: (np.asarray(values)[ix] - truth[ix]) ** 2
+        losses = {cid: (values[ix] - truth[ix]) ** 2
                   for cid, values in predictions.items()}
         matrix = np.column_stack(list(losses.values()))
         # Tied candidates provide no evidence for separating the observations.
@@ -960,7 +962,7 @@ def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, bud
             panels = [ix[blocks[ix] == unit] for unit in np.unique(blocks[ix])]
         evidence["sample_checks"] = [
             {"rows": len(panel), "winner": min(predictions, key=lambda key: float(np.mean(
-                (np.asarray(predictions[key])[panel] - truth[panel])**2)))}
+                (predictions[key][panel] - truth[panel])**2)))}
             for panel in panels if len(panel)]
         evidence["winner_profiles"] = {
             cid: summarize_observable_features(features.iloc[ix[distinct & (winners == j)]])
@@ -1026,7 +1028,7 @@ def run_dynamic_regime_workflow(
     if y_arr.shape != (n,) or blocks.shape != (n,):
         raise ValueError("X_obs, y_true, and block_ids must share identical length")
     for cid, pred in predictions.items():
-        if np.asarray(pred).shape != (n,):
+        if np.shape(pred) != (n,):
             raise ValueError(f"Prediction array for '{cid}' must have shape ({n},)")
 
     obs_cols = list(observable_features) if observable_features is not None else list(X_obs.columns)
@@ -1080,6 +1082,25 @@ def run_dynamic_regime_workflow(
             seed=seed,
         )
         proposer_origin = "sklearn_honest_tree"
+
+    pilot_mask = disc_mask
+    sampling = []
+    if adaptive_sampling and len(predictions) > 1 and discovery_sample is not None and raw_tree.condition:
+        # Under-supported partitions still use the original two-panel procedure below.
+        if all(subset.sum() >= budget.min_leaf_samples and
+               len(np.unique(blocks[subset])) >= budget.min_independent_units
+               for _, subset in _discovery_leaves(raw_tree, X_obs, pilot_mask)):
+            disc_mask = pilot_mask.copy()
+            for j, (leaf, pool) in enumerate(_discovery_leaves(raw_tree, X_obs, splits["discovery"])):
+                rows, log = sample_group(predictions, y_arr, blocks, pool, pool & pilot_mask,
+                                         budget, seed + j, min_relative_gain)
+                disc_mask[rows] = True
+                sampling.append(dict(leaf=leaf.node_id, **log))
+            if np.any(disc_mask & ~pilot_mask) and proposer_origin == "sklearn_honest_tree":
+                raw_tree = propose_honest_sklearn_tree(
+                    X_obs, predictions, y_arr, disc_mask, observable_features=obs_cols,
+                    baseline_id=base, budget=budget, seed=seed,
+                )
 
     initial_mask = disc_mask
     if adaptive_sampling and len(predictions) > 1 and discovery_sample is not None:
@@ -1267,8 +1288,10 @@ def run_dynamic_regime_workflow(
         "budget": budget.model_dump(),
         "split_blocks": splits["block_counts"],
         "discovery_fit_rows": int(disc_mask.sum()),
-        "discovery_added_rows": int(added_mask.sum()),
+        "discovery_added_rows": int((disc_mask & ~pilot_mask).sum()),
         "discovery_stability": stability,
+        "sampling_rounds": sampling,
+        "supplement_rows": int(added_mask.sum()),
         "confirmation_fingerprint": conf_fp,
         "pruned_log": pruned_log,
         "frozen_tree": pruned_tree.model_dump(),

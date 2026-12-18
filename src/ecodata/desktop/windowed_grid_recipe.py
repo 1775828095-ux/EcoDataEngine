@@ -423,6 +423,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     """Use the previously reserved dates and the existing reduced-scale evaluator."""
     import pandas as pd
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
+    from ecodata.algorithms.group_racing import WindowPrediction
     from ecodata.algorithms.platform_search import platform_registry
     from ecodata.algorithms.registered_graph import graph_signature
     from .recommendations import recommend_regime_plan
@@ -446,7 +447,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
                 outputs[key], _ = window_algorithm_graph(
                     registry, graph, task, a, affine, t, left, right, other_grid=b)
         return outputs
-    rows, references, predictions, dates, seals = [], [], {}, [], []
+    rows, references, dates, seals, pixels = [], [], [], [], []
     for index, ((t, _), (left, right)) in enumerate(zip(times, pairs, strict=True)):
         inputs = [reconstruction_grid_input(x, affine, a.crs, method) for x in (left, right)]
         # Deterministic area-spread panel with a random location in every band.
@@ -462,16 +463,28 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         references.extend(left.flat[positions])
         dates.extend([days[index].isoformat()] * len(positions))
         seals.extend([sealed[index]] * len(positions))
-        for key, product in predict(t, first, second, candidates).items():
-            predictions.setdefault(key, []).extend(product.flat[positions])
-    preds = {key: np.asarray(v) for key, v in predictions.items()}
-    report = recommend_regime_plan(pd.concat(rows, ignore_index=True), preds, references, dates,
+        pixels.append(positions)
+    features = pd.concat(rows, ignore_index=True)
+    frames = np.repeat(np.arange(len(times)), [len(pos) for pos in pixels])
+
+    def evaluate(index, key):
+        inputs = [reconstruction_grid_input(x, affine, a.crs, method) for x in pairs[index]]
+        result = predict(times[index][0], *inputs, {key})
+        return result[key].flat[pixels[index]]
+
+    preds = {"primary_grid": features["source_0"].to_numpy(),
+             "secondary_grid": features["source_1"].to_numpy()}
+    for key in candidates:
+        preds[key] = WindowPrediction(frames, lambda index, k=key: evaluate(index, k))
+    report = recommend_regime_plan(features, preds, references, dates,
         confirmation_mask=np.asarray(seals), fixed_strata=pd.DatetimeIndex(dates).quarter,
         variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
         candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
         task_goal="在共同网格上恢复原始产品空间结构，评价为缩尺度重建代理误差",
         refine_groups=True, api_key=api_key, progress=progress)
     report["reference_basis"] = "reduced_scale_grid_proxy"
+    report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
+    report["available_frames"] = len(times)
     report["candidate_graphs"] = candidates
     if report["verdict"] != "DYNAMIC_VALIDATED":
         return report, None

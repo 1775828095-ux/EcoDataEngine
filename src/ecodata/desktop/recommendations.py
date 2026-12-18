@@ -1815,8 +1815,10 @@ def recommend_regime_plan(
     discover = splits["discovery"]
     sample = representative_rows(discover, blocks, budget, seed) if refine_groups else np.flatnonzero(discover)
     summaries = summarize_observable_features(X_obs[obs_cols].iloc[sample])
+    from ecodata.algorithms.group_racing import WindowPrediction
     if refine_groups and (len(predictions) < 2 or
-            any(not np.isfinite(np.asarray(p)).all() for p in predictions.values())
+            any(not np.isfinite(np.asarray(p)).all() for p in predictions.values()
+                if not isinstance(p, WindowPrediction))
             or not np.isfinite(np.asarray(y_true)).all()):
         raise ValueError("Group comparison requires two complete predictions on the same finite cohort")
     group_log = []
