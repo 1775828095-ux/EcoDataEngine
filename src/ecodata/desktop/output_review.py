@@ -85,6 +85,8 @@ def search_alignment(result, search):
 
 
 def conversion_reason(result, output, axes):
+    if result.get("mode") == "modflow6":
+        return result["local"]["reason"]
     if result.get('manifest', {}).get('task_scope') == 'wrf_station_gap':
         return '站点估计以 NetCDF 保存，补缺表以 CSV 保存，检查记录以 JSON 保存；不是 WRF 原生输入写回或模型运行。' if result.get('grid_searches') else '检查记录以 JSON 保存，已生成的站点预测以 CSV 保存。'
     if result.get('manifest',{}).get('native_writeback_verified') and result.get('manifest',{}).get('changes'):
@@ -158,6 +160,11 @@ def format_conversion(result):
     input_formats=source
     if rows:source=list(dict.fromkeys(r['source_format'] for r in rows))
     explicit=result.get('target_format')
+    if result.get("mode") == "modflow6":
+        targets = ["MODFLOW 6 原生文本", "NetCDF", "JSON"]
+        if result["local"]["native_ready"]:
+            targets.extend(["HDS", "CBC", "LST"])
+        targets = result["local"].get("formats", targets)
     if not targets and explicit and explicit not in {'ZIP','原版工程交付包','模型专用产物'}:targets=[explicit]
     return dict(schema='ecodata.format-conversion.v1',source_formats=source,input_document_formats=input_formats,target_formats=targets,files=rows,changed_files=sorted(changes),
         scientific_status=manifest.get('final_check',{}).get('scientific_definitions',{}).get('status'),
@@ -374,6 +381,16 @@ def station_gap_card(row, format_line):
 
 
 def cards(result, check):
+    if result.get("mode") == "modflow6":
+        title = "单层地下水流稳态求解" if result["local"]["native_ready"] else "单层地下水流输入生成与回读"
+        manifest = result["original_report"][0]
+        if "title" in manifest:
+            title = manifest["title"] + (" · 已求解" if result["local"]["native_ready"] else " · 已生成工程并回读")
+        if "fusion_fields" in manifest:
+            title += " · " + ("融合" if manifest["fusion_fields"] else "单源或分字段组装")
+        return [dict(task="MODFLOW 6", title=title, selected=False,
+                     performed=True, methods=[], parameters="", metrics={}, proxy=False,
+                     format_line="NetCDF → " + result["target_format"], reason=result["local"]["reason"])]
     format_line = " / ".join(check["source_formats"])
     format_line = f"{format_line} → {check['target_format']}" if format_line else check["target_format"]
     from .recommendations import recipe_name
@@ -942,7 +959,7 @@ def availability_text(check, review=None):
         lines.extend(check['notes'])
         return '\n'.join(lines)
     model = {"swat_plus":"SWAT+", "wrf":"WRF", "cmaq":"CMAQ", "camx":"CAMx",
-             "calpuff":"CALPUFF"}.get(check["model"], "目标模型")
+             "calpuff":"CALPUFF", "modflow6":"MODFLOW 6"}.get(check["model"], "目标模型")
     if not check["model"]:
         lines = ["本次仅进行数据处理；未请求模型工程转换或运行。"]
     elif check["native_ready"]:

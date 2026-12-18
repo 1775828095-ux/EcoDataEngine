@@ -1,0 +1,502 @@
+{
+  "synthetic": true,
+  "runs": [
+    {
+      "input": "coupled-dis.nc",
+      "sha256": "c058ce39664aa9b07143fa3bd6d51b8216f88f74aad236ac258ac7cffc2657fb",
+      "grid": {
+        "kind": "DIS",
+        "nlay": 2,
+        "shape": [
+          2,
+          5,
+          8
+        ]
+      },
+      "steps": [
+        [
+          1.0,
+          1,
+          1.0
+        ],
+        [
+          4.0,
+          2,
+          1.0
+        ],
+        [
+          6.0,
+          3,
+          1.0
+        ]
+      ],
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 12.0,
+            "max_abs_discrepancy_percent": 4.815437694291362e-09,
+            "chd_peak_m3_day": 60.80704828938294,
+            "rch_peak_m3_day": 58.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 1.1509971517752646,
+            "lak_peak_m3_day": 6.183757498056366
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 3.0800334313789247e-32,
+            "maximum": 1.7726274408798994e-05,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 7.581764115698905e-08
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 15.000000000054905,
+            "maximum": 15.246850631577363,
+            "max_abs_discrepancy_percent": 1.747221953379154e-11
+          }
+        },
+        "limit_percent": 0.1,
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 4.815437694291362e-09
+      }
+    },
+    {
+      "input": "coupled-disv.nc",
+      "sha256": "957d8c91b2ba76f9c63a3b3034d42c4ecf889eccbdae4cf54f5484e62f8fe471",
+      "grid": {
+        "kind": "DISV",
+        "nlay": 2,
+        "shape": [
+          2,
+          40
+        ]
+      },
+      "steps": [
+        [
+          1.0,
+          1,
+          1.0
+        ],
+        [
+          4.0,
+          2,
+          1.0
+        ],
+        [
+          6.0,
+          3,
+          1.0
+        ]
+      ],
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 12.0,
+            "max_abs_discrepancy_percent": 6.483412780708196e-09,
+            "chd_peak_m3_day": 60.993202593633455,
+            "rch_peak_m3_day": 57.93003230545977,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 1.1764859786754727,
+            "lak_peak_m3_day": 6.08131040193507
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.979757891709794e-05,
+            "maximum": 0.00011684397180377461,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 1.6235923624808405e-07
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 15.000000000056879,
+            "maximum": 15.246927673601956,
+            "max_abs_discrepancy_percent": 4.197926776258792e-11
+          }
+        },
+        "limit_percent": 0.1,
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 6.483412780708196e-09
+      }
+    },
+    {
+      "input": "layered-fusion.zip",
+      "sha256": "60caa3dba14047c728b10ac3f5e536bd31c48f2c7a2f94a7451c2f8adbbdbefc",
+      "grid": {
+        "kind": "DIS",
+        "nlay": 2,
+        "shape": [
+          2,
+          24,
+          30
+        ]
+      },
+      "steps": [
+        [
+          1.0,
+          1,
+          1.0
+        ],
+        [
+          4.0,
+          2,
+          1.0
+        ],
+        [
+          6.0,
+          3,
+          1.0
+        ]
+      ],
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 13.422201638719187,
+            "max_abs_discrepancy_percent": 3.6429091900025553e-09,
+            "chd_peak_m3_day": 823.6670916928947,
+            "rch_peak_m3_day": 1342.0,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 4.843613000412553,
+            "lak_peak_m3_day": 30.16005704355848
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.985614101570141e-05,
+            "maximum": 9.99999999956555e-05,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 1.1776626622271923e-06
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 15.000000000033923,
+            "maximum": 15.24484475970919,
+            "max_abs_discrepancy_percent": 1.9194664360425022e-10
+          }
+        },
+        "limit_percent": 0.1,
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 3.6429091900025553e-09
+      },
+      "layers": [
+        {
+          "field": "hydraulic_conductivity",
+          "scope": {
+            "layer": 0
+          },
+          "default": "fusion",
+          "pairs_before": 342,
+          "pairs_after": 684,
+          "changed_cells": 36,
+          "confirmation": {
+            "rmse": 0.00358070444486599,
+            "mae": 0.0032039070359845736,
+            "points": 98,
+            "block_rmse": 0.0034914452833803697,
+            "sufficient": true
+          },
+          "confirmation_baseline": {
+            "rmse": 0.4686013669324936,
+            "mae": 0.38052237170754327,
+            "points": 98,
+            "block_rmse": 0.44718963166391845,
+            "sufficient": true
+          },
+          "review": {
+            "version": "blocked_confirmation_v2_aggregate_risk",
+            "recommended": true,
+            "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+            "decision": "RECOMMEND",
+            "confirmation_used_for_search": false,
+            "confirmation_retries": 0
+          },
+          "selected_graph": {
+            "nodes": [
+              {
+                "id": "combine",
+                "algorithm": "fusion.series_missing_fallback",
+                "parents": [
+                  "source:0",
+                  "source:1"
+                ],
+                "parameters": {
+                  "primary_index": 0
+                }
+              }
+            ],
+            "output": "combine"
+          }
+        },
+        {
+          "field": "hydraulic_conductivity",
+          "scope": {
+            "layer": 1
+          },
+          "default": "fusion",
+          "pairs_before": 342,
+          "pairs_after": 684,
+          "changed_cells": 36,
+          "confirmation": {
+            "rmse": 0.0035807044448659653,
+            "mae": 0.003203907035984533,
+            "points": 98,
+            "block_rmse": 0.003491445283380334,
+            "sufficient": true
+          },
+          "confirmation_baseline": {
+            "rmse": 0.46860136693249355,
+            "mae": 0.3805223717075433,
+            "points": 98,
+            "block_rmse": 0.44718963166391845,
+            "sufficient": true
+          },
+          "review": {
+            "version": "blocked_confirmation_v2_aggregate_risk",
+            "recommended": true,
+            "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+            "decision": "RECOMMEND",
+            "confirmation_used_for_search": false,
+            "confirmation_retries": 0
+          },
+          "selected_graph": {
+            "nodes": [
+              {
+                "id": "combine",
+                "algorithm": "fusion.series_missing_fallback",
+                "parents": [
+                  "source:0",
+                  "source:1"
+                ],
+                "parameters": {
+                  "primary_index": 0
+                }
+              }
+            ],
+            "output": "combine"
+          }
+        }
+      ]
+    },
+    {
+      "input": "mesh-fusion.zip",
+      "sha256": "d510beaf231681201f8a334f7d3d1cdd1c7be4f295838137cb857e2292939de2",
+      "grid": {
+        "kind": "DISV",
+        "nlay": 2,
+        "shape": [
+          2,
+          720
+        ]
+      },
+      "steps": [
+        [
+          1.0,
+          1,
+          1.0
+        ],
+        [
+          4.0,
+          2,
+          1.0
+        ],
+        [
+          6.0,
+          3,
+          1.0
+        ]
+      ],
+      "solver": {
+        "times_days": [
+          1.0,
+          3.0,
+          5.0,
+          7.0,
+          9.0,
+          11.0
+        ],
+        "models": {
+          "gwf": {
+            "unit": "m",
+            "minimum": 11.0,
+            "maximum": 13.422897242765627,
+            "max_abs_discrepancy_percent": 4.643000847056045e-09,
+            "chd_peak_m3_day": 823.4890417722584,
+            "rch_peak_m3_day": 1341.988088312336,
+            "wel_peak_m3_day": 8.0,
+            "riv_peak_m3_day": 4.851595261303473,
+            "lak_peak_m3_day": 30.32472264836315
+          },
+          "gwt": {
+            "unit": "kg/m3",
+            "minimum": 9.985614113549449e-05,
+            "maximum": 9.99999999956869e-05,
+            "negative_count": 0,
+            "roundoff_tolerance": 1e-12,
+            "max_abs_discrepancy_percent": 1.2171973445539632e-06
+          },
+          "gwe": {
+            "unit": "degC",
+            "minimum": 15.00000000003386,
+            "maximum": 15.244845882813522,
+            "max_abs_discrepancy_percent": 2.0870403668987718e-11
+          }
+        },
+        "limit_percent": 0.1,
+        "version": "6.8.2",
+        "normal_termination": true,
+        "boundary_match": true,
+        "abs_budget_discrepancy_percent": 4.643000847056045e-09
+      },
+      "layers": [
+        {
+          "field": "hydraulic_conductivity",
+          "scope": {
+            "layer": 0
+          },
+          "default": "fusion",
+          "pairs_before": 342,
+          "pairs_after": 684,
+          "changed_cells": 36,
+          "confirmation": {
+            "rmse": 0.0037870918594857597,
+            "mae": 0.003446539205707296,
+            "points": 98,
+            "block_rmse": 0.0037375017033914643,
+            "sufficient": true
+          },
+          "confirmation_baseline": {
+            "rmse": 0.5388066505345049,
+            "mae": 0.438269708905365,
+            "points": 98,
+            "block_rmse": 0.4859230012510657,
+            "sufficient": true
+          },
+          "review": {
+            "version": "blocked_confirmation_v2_aggregate_risk",
+            "recommended": true,
+            "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+            "decision": "RECOMMEND",
+            "confirmation_used_for_search": false,
+            "confirmation_retries": 0
+          },
+          "selected_graph": {
+            "nodes": [
+              {
+                "id": "combine",
+                "algorithm": "fusion.series_missing_fallback",
+                "parents": [
+                  "source:0",
+                  "source:1"
+                ],
+                "parameters": {
+                  "primary_index": 0
+                }
+              }
+            ],
+            "output": "combine"
+          }
+        },
+        {
+          "field": "hydraulic_conductivity",
+          "scope": {
+            "layer": 1
+          },
+          "default": "fusion",
+          "pairs_before": 342,
+          "pairs_after": 684,
+          "changed_cells": 36,
+          "confirmation": {
+            "rmse": 0.003787091859485696,
+            "mae": 0.0034465392057072596,
+            "points": 98,
+            "block_rmse": 0.0037375017033914,
+            "sufficient": true
+          },
+          "confirmation_baseline": {
+            "rmse": 0.5388066505345048,
+            "mae": 0.4382697089053648,
+            "points": 98,
+            "block_rmse": 0.48592300125106563,
+            "sufficient": true
+          },
+          "review": {
+            "version": "blocked_confirmation_v2_aggregate_risk",
+            "recommended": true,
+            "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+            "decision": "RECOMMEND",
+            "confirmation_used_for_search": false,
+            "confirmation_retries": 0
+          },
+          "selected_graph": {
+            "nodes": [
+              {
+                "id": "combine",
+                "algorithm": "fusion.series_missing_fallback",
+                "parents": [
+                  "source:0",
+                  "source:1"
+                ],
+                "parameters": {
+                  "primary_index": 0
+                }
+              }
+            ],
+            "output": "combine"
+          }
+        }
+      ],
+      "archive_sha256": "c6029b642e7fc5e1d0ce89fab3e98eacc20e1afd73194040929f9634035373a6"
+    }
+  ],
+  "rejection": {
+    "case": "example(mesh=True,background=0.)",
+    "step_minima_kg_m3": [
+      -6.243583403832052e-14,
+      -4.889634503879546e-13,
+      -1.057925287030218e-12,
+      -8.148175128754208e-13,
+      -6.743294123980367e-13,
+      -5.1583144931440346e-14
+    ],
+    "reason": "MODFLOW 6 · 出现超出数值容差的负浓度",
+    "normal_termination": true,
+    "accepted": false
+  }
+}
