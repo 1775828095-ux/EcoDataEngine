@@ -419,16 +419,17 @@ def review(scan, task, steps, *, independent=False):
         return report
 
 
-def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *, api_key, progress):
+def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *, api_key, progress, deployment=None):
     """Use the previously reserved dates and the existing reduced-scale evaluator."""
     import pandas as pd
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from ecodata.algorithms.group_racing import WindowPrediction
+    from ecodata.algorithms.group_optimization import grid_features
     from ecodata.algorithms.platform_search import platform_registry
     from ecodata.algorithms.registered_graph import graph_signature
     from .recommendations import recommend_regime_plan
     registry = platform_registry()
-    if a.times is None or not graphs or len(times) != len(pairs):
+    if a.times is None or len(times) != len(pairs):
         raise ValueError("分组复核需要冻结的候选图和完整的多日期配对网格")
     if task.get("mutation_reservation", {}).get("status") != "RESERVED":
         raise ValueError("当前网格没有与推荐隔离的封存日期")
@@ -440,12 +441,12 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
             set(days[~sealed]) & set(days[sealed])):
         raise ValueError("需要互不重叠的开发日期与封存日期，不能用同一天的像元代替")
     candidates = {graph_signature(o["graph"]): o["graph"] for o in graphs}
-    def predict(t, left, right, needed):
+    def predict(t, left, right, needed, frame_affine=affine):
         outputs = {"primary_grid": left, "secondary_grid": right}
         for key, graph in candidates.items():
             if key in needed:
                 outputs[key], _ = window_algorithm_graph(
-                    registry, graph, task, a, affine, t, left, right, other_grid=b)
+                    registry, graph, task, a, frame_affine, t, left, right, other_grid=b)
         return outputs
     rows, references, dates, seals, pixels = [], [], [], [], []
     for index, ((t, _), (left, right)) in enumerate(zip(times, pairs, strict=True)):
@@ -459,7 +460,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         if not len(positions):
             raise ValueError("缩尺度参考样本不足")
         first, second = inputs
-        rows.append(build_observable_pair_frame(first.flat[positions], second.flat[positions]))
+        rows.append(build_observable_pair_frame(first.flat[positions],second.flat[positions],
+            extra=grid_features(positions,left.shape,a.times[t],affine)))
         references.extend(left.flat[positions])
         dates.extend([days[index].isoformat()] * len(positions))
         seals.extend([sealed[index]] * len(positions))
@@ -481,7 +483,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
         candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
         task_goal="在共同网格上恢复原始产品空间结构，评价为缩尺度重建代理误差",
-        refine_groups=True, api_key=api_key, progress=progress)
+        refine_groups=True, api_key=api_key, progress=progress, review_unit=task["unit"])
     report["reference_basis"] = "reduced_scale_grid_proxy"
     report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
     report["available_frames"] = len(times)
@@ -490,18 +492,41 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         return report, None
     from ecodata.algorithms.dynamic_regime_selection import RegimeNode, assign_tree_candidates
     tree = RegimeNode(**report["frozen_tree"])
+    from ecodata.algorithms.group_optimization import materialize
+    mixes = report.get("group_optimization",{}).get("recipes",{})
+    counts = {}
+    report["assignment_counts"] = counts
     out = template.copy(deep=True)
-    for index, ((t,_), (left,right)) in enumerate(zip(times,pairs,strict=True)):
-        features = build_observable_pair_frame(left.ravel(), right.ravel())
-        assigned, _ = assign_tree_candidates(tree, features)
-        vals = predict(t, left, right, set(assigned))
-        values = np.empty(left.size, dtype=float)
-        for key in set(assigned):
-            selected = assigned == key
-            values[selected] = vals[key].ravel()[selected]
-        if not np.isfinite(values).all():
-            raise ValueError("分组产品缺少有效输出")
+    if deployment is None:
+        deployment = ((t, left, right, affine) for (t,_),(left,right) in zip(times,pairs,strict=True))
+    processed = set()
+    for t, left, right, current_affine in deployment:
+        index = out.indexes["time"].get_loc(a.times[t])
+        if index in processed:
+            raise ValueError("重复的分组输出时间")
+        processed.add(index)
+        valid = np.flatnonzero(np.isfinite(left.ravel()) & np.isfinite(right.ravel()))
+        values = np.full(left.size,np.nan)
+        counts["outside_joint_support"] = counts.get("outside_joint_support",0)+left.size-len(valid)
+        vals = {}
+        for start in range(0,len(valid),65536):
+            pos = valid[start:start+65536]
+            features = build_observable_pair_frame(left.flat[pos],right.flat[pos],
+                extra=grid_features(pos,left.shape,a.times[t],current_affine))
+            assigned, _ = assign_tree_candidates(tree, features)
+            needed = set(assigned)-vals.keys()
+            parents = {p for k in needed if k in mixes for p in mixes[k]["parents"]}
+            vals.update(predict(t,left,right,(needed | parents)-vals.keys(),current_affine))
+            materialize(vals,mixes,needed)
+            for key in set(assigned):
+                selected = pos[assigned == key]
+                counts[key] = counts.get(key,0)+len(selected)
+                values[selected] = vals[key].flat[selected]
+        if not np.isfinite(values[valid]).all() or (task.get("nonnegative") and (values[valid]<0).any()):
+            raise ValueError("分组产品未通过共同有效区的完整性或物理检查")
         out[task["quantity"]].values[index] = values.reshape(left.shape)
+    if len(processed)!=out.sizes["time"]:
+        raise ValueError("分组输出未覆盖完整时轴")
     out.attrs["evaluation_basis"] = "reduced_scale_grid_proxy"
     return report, out
 
@@ -643,11 +668,15 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                 for stamp,pair in zip(shared_times if a.times is not None else [None],shared_fields)]
         grouped_file = None
         grouped_details = None
-        if regime_key and graphs and len(shared_fields) >= 6 and all(np.isfinite(pair[0]).all() for pair in shared_fields):
+        if a.times is not None and seeds and len(shared_fields) >= 6 and all(np.isfinite(pair[0]).all() for pair in shared_fields):
             from ecodata.core.exceptions import EcoDataError
             try:
-                review, grouped = grouped_window_product(task, graphs, a, b, affine, valid_times,
-                    shared_fields, template, method, api_key=regime_key, progress=progress)
+                def all_frames():
+                    for pair_time in times:
+                        yield pair_time[0], *read_pair(a,b,window,pair_time,method)
+                review, grouped = grouped_window_product(task, graphs, a, b, transform(search_window,a.transform),
+                    valid_times, shared_fields, ds, method, api_key=regime_key, progress=progress,
+                    deployment=all_frames())
                 if grouped is not None:
                     grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
             except (ValueError, KeyError, OSError, EcoDataError) as exc:

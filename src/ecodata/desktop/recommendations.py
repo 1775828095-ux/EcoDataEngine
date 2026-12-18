@@ -1788,6 +1788,7 @@ def recommend_regime_plan(
     task_goal=None,
     candidate_descriptions=None,
     initial_classification=None,
+    review_unit=None,
     seed=20261205,
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
@@ -1871,6 +1872,8 @@ def recommend_regime_plan(
         proposed_tree = validate_regime_tree(bind(RegimeNode(**initial_classification)),
             observable_features=obs_cols,candidate_ids=candidate_ids,max_depth=budget.max_depth)
         rule_origin = "deepseek_initial_classification"
+    elif refine_groups and not api_key and not mock and on_request is None:
+        rule_origin = "local_observable_tree"
     else:
         try:
             if progress:
@@ -1918,7 +1921,7 @@ def recommend_regime_plan(
     if refine_groups:
         sampled_fit = np.zeros(len(discover), dtype=bool)
         sampled_fit[sample] = True
-    if refine_groups and proposed_tree is not None:
+    if refine_groups and proposed_tree is not None and (api_key or mock or on_request is not None):
         def ask(evidence):
             followup = dict(payload, phase="group_recommendation",
                             group_evidence=evidence,
@@ -1972,7 +1975,32 @@ def recommend_regime_plan(
         respect_explicit_leaves=respect_explicit_leaves,
         fallback_to_honest_sklearn_on_collapse=not respect_explicit_leaves,
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
+        independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
     )
+    if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
+        # One final audit of the frozen mapping. The sealed outcomes never
+        # return to a search or a recommendation prompt.
+        from . import recipe_trials
+        from ecodata.algorithms.dynamic_regime_selection import _policy_predictions
+        from ecodata.algorithms.group_optimization import Blend
+        frozen = dict(predictions)
+        for key, spec in report["group_optimization"]["recipes"].items():
+            a,b = spec["parents"]
+            frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])
+        sealed = splits["confirmation"]
+        dates = np.unique(blocks[sealed])
+        output,_,_ = _policy_predictions(RegimeNode(**report["frozen_tree"]), X_obs, frozen, sealed)
+        def check(i):
+            mask = sealed & (blocks==dates[i])
+            background = predictions[base][mask]
+            scores, reason = recipe_trials.score(
+                output[mask],background,np.asarray(y_true)[mask],"sealed_group_review",
+                retained=background,request=dict(variable=variable,unit=review_unit))
+            return str(dates[i]), scores, reason
+        audit = recipe_trials.audit(len(dates),"independent_date",check,seed=seed)
+        report["batch_review"] = audit["acceptance_sampling"]
+        if audit["status"]!="checked":
+            report["verdict"] = "GROUP_AUDIT_FAILED"
     report.update(
         group_trials=group_log, discovery_profile_rows=len(sample),
         task=task_id,

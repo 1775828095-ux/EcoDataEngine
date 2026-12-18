@@ -53,7 +53,9 @@ def _partition(task, a, b, window, times):
         raise ValueError('无法确认推荐、选优与封存时段隔离，停止分块交付')
     before = [pair for pair in dev if pd.Timestamp(a.times[pair[0]]).date()
               < pd.Timestamp(a.times[sealed[0][0]]).date()]
-    return before or dev, sealed
+    if not before:
+        raise ValueError("开发和确认必须按独立日期划分")
+    return before, sealed
 
 
 def _summaries(scores, unit):
@@ -66,19 +68,20 @@ def _summaries(scores, unit):
     return pair
 
 
-def _groups(panels, predictions, task, key, progress):
+def _groups(panels, predictions, task, key, progress, geo=None):
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from .recommendations import recommend_regime_plan
     days = pd.DatetimeIndex([p[0].split('/')[0] for p in panels]).normalize()
     unique = days.unique().sort_values()
-    if not key or len(unique) < 6:
+    if len(unique) < 6:
         return dict(verdict='UNAVAILABLE', development_days=len(unique))
     rows, dates, truth = [], [], []
     preds = {k: [] for k in predictions}
     for i, (_, inputs, reference) in enumerate(panels):
         valid = np.flatnonzero(np.isfinite(reference))
         pos = valid[np.linspace(0, len(valid)-1, min(64,len(valid)), dtype=int)]
-        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs]))
+        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs],
+            extra=geo(panels[i][0],reference.shape,pos) if geo else None))
         dates.extend([days[i]] * len(pos))
         truth.extend(reference.flat[pos])
         for name, values in predictions.items():
@@ -88,7 +91,7 @@ def _groups(panels, predictions, task, key, progress):
         truth, dates.astype(str).tolist(), confirmation_mask=dates >= unique[-len(unique)//3],
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
         task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
-        task_goal='网格缩尺度重建，仅开发集分组诊断', refine_groups=True, api_key=key, progress=progress)
+        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress)
 
 
 def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key):
@@ -158,13 +161,21 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         return AlgorithmContext(sources=tuple(bundles),variable=variable,
                                 semantic_type='continuous',model_constraints=constraints)
 
-    def predict(ctx, graph):
-        return np.asarray(predict_frozen(ctx,registry,graph),dtype=ref.dtype)[0]
+    def geo(name,shape,pos):
+        from ecodata.algorithms.group_optimization import grid_features
+        stamp,y,x = name.split("/")
+        window = Window(int(x)*BLOCK,int(y)*BLOCK,shape[1],shape[0])
+        return grid_features(pos,shape,stamp,transform(window,a.transform))
+
+    def predict(ctx, graph, name=None):
+        extra = None if name is None else lambda pos: geo(name,ctx.sources[0].dataset[variable].shape[1:],pos)
+        return np.asarray(predict_frozen(ctx,registry,graph,extra=extra),dtype=ref.dtype)[0]
 
     def score(values, inputs, truth):
         best = min(inputs,key=lambda v:np.nansum((v-truth)**2))
         return recipe_trials.score(values,best,truth,'reduced_scale_grid_proxy',
-                                   retained=np.stack(inputs),request=task.get('scoring_request'))
+                                   retained=np.stack(inputs),request=dict(task.get('scoring_request') or {},
+                                       variable=task['quantity'],unit=task['unit']))
 
     population = len(dev)*area
     edges = np.arange(min(population,recipe_trials.BAYESIAN_CHECKPOINT)+1,dtype=np.int64)
@@ -203,14 +214,45 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
             metrics, reason = score(values,inputs,truth)
             if not metrics:
                 raise ValueError(reason)
-            scores[key].append(dict(unit=name,**metrics))
+            scores[key].append(dict(unit=name,issue=reason,**metrics))
             predictions[key].append(values)
-    grouping = _groups(panels,predictions,task,regime_key,progress)
+    uniform = min(scores,key=lambda k:np.mean([s['candidate']['RMSE'] for s in scores[k]]))
+    def feedback(key):
+        failures = [dict(unit=r["unit"],rule=r["issue"]) for r in scores[key] if r["issue"]]
+        return recipe_trials.audit_feedback(dict(failed=len(failures),failures=failures,
+            scored=len(panels),status="failed" if failures else "checked"),scores[key])
+    action = feedback(uniform)
+    # Widespread development failures get one bounded global restart using
+    # registry pointwise graphs on the same panels. Never use sealed scores.
+    if action["action"]=="global_search":
+        if progress:
+            progress("开发块不适配分布较广，追加一轮整体权重搜索。")
+        for i in range(2):
+            for share in (.6,.8,.95):
+                graph = _graph(i,positive,share)
+                if graph in graphs.values():
+                    continue
+                key = f"restart_{i}_{share}"
+                graphs[key] = graph
+                scores[key],predictions[key] = [],[]
+                for name,inputs,truth in panels:
+                    values = predict(context(inputs),graph)
+                    metrics,reason = score(values,inputs,truth)
+                    if not metrics:
+                        raise ValueError(reason)
+                    scores[key].append(dict(unit=name,issue=reason,**metrics))
+                    predictions[key].append(values)
+    try:
+        grouping = _groups(panels,predictions,task,regime_key,progress,geo)
+    except (ValueError,KeyError,OSError) as exc:
+        grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
+    grouping["uniform_feedback"] = dict(candidate=uniform,**action)
     if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
-        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs))
+        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
+                                 mixes=grouping.get('group_optimization',{}).get('recipes',{}))
         scores['dynamic'] = []
         for name, inputs, truth in panels:
-            values = predict(context(inputs),graphs['dynamic'])
+            values = predict(context(inputs),graphs['dynamic'],name)
             metrics, reason = score(values,inputs,truth)
             if not metrics:
                 raise ValueError(reason)
@@ -226,7 +268,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         progress('候选图已冻结，正在独立确认')
     def trial(index):
         name, inputs, truth = panel(sealed,index)
-        return name, *score(predict(context(inputs),graphs[chosen]),inputs,truth)
+        return name, *score(predict(context(inputs),graphs[chosen],name),inputs,truth)
 
     audit = recipe_trials.audit(len(sealed)*area,'withheld_time_and_spatial_block',trial,seed=seed)
     checked = audit['sampled_scores']
@@ -245,6 +287,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     receipt = stream_frozen_graph(paths,variable,graphs[deployed],output,block_frames=frames,
         model_constraints=constraints,registry=registry,progress=progress)
     report = dict(task=task_id,status=status,deployed=deployed,selected=chosen,accuracy_established=False,
+                  assignment_counts=receipt.get('assignment_counts',{}),
                   confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'])
     details = dict(report=report,gate=gate,accuracy=recipe_trials.require_external_reference(audit),
                    development_days=len(first),confirmation_days=len(last),independent_days=independent_days,
@@ -254,4 +297,4 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     return dict(files=files,grid_product=output,original_report=[report],target_format='NetCDF',
         source_formats=['NetCDF'],local=dict(artifacts=[dict(name=output.name,
         dimensions=dict(zip(ref.dimensions,ref.shape)),fields=[variable])],
-        reason=f'分块交付 {status}，缩尺度重建评估不代表独立实测精度。'))
+        reason=f'分块交付 {status} · {deployed}，缩尺度重建评估不代表独立实测精度。'))

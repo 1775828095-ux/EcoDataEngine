@@ -22,7 +22,7 @@ TIME_SEPARABLE = frozenset({
 })
 
 
-def predict_frozen(context, registry, graph):
+def predict_frozen(context, registry, graph, *, counts=None, extra=None):
     """Run the same pointwise decision on a selection panel or a full native slab."""
     variable = context.variable
     dims = context.sources[0].dataset[variable].dims
@@ -36,12 +36,32 @@ def predict_frozen(context, registry, graph):
     a,b = [s.dataset[variable].values.ravel() for s in context.sources]
     valid = np.isfinite(a) & np.isfinite(b)
     out = run(graph).copy()
+    if counts is not None:
+        counts["missing_input_fallback"] = counts.get("missing_input_fallback",0)+int((~valid).sum())
+    recipes = graph.get("mixes",{})
+    from .spatial_fusion_task import blend_fields
     if valid.any():
-        assigned, _ = assign_tree_candidates(tree,build_observable_pair_frame(a[valid],b[valid]))
+        # Bound feature-frame memory independently of the NetCDF slab size.
         indices = np.flatnonzero(valid)
-        for key in set(assigned):
-            pos = indices[assigned == key]
-            out.flat[pos] = run(graph['branches'][key]).flat[pos]
+        cache = {}
+        def branch(key):
+            if key not in cache:
+                cache[key] = run(graph["branches"][key])
+            return cache[key]
+        for start in range(0,len(indices),65536):
+            ix = indices[start:start+65536]
+            assigned, _ = assign_tree_candidates(tree,build_observable_pair_frame(
+                a[ix],b[ix],extra=extra(ix) if extra else None))
+            for key in set(assigned):
+                pos = ix[assigned==key]
+                if counts is not None:
+                    counts[key] = counts.get(key,0)+len(pos)
+                if key in recipes:
+                    spec = recipes[key]
+                    x,y = spec["parents"]
+                    out.flat[pos] = blend_fields(branch(x).flat[pos],branch(y).flat[pos],spec["weight"])
+                else:
+                    out.flat[pos] = branch(key).flat[pos]
     return out
 
 
@@ -74,6 +94,11 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
     _validate(graph)
     for branch in graph.get('branches',{}).values():
         _validate(branch)
+    for spec in graph.get('mixes',{}).values():
+        if (spec.get("operation")!="spatial.blend" or len(spec["parents"])!=2
+                or not set(spec["parents"])<=set(graph["branches"]) or not 0<spec["weight"]<1):
+            raise ValueError("Invalid frozen group combination")
+    counts = {}
     output = Path(output)
     if output.exists():
         raise ValueError('Output already exists')
@@ -123,7 +148,19 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                     bundles.append(EcoDataBundle(data))
                 context = AlgorithmContext(sources=tuple(bundles),variable=variable,
                     semantic_type='continuous',model_constraints=dict(model_constraints or {}))
-                values = np.asarray(predict_frozen(context,registry,graph),dtype=arr.dtype)
+                extra = None
+                if graph.get("grid_features"):
+                    if dims!=("time","lat","lon"):
+                        raise ValueError("Calendar/position rules require named grid axes")
+                    axis = ref.variables["time"]
+                    dates = netCDF4.num2date(axis[left:right],axis.units,getattr(axis,"calendar","standard"))
+                    months = np.array([stamp.month for stamp in dates])
+                    hours = np.array([stamp.hour for stamp in dates])
+                    def extra(pos):
+                        t,y,x = np.unravel_index(pos,(right-left,*shape[1:]))
+                        return dict(latitude=coords["lat"][y],longitude=coords["lon"][x],
+                                    month=months[t],hour=hours[t])
+                values = np.asarray(predict_frozen(context,registry,graph,counts=counts,extra=extra),dtype=arr.dtype)
                 if values.shape != (right-left,*shape[1:]) or not np.isfinite(values).all():
                     raise ValueError('Incomplete/nonfinite frozen deployment output')
                 if (model_constraints or {}).get('nonnegative') and (values<0).any():
@@ -139,7 +176,7 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                 blocks += 1
                 if progress and (blocks == 1 or right == shape[0] or blocks % 100 == 0):
                     progress(f"冻结方案已写入并回读 {right}/{shape[0]} 帧")
-        receipt = dict(status='PASS',selection_performed=False,reference_used=False,
+        receipt = dict(status='PASS',assignment_counts=counts,selection_performed=False,reference_used=False,
             audited_operations=sorted(TIME_SEPARABLE),graph=graph,shape=list(shape),
             block_frames=block_frames,blocks=blocks,values_written=total,
             values_read_back=total,finite_values=finite,sha256_numeric=digest.hexdigest(),
