@@ -628,10 +628,10 @@ def _policy_predictions(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     cands, leaves = assign_tree_candidates(tree, X_obs, mask=mask)
     out = np.full(len(X_obs), np.nan, dtype=float)
-    for idx in np.flatnonzero(mask):
-        cid = cands[idx]
+    for cid in set(cands[mask]):
         if cid is not None and cid in predictions:
-            out[idx] = predictions[cid][idx]
+            use = mask & (cands==cid)
+            out[use] = predictions[cid][use]
     return out, cands, leaves
 
 
@@ -1017,6 +1017,7 @@ def run_dynamic_regime_workflow(
     fallback_to_honest_sklearn_on_collapse: bool = False,
     discovery_sample=None,
     adaptive_sampling: bool = False,
+    independent_groups: bool = False,
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
@@ -1122,6 +1123,17 @@ def run_dynamic_regime_workflow(
         baseline_id=base,
         respect_explicit_leaves=respect_explicit_leaves,
     )
+    local = dict(groups=[],recipes={})
+    if independent_groups and not respect_explicit_leaves:
+        from .group_optimization import optimize
+        predictions = dict(predictions)
+        if fitted_tree.condition is None and proposed_tree is not None:
+            fitted_tree = propose_honest_sklearn_tree(
+                X_obs,predictions,y_arr,disc_mask,observable_features=obs_cols,
+                baseline_id=base,budget=budget,seed=seed)
+        if fitted_tree.condition is not None:
+            fitted_tree,local = optimize(fitted_tree,X_obs,predictions,y_arr,blocks,
+                                        disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction)
     pruned_tree, pruned_log = prune_honest_tree(
         fitted_tree,
         X_obs,
@@ -1139,7 +1151,7 @@ def run_dynamic_regime_workflow(
     # Also compute open-source sklearn baseline comparator when caller supplied external rules/tree.
     sklearn_tree_fitted = propose_honest_sklearn_tree(
         X_obs,
-        predictions,
+        {key:predictions[key] for key in candidate_order},
         y_arr,
         disc_mask,
         observable_features=obs_cols,
@@ -1190,7 +1202,7 @@ def run_dynamic_regime_workflow(
         fixed_conf_pred[idx] = predictions[cid][idx]
 
     # 3. Policy: Frozen Pruned Dynamic Regime Policy.
-    if fallback_to_honest_sklearn_on_collapse and sklearn_pruned.condition is not None:
+    if fallback_to_honest_sklearn_on_collapse and not local["groups"] and sklearn_pruned.condition is not None:
         # Strict validation-only comparison (never inspect conf_mask for selection).
         use_rescue = pruned_tree.condition is None
         if not use_rescue:
@@ -1216,12 +1228,33 @@ def run_dynamic_regime_workflow(
                     checks.append(_best_candidate_on_mask(
                         predictions, y_arr, use, candidate_order, baseline_id=base
                     )[0] if use.any() else None)
-            stable = supported and all(w == selected for w in checks)
+            if local["groups"]:
+                # Each retained leaf must hold its gain on each disjoint panel.
+                stable = supported
+                for panel, winner in zip((initial_mask,added_mask),checks):
+                    use = subset & panel
+                    if not winner or _metrics_from_errors(predictions[selected],y_arr,use)["RMSE"] > (
+                            _metrics_from_errors(predictions[winner],y_arr,use)["RMSE"]+1e-6):
+                        stable = False
+            else:
+                stable = supported and all(w == selected for w in checks)
             stability.append(dict(leaf=leaf.node_id, rows=int(subset.sum()), winners=checks, stable=bool(stable)))
         if not all(item["stable"] for item in stability):
-            pruned_log.append(dict(node_id=pruned_tree.node_id, reason="insufficient_or_unstable_discovery"))
-            pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=global_best_id,
-                                     reason="insufficient_or_unstable_discovery")
+            unstable = {item["leaf"] for item in stability if not item["stable"]}
+            def fallback(node):
+                if node.condition is None:
+                    if node.node_id not in unstable:
+                        return node
+                    pruned_log.append(dict(node_id=node.node_id,reason="insufficient_or_unstable_discovery"))
+                    return RegimeNode(node_id=node.node_id,candidate_id=global_best_id,
+                                      reason="insufficient_or_unstable_discovery")
+                return node.model_copy(update=dict(left=fallback(node.left),right=fallback(node.right)))
+            pruned_tree = fallback(pruned_tree)
+            pruned_tree, extra_log = prune_honest_tree(
+                pruned_tree,X_obs,predictions,y_arr,blocks,val_mask,budget=budget,
+                min_relative_gain=min_relative_gain,min_block_win_fraction=min_block_win_fraction,
+                max_boundary_jump_ratio=max_boundary_jump_ratio,prune_on_boundary_jump=prune_on_boundary_jump)
+            pruned_log.extend(extra_log)
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 
@@ -1295,6 +1328,7 @@ def run_dynamic_regime_workflow(
         "confirmation_fingerprint": conf_fp,
         "pruned_log": pruned_log,
         "frozen_tree": pruned_tree.model_dump(),
+        "group_optimization": local,
         "active_candidates_on_confirmation": active_candidates,
         "global_best_candidate": global_best_id,
         "fixed_stratum_mapping": {str(k): v for k, v in fixed_policy["stratum_mapping"].items()},

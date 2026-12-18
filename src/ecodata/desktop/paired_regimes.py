@@ -63,6 +63,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
     from ecodata.algorithms.paired_station_search import correction_coefficients
     from .station_recommendation import RATIO
     from .station_grid import BIAS
+    training_days = pd.DatetimeIndex(training.grid_time).normalize()
+    if training_days.intersection(clock[sealed].normalize()).size:
+        raise ValueError("拟合日期与封存日期重叠")
+    eligible &= ~clock.normalize().isin(training_days)
+    eligible &= np.isfinite(obs)
     offset, ratio = correction_coefficients(training)
     original_choices = request.get("regime_candidates", ())
     descriptions = {"original_background":"Unmodified model background",cid:station["best"].get("steps",cid)}
@@ -126,7 +131,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
         candidate_descriptions={k:descriptions[k] for k in predictions},
         initial_classification=request.get("initial_classification"),
-        baseline_id="original_background", refine_groups=True, api_key=api_key, progress=progress)
+        baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     report["candidate_graph_key"] = cid
     report["candidate_graphs"] = candidate_graphs
     report["excluded_graphs"] = rejected
@@ -134,7 +139,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
     report["deployment_scope"] = "observed station locations and application timestamps only"
     product = None
     if report["verdict"] == "DYNAMIC_VALIDATED":
-        values, _ = apply_frozen_policy(report["frozen_tree"], features, predictions)
+        from ecodata.algorithms.group_optimization import materialize
+        mixes = report.get("group_optimization",{}).get("recipes",{})
+        materialize(predictions,mixes,mixes)
+        values, assignments = apply_frozen_policy(report["frozen_tree"], features, predictions)
+        report["deployed_candidate_counts"] = {k:int((assignments==k).sum()) for k in set(assignments)}
         output = base.copy(deep=True)
         output[variable].values[:] = values.reshape(output[variable].shape)
         metrics, references = [], []

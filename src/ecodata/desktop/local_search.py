@@ -95,7 +95,7 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
                 and station.get('delivery_status') != 'BASELINE_RETAINED'):
             raise ValueError('变异产物未获最终验收，且没有可交付的质量基线')
         product=station.get('product')
-        if product and regime_key and not station.get("enhancement_failure"):
+        if product and regime_key is not False and not station.get("enhancement_failure"):
             from .paired_regimes import evaluate
             from ecodata.core.exceptions import EcoDataError
             local = folder / "mutation" / f"station-{index}"

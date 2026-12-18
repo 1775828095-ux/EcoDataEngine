@@ -109,6 +109,10 @@ def combine(aligned, variable, steps):
 
 def score(candidate, baseline, truth, reference, *, retained, request=None):
     from ecodata.evaluation.metrics import paired_score_arrays
+    # Losses are normalized. Convert the measured dtype resolution to that
+    # same scale, without changing any reported error or final quality gate.
+    epsilon = max([np.finfo(float).eps] + [float(np.finfo(np.asarray(x).dtype).eps)
+                  for x in (candidate,baseline,retained) if np.asarray(x).dtype.kind=="f"])
     candidate, _ = paired_score_arrays(candidate, truth)
     baseline, truth = paired_score_arrays(baseline, truth)
     if not np.isfinite(truth).any():
@@ -123,9 +127,24 @@ def score(candidate, baseline, truth, reference, *, retained, request=None):
     measured = [aggregate([dict(fold_id="group", status="PASS", metrics=metrics)], policy, ["group"])
                 for metrics in observed]
     gain = common_gain(*measured, policy)
-    tolerance = max(policy["delta"], policy["roundoff_tolerance"])
+    variable = str((request or {}).get("variable","")).lower()
+    unit = (request or {}).get("unit","")
+    if "temperature" in variable and unit in ("K","degC","°C"):
+        floor = 1e-6
+    elif ("precip" in variable or "rain" in variable) and unit in ("mm","mm/day"):
+        floor = 1e-8
+    else:
+        floor = 1e-12
+    epsilon = min(epsilon,float(np.finfo(np.float32).eps))
+    magnitude = float(np.linalg.norm(baseline[expected].astype(float))/np.sqrt(expected.sum()))
+    absolute = max(floor,2*epsilon*magnitude)
+    relative = max(2*epsilon,1e-9)*abs(gain["baseline_loss"])
+    normalized = absolute * sum(w/policy["scales"][k] for k,w in policy["weights"].items())
+    tolerance = max(policy["delta"],policy["roundoff_tolerance"],normalized+relative)
     result = dict(candidate=observed[0], baseline=observed[1], count=int(expected.sum()), reference=reference,
                   candidate_loss=gain["candidate_loss"], baseline_loss=gain["baseline_loss"],
+                  baseline_median=float(np.median(baseline[expected])),
+                  absolute_tolerance=absolute,relative_loss_tolerance=relative,
                   loss_tolerance=tolerance, scoring_rule=policy["version"], metric_weights=policy["weights"])
     from ecodata.evaluation.blocked_confirmation import block_error_change
     result["paired_error_change"] = block_error_change(*observed)
@@ -136,7 +155,7 @@ def score(candidate, baseline, truth, reference, *, retained, request=None):
 def sample_acceptance(population, unit, check, *, scope=None, excluded=(), seed=None):
     if scope:
         return evaluate_revision_sample(population, unit, check, scope)
-    return evaluate_bayesian_recipe(population, unit, check, excluded=excluded,seed=seed)
+    return evaluate_bayesian_recipe(population, unit, check, excluded=excluded,seed=seed,expand=True)
 
 
 def score_cohort(scope, index):
@@ -182,9 +201,42 @@ def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
     reasons = {"insufficient_gap_score_support": "缺少可用于模拟缺测的实测参考和单源基线",
                "insufficient_fusion_score_support": "缺少双源同时有效、参考值未进入融合输入的配对时刻",
                "insufficient_score_support": "缺少能在相同位置比较方案与单源基线的参考值"}
+    report["feedback"] = audit_feedback(report, scores)
     return dict(status=report["status"], basis=basis, count=sum(item["count"] for item in scores),
                 checks=["fixed_alignment_gap_fusion_trial"], acceptance_sampling=report, sampled_scores=scores,
                 reason="；".join(reasons[code] for code in sorted(missing)) if report["status"] == "pending" else "")
+
+
+def audit_feedback(audit, scores):
+    if audit.get("unscored"):
+        return dict(action="check_reference",rules=sorted({r["rule"] for r in audit["unscored_units"]}))
+    if audit.get("status")=="checked":
+        return dict(action="accept")
+    if not audit.get("failed") or (audit["failed"] < .05*audit["scored"]
+            and (audit.get("best_possible_probability") or 0) >= BAYESIAN_TARGET):
+        return dict(action="expand_sample",remaining=audit.get("remaining_after_review",0))
+    failed = {str(r["unit"]) for r in audit["failures"]}
+    # Only aggregate evidence is sent out. A date/tile is localized only
+    # when the sampled denominator also contains contrasting support.
+    units = {str(r["unit"]) for r in scores}
+    for axis, label in ((0,"time"),(1,"region")):
+        groups = {}
+        for u in units:
+            parts = u.split("/")
+            if len(parts)<3:
+                continue
+            key = parts[0][:10] if axis==0 else tuple(parts[-2:])
+            groups.setdefault(key,set()).add(u)
+        if any(len(g & failed)>=max(2,.7*len(failed)) and len(g)<=.5*len(units) for g in groups.values()):
+            return dict(action="local_search",axis=label)
+    medians = {str(r["unit"]):r["baseline_median"] for r in scores if "baseline_median" in r}
+    if len(medians)>=6:
+        cuts = np.quantile(list(medians.values()),[1/3,2/3])
+        for band in range(3):
+            group = {k for k,v in medians.items() if np.searchsorted(cuts,v)==band}
+            if len(group & failed)>=max(2,.7*len(failed)) and len(group)<=.5*len(units):
+                return dict(action="local_search",axis="baseline_value",band=band)
+    return dict(action="global_search")
 
 
 def needs_revision(report):
@@ -247,7 +299,7 @@ def revision_feedback(report):
     return dict(population=audit["population"], inspected=audit["inspected"], scored=audit["scored"],
                 failed=audit["failed"], posterior_probability=audit["posterior_probability"],
                 unscored=audit.get("unscored", 0), development_only=audit.get("development_only", False),
-                assessment=report.get("basis"), reason=report.get("reason"),
+                feedback=audit.get("feedback"),assessment=report.get("basis"), reason=report.get("reason"),
                 cohorts=cohorts, **summarize(scores),
                 failure_rules=sorted({item["rule"] for item in audit["failures"]}))
 

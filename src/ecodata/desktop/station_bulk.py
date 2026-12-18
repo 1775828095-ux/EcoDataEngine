@@ -720,7 +720,7 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
             sub = folder if len(selected) == 1 else folder / f"search-{i+1}"
             try:
                 result = run_paired(scan, task_id, station_task, part, station_request, sub, progress, station_queue,
-                                    source_indices=indices, regime_key=None if developmental else regime_key,
+                                    source_indices=indices, regime_key=False if developmental else regime_key,
                                     include_native=bool(model_id and model_id != "data_only"), digest_cache=digest_cache,
                                     persist_scores=False)
             except (EcoDataError, ValueError, RuntimeError, OSError, KeyError, TypeError) as error:

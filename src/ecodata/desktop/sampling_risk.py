@@ -305,7 +305,7 @@ def evaluate_revision_sample(population, unit, test, scope):
                 development_only=tuning, census=census, best_possible_probability=best_possible)
 
 
-def evaluate_bayesian_recipe(population, unit, test, *, excluded=(), seed=None):
+def evaluate_bayesian_recipe(population, unit, test, *, excluded=(), seed=None, expand=False):
     excluded = set(excluded)
     if any(not 0 <= index < population for index in excluded):
         raise ValueError("上一轮抽检单元与本轮数据总体不一致")
@@ -313,9 +313,11 @@ def evaluate_bayesian_recipe(population, unit, test, *, excluded=(), seed=None):
     if remaining < 1:
         raise ValueError("无未参与前轮反馈的验收单元")
     limit = min(remaining, BAYESIAN_CHECKPOINT)
+    ceiling = min(remaining, 4*BAYESIAN_CHECKPOINT) if expand else limit
+    rounds = [limit]
     if seed is None:
         seed = randbits(64)
-    selected = (i for i in Random(seed).sample(range(population), limit + len(excluded)) if i not in excluded)
+    selected = (i for i in Random(seed).sample(range(population), ceiling + len(excluded)) if i not in excluded)
     failures, unscored, checked = [], [], []
     scored = 0
     def posterior(n, d):
@@ -336,12 +338,15 @@ def evaluate_bayesian_recipe(population, unit, test, *, excluded=(), seed=None):
             probability = posterior(scored, len(failures))
         if probability >= BAYESIAN_TARGET and not unscored:
             break
-        # With the full retry budget available, stop as soon as even an
-        # all-passing remainder cannot change the recommendation decision.
-        if limit == BAYESIAN_CHECKPOINT and not unscored and best_possible < BAYESIAN_TARGET:
-            break
+        if len(checked)>=limit or (limit >= BAYESIAN_CHECKPOINT and not unscored and best_possible<BAYESIAN_TARGET):
+            if (limit>=ceiling or unscored or
+                    posterior(ceiling,len(failures))<BAYESIAN_TARGET):
+                break
+            limit = min(2*limit,ceiling)
+            rounds.append(limit)
+            best_possible = posterior(limit,len(failures))
     passed = probability >= BAYESIAN_TARGET and not unscored
-    revise = limit == BAYESIAN_CHECKPOINT and not unscored and best_possible < BAYESIAN_TARGET
+    revise = limit >= BAYESIAN_CHECKPOINT and not unscored and best_possible < BAYESIAN_TARGET
     return dict(status="checked" if passed else "failed" if not unscored else "pending",
                 acceptance_rule=BAYESIAN_RULE, prior="uniform_on_finite_failure_count", unit=unit,
                 population=population, available_population=remaining, excluded_as_failures=len(excluded),
@@ -351,7 +356,7 @@ def evaluate_bayesian_recipe(population, unit, test, *, excluded=(), seed=None):
                 inspected_indices=checked, posterior_probability=None if unscored else probability,
                 posterior_target=BAYESIAN_TARGET, best_possible_probability=best_possible,
                 rejectable_share=0.05, revision_required=revise,
-                remaining_after_review=remaining - len(checked))
+                sampling_limits=rounds,remaining_after_review=remaining - len(checked))
 
 
 def review_field(row, field, *, basis=None, partition=None, defect_share=0.05, detection=0.95):
