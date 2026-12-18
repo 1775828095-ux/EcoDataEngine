@@ -263,14 +263,74 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
         return baseline,task
     metrics, frozen, origin = best
     task.update(selected_graph=frozen, selected_origin=origin)
+    from . import spatial_group_policy as routing
+    from .group_graph_trials import GraphTrials
+    graphs = {graph_signature(frozen):frozen}
+    incumbent = next(iter(graphs))
+    active = False
+    def routed(left, right, *, publish=False):
+        uniform = apply(frozen,left,right,frozen=True)[0]
+        if not active:
+            return uniform
+        main = _nearest(left,xy)
+        values = {incumbent:uniform.values, "primary":main.values}
+        if ref:
+            values["support"] = _nearest(right,xy).values
+        def resolve(key,index):
+            if key not in values:
+                values[key] = apply(graphs[key],left,right,frozen=True)[0].values
+            return values[key].flat[index]
+        result, counts = routing.deploy(policy,main.values,right.values,x,y,uniform.values,resolve)
+        if not ref:
+            result = np.where(np.isfinite(left.values),left.values,result)
+        output = uniform.copy(data=result)
+        _check(output,name)
+        if publish:
+            policy["assignment_counts"] = counts
+        return output
+
+    # No independent reference means the labels are masked primary values.
+    # The features then use a primary-only interpolation, never the held values.
+    try:
+        fields = {"primary":control.values,incumbent:apply(frozen,dev,b,frozen=True)[0].values}
+        if ref:
+            fields["support"] = alternate.values
+        def trials(index):
+            def execute(key, graph):
+                out, resolved, route = apply(graph,dev,b)
+                graphs[key] = resolved
+                return out.values.flat[index],dict(route=route)
+            seeds = [r["resolved"] for r in task["candidates"] if r.get("status")=="PASS"]
+            submit = provider if getattr(provider,"supports_group_graphs",False) is True else None
+            return GraphTrials(name,unit,2,execute,seeds,positive=nonnegative,progress=progress,
+                               provider=submit,context=protocol if submit else None)
+        policy = routing.fit(control.values,b.values,x,y,truth.values,select,fields,
+                             base=comparator_source,incumbent=incumbent,trials=trials)
+        task["spatial_policy"] = policy
+        if policy["status"]=="FROZEN":
+            policy["resolved_graphs"] = graphs
+            active = True
+            proposed = score(routed(dev,b),selection,select)
+            if proposed["objective"] < min(metrics["objective"],comparator["objective"]):
+                metrics = proposed
+                task.update(selected_origin="spatial_policy",uniform_graph=frozen,
+                            selected_policy=dict(tree=policy["tree"],branches=policy["branches"],
+                                                 recipes=policy["group_optimization"]["recipes"]))
+            else:
+                active = False
+                policy["status"] = "KEEP_UNIFORM"
+    except ERRORS as exc:
+        active = False
+        task["spatial_policy"] = dict(status="UNAVAILABLE",reason=str(exc)[:300])
     try:
         test = a if ref else a.where(~final)
-        candidate, _, _ = apply(frozen,test,b,frozen=True)
+        candidate = routed(test,b)
         single = _nearest(test if comparator_source=="primary" else b,xy)
         assessed = score(candidate,confirmation,final)
         comparison = score(single,confirmation,final)
         task.update(confirmation=_metrics(assessed), confirmation_baseline=_metrics(comparison))
-        gate = review(metrics,comparator,assessed,comparison,quality_pass=True)
+        accepted = not active or routing.confirm(policy,x,y,truth.values,final,candidate.values,single.values,name,unit)
+        gate = review(metrics,comparator,assessed,comparison,quality_pass=accepted)
         task["review"] = {k:gate[k] for k in ("version","recommended","status","decision",
                                              "confirmation_used_for_search","confirmation_retries")}
         if gate["recommended"]:
@@ -278,14 +338,14 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
                 task["review"].update(recommended=False,status="RECOVERY_ONLY",decision="KEEP_BASELINE",
                                       reason="主源完整，遮点试跑仅检验恢复能力，需独立参考才能改写已有值")
                 return a,task
-            output, _, _ = apply(frozen,a,b,frozen=True)
+            output = routed(a,b,publish=True)
             # Confirm the delivered field actually depends on the donor. Keep the control local.
             mask = np.isfinite(b.values) & (gap if not ref else True)
-            if len(frozen["nodes"])==1 and frozen["nodes"][0]["algorithm"]==FILL:
+            if not active and len(frozen["nodes"])==1 and frozen["nodes"][0]["algorithm"]==FILL:
                 depends = mask & (output.values == b.values)
             else:
                 control_peer = b.where(~mask,baseline)
-                without, _, _ = apply(frozen,a,control_peer,frozen=True)
+                without = routed(a,control_peer)
                 depends = mask & (output.values != without.values)
             changed = depends & (output.values != baseline.values)
             task["changed_cells"] = int(changed.sum())

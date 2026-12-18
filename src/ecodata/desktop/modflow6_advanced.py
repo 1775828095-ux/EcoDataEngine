@@ -93,6 +93,8 @@ def _fuse(domain, records, provider, progress):
     error = None
     def guarded(message):
         nonlocal error
+        if error:
+            raise OSError(error)
         try:
             return provider(message)
         except (ProviderAccountError,RequestCapacityError) as exc:
@@ -103,6 +105,7 @@ def _fuse(domain, records, provider, progress):
     rows = []
     keys = ["hydraulic_conductivity", "recharge", "initial_head", "initial_temperature"]
     keys.extend("initial_concentration"+spec["suffix"] for spec in domain.species.values())
+    guarded.supports_group_graphs = getattr(provider,"supports_group_graphs",False) is True
     # Validate every source before asking the provider about the first layer.
     jobs = {}
     for key in keys:

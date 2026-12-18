@@ -65,8 +65,18 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
         entry["graph_rmse"] = {k:s["RMSE"] for k,s in scores.items()}
         incumbent = scores[best]["RMSE"]
         loss = scores[global_id]["RMSE"]
-        entry["failures"] = int(np.count_nonzero(
-            np.abs(preds[global_id][train]-truth[train]) > np.abs(preds[base][train]-truth[train])+1e-6))
+        candidate, control, obs = preds[global_id][train], preds[base][train], truth[train]
+        compare = getattr(graph_trials,"regression_mask",None)
+        bad = (compare(candidate,control,obs) if compare else
+               np.abs(candidate-obs) > np.abs(control-obs)+1e-6)
+        entry["failures"] = int(np.count_nonzero(bad))
+        focus = getattr(graph_trials,"focus_mask",None)
+        # Leave a reliably beneficial complement unchanged. A narrower
+        # subgroup that also regresses is still eligible for repair.
+        if (focus is not None and not np.any(train & focus) and not bad.any()
+                and loss < scores[base]["RMSE"]*(1-margin) and best==global_id):
+            entry["protected"] = True
+            return choose(global_id,"retained_supported_control_gain")
         # New graphs see only development losses. Never select an alternative
         # after observing this group's validation score.
         if graph_trials is not None and incumbent >= loss*(1-margin) and incumbent > 0:

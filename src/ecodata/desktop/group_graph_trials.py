@@ -19,9 +19,26 @@ def grid_seeds():
                 parents=["source:0","source:1"], parameters=dict(primary_index=i,primary_share=share))],output="f")
 
 
+def grid_family_seeds():
+    """Interleave distinct registered topologies before repeating a weight."""
+    yield next(grid_seeds())
+    yield dict(nodes=[dict(id="detail",algorithm="fusion.wavelet_detail_transfer",
+        parents=["source:0","source:1"],parameters=dict(wavelet_level=1,detail_index=1,detail_strength=.5))],
+        output="detail")
+    yield dict(nodes=[dict(id="guide",algorithm="fusion.guided_filter",parents=["source:0","source:1"],
+        parameters=dict(guide_index=1,radius_pixels=1,relative_eps=.001))],output="guide")
+    for op,params in (("spatial.median_filter",{}),("spatial.wavelet_lowpass",dict(wavelet_level=1)),
+                      ("spatial.denoise_tv",dict(noise_multiplier=1.)),
+                      ("spatial.denoise_bilateral",dict(noise_multiplier=1.,sigma_spatial_pixels=2.))):
+        yield dict(nodes=[dict(id="filter",algorithm=op,parents=["source:1"],parameters=params),
+            dict(id="blend",algorithm="fusion.primary_weighted_mean",parents=["source:0","filter"],
+                 parameters=dict(primary_index=0,primary_share=.65))],output="blend")
+    yield from list(grid_seeds())[1:]
+
+
 def station_seeds(nonnegative):
     for name in ("bias.prior_series_affine","bias.prior_series_ratio","bias.xsdba_scaling",
-                 "bias.prior_series_monthly_ratio","bias.xsdba_eqm"):
+                 "bias.prior_series_monthly_ratio","bias.xsdba_eqm","bias.xsdba_qdm","bias.xsdba_dqm"):
         if not nonnegative and name.endswith("ratio"):
             continue
         yield unary(name)
@@ -50,6 +67,15 @@ def variants(graphs, positive):
                         option = deepcopy(graph)
                         option["nodes"][i].update(algorithm=name,parameters={})
                         yield option
+            if op=="fusion.wavelet_detail_transfer":
+                for i_detail in (0,1):
+                    option=deepcopy(graph)
+                    option["nodes"][i]["parameters"].update(detail_strength=.75,detail_index=i_detail)
+                    yield option
+            if op=="fusion.guided_filter":
+                option=deepcopy(graph)
+                option["nodes"][i]["parameters"].update(guide_index=0,radius_pixels=2)
+                yield option
             if op=="bias.xsdba_eqm":
                 for count in (10,20):
                     option = deepcopy(graph)
@@ -60,17 +86,29 @@ def variants(graphs, positive):
 class GraphTrials:
     """The adapter binds resources. No observation arrays leave this process."""
     def __init__(self, variable, unit, count, execute, seeds, *, positive=False, resources=(),
-                 api_key=None, progress=None, context=None):
+                 api_key=None, progress=None, context=None, provider=None, continuation=None):
         self.protocol = dict(variable=variable,unit=unit,source_count=count,resources=list(resources))
         self.execute = execute
         self.seeds = list(seeds)
         self.positive = positive
-        self.key, self.progress = api_key, progress
+        self.key, self.progress, self.provider = api_key, progress, provider
+        self.prior_action = (continuation or {}).get("feedback_action")
         self.context = context or {}
         self.cache = {}
         self.receipts = []
         self.catalogue = None
         self.calls = 0
+        self.focus_mask = None
+
+    def regression_mask(self, candidate, background, truth):
+        from .recipe_trials import resolution_floor
+        floor = resolution_floor(self.protocol["variable"],self.protocol["unit"])
+        eps = max(np.finfo(x.dtype).eps if x.dtype.kind=="f" else 0
+                  for x in map(np.asarray,(candidate,background)))
+        eps = min(eps,np.finfo(np.float32).eps)
+        ref = np.abs(background-truth)
+        tolerance = np.maximum(floor,2*eps*np.abs(background)) + max(1e-9,2*eps)*ref
+        return np.abs(candidate-truth) > ref+tolerance
 
     def recommend(self, evidence, previous):
         from . import service, recommendations
@@ -81,9 +119,13 @@ class GraphTrials:
                        group_evidence=evidence,previous_attempts=previous,
                        input_support=self.context,nonnegative=self.positive)
         self.calls += 1
-        draft = service.preview(payload)
-        reply = service.send(draft,draft.digest,False,api_key=self.key,
-                             on_progress=self.progress,on_receipt=self.receipts.append)
+        if self.provider is not None:
+            reply = self.provider(payload)
+            self.receipts.extend(reply.get("api_receipts", []))
+        else:
+            draft = service.preview(payload)
+            reply = service.send(draft,draft.digest,False,api_key=self.key,
+                                 on_progress=self.progress,on_receipt=self.receipts.append)
         graphs = reply.get("graphs",[])
         if not isinstance(graphs,list):
             raise ValueError("Invalid group graph response")
@@ -91,7 +133,11 @@ class GraphTrials:
 
     def __call__(self, entry, features, train, truth, current, budget):
         from .recommendations import validate_graph_option
-        limit = min(8,budget.trial_budget)
+        # Bound cost by the scale budget and give structural alternatives a
+        # chance before spending the entire allowance on small weight changes.
+        minimum = 12 if self.context.get("role")=="aligned_grids" else 8
+        limit = min(16,max(minimum,budget.trial_budget))
+        entry["trial_limit"] = limit
         log = entry["graph_trials"] = []
         evidence = dict(features=summarize_observable_features(features.loc[train]),
                         rows=int(train.sum()),regressions=entry["failures"],
@@ -133,7 +179,7 @@ class GraphTrials:
         if self.progress:
             self.progress(f"分组 {entry['group']} 正在独立试跑新算法图，最多 {limit} 个")
         for turn in range(2):
-            if not self.key or self.calls>=budget.trial_budget or len(log)>=limit:
+            if (not self.key and self.provider is None) or self.calls>=budget.trial_budget or len(log)>=limit:
                 break
             # Never forward local error strings, paths, positions or held-out labels.
             feedback = [dict(steps=[n["algorithm"] for n in t.get("graph",{}).get("nodes",[])],
@@ -147,8 +193,15 @@ class GraphTrials:
                 attempt(graph,"deepseek_revision" if turn else "deepseek")
             if not graphs or any(t.get("rmse",np.inf)<evidence["best_rmse"] for t in log):
                 break
+        families, duplicates = {}, []
         for graph in self.seeds:
-            if len(log)>=max(2,limit-2) and results:
+            family = tuple(n["algorithm"] for n in graph["nodes"])
+            if family in families:
+                duplicates.append(graph)
+            else:
+                families[family] = graph
+        for graph in [*families.values(),*duplicates]:
+            if len(log)>=max(2,limit-1) and results:
                 break
             attempt(graph,"registered")
         for graph in variants(list(proposals)+self.seeds,self.positive):
@@ -161,39 +214,58 @@ class GraphTrials:
 
 def development_feedback(features, predictions, truth, base, sample, budget, trials):
     """Diagnose only discovery examples. Never consume a confirmation label for a retry."""
-    from .recipe_trials import resolution_floor
     from ecodata.algorithms.dynamic_regime_selection import _best_candidate_on_mask
+    from ecodata.algorithms.group_racing import WindowPrediction
+    trials.focus_mask = None
     truth = np.asarray(truth,float)
     mask = np.zeros(len(truth),dtype=bool)
     mask[sample] = True
-    options = [key for key in predictions if key!=base]
-    best,scores = _best_candidate_on_mask(predictions,truth,mask,options)
+    rejected = {}
+    for key,values in list(predictions.items()):
+        if key==base or not isinstance(values, WindowPrediction):
+            continue
+        try:
+            if not np.isfinite(values[mask]).all():
+                raise ValueError("incomplete development prediction")
+        except (ValueError,KeyError,RuntimeError,OSError,TypeError,EcoDataError) as exc:
+            rejected[key] = type(exc).__name__
+            del predictions[key]
     background = predictions[base][mask]
-    alt = predictions[best][mask]
-    tolerance = resolution_floor(trials.protocol["variable"],trials.protocol["unit"])
-    errors = np.abs(alt-truth[mask])-np.abs(background-truth[mask])
-    eps = max(np.finfo(np.asarray(x).dtype).eps if np.asarray(x).dtype.kind=="f" else 0 for x in (background,alt))
-    bad = errors > tolerance+max(1e-9,2*min(eps,np.finfo(np.float32).eps))*np.abs(background)
+    if not np.isfinite(background).all() or not np.isfinite(truth[mask]).all():
+        raise ValueError("Invalid reference or control on development rows")
+    options = [key for key in predictions if key!=base]
+    best,scores = _best_candidate_on_mask(predictions,truth,mask,options or [base])
+    bad = trials.regression_mask(predictions[best][mask],background,truth[mask])
     count = int(bad.sum())
     entry = dict(group="development",failures=count,inspected=len(sample),
                  graph_rmse={k:v["RMSE"] for k,v in scores.items()},compared=best)
-    if count<.05*len(sample):
+    if trials.prior_action:
+        entry["prior_action"] = trials.prior_action
+    if rejected:
+        entry["invalid_candidates"] = rejected
+    # Recheck the failing region on fresh discovery data. A previous local
+    # hint must never dictate a split unsupported by the new features.
+    if options and count<.05*len(sample) and trials.prior_action!="global_search":
         return dict(entry,action="keep")
     # Concentration must contrast a supported complement; split only on observable features.
     from sklearn.tree import DecisionTreeClassifier
     panel = features.loc[mask].select_dtypes(include="number")
     panel = panel.loc[:,np.isfinite(panel.to_numpy()).all(axis=0)]
-    if panel.shape[1] and count>=2 and not bad.all():
+    if panel.shape[1] and count>=2 and not bad.all() and trials.prior_action!="global_search":
         tree = DecisionTreeClassifier(max_depth=1,min_samples_leaf=budget.min_leaf_samples,random_state=0)
         tree.fit(panel.to_numpy(),bad)
         j = tree.tree_.feature[0]
         if j>=0:
             cut = float(tree.tree_.threshold[0])
             left = panel.iloc[:,j].to_numpy()<=cut
-            for side in (left,~left):
+            for direction,side in (("left",left),("right",~left)):
                 if side.mean()<=.5 and (side & bad).sum()>=.7*count:
-                    return dict(entry,action="local_search",condition=dict(
+                    all_left = features[panel.columns[j]].to_numpy()<=cut
+                    trials.focus_mask = all_left if direction=="left" else ~all_left
+                    return dict(entry,action="local_search",affected_side=direction,condition=dict(
                         feature=str(panel.columns[j]),op="<=",threshold=cut))
     extra = trials(entry,features,mask,truth,list(predictions),budget)
     predictions.update(extra)
+    if len(predictions)<2:
+        raise ValueError("No complete alternative on the fixed development panel")
     return dict(entry,action="global_search",added=len(extra))

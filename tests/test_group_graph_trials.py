@@ -13,7 +13,8 @@ from ecodata.desktop.sampled_grid import _stream_graph
 from ecodata.desktop.windowed_grid_recipe import promote_grouped
 
 
-def test_new_graph_only_for_weak_group(monkeypatch):
+@pytest.mark.parametrize("transport",["desktop","prepared"])
+def test_new_graph_only_for_weak_group(monkeypatch,transport):
     from ecodata.algorithms.group_optimization import optimize
     from ecodata.algorithms.dynamic_regime_selection import RegimeNode
     a = np.tile(np.arange(60,dtype=float),20)
@@ -33,7 +34,9 @@ def test_new_graph_only_for_weak_group(monkeypatch):
     monkeypatch.setattr(service,"send",reply)
     def execute(key,g):
         return a+1-g["nodes"][0]["parameters"]["primary_share"],dict()
-    trials=gt.GraphTrials("temperature","K",2,execute,[],api_key="mock")
+    options = (dict(api_key="mock") if transport=="desktop" else
+               dict(provider=service.prepared_graph_provider("mock")))
+    trials=gt.GraphTrials("temperature","K",2,execute,[],**options)
     x=build_observable_pair_frame(a,a+1)
     tree=RegimeNode(node_id="root",condition=dict(feature="source_0",op="<",threshold=10),
         left=dict(node_id="good"),right=dict(node_id="other",condition=dict(feature="source_0",op="<",threshold=30),

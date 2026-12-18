@@ -76,6 +76,7 @@ def prepared_graph_provider(api_key=None,progress=None):
             on_receipt=receipts.append,on_progress=progress)
         return dict(response,api_receipts=receipts)
     propose.requires_catalogue_review = True
+    propose.supports_group_graphs = True
     return propose
 
 def suggest(scan, profile, role, output_format):

@@ -360,7 +360,65 @@ def reserve_swat_confirmation(task, available, *, minimum_days=3):
     return metadata
 
 
-def run(scan, tasks, folder, progress=None, *, model_id=None):
+def grouped_daily(inputs, request, task, progress=None, key=None):
+    """Evaluate a frozen, day-isolated policy on two already aligned daily fields."""
+    import numpy as np
+    from affine import Affine
+    from . import windowed_grid_recipe as windows
+    from .grid_preparation import daily_contract
+    reserve = request.get("recommendation_isolation", {})
+    dates = request.get("confirmation_times")
+    if reserve.get("status") != "RESERVED" or not dates:
+        return dict(verdict="UNAVAILABLE", reason="缺少与开发样本隔离的日降水确认期"), None
+    fields = []
+    for _, ds in inputs:
+        data, bounds, mode = daily_contract(ds,"precipitation")
+        if mode != "amount" or data.attrs.get("units") != "mm":
+            raise ValueError("分组日降水需要统一为 mm 累计量")
+        t = data.time.values
+        span = bounds.values
+        if (span.shape != (len(t),2) or not np.issubdtype(span.dtype,np.datetime64)
+                or not np.array_equal(t,span[:,0]) or not np.array_equal(t,t.astype("datetime64[D]"))
+                or not np.all(span[:,1]-t == np.timedelta64(1,"D"))
+                or not np.all(t[1:]>t[:-1])):
+            raise ValueError("需要按 UTC 日起点标记且不重复的完整日降水区间")
+        fields.append(data)
+    left,right = fields
+    if not all(np.array_equal(left[k],right[k]) for k in ("time","lat","lon")):
+        raise ValueError("日降水分组前需要完成双源时空对齐")
+    def step(axis):
+        delta = np.diff(axis.values)
+        if len(delta)<2 or not np.isfinite(delta).all() or not delta[0] or not np.allclose(delta,delta[0]):
+            raise ValueError("日降水分组要求规则的目标网格")
+        return delta[0]
+    dx,dy = step(left.lon),step(left.lat)
+    affine = Affine(dx,0,float(left.lon[0])-dx/2,0,dy,float(left.lat[0])-dy/2)
+    nt,ny,nx = left.shape
+    grid = windows.Grid(windows.CRS.from_epsg(4326),affine,nx,ny,None,None,times=t,
+        support="cell_mean",temporal="accumulation",interval=span,
+        physical_definition="UTC daily accumulated precipitation on common grid")
+    template = left.astype("float64").to_dataset(name="precipitation")
+    template.attrs.update(crs="EPSG:4326",time_basis="UTC")
+    template["time_bounds"] = (("time","bounds"),span)
+    template.time.attrs["bounds"] = "time_bounds"
+    template.time.encoding["units"] = template.time_bounds.encoding["units"] = "seconds since 1970-01-01"
+    config = dict(task,quantity="precipitation",unit="mm",nonnegative=True,
+                  mutation_reservation=reserve,mutation_confirmation_times=dates)
+    graphs = [] if task.get("search_after_rejection") else task.get("recommended_graphs") or []
+    pairs = list(zip(left.values,right.values,strict=True))
+    report, product = windows.grouped_window_product(config,graphs,grid,grid,affine,
+        [(i,i) for i in range(nt)],pairs,template,"conservative",api_key=key,progress=progress)
+    report["accuracy_confirmed"] = False
+    if (product is None or report.get("batch_review",{}).get("status")!="checked"
+            or not report.get("delivery_review",{}).get("recommended")):
+        return report,None
+    if not np.isfinite(product.precipitation).all() or (product.precipitation < 0).any():
+        raise ValueError("日降水分组候选未通过完整性或物理检查")
+    product.attrs["product"] = "grouped_reconstruction_candidate"
+    return report,product
+
+
+def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
     import numpy as np
     import xarray as xr
     from ecodata.core.exceptions import EcoDataError
@@ -510,6 +568,18 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
             if task.get('review_risk_limits'):
                 request['review_risk_limits']=task['review_risk_limits']
             search_folder=folder/f"search-{number}"
+            group_review = None
+            grouped_bytes = None
+            if task.get("enable_dynamic_regime",True) and not has_gaps and model_id in {"swat_plus","swat","swat+"}:
+                try:
+                    group_review, candidate = grouped_daily(search_inputs,request,task,progress,regime_key)
+                    if candidate is not None:
+                        raw = bytes(candidate.to_netcdf(engine="scipy"))
+                        with xr.open_dataset(io.BytesIO(raw),engine="scipy") as reopened:
+                            xr.testing.assert_allclose(candidate.precipitation,reopened.precipitation)
+                        grouped_bytes = raw
+                except (ValueError, TypeError, AssertionError, KeyError, RuntimeError, OSError, EcoDataError) as exc:
+                    group_review = dict(verdict="UNAVAILABLE",reason=str(exc)[:300])
             try:
                 search=submit(inputs,request,search_folder,model_id=model_id,daily_amount=True,progress=progress)
                 if not search.get("product"):
@@ -540,13 +610,17 @@ def run(scan, tasks, folder, progress=None, *, model_id=None):
                 files.append((f'pair-{number}-trial-candidate.nc',Path(search['candidate_product']).read_bytes()))
             rankings=ranked_candidates(search_folder,search)
             import json
-            evidence=dict(evaluation_protocol=search.get('evaluation_protocol'),
+            if grouped_bytes is not None:
+                group_review["candidate_product"] = f"pair-{number}-grouped-candidate.nc"
+                files.append((group_review["candidate_product"],grouped_bytes))
+            evidence=dict(group_review=group_review,evaluation_protocol=search.get('evaluation_protocol'),
                 selection_comparison=search.get('selection_comparison'),post_selection_assessment=search.get('post_selection_assessment'),
                 evaluation_cost=search.get('evaluation_cost'),total_cost=search.get('total_cost'))
             files.append((f'pair-{number}-fusion-evaluation.json',json.dumps(evidence,ensure_ascii=False,default=str).encode('utf8')))
             for predictions in sorted(search_folder.glob('*-evaluation.npz')):
                 files.append((f'pair-{number}-evaluation-{predictions.name}',predictions.read_bytes()))
             searches[task_id]=dict(evidence=fusion_evidence(search),best=search.get("delivered_best") or search["best"],
+                **({"group_review":group_review} if group_review else {}),
                 search_folder=str(search_folder),
                 recommendation_validation=search.get('recommendation_validation',[]),
                 seed_usage=seed_usage(search_folder,search),

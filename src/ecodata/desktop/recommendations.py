@@ -1085,6 +1085,24 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
         numeric = []
         for row in rejected:
             reports = row.get("local_holdout_review", ())
+            # The reference and control are shared by every variant. A
+            # confirmed data defect cannot be solved by another graph.
+            if any((report.get(key) or {}).get("feedback",{}).get("reference_issues")
+                   for report in reports for key in ("acceptance_sampling","diagnostic_sampling")):
+                continue
+            if (after_revision and task.get("route") == "windowed_grid_recipe"
+                    and row.get("recommendation_origin") == "platform_fallback" and reports
+                    and all(r.get("basis") == "external_accuracy_reference_required"
+                            and r.get("diagnostic_sampling", {}).get("inspected_indices")
+                            and (r.get("diagnostic_basis") == "recipe_numeric_rejected" or (
+                                r.get("diagnostic_basis") == "recipe_scoring_reference_insufficient"
+                                and r["diagnostic_sampling"].get("unscored_units")
+                                and all(unit.get("rule") in UNSCORED
+                                        for unit in r["diagnostic_sampling"]["unscored_units"])))
+                            for r in reports)):
+                # Recover only the preparation. No proxy score can release the rejected recipe.
+                numeric.append(row)
+                continue
             if (after_revision and row.get('graph') is not None and reports and
                     all(report.get('diagnostic_basis')=='recipe_numeric_rejected'
                         or report.get('basis')=='joint_grid_holdout_unavailable' for report in reports)):
@@ -1110,9 +1128,18 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
         insufficient=any(r.get('execution_release',{}).get('status')=='pending' and
                          not any(rep.get('diagnostic_basis')=='recipe_numeric_rejected'
                                  for rep in r.get('local_holdout_review',())) for r in numeric)
+        # Only carry a routing hint. Never propagate labels, thresholds,
+        # locations or a rejected candidate into a fresh optimization.
+        actions = {((rep.get(key) or {}).get("feedback") or {}).get("action") for row in numeric
+                   for rep in row.get("local_holdout_review",())
+                   for key in ("acceptance_sampling","diagnostic_sampling")}
+        hint = next((action for action in ("global_search","local_search","check_reference","expand_sample")
+                     if action in actions),None)
         admission = dict(protocol="rejected-recipe-search-v1", route=task["route"],
                          rejected_ids=[row["id"] for row in numeric],
                          status="SEARCH_ONLY", reason="insufficient_reference_exploration_only" if insufficient else "numeric_recipe_failure_not_task_incompatibility")
+        if hint:
+            admission["feedback_action"] = hint
         task["search_after_rejection"] = admission
         rows.append(dict(task=task_id, id="legal_candidate_search", steps=preparation,
                          name="合法候选变异寻优（推荐未通过）",
@@ -1924,7 +1951,7 @@ def recommend_regime_plan(
             proposed_tree = None
             rule_origin = "sklearn_fallback"
 
-    if feedback and feedback["action"]=="local_search" and (proposed_tree is None or proposed_tree.condition is None):
+    if feedback and feedback["action"]=="local_search" and not respect_explicit_leaves:
         proposed_tree = RegimeNode(node_id="localized",candidate_id=base,condition=feedback["condition"],
             left=RegimeNode(node_id="left",candidate_id=base),right=RegimeNode(node_id="right",candidate_id=base))
         rule_origin = "localized_discovery_failures"

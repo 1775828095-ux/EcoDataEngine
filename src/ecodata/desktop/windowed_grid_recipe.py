@@ -449,14 +449,32 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
                     registry, graph, task, a, frame_affine, t, left, right, other_grid=b)
         return outputs
     rows, references, dates, seals, pixels = [], [], [], [], []
+    support_counts = []
     for index, ((t, _), (left, right)) in enumerate(zip(times, pairs, strict=True)):
         inputs = [reconstruction_grid_input(x, affine, a.crs, method) for x in (left, right)]
         # Deterministic area-spread panel with a random location in every band.
         rng = np.random.default_rng(index)
         size = min(64, left.size)
         positions = rng.integers(np.arange(size)*left.size//size, np.arange(1,size+1)*left.size//size)
-        selected = np.isfinite(left.flat[positions])
+        # The conservative round trip can lose edge support. Fix the same
+        # comparable cells before considering any candidate prediction.
+        selected = (np.isfinite(left.flat[positions]) & np.isfinite(inputs[0].flat[positions])
+                    & np.isfinite(inputs[1].flat[positions]))
         positions = positions[selected]
+        initial_count = len(positions)
+        if initial_count<size:
+            # Complete the spatial panel before scoring. Only the finite
+            # support mask is eligible for the draw, never error magnitudes.
+            available = np.isfinite(left) & np.isfinite(inputs[0]) & np.isfinite(inputs[1])
+            available.flat[positions] = False
+            pool = np.flatnonzero(available)
+            count = min(size-initial_count,len(pool))
+            if count:
+                edges = np.arange(count+1)*len(pool)//count
+                add = pool[rng.integers(edges[:-1],edges[1:])]
+                positions = np.sort(np.concatenate((positions,add)))
+        support_counts.append(dict(frame=index,drawn=size,initial_comparable=initial_count,
+                                   supplemented=len(positions)-initial_count,comparable=len(positions)))
         if not len(positions):
             raise ValueError("缩尺度参考样本不足")
         first, second = inputs
@@ -466,7 +484,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         dates.extend([days[index].isoformat()] * len(positions))
         seals.extend([sealed[index]] * len(positions))
         pixels.append(positions)
-    features = pd.concat(rows, ignore_index=True)
+    sample_features = pd.concat(rows, ignore_index=True)
     frames = np.repeat(np.arange(len(times)), [len(pos) for pos in pixels])
 
     def evaluate(index, key):
@@ -474,20 +492,21 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         result = predict(times[index][0], *inputs, {key})
         return result[key].flat[pixels[index]]
 
-    preds = {"primary_grid": features["source_0"].to_numpy(),
-             "secondary_grid": features["source_1"].to_numpy()}
+    preds = {"primary_grid": sample_features["source_0"].to_numpy(),
+             "secondary_grid": sample_features["source_1"].to_numpy()}
     for key in candidates:
         preds[key] = WindowPrediction(frames, lambda index, k=key: evaluate(index, k))
-    from .group_graph_trials import GraphTrials, grid_seeds
+    from .group_graph_trials import GraphTrials, grid_seeds, grid_family_seeds
     def execute(key, graph):
         candidates[key] = graph
         values = WindowPrediction(frames,lambda index: evaluate(index,key))
         preds[key] = values
         return values,dict(support="aligned_grid",planner="auto_bridge")
     trials = GraphTrials(task["quantity"],task["unit"],2,execute,
-        [*candidates.values(),*grid_seeds()],positive=bool(task.get("nonnegative")),
-        api_key=api_key,progress=progress,context=dict(role="aligned_grids",time_support=getattr(a,"temporal",None)))
-    report = recommend_regime_plan(features, preds, references, dates,graph_trials=trials,
+        [*candidates.values(),*(grid_family_seeds() if getattr(a,"temporal",None)=="instantaneous" and getattr(a,"support",None) in {"point","grid_estimate"} else grid_seeds())],positive=bool(task.get("nonnegative")),
+        api_key=api_key,progress=progress,continuation=task.get("search_after_rejection"),
+        context=dict(role="aligned_grids",time_support=getattr(a,"temporal",None)))
+    report = recommend_regime_plan(sample_features, preds, references, dates,graph_trials=trials,
         confirmation_mask=np.asarray(seals), fixed_strata=pd.DatetimeIndex(dates).quarter,
         variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
         candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
@@ -496,6 +515,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     report["reference_basis"] = "reduced_scale_grid_proxy"
     report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
     report["available_frames"] = len(times)
+    report["sample_support"] = support_counts
     report["candidate_graphs"] = dict(candidates)
     if report["verdict"] not in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"}:
         return report, None
@@ -520,9 +540,9 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         vals = {}
         for start in range(0,len(valid),65536):
             pos = valid[start:start+65536]
-            features = build_observable_pair_frame(left.flat[pos],right.flat[pos],
+            chunk_features = build_observable_pair_frame(left.flat[pos],right.flat[pos],
                 extra=grid_features(pos,left.shape,a.times[t],current_affine))
-            assigned, _ = assign_tree_candidates(tree, features)
+            assigned, _ = assign_tree_candidates(tree, chunk_features)
             needed = set(assigned)-vals.keys()
             parents = {p for k in needed if k in mixes for p in mixes[k]["parents"]}
             vals.update(predict(t,left,right,(needed | parents)-vals.keys(),current_affine))
@@ -536,6 +556,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         out[task["quantity"]].values[index] = values.reshape(left.shape)
     if len(processed)!=out.sizes["time"]:
         raise ValueError("分组输出未覆盖完整时轴")
+    report.update(review_rows=len(sample_features),deployment_frames=len(processed))
     out.attrs["evaluation_basis"] = "reduced_scale_grid_proxy"
     out.attrs["group_policy"] = "frozen_before_confirmation"
     if report.get("batch_review",{}).get("status")=="checked":
@@ -549,7 +570,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
             samples[k] = Blend(samples[x],samples[y],spec["weight"])
         masks = split_honest_blocks(np.asarray(dates),confirmation_mask=np.asarray(seals),seed=20261205)
         def summaries(mask):
-            predicted,_,_ = _policy_predictions(tree,features,samples,mask)
+            predicted,_,_ = _policy_predictions(tree,sample_features,samples,mask)
             scores = []
             for date in np.unique(np.asarray(dates)[mask]):
                 use = mask & (np.asarray(dates)==date)
@@ -557,7 +578,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
                 baseline = min((preds[k][use] for k in ("primary_grid","secondary_grid")),
                                key=lambda v:np.sum((v-truth)**2))
                 metrics,reason = recipe_trials.score(predicted[use],baseline,truth,"reduced_scale_grid_proxy",
-                    retained=baseline,request=task.get("scoring_request"))
+                    retained=baseline,request=dict(task.get("scoring_request") or {},
+                                                   variable=task["quantity"],unit=task["unit"]))
                 if not metrics:
                     raise ValueError(reason)
                 scores.append(dict(unit=date,**metrics))
@@ -568,6 +590,106 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         gate.update(accuracy_recommended=False,reference_basis="reduced_scale_grid_proxy")
         report["delivery_review"] = gate
     return report, out
+
+
+def grouped_static_product(task, a, b, affine, left, right, template, method, *, api_key=None, progress=None):
+    """Freeze a spatial policy without introducing a synthetic time dimension."""
+    from . import spatial_group_policy as routing
+    from .group_graph_trials import GraphTrials, grid_seeds, grid_family_seeds
+    from ecodata.algorithms.platform_search import platform_registry, BlockedSearchValidation, BlockedReference
+    from ecodata.evaluation import blocked_confirmation
+    from ecodata.evaluation.quality_gates import ResultQualityGate
+    name, unit = task["quantity"],task["unit"]
+    registry = platform_registry()
+    x,y = np.meshgrid(template.x.values,template.y.values)
+    select_ref = task.get("static_selection_reference")
+    final_ref = task.get("static_independent_reference")
+    measured = select_ref is not None and final_ref is not None
+    if min(left.shape)<4 or not np.isfinite(left).all() or not np.isfinite(right).all():
+        return dict(status="INCOMPLETE_INPUT_SUPPORT"), None
+    def reference(obj):
+        v = obj.reference
+        if (set(v.dims)!={"lat","lon"} or v.attrs.get("units")!=unit or obj.variable!=name
+                or not v.lat.to_index().isin(template.y.values).all()
+                or not v.lon.to_index().isin(template.x.values).all()):
+            raise ValueError("Static reference must match field, unit and application cells")
+        return v.transpose("lat","lon").reindex(lat=template.y.values,lon=template.x.values).values
+    if measured:
+        if not isinstance(select_ref,BlockedSearchValidation) or not isinstance(final_ref,BlockedReference):
+            raise ValueError("Unverified spatial review roles")
+        blocked_confirmation.validate_partition_support(select_ref.blocks, final_ref.blocks)
+        truth = reference(select_ref)
+        selection = np.isfinite(truth)
+        inputs = left,right
+    else:
+        # These same-field reconstruction diagnostics cannot certify accuracy.
+        inputs = tuple(reconstruction_grid_input(v,affine,a.crs,method) for v in (left,right))
+        truth = left
+        selection = routing.spatial_blocks(x,y).reshape(x.shape)%3!=1
+    common = np.isfinite(inputs[0]) & np.isfinite(inputs[1])
+    if measured and not common.all():
+        return dict(status="INCOMPLETE_INPUT_SUPPORT"), None
+    selection &= common
+    graphs = {}
+    def compute(graph,pair):
+        result,_ = window_algorithm_graph(registry,graph,task,a,affine,None,*pair,other_grid=b)
+        valid = np.isfinite(pair[0]) & np.isfinite(pair[1])
+        if not np.isfinite(result[valid]).all() or (task.get("nonnegative") and (result[valid]<0).any()):
+            raise ValueError("Invalid static candidate")
+        return result
+    def trials(index):
+        def execute(key,graph):
+            outputs = compute(graph,inputs)
+            graphs[key] = graph
+            return outputs.flat[index],dict(route="window_algorithm_graph")
+        seeds = [o["graph"] for o in task.get("recommended_graphs",())]
+        return GraphTrials(name,unit,2,execute,[*seeds,*(grid_family_seeds() if getattr(a,"support",None) in {"point","grid_estimate"} else grid_seeds())],positive=bool(task.get("nonnegative")),
+            api_key=api_key,progress=progress,continuation=task.get("search_after_rejection"),
+        context=dict(role="aligned_grids",time_support="static"))
+    fields = dict(primary=inputs[0],secondary=inputs[1])
+    policy = routing.fit(*inputs,x,y,truth,selection,fields,base="primary",incumbent="primary",trials=trials)
+    policy.update(graphs=graphs,reference_basis="independent_spatial_reference" if measured else
+                  "reduced_scale_grid_proxy", accuracy_confirmed=False)
+    if policy["status"]!="FROZEN":
+        return policy,None
+    def deploy(pair):
+        cache = dict(primary=pair[0],secondary=pair[1])
+        def resolve(key,ix):
+            if key not in cache:
+                cache[key] = compute(graphs[key],pair)
+            return cache[key].flat[ix]
+        return routing.deploy(policy,*pair,x,y,pair[0],resolve)
+    panel,counts = deploy(inputs)
+    if measured:
+        test = reference(final_ref)
+        held = np.isfinite(test)
+        if (selection & held).any():
+            raise ValueError("Overlapping spatial reference positions")
+    else:
+        held, test = common & ~selection,truth
+        policy["proxy_support"] = dict(total=int(common.size),comparable=int(common.sum()))
+    if not routing.confirm(policy,x,y,test,held,panel,inputs[0],name,unit):
+        policy.update(status="GROUP_AUDIT_FAILED")
+        return policy,None
+    values,counts = deploy((left,right)) if not measured else (panel,counts)
+    policy["assignment_counts"] = counts
+    if np.array_equal(values,left) or np.array_equal(values,right):
+        return dict(policy,status="SINGLE_SOURCE"),None
+    out = template.copy(deep=True)
+    out[name].values[:] = values
+    original = template.copy(deep=True)
+    original[name].values[:] = left
+    check = ResultQualityGate().validate(original,out,variable=name,semantic_type="continuous",
+        nonnegative=bool(task.get("nonnegative")),expected_output_unit=unit)
+    if check["status"]=="BLOCK":
+        return dict(policy,status="QUALITY_FAILED"),None
+    if measured:
+        candidate,base = (ds.rename({"y":"lat","x":"lon"}) for ds in (out,original))
+        gate = blocked_confirmation.review(select_ref(candidate),select_ref(base),
+            final_ref(candidate),final_ref(base),quality_pass=True,risk_limits=task.get("review_risk_limits"))
+        policy.update(delivery_review=gate,accuracy_confirmed=bool(gate["recommended"]))
+    out.attrs.update(group_policy="frozen_spatial",evaluation_basis=policy["reference_basis"])
+    return policy,out
 
 
 def promote_grouped(task,report,search,model_id):
@@ -718,6 +840,30 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                 for stamp,pair in zip(shared_times if a.times is not None else [None],shared_fields)]
         grouped_file = None
         grouped_details = None
+        if a.times is None and seeds and task.get("action","fusion")=="fusion":
+            from .wrf_grid_gaps import static_references
+            from ecodata.core.exceptions import EcoDataError
+            try:
+                static_task = dict(task)
+                if a.source_id:
+                    original = ds.rename({"y":"lat","x":"lon"}).assign_attrs(source_id=a.source_id)
+                    static_task.update(static_references(scan,task,original,variable))
+                review,grouped = grouped_static_product(static_task,a,b,affine,left,right,ds,method,
+                    api_key=regime_key,progress=progress)
+                if grouped is not None:
+                    if (review["accuracy_confirmed"] and model_id=="data_only"
+                            and not task.get("validation_station_tasks") and search
+                            and search.get("delivery_status")=="BASELINE_RETAINED"):
+                        ds = grouped
+                        execution.update(delivery_status="GROUP_POLICY_ACCEPTED",
+                            mutation_status="静态空间分组通过独立实测复核，已交付冻结组合。")
+                        search.update(previous_delivery_status="BASELINE_RETAINED",
+                                      delivery_status="GROUP_POLICY_ACCEPTED",group_policy=review)
+                    else:
+                        grouped_file,grouped_details = artifact(grouped,"grouped-static-candidate.nc",variable)
+            except (ValueError,TypeError,KeyError,RuntimeError,OSError,EcoDataError) as exc:
+                review = dict(status="UNAVAILABLE",reason=str(exc)[:300])
+            execution["group_review"] = review
         if a.times is not None and seeds and len(shared_fields) >= 6 and all(np.isfinite(pair[0]).all() for pair in shared_fields):
             from ecodata.core.exceptions import EcoDataError
             try:

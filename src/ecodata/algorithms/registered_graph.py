@@ -25,6 +25,15 @@ def recommendation_session(provider,*,variables=None):
     finally:_recommendation_session.reset(token)
 
 
+def group_provider(variable):
+    """Reuse only a transport explicitly authorized for this quantity and phase."""
+    session = _recommendation_session.get()
+    if not session or (session["variables"] is not None and variable not in session["variables"]):
+        return None
+    provider = session["provider"]
+    return provider if getattr(provider,"supports_group_graphs",False) is True else None
+
+
 def has_recommender():
     return _recommendation_session.get() is not None
 
