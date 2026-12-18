@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 def model_request(request, model_id, *, daily_amount=False):
-    if not model_id or model_id=='data_only':
+    if not model_id or model_id in {'data_only', 'modflow6'}:
         return request
     if model_id in {'swat_plus', 'swat', 'swat+'}:
         request = dict(request, accept_declared_block_risk=True)
@@ -108,9 +108,14 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
             files.append((f"station-{index}-group-review.json", json.dumps(
                 report, ensure_ascii=False, default=str).encode()))
             if grouped:
+                from .group_delivery import used_steps
                 product = grouped
                 station.update(product=grouped, delivery_status="GROUP_POLICY_ACCEPTED",
-                               previous_delivery=station.get("product"))
+                               previous_delivery=station.get("product"),
+                               group_delivery=dict(default_file=f"station-{index}-product.nc",
+                                   status="GROUP_POLICY_ACCEPTED",steps=used_steps(report),
+                                   metrics=report["confirmation_metrics"], family="MULTISOURCE",
+                                   basis="held_out_station_measurements",station=station["station"]))
         if product:
             path=Path(product);name=f'station-{index}-product.nc';files.append((name,path.read_bytes()))
             import xarray as xr
@@ -133,6 +138,7 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
                      'search_coverage.json','resume_candidates.json']:
             if (root/leaf).exists():files.append((f'station-{index}-'+leaf,(root/leaf).read_bytes()))
         reports.append(dict(mutation_search=station,methods=task['recipes'][0],queue_audit=queues,
+            **({"group_delivery":station["group_delivery"]} if station.get("group_delivery") else {}),
             unit=task['unit'],matched_records=len(frame),stations=frame.station.nunique()))
     files.append(('paired-mutation-summary.json',json.dumps(result,ensure_ascii=False,indent=2,default=str).encode()))
     record_counts=frame.groupby(frame.station.astype(str)).size()

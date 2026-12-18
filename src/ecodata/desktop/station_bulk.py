@@ -430,9 +430,13 @@ def source_cohorts(row, task, temp, audit):
 
 
 def candidate_scores(station):
+    delivery = station.get("group_delivery") or {}
     best = station.get("best") or {}
     metrics = best.get("metrics") or {}
-    return dict(candidate_key=best.get("key"), candidate_status=best.get("status"),
+    return dict(delivered_group_RMSE=delivery.get("metrics", {}).get("RMSE"),
+                delivered_group_MAE=delivery.get("metrics", {}).get("MAE"),
+                delivered_group_count=delivery.get("metrics", {}).get("count"),
+                candidate_key=best.get("key"), candidate_status=best.get("status"),
                 candidate_RMSE=metrics.get("RMSE"), candidate_MAE=metrics.get("MAE"),
                 candidate_denominator=metrics.get("denominator", metrics.get("count")),
                 candidate_objective=metrics.get("objective"), candidate_objective_basis=metrics.get("objective_basis"),
@@ -762,7 +766,11 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                     continue
                 detail['reference_basis'] = 'DEVELOPMENT_ONLY'
                 result['files'] = [(name, raw) for name, raw in result['files'] if not name.endswith('-exploratory-candidate.nc')]
-            collect(result, "" if i == 0 else f"search-{i+1}-")
+            prefix = "" if i == 0 else f"search-{i+1}-"
+            collect(result, prefix)
+            if delivery := detail.get("group_delivery"):
+                detail["group_delivery"] = dict(delivery, default_file=prefix+delivery["default_file"])
+                entry["group_delivery"] = detail["group_delivery"]
             search_statuses.append(result["mutation_status"])
             records[key].update(**candidate_scores(entry), search_status=entry.get("status"), search_reason=entry.get("error", ""),
                                 delivery_status=entry.get("delivery_status", ""), product=bool(entry.get("product")))

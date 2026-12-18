@@ -7,7 +7,8 @@ from .service import prepare
 
 
 def bind(scan,refs,originals,details,model_id,charge):
-    if len(refs)!=3 or model_id!='data_only':
+    from .group_delivery import supported
+    if len(refs)!=3 or not supported(model_id):
         raise ValueError('此入口可联合处理声明角色的主背景格点场、第二格点场和独立站点观测表。')
     selection={}
     for fid in refs:

@@ -175,6 +175,7 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                 or not set(spec["parents"])<=set(graph["branches"]) or not 0<spec["weight"]<1):
             raise ValueError("Invalid frozen group combination")
     counts = {}
+    differs = [False] * len(paths)
     output = Path(output)
     if output.exists():
         raise ValueError('Output already exists')
@@ -275,6 +276,10 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                 back = np.asarray(target[write])
                 if not np.array_equal(values,back):
                     raise ValueError('Complete slab readback differs')
+                for i, bundle in enumerate(bundles):
+                    if not differs[i]:
+                        field = bundle.dataset[variable].values
+                        differs[i] = not np.array_equal(back, field[:,core,:] if core else field, equal_nan=True)
                 digest.update(back.tobytes())
                 total += values.size
                 finite += int(np.isfinite(back).sum())
@@ -283,7 +288,7 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                     progress(f"冻结方案已写入并回读 {right}/{shape[0]} 帧")
         if total != int(np.prod(shape)):
             raise ValueError("Incomplete grid readback")
-        receipt = dict(status='PASS',assignment_counts=counts,selection_performed=False,reference_used=False,
+        receipt = dict(status='PASS',differs_from_sources=differs,assignment_counts=counts,selection_performed=False,reference_used=False,
             block_rows=block_rows,halo_rows=halo,requires_full_frame=full_frame,
             audited_operations=sorted(TIME_SEPARABLE),graph=graph,shape=list(shape),
             block_frames=block_frames,blocks=blocks,values_written=total,

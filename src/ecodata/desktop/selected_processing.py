@@ -147,6 +147,9 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                             input_runtime_checks=runtime_report))
         for key, value in (result.get("grid_searches") or result.get("batch_searches") or {}).items():
             searches[key] = dict(value,backend=route or "station_search")
+            if value.get("group_delivery"):
+                searches[key]["group_delivery"] = next(row["group_delivery"] for row in report
+                    if row.get("task") == key and row.get("group_delivery"))
         files.extend((prefix+name,raw) for name,raw in result["files"])
         if "grid_product" in result:
             product = result["grid_product"]

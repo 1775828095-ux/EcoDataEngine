@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-MODEL_IDS = {"swat_plus", "wrf", "wrf_chem", "cmaq", "camx", "calpuff"}
+MODEL_IDS = {"data_only", "modflow6", "swat_plus", "wrf", "wrf_chem", "cmaq", "camx", "calpuff"}
 FALLBACK = "fusion.series_missing_fallback"
 
 
@@ -164,10 +164,12 @@ def rename_default_file(reports, rename):
     updated = []
     for report in reports:
         if isinstance(report, dict):
-            for key in ("dual_source_gap_trial", "wrf_gap_trial"):
+            for key in ("dual_source_gap_trial", "wrf_gap_trial", "group_delivery"):
                 if key in report:
                     evidence = report[key]
                     report = dict(report, **{key: dict(evidence, default_file=rename(evidence["default_file"]))})
+                    if key == "group_delivery" and report.get("mutation_search"):
+                        report["mutation_search"] = dict(report["mutation_search"],group_delivery=report[key])
         updated.append(report)
     return updated
 

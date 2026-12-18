@@ -307,7 +307,7 @@ def discover(scan, model_id=None, task_goal="auto"):
     native=inspect(scan,model_id)
     native_roles={claim["file"]:claim["role"] for claim in native.get("claims",[])}
     model_roles=[]
-    if model_id in MODELS and model_id!='data_only':
+    if model_id in MODELS and model_id not in {'data_only', 'modflow6'}:
         from ecodata.algorithms.profile_matching import model_table
         model_roles=[role for role in model_table(model_id)["roles"] if not role["record_only"]]
     from .research_dispatch import discover as research_tasks

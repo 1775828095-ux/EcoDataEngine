@@ -295,7 +295,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EcoDataError) as exc:
         grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
-    if grouping.get("verdict")=="DYNAMIC_VALIDATED" and grouping.get("batch_review",{}).get("status")=="checked":
+    if grouping.get("verdict") in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"} and grouping.get("batch_review",{}).get("status")=="checked":
         from ecodata.algorithms.streaming_deployment import frozen_branches
         mixes = grouping.get('group_optimization',{}).get('recipes',{})
         branches, mixes = frozen_branches(grouping["frozen_tree"],{**graphs,**extra_branches},mixes)
@@ -359,6 +359,23 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
                   assignment_counts=receipt.get('assignment_counts',{}),
                   confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'],
                   block_rows=receipt['block_rows'],halo_rows=receipt['halo_rows'],full_frames=receipt['requires_full_frame'])
+    from .group_delivery import pooled_metrics
+    from .output_review import collect_steps
+    deployed_graph = graphs[deployed]
+    steps = []
+    if deployed == "dynamic":
+        for graph in deployed_graph["branches"].values():
+            steps.extend(collect_steps(graph["key"],graph["records"]))
+        if deployed_graph["mixes"]:
+            steps.append("spatial.blend")
+    else:
+        steps = collect_steps(deployed_graph["key"],deployed_graph["records"])
+    family = "MULTISOURCE" if all(receipt["differs_from_sources"]) else "SINGLE_SOURCE"
+    # The best comparison source can change by tile. Never display its score as the primary.
+    score = pooled_metrics(checked) if deployed == chosen else {}
+    report.update(delivery_status=status,group_delivery=dict(default_file=output.name,
+        status=status, steps=list(dict.fromkeys(steps)), family=family, metrics=score,
+        basis="reduced_scale_grid_proxy", streamed=True, deployed=deployed))
     details = dict(report=report,gate=gate,accuracy=recipe_trials.require_external_reference(audit),
                    development_days=len(first),confirmation_days=len(last),independent_days=independent_days,
                    sampling_status=audit['status'])

@@ -91,11 +91,17 @@ def test_monthly_graph_supplements_only_preceding_pairs(tmp_path,monkeypatch):
 
 
 def test_transfer_requires_verified_gate_and_no_prior_winner():
-    task=dict(mutation_reservation=dict(frozen_before_recommendation_review=True))
+    task=dict(mutation_reservation=dict(status="RESERVED",frozen_before_recommendation_review=True))
     report=dict(verdict="DYNAMIC_VALIDATED",delivery_review=dict(recommended=True),batch_review=dict(status="checked"))
     search=dict(delivery_status="BASELINE_RETAINED")
-    assert promote_grouped(task,report,search,"data_only")
-    assert not promote_grouped(task,report,search,"CAMx")
+    from ecodata.desktop.discovery import MODELS
+    for model in (*MODELS, "CAMx", "SWAT+", "MODFLOW 6"):
+        assert promote_grouped(task,report,search,model)
+        assert not promote_grouped(dict(task,holdout_lock_error="overlap"),report,search,model)
+        assert not promote_grouped(task,dict(report,delivery_review=dict(recommended=False)),search,model)
+    assert not promote_grouped(task,report,search,"unknown")
+    assert not promote_grouped(dict(task,mutation_reservation=dict(status="INSUFFICIENT",
+        frozen_before_recommendation_review=True)),report,search,"wrf")
     assert not promote_grouped(task,report,dict(delivery_status="ENHANCEMENT_RECOMMENDED"),"data_only")
     assert not promote_grouped(task,dict(report,batch_review=dict(status="failed")),search,"data_only")
     assert not promote_grouped(dict(task,validation_station_tasks=[{}]),report,search,"data_only")

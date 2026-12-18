@@ -380,6 +380,25 @@ def station_gap_card(row, format_line):
                 selection_reference="冻结候选后留出的站点实测（同一时段）")
 
 
+def delivery_card(task, delivery, format_line):
+    steps = delivery["steps"]
+    proxy = delivery["basis"] == "reduced_scale_grid_proxy"
+    reference = ("封存日期的网格重建，实测精度待确认" if proxy else
+                 "独立站点观测" if "station" in delivery else "独立空间实测")
+    prefix = "分块交付" if delivery.get("streamed") else "分组交付"
+    if delivery["status"] == "BASELINE_RETAINED":
+        prefix = "保留主源"
+    title = prefix + (" · " + plan_name(steps,delivery["family"]) if steps else "")
+    if "station" in delivery:
+        title += " · " + str(delivery["station"])
+    reason = f"默认文件 {delivery['default_file']}。评价依据为{reference}。模型原生工程另行核验。"
+    return dict(task=task,title=title,source_type=FAMILY_NAMES[delivery["family"]],
+                selected=True,performed=True,metrics=delivery["metrics"],methods=steps,steps=steps,
+                parameters="",proxy=proxy,format_line=format_line,reason=reason,
+                selection_label="默认交付",summary_label="默认交付",
+                selection_reason=reason,selection_reference=reference)
+
+
 def cards(result, check):
     if result.get("mode") == "modflow6":
         title = "单层地下水流稳态求解" if result["local"]["native_ready"] else "单层地下水流输入生成与回读"
@@ -397,6 +416,9 @@ def cards(result, check):
 
     items = []
     for task, search in searches(result).items():
+        if search.get("group_delivery"):
+            items.append(delivery_card(task, search["group_delivery"], format_line))
+            search = dict(search, evidence=search["uniform_search"]["evidence"])
         proxy = search["evidence"].get("reference_basis") in {'PRIMARY_GRID_RECONSTRUCTION_PROXY','REDUCED_SCALE_PRODUCT_RECONSTRUCTION','COARSE_PRODUCT_RECONSTRUCTION_ONLY'}
         alignment = search_alignment(result, search)
         for row in search["rankings"]:
@@ -408,7 +430,9 @@ def cards(result, check):
                                 if name in {"power", "weight"} and isinstance(value, (int, float)))
             audit = []
             review=search['evidence'].get('recommendation_review')
-            if review:
+            if search.get("group_delivery"):
+                audit.append("原统一方案的评分，仅作对照。默认文件采用通过复核的分组方案。")
+            elif review:
                 audit.append('统一分块复检：'+('可试用，收益或局部风险未确认' if review['status']=='TRIAL_AVAILABLE' else review['status'])+'；'+review.get('claim',review.get('reason','')))
                 if not review['recommended']:audit.append('增强收益尚未通过复检；默认保留可安全执行的基线，或仅供探索查看')
             if row["selected"]:
@@ -462,6 +486,10 @@ def cards(result, check):
         if entry.get('backend')=='statistical_preprocessing' and isinstance(reports,dict):
             reports=[reports]
         for report in reports if isinstance(reports,list) else []:
+            if delivery := report.get("group_delivery"):
+                if not searches(result).get(entry["task"], {}).get("group_delivery"):
+                    items.append(delivery_card(entry["task"], delivery, format_line))
+                continue
             if gap := report.get("dual_source_gap_trial") or report.get("wrf_gap_trial"):
                 gap_status = ("第二源参与恢复" if gap["donor_cells"] else "第二源未参与恢复")
                 metrics = {k: gap[k] for k in ("single_rmse", "dual_rmse", "single_coverage", "dual_coverage",

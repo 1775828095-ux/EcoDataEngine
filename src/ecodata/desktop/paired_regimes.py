@@ -149,6 +149,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         graph_trials=trials,initial_classification=request.get("initial_classification"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     report["candidate_graph_key"] = cid
+    report["candidate_steps"] = station["best"].get("steps") or [
+        row["operation"] for row in station["best"].get("trace", ()) if "operation" in row]
     report["candidate_graphs"] = candidate_graphs
     report["excluded_graphs"] = rejected
     report["graph_support"] = support
@@ -179,6 +181,9 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         apply_recommendation_isolation(gate, isolation)
         report["delivery_review"] = gate
         if gate["recommended"]:
+            difference = values.reshape(-1)[eligible & sealed] - obs[eligible & sealed]
+            report["confirmation_metrics"] = dict(count=len(difference),
+                RMSE=float(np.sqrt(np.mean(difference**2))), MAE=float(np.mean(np.abs(difference))))
             path = directory / "regime_product.nc"
             output.to_netcdf(path, engine="h5netcdf")
             with xr.open_dataset(path) as reread:

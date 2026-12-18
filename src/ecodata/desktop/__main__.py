@@ -3375,7 +3375,8 @@ class Window(QMainWindow):
             phase={"mutation": "变异候选", "recommended_graph": "推荐起点",
                    "station": "站点留出复核"}.get(row["phase"], "已评价对照")
             task = f"{row['task']} · " if len(tasks) > 1 else ""
-            title = f"{task}第 {row['rank']} 名 · {row['title']} · {row['source_type']} · RMSE {score['RMSE']:.4g}"
+            rank = "" if row["phase"] == "grouped" else f"第 {row['rank']} 名 · "
+            title = f"{task}{rank}{row['title']} · {row['source_type']} · RMSE {score['RMSE']:.4g}"
             self.candidate_select.addItem(title + selected, row)
             self.candidate_select.setItemData(self.candidate_select.count() - 1, f"{phase} · {title}{selected}",
                                               Qt.ItemDataRole.ToolTipRole)
@@ -3392,7 +3393,7 @@ class Window(QMainWindow):
     def candidate_changed(self,*_):
         row=self.candidate_select.currentData()
         if not row:return
-        reference=('格点代理，不能代表独立实测精度' if row['reference_basis'] in {'PRIMARY_GRID_RECONSTRUCTION_PROXY','REDUCED_SCALE_PRODUCT_RECONSTRUCTION','COARSE_PRODUCT_RECONSTRUCTION_ONLY'}
+        reference=('格点代理，不能代表独立实测精度' if row['reference_basis'] in {'PRIMARY_GRID_RECONSTRUCTION_PROXY','REDUCED_SCALE_PRODUCT_RECONSTRUCTION','COARSE_PRODUCT_RECONSTRUCTION_ONLY','reduced_scale_grid_proxy'}
                    else '按已声明的验证参考；独立性以验收记录为准')
         parameters=json.dumps(row['parameters'],ensure_ascii=False)
         self.candidate_select.setToolTip(self.candidate_select.currentText())
@@ -3423,7 +3424,8 @@ class Window(QMainWindow):
         def perform(_):
             if row.get("product"):
                 return export_station_candidate(row, destination)
-            return export_evaluated_candidate(row['search_folder'], row['key'], destination)
+            return export_evaluated_candidate(row['search_folder'], row['key'], destination,
+                                              comparison_product=row.get('comparison_product'))
 
         self.work(perform, finished)
 

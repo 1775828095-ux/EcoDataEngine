@@ -430,7 +430,9 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
     folder.mkdir(parents=True, exist_ok=True)
     files, artifacts, reports = [], [], []
     searches={}
+    from . import group_delivery
     for number, (task_id, task) in enumerate(tasks, 1):
+        delivery = None
         if progress:
             progress(f"正在处理 {number}/{len(tasks)} · {task_id}")
         adapted, conversion, grids, aligned, target, alignment, primary, common, _ = prepare(
@@ -453,7 +455,7 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
                 physical_variable="precipitation", physical_definition="UTC daily accumulated precipitation on common grid",
                 data_kind="continuous")) for i in (primary,1-primary)]
             gap_task = dict(task,quantity="precipitation",unit="mm",nonnegative=True)
-            if model_id == "swat_plus" and task.get("mutation_reservation") and "days" in task.get("locked_holdout", {}):
+            if group_delivery.supported(model_id) and task.get("mutation_reservation") and "days" in task.get("locked_holdout", {}):
                 complete = np.isfinite(prepared[0].precipitation).all(("lat", "lon"))
                 complete &= np.isfinite(prepared[1].precipitation).all(("lat", "lon"))
                 from ecodata.evaluation.blocked_confirmation import POLICY
@@ -551,7 +553,7 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
                 from ecodata.algorithms.platform_search import with_frozen_graphs
                 request=with_frozen_graphs(request,task['recommended_graphs'])
             if task.get('mutation_reservation'):
-                if model_id in {'swat_plus', 'swat', 'swat+'} and 'days' in task.get('locked_holdout', {}):
+                if group_delivery.supported(model_id) and 'days' in task.get('locked_holdout', {}):
                     available = paired.values if has_gaps else outputs[0][1].time.values
                     reserve = reserve_swat_confirmation(task, available)
                     request['recommendation_isolation'] = reserve
@@ -570,9 +572,10 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
             search_folder=folder/f"search-{number}"
             group_review = None
             grouped_bytes = None
-            if task.get("enable_dynamic_regime",True) and not has_gaps and model_id in {"swat_plus","swat","swat+"}:
+            if task.get("enable_dynamic_regime",True) and not has_gaps and group_delivery.supported(model_id):
                 try:
-                    group_review, candidate = grouped_daily(search_inputs,request,task,progress,regime_key)
+                    paired_inputs = tuple((adapted[i]["product"], aligned[i]) for i in (primary, 1-primary))
+                    group_review, candidate = grouped_daily(paired_inputs,request,task,progress,regime_key)
                     if candidate is not None:
                         raw = bytes(candidate.to_netcdf(engine="scipy"))
                         with xr.open_dataset(io.BytesIO(raw),engine="scipy") as reopened:
@@ -610,6 +613,14 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
                 files.append((f'pair-{number}-trial-candidate.nc',Path(search['candidate_product']).read_bytes()))
             rankings=ranked_candidates(search_folder,search)
             import json
+            if grouped_bytes is not None and group_delivery.can_deliver(
+                    dict(task, mutation_reservation=request.get("recommendation_isolation")),
+                    group_review, search, model_id):
+                control = selected.precipitation
+                if all(np.array_equal(control[axis],candidate[axis]) for axis in ("time","lat","lon")):
+                    outputs = (("selected",candidate),)
+                    grouped_bytes = None
+                    group_review["default_selected"] = True
             if grouped_bytes is not None:
                 group_review["candidate_product"] = f"pair-{number}-grouped-candidate.nc"
                 files.append((group_review["candidate_product"],grouped_bytes))
@@ -620,6 +631,7 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
             for predictions in sorted(search_folder.glob('*-evaluation.npz')):
                 files.append((f'pair-{number}-evaluation-{predictions.name}',predictions.read_bytes()))
             searches[task_id]=dict(evidence=fusion_evidence(search),best=search.get("delivered_best") or search["best"],
+                delivery_status=search.get("delivery_status"),
                 **({"group_review":group_review} if group_review else {}),
                 search_folder=str(search_folder),
                 recommendation_validation=search.get('recommendation_validation',[]),
@@ -627,6 +639,8 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
                 confirmed_initial=search["confirmed_initial"],selected_graph=search.get("delivered_graph") or search["selected_graph"],
                 rankings=rankings,pareto_comparison=pareto_comparison(rankings),
                 portrait_strategy=search.get("portrait_strategy"),soft_guidance=search["soft_guidance"])
+            if group_review and group_review.get("default_selected"):
+                delivery = group_delivery.accept(searches[task_id],group_review,f"pair-{number}-selected.nc")
         req_freq = task.get("target_frequency") or task.get("target_time_frequency")
         for label,ds in outputs:
             export=ds.copy(deep=True)
@@ -654,10 +668,18 @@ def run(scan, tasks, folder, progress=None, *, model_id=None, regime_key=None):
                 if "source_availability" in export:
                     xr.testing.assert_equal(export.source_availability, reopened.source_availability)
             files.append((name,raw))
+            if delivery:
+                product = folder / name
+                product.write_bytes(raw)
+                searches[task_id]["default_product"] = str(product)
             artifacts.append(dict(name=name,dimensions=dict(export.sizes),fields=list(export.data_vars),units={"precipitation":"mm"}))
         delivered_family = ((search.get("delivered_best") or search.get("best") or {}).get("source_family")
                             if search else None)
+        if delivery:
+            delivered_family = delivery["family"]
         reports.append(dict(task=task_id, conversion=conversion, alignment=alignment,
+                            **(dict(group_delivery=delivery,group_review=group_review,
+                                    delivery_status=delivery["status"]) if delivery else {}),
                             gap_filling=gap_report, fusion_search_executed=task_id in searches,
                             delivered_source_family=delivered_family,
                             fusion_executed=(delivered_family == "MULTISOURCE" if delivered_family else

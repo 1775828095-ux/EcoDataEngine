@@ -14,7 +14,7 @@ from rasterio.windows import Window, bounds, from_bounds, transform
 from ecodata.engines.units import UnitEngine
 from ecodata.spatial.regridding import remap_grid_window as remap, reconstruction_grid_input, window_alignment_methods
 
-from . import recipe_trials
+from . import recipe_trials, group_delivery
 from .scan import local_member
 
 FORMATS = {"GeoTIFF", "NetCDF", "HDF5"}
@@ -43,6 +43,7 @@ class Grid:
     source_index: int | None = None
     native_x_reversed: bool = False
     native_y_reversed: bool = False
+    source_id: str | None = None
 
     @property
     def whole(self):
@@ -79,7 +80,7 @@ def source(stack, row, field, unit):
         return Grid(ds.crs, ds.transform, ds.width, ds.height, read,
                     held_window(ds.width, ds.height, "y" if ds.height > 1 else "x"), support=support,
                     sampling_axis="row" if ds.height > 1 else "column",
-                    physical_definition=attrs.get("physical_definition"))
+                    physical_definition=attrs.get("physical_definition"), source_id=attrs.get("source_id"))
 
     ds = stack.enter_context(xr.open_dataset(path, cache=False))
     array = ds[field["name"]]
@@ -144,7 +145,8 @@ def source(stack, row, field, unit):
     return Grid(CRS.from_user_input(crs_value), affine, len(xx), len(yy), read, held, times, holdout_time,
                 attrs.get("spatial_semantics") or "grid_estimate", temporal, intervals,
                 "time" if times is not None else held_axis, physical_definition=attrs.get("physical_definition"),
-                native_x_reversed=bool(dx[0] < 0), native_y_reversed=bool(dy[0] > 0))
+                native_x_reversed=bool(dx[0] < 0), native_y_reversed=bool(dy[0] > 0),
+                source_id=attrs.get("source_id"))
 
 
 def intersection(base, other, base_window, other_window, *, contained):
@@ -529,6 +531,7 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     if deployment is None:
         deployment = ((t, left, right, affine) for (t,_),(left,right) in zip(times,pairs,strict=True))
     processed = set()
+    changed = [False, False]
     for t, left, right, current_affine in deployment:
         index = out.indexes["time"].get_loc(a.times[t])
         if index in processed:
@@ -553,10 +556,13 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
                 values[selected] = vals[key].flat[selected]
         if not np.isfinite(values[valid]).all() or (task.get("nonnegative") and (values[valid]<0).any()):
             raise ValueError("分组产品未通过共同有效区的完整性或物理检查")
+        for i, source in enumerate((left, right)):
+            changed[i] |= not np.array_equal(values[valid], source.flat[valid])
         out[task["quantity"]].values[index] = values.reshape(left.shape)
     if len(processed)!=out.sizes["time"]:
         raise ValueError("分组输出未覆盖完整时轴")
-    report.update(review_rows=len(sample_features),deployment_frames=len(processed))
+    report.update(review_rows=len(sample_features),deployment_frames=len(processed),
+                  delivered_family="MULTISOURCE" if all(changed) else "SINGLE_SOURCE")
     out.attrs["evaluation_basis"] = "reduced_scale_grid_proxy"
     out.attrs["group_policy"] = "frozen_before_confirmation"
     if report.get("batch_review",{}).get("status")=="checked":
@@ -583,6 +589,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
                 if not metrics:
                     raise ValueError(reason)
                 scores.append(dict(unit=date,**metrics))
+            if np.array_equal(mask, masks["confirmation"]):
+                report["confirmation_metrics"] = group_delivery.pooled_metrics(scores)
             return _summaries(scores,task["unit"])
         gate = blocked_confirmation.review(*summaries(masks["honest_validation"]),
             *summaries(masks["confirmation"]),quality_pass=bool(np.isfinite(out[task["quantity"]]).all()),
@@ -687,20 +695,17 @@ def grouped_static_product(task, a, b, affine, left, right, template, method, *,
         candidate,base = (ds.rename({"y":"lat","x":"lon"}) for ds in (out,original))
         gate = blocked_confirmation.review(select_ref(candidate),select_ref(base),
             final_ref(candidate),final_ref(base),quality_pass=True,risk_limits=task.get("review_risk_limits"))
-        policy.update(delivery_review=gate,accuracy_confirmed=bool(gate["recommended"]))
+        residual = values[held] - test[held]
+        score = dict(count=len(residual), RMSE=float(np.sqrt(np.mean(residual**2))),
+                     MAE=float(np.mean(np.abs(residual))))
+        policy.update(delivery_review=gate,accuracy_confirmed=bool(gate["recommended"]),
+                      confirmation_metrics=score, delivered_family="MULTISOURCE")
     out.attrs.update(group_policy="frozen_spatial",evaluation_basis=policy["reference_basis"])
     return policy,out
 
 
-def promote_grouped(task,report,search,model_id):
-    # A reconstruction score cannot supersede an independent observation
-    # requirement, a model-specific gate or a previously accepted winner.
-    return bool(model_id=="data_only" and not task.get("validation_station_tasks")
-        and task.get("mutation_reservation",{}).get("frozen_before_recommendation_review")
-        and (search or {}).get("delivery_status")=="BASELINE_RETAINED"
-        and report.get("verdict") in {"DYNAMIC_VALIDATED", "GLOBAL_RETRY_VALIDATED"}
-        and report.get("batch_review",{}).get("status")=="checked"
-        and report.get("delivery_review",{}).get("recommended"))
+def promote_grouped(task, report, search, model_id):
+    return group_delivery.can_deliver(task, report, search, model_id)
 
 
 def check_grid_memory(window, times):
@@ -746,7 +751,8 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
         if continuation and not seeds and not gap_requested:
             raise ValueError("当前网格变异支持EPSG:4326静态栅格，或至少三个真实共同时间的已声明瞬时量/带日区间累计量；未执行被拒方案")
         if a.times is not None:
-            if continuation and model_id == "data_only" and not gap_requested and not task.get("target_format"):
+            if (continuation and group_delivery.supported(model_id) and not gap_requested
+                    and task.get("target_format") in (None, "", "NetCDF")):
                 from .sampled_grid import try_stream
                 product = try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key)
                 if product is not None:
@@ -763,6 +769,15 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
         xslice = slice(col, col+int(search_window.width))
         for time in times:
             left, right, affine = read_pair(a, b, window, time, method)
+            # In the desktop evaluate-gain route the gap flag may not be set.
+            # Check the native primary before intersecting the two validity masks.
+            if (a.times is None and model_id in MODEL_IDS | {"data_only"}
+                    and a.crs == CRS.from_epsg(4326)
+                    and a.support in {"point", "grid_estimate"}
+                    and b.support in {"point", "grid_estimate"}
+                    and a.physical_definition and a.physical_definition == b.physical_definition
+                    and not np.isfinite(left).all()):
+                gap_requested = True
             if gap_requested:
                 gap_inputs.append((left, right))
                 continue
@@ -799,8 +814,15 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                 if a.interval is not None:
                     dataset["time_bounds"] = (("time","bounds"),a.interval[[i for i, _ in times]])
                 inputs.append(dataset)
+            if a.times is None and a.source_id:
+                from .wrf_grid_gaps import static_references
+                inputs[0].attrs["source_id"] = a.source_id
+                task = dict(task, **static_references(scan, task, inputs[0], variable))
             return compare_grid_gaps(scan,task_id,task,inputs,folder,progress,model_id=model_id,
-                                    prepared_alignment=dict(method=str(method), source_order=[a.source_index,b.source_index]))
+                                    prepared_alignment=dict(method=str(method), source_order=[a.source_index,b.source_index],
+                                                            window_origin=[int(window.col_off), int(window.row_off)],
+                                                            source_shape=[a.height, a.width],
+                                                            native_reversed=[a.native_y_reversed, a.native_x_reversed]))
         if a.times is None:
             dims, values = ("y", "x"), results[0]
         else:
@@ -851,14 +873,11 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                 review,grouped = grouped_static_product(static_task,a,b,affine,left,right,ds,method,
                     api_key=regime_key,progress=progress)
                 if grouped is not None:
-                    if (review["accuracy_confirmed"] and model_id=="data_only"
-                            and not task.get("validation_station_tasks") and search
-                            and search.get("delivery_status")=="BASELINE_RETAINED"):
+                    if group_delivery.can_deliver(task,review,search,model_id,static=True):
+                        delivery = group_delivery.accept(search, review, "aligned-filled-fusion.nc")
                         ds = grouped
-                        execution.update(delivery_status="GROUP_POLICY_ACCEPTED",
+                        execution.update(delivery_status=delivery["status"],group_delivery=delivery,
                             mutation_status="静态空间分组通过独立实测复核，已交付冻结组合。")
-                        search.update(previous_delivery_status="BASELINE_RETAINED",
-                                      delivery_status="GROUP_POLICY_ACCEPTED",group_policy=review)
                     else:
                         grouped_file,grouped_details = artifact(grouped,"grouped-static-candidate.nc",variable)
             except (ValueError,TypeError,KeyError,RuntimeError,OSError,EcoDataError) as exc:
@@ -875,19 +894,21 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                     deployment=all_frames())
                 if grouped is not None:
                     if promote_grouped(task,review,search,model_id):
+                        delivery = group_delivery.accept(search, review, "aligned-filled-fusion.nc")
                         ds = grouped
-                        execution.update(delivery_status="GROUP_POLICY_ACCEPTED",
+                        execution.update(delivery_status=delivery["status"],group_delivery=delivery,
                             mutation_status="分组组合通过缩尺度重建复核，已交付完整分组网格，实测精度未确认。")
-                        if search is not None:
-                            search["previous_delivery_status"] = search.get("delivery_status")
-                            search["delivery_status"] = "GROUP_POLICY_ACCEPTED"
-                            search["group_policy"] = review
                     else:
                         grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review
         file, details = artifact(ds, "aligned-filled-fusion.nc", variable)
+        if execution.get("group_delivery"):
+            folder.mkdir(parents=True, exist_ok=True)
+            product = folder / file[0]
+            product.write_bytes(file[1])
+            search["default_product"] = str(product)
     files=[file,('joint-grid-coverage.json',json.dumps({
         'by_time':execution['joint_grid_coverage'],
         'searched':execution.get('searched_joint_coverage',[]),
