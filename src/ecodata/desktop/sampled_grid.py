@@ -75,13 +75,17 @@ def _groups(panels, predictions, task, key, progress, geo=None):
     unique = days.unique().sort_values()
     if len(unique) < 6:
         return dict(verdict='UNAVAILABLE', development_days=len(unique))
+    from ecodata.algorithms.environment_features import discovery_frames, panel_positions, grid_signals
+    discover = discovery_frames(days, days >= unique[-len(unique)//3])
     rows, dates, truth = [], [], []
     preds = {k: [] for k in predictions}
     for i, (_, inputs, reference) in enumerate(panels):
         valid = np.flatnonzero(np.isfinite(reference))
         pos = valid[np.linspace(0, len(valid)-1, min(64,len(valid)), dtype=int)]
-        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs],
-            extra=geo(panels[i][0],reference.shape,pos) if geo else None))
+        pos = panel_positions(inputs, reference, pos, discover[i], task["quantity"], task.get("unit"))
+        extra = geo(panels[i][0],reference.shape,pos) if geo else {}
+        extra.update(grid_signals(*inputs, pos, task["quantity"], task.get("unit")))
+        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs], extra=extra))
         dates.extend([days[i]] * len(pos))
         truth.extend(reference.flat[pos])
         for name, values in predictions.items():
@@ -91,7 +95,8 @@ def _groups(panels, predictions, task, key, progress, geo=None):
         truth, dates.astype(str).tolist(), confirmation_mask=dates >= unique[-len(unique)//3],
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
         task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
-        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress)
+        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key,
+        review_unit=task.get("unit"), progress=progress)
 
 
 def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key):
@@ -251,6 +256,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
     if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
         graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
+                                 environment=dict(variable=task["quantity"], unit=task.get("unit")),
                                  mixes=grouping.get('group_optimization',{}).get('recipes',{}))
         scores['dynamic'] = []
         for name, inputs, truth in panels:

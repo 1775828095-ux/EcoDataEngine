@@ -50,8 +50,13 @@ def predict_frozen(context, registry, graph, *, counts=None, extra=None):
             return cache[key]
         for start in range(0,len(indices),65536):
             ix = indices[start:start+65536]
+            features = extra(ix) if extra else {}
+            if graph.get("environment"):
+                from .environment_features import grid_signals
+                frames = [s.dataset[variable].values for s in context.sources]
+                features.update(grid_signals(*frames, ix, **graph["environment"]))
             assigned, _ = assign_tree_candidates(tree,build_observable_pair_frame(
-                a[ix],b[ix],extra=extra(ix) if extra else None))
+                a[ix],b[ix],extra=features))
             for key in set(assigned):
                 pos = ix[assigned==key]
                 if counts is not None:

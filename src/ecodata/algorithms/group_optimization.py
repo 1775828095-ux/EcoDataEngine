@@ -53,6 +53,7 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
     global_id, _ = _best_candidate_on_mask(preds, truth, discovery, original, baseline_id=base)
     recipes, trials = {}, []
     repair = False
+    at_risk = set()
 
     def supported(mask):
         return (mask.sum() >= budget.min_leaf_samples and
@@ -94,7 +95,7 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
 
         if repair:
             previous = prior[len(trials)]
-            if supported(train) and supported(val) and safe(node.candidate_id, val):
+            if node.node_id not in at_risk:
                 trials.append(previous)
                 return node
             entry["replaces"] = previous["selected"]
@@ -146,6 +147,14 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
                     recipes[best] = spec
                     preds[best] = Blend(preds[anchor],preds[other],w)
         # Validation can veto this frozen choice, never rank another graph.
+        if (repair and "screened_out" in entry and best != base
+                and incumbent >= loss*(1-margin) and not safe(global_id, train)):
+            # A stable alternative can trail an unsafe winner on average.
+            # Freeze one discovery choice; validation only vetoes this choice.
+            if best != entry["replaces"] and safe(best, val) and improves(
+                    preds[best][val], preds[entry["replaces"]][val], val, entry):
+                return choose(best, "verified_safe_substitute")
+            return rollback("unverified_substitute")
         if best==global_id or incumbent >= loss*(1-margin):
             return rollback("no_local_gain")
         if not improves(preds[best][val], preds[global_id][val], val, entry):
@@ -158,12 +167,32 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
 
     chosen = visit(tree,discovery,validation)
     comparison = {}
-    # A tiny leaf can have a large relative error on a nearly perfect
-    # baseline. Trigger repair at the same block scale as the batch audit.
+    # Screen both paths (tree and SliceLine) before sealed confirmation.
+    # A large stable neighbour must not hide a supported leaf's regression.
     if peak_limit is not None:
+        from .dynamic_regime_selection import _discovery_leaves
         output, _, _ = _policy_predictions(chosen, features, preds, validation)
-        repair = not _local_safe(output[validation], preds[base][validation],
-                                 truth[validation], blocks[validation], peak_limit)
+        aggregate_risk = not _local_safe(output[validation], preds[base][validation],
+                                         truth[validation], blocks[validation], peak_limit)
+        risks = []
+        for leaf, scope in _discovery_leaves(chosen, features, discovery | validation):
+            if leaf.candidate_id == base:
+                continue
+            train, val = discovery & scope, validation & scope
+            reasons = []
+            if not supported(train) or not supported(val):
+                if aggregate_risk:
+                    reasons.append("insufficient_support")
+            else:
+                for phase, mask in (("development", train), ("validation", val)):
+                    if not _local_safe(preds[leaf.candidate_id][mask], preds[base][mask],
+                                       truth[mask], blocks[mask], peak_limit):
+                        reasons.append(phase)
+            if reasons:
+                at_risk.add(leaf.node_id)
+                risks.append(dict(group=leaf.node_id, triggers=reasons))
+        comparison.update(aggregate_risk=aggregate_risk, risk_groups=risks)
+        repair = bool(at_risk)
         if repair:
             prior, trials = trials, []
             repaired = visit(chosen, discovery, validation)
@@ -171,6 +200,12 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
             # Compare to the original mapping, not just to a weak baseline.
             # Only one mapping proceeds to pruning and sealed confirmation.
             repair = improves(revised[validation], output[validation], validation, comparison)
+            # Never exchange a local improvement for a new severe regression.
+            if repair and not aggregate_risk and not _local_safe(
+                    revised[validation], preds[base][validation], truth[validation],
+                    blocks[validation], peak_limit):
+                repair = False
+                comparison["veto"] = "new_aggregate_risk"
             if repair:
                 chosen = repaired
             else:

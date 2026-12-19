@@ -1,0 +1,161 @@
+"""Reproduce paired station holdouts. No network, no grid/gauge day matching."""
+import argparse
+import inspect
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+import xarray as xr
+
+YEARS = (2021, 2024)
+# Four disjoint 8-degree boxes. Fixed before reading outcomes.
+BOXES = [(34, -121), (36, -106), (35, -94), (35, -82)]
+
+
+def prepare(source, work):
+    """Filter in record batches. Exclude uncertain windows and moved stations."""
+    f = pq.ParquetFile(source)
+    used = set()
+    cases = []
+    for year in YEARS:
+        parts = []
+        for i in range(f.num_row_groups):
+            stats = f.metadata.row_group(i).column(f.schema.names.index("time_utc")).statistics
+            if stats and stats.has_min_max and not str(stats.min)[:4] <= str(year) <= str(stats.max)[:4]:
+                continue
+            a = f.read_row_group(i).to_pandas()
+            a = a[(a.time_utc.astype(str).str[:4] == str(year)) & (a.observation_time_local == "0700")
+                  & a.precipitation.ge(0) & np.isfinite(a.precipitation)]
+            for j, (lat, lon) in enumerate(BOXES):
+                keep = a.latitude.between(lat, lat+8) & a.longitude.between(lon, lon+8)
+                parts.append(a[keep].assign(zone=j))
+        df = pd.concat(parts, ignore_index=True)
+        for zone, rows in df.groupby("zone"):
+            grouped = rows.groupby("station_id")
+            ok = ((grouped.time_utc.nunique() >= 320) &
+                  (grouped.time_utc.nunique() == grouped.size()) &
+                  (grouped.latitude.nunique() == 1) & (grouped.longitude.nunique() == 1))
+            loc = grouped[["latitude","longitude"]].first().loc[ok]
+            loc = loc.loc[~loc.index.isin(used)].sort_index()
+            table = rows[rows.station_id.isin(loc.index)].pivot(
+                index="time_utc", columns="station_id", values="precipitation")
+            count = 0
+            for station in loc.index:
+                if station in used:
+                    continue
+                offset = loc.loc[~loc.index.isin(used)]-loc.loc[station]
+                dist = np.hypot(offset.latitude, offset.longitude*np.cos(np.radians(loc.loc[station].latitude)))
+                nearest = dist[(dist > 0) & (dist < .8)].nsmallest(4)
+                if len(nearest) < 4:
+                    continue
+                values = table[[station,*nearest.index]].dropna().sort_index()
+                if len(values) < 260:
+                    continue
+                w = nearest.to_numpy()**-2
+                obs, bg = values.iloc[:,0], values.iloc[:,1]
+                other = values.iloc[:,1:].to_numpy() @ (w/w.sum())
+                if (obs.iloc[:60] == bg.iloc[:60]).all():
+                    continue
+                case = f"{year}-{zone}-{count}"
+                frame = pd.DataFrame(dict(grid_time=values.index, station=case,
+                    observed=obs, background=bg, idw=other,
+                    latitude=loc.loc[station].latitude, longitude=loc.loc[station].longitude))
+                frame.to_csv(work/(case+".csv"),index=False)
+                used.update(values.columns)
+                cases.append(case)
+                count += 1
+                if count == 6:
+                    break
+    (work/"cases.json").write_text(json.dumps(cases))
+    print(len(cases),"cases",len(used),"unique stations including donors")
+
+
+def score(actual, base, output):
+    prior = np.abs(base-actual)
+    err = np.abs(output-actual)
+    ref = np.sqrt(np.mean(prior**2))
+    return dict(n=len(err), rmse=float(np.sqrt(np.mean(err**2))),
+                severe=int(np.sum(err-prior > .20*np.maximum(prior,ref))),
+                changed=int(np.sum(np.abs(output-base)>1e-6)))
+
+
+def evaluate(case, work, mode):
+    from ecodata.desktop import paired_regimes as paired
+    from ecodata.desktop.station_recommendation import RATIO
+    from ecodata.algorithms.paired_station_search import correction_coefficients
+    from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy
+    from ecodata.algorithms.group_optimization import materialize
+    frame = pd.read_csv(work/(case+".csv"),parse_dates=["grid_time"])
+    fit, seal, stop = 60, len(frame)-120, len(frame)-60
+    # Last 60 days never sent to either version. No model selection after confirmation.
+    front = frame.iloc[:stop]
+    future = frame.iloc[stop:]
+    variable = "precipitation"
+    with TemporaryDirectory(dir=work) as tmp:
+        root = Path(tmp)
+        for col, name in [("background","application_input.nc"), ("idw","idw.nc")]:
+            series = xr.DataArray(front[col].to_numpy(), dims=["time"], coords={"time":front.grid_time.to_numpy()},
+                                  attrs=dict(units="mm",physical_variable=variable, temporal_semantics="accumulation"))
+            series.to_dataset(name=variable).to_netcdf(root/name, engine="h5netcdf")
+        protocol = dict(train_times=list(frame.grid_time[:fit]),test_times=list(frame.grid_time[seal:stop]))
+        station = dict(station=case,paired_protocol=protocol,candidate_product=root/"idw.nc",
+                       candidate_frozen_before_confirmation=True,best=dict(key="idw",quality=dict(status="PASS")))
+        req = dict(variable=variable,unit="mm",nonnegative=True,temporal_semantics="accumulation",
+                   reference_basis="local_clock_gauge_holdout", recommendation_isolation=dict(status="RESERVED"),
+                   regime_candidates=[dict(correction=RATIO, proposed_groups=[],steps=["ratio"])])
+        report, path = paired.evaluate(front,station,req,root,api_key=None)
+        outcome = front.background.to_numpy().copy()
+        if path:
+            with xr.open_dataset(path) as data:
+                outcome = data[variable].values.copy()
+        bg = frame.background.to_numpy()
+        ratio = correction_coefficients(frame.iloc[:fit])[1]
+        preds = {"original_background": bg,"idw":frame.idw.to_numpy(),RATIO:bg*ratio}
+        local = report["group_optimization"]
+        materialize(preds,local["recipes"],local["recipes"])
+        clock = pd.DatetimeIndex(frame.grid_time)
+        args = (frame, clock, bg)
+        features = (paired.observable_features(*args,variable,"mm") if "variable" in
+                    inspect.signature(paired.observable_features).parameters
+                    else paired.observable_features(*args))
+        candidate, _ = apply_frozen_policy(report["frozen_tree"],features,preds)
+        if path:
+            np.testing.assert_allclose(outcome, candidate[:stop])
+        observed, reference = future.observed.to_numpy(), bg[stop:]
+        check = front.observed.to_numpy()[seal:]
+        return dict(case=case, mode=mode, origin=report["rule_origin"], verdict=report["verdict"],
+                    rows=report["discovery_fit_rows"], repair=local.get("local_repair",False),
+                    risks=len(local.get("repair_comparison",{}).get("risk_groups",[])),
+                    product=bool(path),
+                    candidate=score(observed,reference,candidate[stop:]),
+                    baseline=score(observed,reference,reference),
+                    delivered=score(check,bg[seal:stop],outcome[seal:]),
+                    future=score(observed,reference,candidate[stop:] if path else reference))
+
+
+def run(args):
+    work = args.work
+    work.mkdir(exist_ok=True, parents=True)
+    if args.prepare:
+        prepare(args.prepare, work)
+        return
+    if args.mode == "tree":
+        from ecodata.desktop import paired_risk
+        paired_risk.propose = lambda *a, **kw: None  # controlled tree-only ablation
+    cases = json.loads((work/"cases.json").read_text())
+    result = [evaluate(c,work,args.mode) for c in cases]
+    args.output.write_text(json.dumps(result, indent=2, allow_nan=False)+"\n", encoding="utf-8")
+    from collections import Counter
+    print(len(result),Counter(r["origin"] for r in result),Counter(r["verdict"] for r in result))
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--work",required=True,type=Path)
+    cli.add_argument("--prepare",type=Path)
+    cli.add_argument("--mode",choices=["auto","tree"],default="auto")
+    cli.add_argument("--output",type=Path)
+    run(cli.parse_args())

@@ -872,7 +872,7 @@ def _cluster_paired_rmse_ci(
     }
 
 
-def representative_rows(mask, blocks, budget, seed):
+def representative_rows(mask, blocks, budget, seed, *, features=None):
     """Take a repeatable, balanced sample of independent units within one class."""
     rng = np.random.default_rng(seed)
     indices = np.flatnonzero(mask)
@@ -898,7 +898,8 @@ def representative_rows(mask, blocks, budget, seed):
         for group in groups[:limit]:
             if len(group) > depth:
                 selected.append(int(group[depth]))
-    return np.array(selected, dtype=int)
+    from .environment_features import cover_events
+    return cover_events(np.array(selected, dtype=int), indices, features, blocks)
 
 
 def discovery_pilot(ordered_rows, budget):
@@ -930,7 +931,7 @@ def _expand_discovery(tree, features, sample, available, predictions, truth, blo
             winners = np.argmin(losses, axis=1)[best[:, 0] < best[:, 1]]
             if len(np.unique(winners)) < 2:
                 continue
-        extra = representative_rows(available & ~sample, blocks, budget, seed + 1)
+        extra = representative_rows(available & ~sample, blocks, budget, seed + 1, features=features)
         expanded = sample.copy()
         expanded[extra[:int(sample.sum())]] = True
         return expanded
@@ -954,7 +955,7 @@ def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, bud
                 "right": visit(node.right, active & ~part, depth + 1, pending)})
         if not active.any() or remaining == 0:
             return node
-        ix = representative_rows(active, blocks, budget, seed + len(log))
+        ix = representative_rows(active, blocks, budget, seed + len(log), features=features)
         losses = {cid: (values[ix] - truth[ix]) ** 2
                   for cid, values in predictions.items()}
         matrix = np.column_stack(list(losses.values()))

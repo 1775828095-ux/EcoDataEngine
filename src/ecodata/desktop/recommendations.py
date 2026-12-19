@@ -1720,7 +1720,7 @@ def classify_development_sample(features, blocks, task, send, *, request_evidenc
     blocks = np.asarray(blocks)
     budget = resolve_scale_budget(len(features), blocks)
     all_rows = np.ones(len(features), dtype=bool)
-    sample = representative_rows(all_rows, blocks, budget, 11)
+    sample = representative_rows(all_rows, blocks, budget, 11, features=features)
     if len(np.unique(blocks[sample])) < budget.min_independent_units:
         raise ValueError("分类开发样本缺少独立分块")
     payload = dict(stage="regime_partition", phase="classify_inputs", task=task["id"],
@@ -1754,7 +1754,7 @@ def classify_development_sample(features, blocks, task, send, *, request_evidenc
     _, classes = assign_tree_candidates(tree, features)
     profiles = {}
     for label in sorted(set(classes)):
-        ix = representative_rows(classes == label, blocks, budget, 11)
+        ix = representative_rows(classes == label, blocks, budget, 11, features=features)
         profiles[label] = dict(count=int((classes == label).sum()), sampled_units=len(np.unique(blocks[ix])),
             field_samples={col:export_sample(features.iloc[ix][col], limit=4)["perturbed_samples"]
                            for col in features})
@@ -1816,7 +1816,7 @@ def recommend_regime_plan(
     discover = splits["discovery"]
     reserve = None
     if refine_groups:
-        planned = representative_rows(discover, blocks, budget, seed)
+        planned = representative_rows(discover, blocks, budget, seed, features=X_obs[obs_cols])
         sample = discovery_pilot(planned, budget)
         reserve = np.zeros(len(discover), dtype=bool)
         reserve[planned] = True
@@ -1968,7 +1968,7 @@ def recommend_regime_plan(
         from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
         _, labels = assign_tree_candidates(proposed_tree, X_obs[obs_cols], mask=discover)
         for leaf in set(labels[discover]):
-            planned = representative_rows(discover & (labels == leaf), blocks, budget, seed)
+            planned = representative_rows(discover & (labels == leaf), blocks, budget, seed, features=X_obs[obs_cols])
             reserve[planned] = True
             sampled_fit[discovery_pilot(planned, budget)] = True
         proposed_tree, group_log = refine_proposed_groups(
@@ -2025,6 +2025,10 @@ def recommend_regime_plan(
             report["verdict"] = "GROUP_AUDIT_FAILED"
     report.update(
         group_trials=group_log, discovery_profile_rows=len(sample),
+        discovery_coverage={col: dict(eligible_max=float(X_obs[col].to_numpy()[discover].max()),
+                                      pilot_max=float(X_obs[col].to_numpy()[sample].max()))
+                            for col in obs_cols if col in ("rain_level", "pollutant_level",
+                                "pollutant_peak", "spatial_gradient", "temporal_change")},
         task=task_id,
         variable=variable,
         rule_origin=rule_origin,

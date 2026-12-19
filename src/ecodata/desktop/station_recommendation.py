@@ -64,7 +64,11 @@ def training_evidence(task, execution, trial):
     from .sampling_plan import distributed
 
     task = deepcopy(task)
-    training = trial.training.iloc[distributed(range(len(trial.training)), RECOMMENDATION_SAMPLE_LIMIT)]
+    from ecodata.algorithms.environment_features import cover_events, levels
+    pool = trial.training
+    plan = distributed(range(len(pool)), RECOMMENDATION_SAMPLE_LIMIT)
+    signals = levels(pool.background.to_numpy(float), execution.get("quantity"), execution.get("unit"))
+    training = pool.iloc[cover_events(plan, np.arange(len(pool)), signals)]
     for field in task["context"].get("pair_details", ()):
         fid = field["id"]
         if field.get("recommendation_sample_basis") == "shared_development_partition":
@@ -1044,7 +1048,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             from .paired_regimes import observable_features
 
             clock = pd.DatetimeIndex(training.grid_time)
-            features = observable_features(training, clock, training.background)
+            features = observable_features(training, clock, training.background,
+                                           executions[tid]["quantity"], executions[tid]["unit"])
             def request_evidence(requests):
                 scoped = [r for r in requests[:4] if isinstance(r, dict) and r.get('task') == tid]
                 return recommendations.requested_evidence(scan, plan, scoped)
