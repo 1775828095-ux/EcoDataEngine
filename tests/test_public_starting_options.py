@@ -74,7 +74,9 @@ def test_registered_idw_keeps_paired_shape_and_timeout_is_explicit(isolate):
         assert set(scratch_root().glob('ecodata-station-call-*'))==before
 
 
-def test_proposals_use_real_development_scores_but_not_final_labels(tmp_path):
+def test_proposals_use_real_development_scores_but_not_final_labels(tmp_path, monkeypatch):
+    # Hold the outbound mask constant so only the sealed labels change between runs.
+    monkeypatch.setattr("ecodata.core.outbound_samples.randbelow", lambda n: n // 2)
     inputs,request,obs=declared();payloads=[]
     def provider(payload):
         payloads.append(payload)
