@@ -119,10 +119,19 @@ def assess(scores, population):
     counts = np.array([s["count"] for s in scores])
     tol = np.array([s["numeric_loss_tolerance" if weighted else "numerical_rmse_tolerance"] for s in scores])
     ref = float(np.sqrt(np.average(b*b, weights=counts)))
-    effective = np.where(np.abs(b-c) <= tol, b, c)
-    x = np.divide(b, b+effective, out=np.full(len(b), .5), where=b+effective>0)
-    evidence = capital(x, population)
+    rain = not weighted and all(s.get("rain_date_review") for s in scores)
     census = len(b) == population
+    margin = np.maximum(tol, [s["sampling_absolute_tolerance"] for s in scores]) if rain else tol
+    effective = np.where(np.abs(b-c) <= margin, b, c)
+    if rain and census:
+        # This scale is only known after a census. Never use a sample-dependent
+        # denominator for the sequential bet on an incomplete panel.
+        denom = np.maximum(b + effective, ref)
+        x = .5 + .5*np.divide(b-effective, denom, out=np.zeros(len(b)), where=denom>0)
+        evidence = None
+    else:
+        x = np.divide(b, b+effective, out=np.full(len(b), .5), where=b+effective>0)
+        evidence = capital(x, population)
     supported = bool(x.mean() >= .5) if census else evidence >= 1/ALPHA
     scale = np.maximum(b, ref)
     # A loss against a perfect baseline is an automatic veto. Keep reports JSON-safe.
@@ -136,14 +145,28 @@ def assess(scores, population):
     stable = float((benefit.sum() - benefit.max())/(len(b)-1)) if len(b)>1 else float(benefit[0])
     excess_tail = None if unbounded else cvar(peak)
     tail_base, tail_candidate = cvar(b), cvar(effective)
-    return dict(metric="weighted_loss" if weighted else "RMSE", peak_unbounded=unbounded,
+    result = dict(metric="weighted_loss" if weighted else "RMSE", peak_unbounded=unbounded,
                 mean_paired_gain=float(2*x.mean()-1), gain_supported=supported,
-                evidence_cap=float(min(evidence,1/ALPHA)), alpha=ALPHA, tail_mass=TAIL,
+                evidence_cap=None if evidence is None else float(min(evidence,1/ALPHA)), alpha=ALPHA, tail_mass=TAIL,
                 baseline_cvar=tail_base, candidate_cvar=tail_candidate,
                 stable_gain=stable, excess_cvar=excess_tail,
                 tail_ok=bool(not unbounded and tail_candidate<=tail_base+np.max(tol) and excess_tail<=stable+1e-12),
                 peak_limit=PEAK_LIMIT, peak_excess=None if unbounded else float(peak.max()),
                 peak_ok=bool(peak.max()<=PEAK_LIMIT))
+    if rain:
+        from ecodata.algorithms.rain_risk import peak_review, stable_error_gain
+        peaks = peak_review(b, c, counts, [s["unit"] for s in scores], PEAK_LIMIT, margin, census=census)
+        # Tail errors in mm, stability in mm². A unit margin cannot hide pooled
+        # harm or turn a single windfall into evidence for a whole station.
+        tail = cvar(c)
+        gain = stable_error_gain(b, c, counts)
+        rounding = float(np.max(tol))
+        result.update(**peaks, policy="rain_daily_v1", practical_ties=int(
+                          np.count_nonzero((np.abs(b-c)>tol) & (np.abs(b-c)<=margin))),
+                      candidate_cvar=tail, stable_mse_gain=gain,
+                      tail_ok=bool(not unbounded and tail <= tail_base + rounding
+                                   and gain >= -rounding * (2*ref + rounding)))
+    return result
 
 
 def valid_pair(row):
@@ -166,6 +189,18 @@ def _decision(rows, population, failures, *, tuned=False):
     if failures and not risk["tail_supported"]:
         return "failed", "已发现局部超限，尾部不足两个完整单元，保留基准。", risk
     if not risk["peak_ok"]:
+        if risk.get("policy") == "rain_daily_v1":
+            if risk["hard_blocks"]:
+                reason = "降水误差出现超出硬上限的单日退化。"
+            elif risk["consecutive_severe"]:
+                reason = "降水误差连续多日严重退化。"
+            elif not tuned and len(rows) < population and risk["dates_verified"]:
+                return "pending", "尚未核对完整日期，无法确认超限是否孤立。", risk
+            elif not risk["dates_verified"]:
+                reason = "无法核对降水日期，不能按孤立退化放行。"
+            else:
+                reason = "严重退化的降水日数超过孤立退化上限。"
+            return "failed", reason, risk
         return "failed", "已检单元存在严重局部退化。", risk
     gain = risk["mean_paired_gain"] >= 0 if tuned else risk["gain_supported"]
     if gain and risk["tail_ok"]:
@@ -173,6 +208,9 @@ def _decision(rows, population, failures, *, tuned=False):
     if not tuned and len(rows) < population:
         return "pending", "抽检尚不足以确认收益及尾部表现，保留原方案。", risk
     reason = "高误差单元或局部损失未通过尾部风险检查。" if not risk["tail_ok"] else "成对比较未显示整批收益。"
+    if risk.get("policy") == "rain_daily_v1" and not risk["tail_ok"]:
+        reason = ("降水高误差日期的平均误差增加。" if risk["candidate_cvar"] > risk["baseline_cvar"]
+                  else "剔除收益最大的一天后，降水均方误差增加。")
     return "failed", reason, risk
 
 

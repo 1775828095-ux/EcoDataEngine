@@ -1,0 +1,518 @@
+{
+  "quarters": {
+    "base_54ec1d4": {
+      "stations": 48,
+      "products": 0,
+      "trials": 0,
+      "default_fusion": 0,
+      "rain_fitted": 0,
+      "future_fusion": 0,
+      "idw_last_window_diagnostic": {
+        "failed": 48
+      },
+      "delivered_confirmation_auxiliary_days": 0,
+      "candidate_fusion": 2,
+      "netcdf_checked_rows": 0,
+      "netcdf_contributing_rows": 0,
+      "default_auxiliary_days": 0,
+      "candidate_auxiliary_days": 14,
+      "origins": {
+        "sliceline_discovery": 16,
+        "local_observable_tree": 32
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 45,
+        "KEEP_GLOBAL_DEFAULT": 2,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "blocked_by": {
+        "PRUNED_TO_GLOBAL": 45,
+        "KEEP_GLOBAL_DEFAULT": 2,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "final_gate": {
+        "not_reached": 48
+      },
+      "products_by_kind": {},
+      "fusion_by_kind": {},
+      "idw_confirmation": {
+        "failed": 48
+      },
+      "idw_confirmed": 0,
+      "idw_if_accepted": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 2880,
+        "rmse": 3.466939,
+        "severe": 219,
+        "changed": 1438
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 4.051865,
+        "severe": 3,
+        "changed": 45
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.852568,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "current": {
+      "stations": 48,
+      "products": 5,
+      "trials": 5,
+      "default_fusion": 5,
+      "rain_fitted": 48,
+      "future_fusion": 5,
+      "idw_last_window_diagnostic": {
+        "failed": 42,
+        "checked": 6
+      },
+      "delivered_confirmation_auxiliary_days": 87,
+      "candidate_fusion": 19,
+      "netcdf_checked_rows": 1200,
+      "netcdf_contributing_rows": 293,
+      "default_auxiliary_days": 90,
+      "candidate_auxiliary_days": 306,
+      "origins": {
+        "rain_occurrence_intensity": 48
+      },
+      "verdicts": {
+        "DAILY_NO_ELIGIBLE_POLICY": 32,
+        "DYNAMIC_VALIDATED": 8,
+        "UNIFORM_VALIDATED": 2,
+        "GROUP_AUDIT_FAILED": 6
+      },
+      "blocked_by": {
+        "DAILY_NO_ELIGIBLE_POLICY": 32,
+        "TRIAL_AVAILABLE": 5,
+        "GROUP_AUDIT_FAILED": 6
+      },
+      "final_gate": {
+        "not_reached": 38,
+        "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": 5,
+        "TRIAL_AVAILABLE": 5
+      },
+      "products_by_kind": {
+        "local": 4,
+        "uniform": 1
+      },
+      "fusion_by_kind": {
+        "local": 4,
+        "uniform": 1
+      },
+      "idw_confirmation": {
+        "checked": 10,
+        "failed": 38
+      },
+      "idw_confirmed": 10,
+      "idw_if_accepted": {
+        "records": 2880,
+        "rmse": 4.052233,
+        "severe": 25,
+        "changed": 293
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 2880,
+        "rmse": 3.466939,
+        "severe": 219,
+        "changed": 1438
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 4.042402,
+        "severe": 9,
+        "changed": 333
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 4.087218,
+        "severe": 0,
+        "changed": 108
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.849413,
+        "severe": 0,
+        "changed": 111
+      }
+    },
+    "fixed_idw_checks_on_passing_stations": {
+      "population_risk_or_support": 8,
+      "insufficient_validation_gain": 1,
+      "regional_risk_or_support": 1
+    },
+    "missing_time_bounds": 48
+  },
+  "rain_transfer": {
+    "base_54ec1d4": {
+      "stations": 48,
+      "products": 0,
+      "trials": 0,
+      "default_fusion": 0,
+      "rain_fitted": 0,
+      "future_fusion": 0,
+      "idw_last_window_diagnostic": {
+        "checked": 1,
+        "failed": 47
+      },
+      "delivered_confirmation_auxiliary_days": 0,
+      "candidate_fusion": 2,
+      "netcdf_checked_rows": 0,
+      "netcdf_contributing_rows": 0,
+      "default_auxiliary_days": 0,
+      "candidate_auxiliary_days": 13,
+      "origins": {
+        "sliceline_discovery": 17,
+        "local_observable_tree": 31
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 43,
+        "GROUP_AUDIT_FAILED": 3,
+        "KEEP_GLOBAL_DEFAULT": 2
+      },
+      "blocked_by": {
+        "PRUNED_TO_GLOBAL": 43,
+        "GROUP_AUDIT_FAILED": 3,
+        "KEEP_GLOBAL_DEFAULT": 2
+      },
+      "final_gate": {
+        "not_reached": 48
+      },
+      "products_by_kind": {},
+      "fusion_by_kind": {},
+      "idw_confirmation": {
+        "failed": 47,
+        "checked": 1
+      },
+      "idw_confirmed": 1,
+      "idw_if_accepted": {
+        "records": 2880,
+        "rmse": 3.832177,
+        "severe": 1,
+        "changed": 13
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 3.833088,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 2880,
+        "rmse": 3.144714,
+        "severe": 129,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 3.772422,
+        "severe": 6,
+        "changed": 69
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 3.833088,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.256236,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "current": {
+      "stations": 48,
+      "products": 1,
+      "trials": 3,
+      "default_fusion": 1,
+      "rain_fitted": 48,
+      "future_fusion": 1,
+      "idw_last_window_diagnostic": {
+        "checked": 14,
+        "failed": 34
+      },
+      "delivered_confirmation_auxiliary_days": 23,
+      "candidate_fusion": 16,
+      "netcdf_checked_rows": 240,
+      "netcdf_contributing_rows": 66,
+      "default_auxiliary_days": 19,
+      "candidate_auxiliary_days": 162,
+      "origins": {
+        "rain_occurrence_intensity": 41,
+        "sliceline_discovery": 4,
+        "local_observable_tree": 3
+      },
+      "verdicts": {
+        "DAILY_NO_ELIGIBLE_POLICY": 34,
+        "DYNAMIC_VALIDATED": 4,
+        "GROUP_AUDIT_FAILED": 8,
+        "GROUP_NOT_IMPROVED": 1,
+        "UNIFORM_VALIDATED": 1
+      },
+      "blocked_by": {
+        "DAILY_NO_ELIGIBLE_POLICY": 34,
+        "PRECIPITATION_OCCURRENCE_DEGRADED": 1,
+        "GROUP_AUDIT_FAILED": 8,
+        "GROUP_NOT_IMPROVED": 1,
+        "TRIAL_AVAILABLE": 3
+      },
+      "final_gate": {
+        "not_reached": 43,
+        "PRECIPITATION_OCCURRENCE_DEGRADED": 1,
+        "TRIAL_AVAILABLE": 3,
+        "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": 1
+      },
+      "products_by_kind": {
+        "uniform": 1
+      },
+      "fusion_by_kind": {
+        "uniform": 1
+      },
+      "idw_confirmation": {
+        "failed": 38,
+        "checked": 10
+      },
+      "idw_confirmed": 10,
+      "idw_if_accepted": {
+        "records": 2880,
+        "rmse": 3.496473,
+        "severe": 11,
+        "changed": 185
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 3.833088,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 2880,
+        "rmse": 3.144714,
+        "severe": 129,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 3.773866,
+        "severe": 8,
+        "changed": 199
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 3.823089,
+        "severe": 0,
+        "changed": 19
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.236811,
+        "severe": 0,
+        "changed": 23
+      }
+    },
+    "fixed_idw_checks_on_passing_stations": {
+      "population_risk_or_support": 8,
+      "regional_risk_or_support": 2
+    },
+    "missing_time_bounds": 48
+  },
+  "rain_blind": {
+    "base_54ec1d4": {
+      "stations": 48,
+      "products": 0,
+      "trials": 0,
+      "default_fusion": 0,
+      "rain_fitted": 0,
+      "future_fusion": 0,
+      "idw_last_window_diagnostic": {
+        "failed": 48
+      },
+      "delivered_confirmation_auxiliary_days": 0,
+      "candidate_fusion": 5,
+      "netcdf_checked_rows": 0,
+      "netcdf_contributing_rows": 0,
+      "default_auxiliary_days": 0,
+      "candidate_auxiliary_days": 111,
+      "origins": {
+        "local_observable_tree": 31,
+        "sliceline_discovery": 17
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 43,
+        "KEEP_GLOBAL_DEFAULT": 3,
+        "GROUP_AUDIT_FAILED": 2
+      },
+      "blocked_by": {
+        "PRUNED_TO_GLOBAL": 43,
+        "KEEP_GLOBAL_DEFAULT": 3,
+        "GROUP_AUDIT_FAILED": 2
+      },
+      "final_gate": {
+        "not_reached": 48
+      },
+      "products_by_kind": {},
+      "fusion_by_kind": {},
+      "idw_confirmation": {
+        "failed": 47,
+        "checked": 1
+      },
+      "idw_confirmed": 1,
+      "idw_if_accepted": {
+        "records": 2880,
+        "rmse": 3.688837,
+        "severe": 4,
+        "changed": 13
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 3.688723,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 2880,
+        "rmse": 3.413528,
+        "severe": 193,
+        "changed": 1090
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 3.537274,
+        "severe": 7,
+        "changed": 111
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 3.688723,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 3.302497,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "current": {
+      "stations": 48,
+      "products": 1,
+      "trials": 4,
+      "default_fusion": 1,
+      "rain_fitted": 42,
+      "future_fusion": 1,
+      "idw_last_window_diagnostic": {
+        "failed": 43,
+        "checked": 5
+      },
+      "delivered_confirmation_auxiliary_days": 34,
+      "candidate_fusion": 10,
+      "netcdf_checked_rows": 240,
+      "netcdf_contributing_rows": 114,
+      "default_auxiliary_days": 25,
+      "candidate_auxiliary_days": 151,
+      "origins": {
+        "local_observable_tree": 8,
+        "sliceline_discovery": 3,
+        "rain_occurrence_intensity": 37
+      },
+      "verdicts": {
+        "DAILY_NO_ELIGIBLE_POLICY": 40,
+        "GROUP_AUDIT_FAILED": 3,
+        "DYNAMIC_VALIDATED": 2,
+        "FIXED_VALIDATED": 1,
+        "UNIFORM_VALIDATED": 2
+      },
+      "blocked_by": {
+        "DAILY_NO_ELIGIBLE_POLICY": 40,
+        "GROUP_AUDIT_FAILED": 3,
+        "TRIAL_AVAILABLE": 4
+      },
+      "final_gate": {
+        "not_reached": 43,
+        "TRIAL_AVAILABLE": 4,
+        "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": 1
+      },
+      "products_by_kind": {
+        "uniform": 1
+      },
+      "fusion_by_kind": {
+        "uniform": 1
+      },
+      "idw_confirmation": {
+        "failed": 38,
+        "checked": 10
+      },
+      "idw_confirmed": 10,
+      "idw_if_accepted": {
+        "records": 2880,
+        "rmse": 3.684041,
+        "severe": 31,
+        "changed": 232
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 3.688723,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 2880,
+        "rmse": 3.413528,
+        "severe": 193,
+        "changed": 1090
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 3.752386,
+        "severe": 14,
+        "changed": 169
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 3.687982,
+        "severe": 0,
+        "changed": 25
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 3.300731,
+        "severe": 0,
+        "changed": 34
+      }
+    },
+    "fixed_idw_checks_on_passing_stations": {
+      "population_risk_or_support": 9,
+      "insufficient_validation_gain": 1
+    },
+    "missing_time_bounds": 48
+  }
+}

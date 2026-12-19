@@ -432,6 +432,12 @@ def preview(summary, file=None, *, local_evidence=None):
                   "4）最终在封存块上同预算比较全局最优、固定时空分块与动态分区策略。"
                   "返回 JSON 对象：groups（数组，每项含 name、when={feature,op,threshold}、candidate_id、reason）、"
                   "default_candidate（默认候选 ID）与 reason（中文说明）；也可直接提供 tree（嵌套 RegimeNode）。")
+        if summary.get("phase") == "group_graph_search":
+            prompt = ("根据本组开发样本的特征和上轮试跑反馈，从 shared_algorithm_catalogue 独立选择算法。"
+                      "可更换算法类型、参数、连接顺序或增加中间算法。按 graph_protocol 核对父节点、训练资源与单位。"
+                      "只使用已声明的输入和拟合数据，禁止使用评分观测。返回 JSON 对象，含 graphs 数组，最多三张不同的图。"
+                      "每张图含 nodes 和 output，每个节点含 id、algorithm、parameters、parents，"
+                      "父节点按拓扑顺序引用 source:0 等已声明来源或上游节点。缺少必要条件时返回空数组。")
         if summary.get("phase") == "classify_inputs":
             prompt = ("只根据给出的任务目标、部署期可观测特征和开发样本画像提出初始二分规则，"
                       "返回 JSON 对象，包含 groups 数组，每项含唯一 name、when={feature,op,threshold}、reason。"
@@ -753,7 +759,8 @@ def preview(summary, file=None, *, local_evidence=None):
 
     published, private_tasks = online_graph_request(loaded)
     snapshot = ""
-    if stage in {"decision", "station_proposal", "recommendation", "bayesian_revision"}:
+    if (stage in {"decision", "station_proposal", "recommendation", "bayesian_revision"}
+            or (stage == "regime_partition" and loaded.get("phase") == "group_graph_search")):
         from .catalogue_index import indexed
         published, snapshot = indexed(published)
         if snapshot:
@@ -914,6 +921,8 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
                     plan_ids=[plan['id'] for plan in plans])
     if mock and approved.stage == "regime_partition":
         info = json.loads(approved.summary)
+        if info.get("phase") == "group_graph_search":
+            return dict(graphs=[])
         feats = info.get("observable_features") or []
         cands = info.get("candidate_algorithms") or []
         summaries = info.get("feature_summaries") or {}
@@ -1069,6 +1078,10 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
         if (isinstance(output, dict) and isinstance(output.get('evidence_requests'), list)
                 and json.loads(approved.summary).get('can_request_recommendation_evidence')):
             return dict(evidence_requests=output['evidence_requests'][:4])
+        if json.loads(approved.summary).get("phase") == "group_graph_search":
+            if not isinstance(output, dict) or not isinstance(output.get("graphs"), list):
+                raise ValueError("分组寻优缺少 graphs 数组")
+            return dict(graphs=output["graphs"][:3])
         if not isinstance(output, dict) or not (isinstance(output.get("groups"), list) or isinstance(output.get("tree"), dict)):
             raise ValueError("DeepSeek 未返回有效的动态分区条件（需包含 groups 数组或 tree 对象）")
         return output

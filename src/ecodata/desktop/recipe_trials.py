@@ -113,6 +113,15 @@ def combine(aligned, variable, steps):
 SAMPLING_RELATIVE_MARGIN = 0.01
 
 
+def resolution_floor(variable, unit):
+    variable = str(variable).lower()
+    if "temperature" in variable and unit in ("K", "degC", "°C"):
+        return 1e-6
+    if ("precip" in variable or "rain" in variable) and unit in ("mm", "mm/day"):
+        return 1e-8
+    return 1e-12
+
+
 def _absolute_margin(request, unit):
     spec = request.get("sampling_absolute_tolerance")
     if spec is None:
@@ -149,12 +158,7 @@ def score(candidate, baseline, truth, reference, *, retained, request=None, samp
     gain = common_gain(*measured, policy)
     variable = str((request or {}).get("variable","")).lower()
     unit = (request or {}).get("unit","")
-    if "temperature" in variable and unit in ("K","degC","°C"):
-        floor = 1e-6
-    elif ("precip" in variable or "rain" in variable) and unit in ("mm","mm/day"):
-        floor = 1e-8
-    else:
-        floor = 1e-12
+    floor = resolution_floor(variable, unit)
     epsilon = min(epsilon,float(np.finfo(np.float32).eps))
     magnitude = float(np.linalg.norm(baseline[expected].astype(float))/np.sqrt(expected.sum()))
     absolute = max(floor,2*epsilon*magnitude)
@@ -171,6 +175,9 @@ def score(candidate, baseline, truth, reference, *, retained, request=None, samp
                   absolute_tolerance=absolute,relative_loss_tolerance=relative,
                   loss_tolerance=tolerance, scoring_rule=policy["version"], metric_weights=policy["weights"])
     if sampling:
+        from ecodata.algorithms.precipitation_response import amount
+        if unit == "mm" and amount(variable, (request or {}).get("temporal_semantics")):
+            result["rain_amount_mm"] = True
         result.update(numeric_loss_tolerance=numeric, numerical_rmse_tolerance=numeric / scale_factor,
                       sampling_absolute_tolerance=margin, sampling_relative_margin=SAMPLING_RELATIVE_MARGIN,
                       practical_loss_tolerance=policy["delta"])
@@ -253,7 +260,10 @@ def audit(population, unit, trial, *, excluded=(), scope=None, seed=None, paired
         if metrics:
             items = metrics if isinstance(metrics, list) else [metrics]
             if compare and reason in (None, "recipe_score_below_single_source"):
-                channels = {r.get("assessment", "overall"): r.get("metric_weights") for r in items}
+                channels = {r.get("assessment", "overall"): (
+                    r.get("metric_weights"), r.get("rain_amount_mm", False),
+                    r.get("sampling_absolute_tolerance") if r.get("rain_amount_mm") else None
+                ) for r in items}
                 if signature is None:
                     signature = channels
                 if (len(channels) != len(items) or channels != signature or
@@ -264,6 +274,10 @@ def audit(population, unit, trial, *, excluded=(), scope=None, seed=None, paired
                 used = index in scope["previous"] or index in scope["development_new"]
                 tags["review_cohort"] = "已调组" if used else "未调组"
             scores.extend(dict(item, unit=str(group), **tags) for item in items)
+            if unit == "independent_date":
+                for row in scores[-len(items):]:
+                    if row.get("rain_amount_mm"):
+                        row["rain_date_review"] = True
         elif not reason or reason == "recipe_score_below_single_source":
             reason = "insufficient_score_support"
         if reason:

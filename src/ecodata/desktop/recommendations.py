@@ -1791,6 +1791,10 @@ def recommend_regime_plan(
     candidate_descriptions=None,
     initial_classification=None,
     review_unit=None,
+    rain_local_search=None,
+    rain_state=None,
+    graph_trials=None,
+    sampling_absolute_tolerance=None,
     seed=20261205,
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
@@ -1828,6 +1832,14 @@ def recommend_regime_plan(
         reserve[planned] = True
     else:
         sample = profile = np.flatnonzero(discover)
+    feedback = None
+    if graph_trials is not None:
+        from .group_graph_trials import development_feedback
+        # Global retries can add complete candidates. Leaf-only trials remain
+        # scoped to their own search and never compete as global candidates.
+        predictions = dict(predictions)
+        feedback = development_feedback(X_obs[obs_cols], predictions, y_true, base, sample, budget, graph_trials)
+        candidate_ids = list(predictions)
     summaries = summarize_observable_features(X_obs[obs_cols].iloc[profile])
     if refine_groups and (len(predictions) < 2 or
             any(not np.isfinite(np.asarray(p)).all() for p in predictions.values()
@@ -1886,7 +1898,15 @@ def recommend_regime_plan(
         rule_origin = "deepseek_initial_classification"
     elif refine_groups and not api_key and not mock and on_request is None:
         rule_origin = "local_observable_tree"
-        if review_unit is not None:
+        if rain_state is not None and rain_local_search is not None and budget.max_depth >= 2:
+            from ecodata.algorithms import rain_regimes
+            panel = np.zeros(len(discover), dtype=bool)
+            panel[sample] = True
+            proposed_tree = rain_regimes.propose(
+                rain_state, X_obs[obs_cols], panel, min_leaf_samples=budget.min_leaf_samples)
+            if proposed_tree is not None:
+                rule_origin = "rain_occurrence_intensity"
+        if review_unit is not None and proposed_tree is None:
             from .paired_risk import propose
             split = propose(X_obs[obs_cols].iloc[sample],
                             {k:(v if isinstance(v, WindowPrediction) else np.asarray(v))[sample]
@@ -2005,31 +2025,80 @@ def recommend_regime_plan(
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
         discovery_probes=np.setdiff1d(profile, sample),
+        rain_local_search=rain_local_search,
+        graph_trials=graph_trials,
     )
-    if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
+    if graph_trials is not None:
+        receipts.extend(graph_trials.receipts)
+        report.update(group_recommendation_calls=graph_trials.calls, development_feedback=feedback)
+    # A verified root leaf was frozen on development and validation. A losing
+    # multi-leaf policy cannot switch to a different model after confirmation.
+    uniform = (rain_local_search is not None and report["verdict"] == "PRUNED_TO_GLOBAL"
+               and report.get("frozen_uniform_candidate") not in (None, base)
+               and report["frozen_tree"]["candidate_id"] == report["frozen_uniform_candidate"]
+               and report["frozen_tree"].get("condition") is None)
+    daily = report.get("daily_delivery")
+    selected = None
+    if daily is not None:
+        # The comparative research verdict cannot veto the operational winner.
+        report["three_way_verdict"] = report["verdict"]
+        selected = daily["selected"]
+        report["verdict"] = "DAILY_NO_ELIGIBLE_POLICY"
+        if selected:
+            report["delivery_policy"] = selected
+    eligible_review = (selected is not None if daily is not None else
+                       report["verdict"] == "DYNAMIC_VALIDATED" or uniform)
+    if eligible_review and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never
         # return to a search or a recommendation prompt.
         from . import recipe_trials
         from ecodata.algorithms.dynamic_regime_selection import _policy_predictions
         from ecodata.algorithms.group_optimization import Blend
         frozen = dict(predictions)
+        if graph_trials is not None:
+            frozen.update({k: v[0] for k, v in graph_trials.cache.items()})
         for key, spec in report["group_optimization"]["recipes"].items():
             a,b = spec["parents"]
             frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])
         sealed = splits["confirmation"]
         dates = np.unique(blocks[sealed])
-        output,_,_ = _policy_predictions(RegimeNode(**report["frozen_tree"]), X_obs, frozen, sealed)
+        if selected:
+            from ecodata.algorithms.rain_delivery import assign_policy, audit_boundary_jumps
+            output, keys = assign_policy(selected, X_obs, frozen, fixed_strata, sealed)
+            daily["boundary"] = audit_boundary_jumps(
+                X_obs, output, keys, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
+        else:
+            output,_,_ = _policy_predictions(RegimeNode(**report["frozen_tree"]), X_obs, frozen, sealed)
+        review_request = dict(variable=variable, unit=review_unit)
+        if rain_local_search is not None:
+            review_request.update(temporal_semantics="accumulation",
+                                  sampling_absolute_tolerance=sampling_absolute_tolerance)
+            report["rain_review"] = dict(policy="rain_daily_v1",
+                                         sampling_absolute_tolerance=sampling_absolute_tolerance)
         def check(i):
             mask = sealed & (blocks==dates[i])
             background = predictions[base][mask]
             scores, reason = recipe_trials.score(
                 output[mask],background,np.asarray(y_true)[mask],"sealed_group_review",
-                retained=background,request=dict(variable=variable,unit=review_unit))
+                retained=background,request=review_request)
             return str(dates[i]), scores, reason
         audit = recipe_trials.audit(len(dates),"independent_date",check,seed=seed,paired=True)
         report["batch_review"] = audit["acceptance_sampling"]
         if audit["status"]!="checked":
             report["verdict"] = "GROUP_AUDIT_FAILED"
+        elif selected:
+            y = np.asarray(y_true)[sealed]
+            improved = np.mean((output[sealed] - y)**2) < np.mean((predictions[base][sealed] - y)**2)
+            if daily["boundary"]["excessive"]:
+                report["verdict"] = "GROUP_BOUNDARY_FAILED"
+            elif not improved:
+                report["verdict"] = "GROUP_NOT_IMPROVED"
+            else:
+                report["verdict"] = selected["kind"].upper() + "_VALIDATED"
+        elif uniform:
+            y = np.asarray(y_true)[sealed]
+            improved = np.mean((output[sealed] - y)**2) < np.mean((predictions[base][sealed] - y)**2)
+            report["verdict"] = "UNIFORM_VALIDATED" if improved else "UNIFORM_NOT_IMPROVED"
     report.update(
         group_trials=group_log, discovery_profile_rows=len(profile),
         discovery_panel=dict(method=panel_method, available=int(discover.sum()),

@@ -146,6 +146,10 @@ def recipe_summary(audit):
             peak = "超出可计算范围" if risk.get("peak_unbounded") else f"{risk['peak_excess']:.1%}"
             text += (f"误差最高一成的平均{metric}从 {risk['baseline_cvar']:.4g} 变为 "
                      f"{risk['candidate_cvar']:.4g}，最大局部增幅（经尺度校正）为 {peak}。")
+            if risk.get("policy") == "rain_daily_v1":
+                text += (f"按原口径严重退化 {risk['severe_blocks']} 天，扣除容差内差异后 "
+                         f"{risk['material_severe_blocks']} 天，孤立退化最多允许 {risk['isolated_budget']} 天。"
+                         f"连续严重退化或单日增幅超过 {risk['hard_limit']:.0%} 均不通过。")
         if audit.get("excluded_count"):
             text += f"结论仅覆盖排除 {audit['excluded_count']} 个已用单元后的剩余总体。"
         return text + audit.get("reason", "")
