@@ -55,7 +55,14 @@ def _local_safe(candidate, baseline, truth, blocks, limit):
 
 def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction,
              *, peak_limit=None):
-    """Use discovery only to optimize. Veto each frozen choice once on other blocks."""
+    """Production always uses the complete repair, followed by the release checks."""
+    return _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget,
+                     margin, win_fraction, peak_limit=peak_limit, substitute=True, allow_rollback=True)
+
+
+def _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin,
+              win_fraction, *, peak_limit, substitute, allow_rollback):
+    """Private switches isolate repair actions in offline comparisons only."""
     from .dynamic_regime_selection import evaluate_condition, _best_candidate_on_mask, _policy_predictions
     original = list(preds)
     global_id, _ = _best_candidate_on_mask(preds, truth, discovery, original, baseline_id=base)
@@ -94,12 +101,15 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
             return (key == base or not repair or
                     _local_safe(preds[key][mask], preds[base][mask], truth[mask], blocks[mask], peak_limit))
 
-        def rollback(reason):
-            if repair and (reason == "insufficient_group_support" or
-                    not safe(global_id, train) or not safe(global_id, val)):
+        def keep_global(reason):
+            return choose(global_id, reason)
+
+        def no_substitute(reason):
+            if allow_rollback:
                 entry.update(fallback=base, rollback=reason)
                 return choose(base, "local_baseline_fallback")
-            return choose(global_id, reason)
+            entry.update(selected=node.candidate_id, reason="retained_for_ablation")
+            return node
 
         if repair:
             previous = prior[len(trials)]
@@ -108,8 +118,12 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
                 return node
             entry["replaces"] = previous["selected"]
         trials.append(entry)
+        if repair and not substitute:
+            return no_substitute("substitution_disabled_for_ablation")
         if not supported(train) or not supported(val):
-            return rollback("insufficient_group_support")
+            if repair:
+                return no_substitute("insufficient_group_support")
+            return keep_global("insufficient_group_support")
         # Substitute the best complete graph for this group before fitting a blend.
         best, scores = _best_candidate_on_mask(preds,truth,train,original,baseline_id=base)
         entry["graph_rmse"] = {k:s["RMSE"] for k,s in scores.items()}
@@ -179,12 +193,11 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
             if best != base and safe(best, val) and improves(
                     preds[best][val], preds[base][val], val, entry):
                 return choose(best, "verified_safe_substitute")
-            entry.update(fallback=base, rollback="unverified_substitute")
-            return choose(base, "local_baseline_fallback")
+            return no_substitute("unverified_substitute")
         if best==global_id or incumbent >= loss*(1-margin):
-            return rollback("no_local_gain")
+            return keep_global("no_local_gain")
         if not improves(preds[best][val], preds[global_id][val], val, entry):
-            return rollback("local_validation_failed")
+            return keep_global("local_validation_failed")
         return choose(best,"local_gain_verified")
 
     chosen = visit(tree,discovery,validation)
@@ -220,7 +233,7 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
                 risks.append(dict(group=leaf.node_id, triggers=reasons, evidence=evidence))
         comparison.update(aggregate_risk=aggregate_risk, risk_groups=risks,
                           validation_peak_groups=validation_peak_groups)
-        repair = bool(at_risk)
+        repair = bool(at_risk) and (substitute or allow_rollback)
         if repair:
             prior, trials = trials, []
             repaired = visit(chosen, discovery, validation)

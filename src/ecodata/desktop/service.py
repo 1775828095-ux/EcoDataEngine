@@ -438,6 +438,7 @@ def preview(summary, file=None, *, local_evidence=None):
                       "条件按顺序匹配并保留默认类。此轮不选算法，无依据时返回空数组。")
     if stage == "bayesian_revision":
         prompt = ("根据 bias_evidence 中上一个方案实际初筛的不适配数、候选与基线 RMSE、偏差和失败规则，"
+                  "当 posterior_diagnostic_only 为真时，后验概率只作诊断。请针对 risk 的成对收益、尾部误差、峰值和合并 RMSE 复核结果提出修改，保留任务声明的指标权重。"
                   "结合 current_development 的分组试跑及 previous_development_trials 的前后对照，"
                   "分别检查前轮已调组和新增开发组的不适配数，并比较偏差方向、RMSE 变化和失败规则。"
                   "参考 previous_configuration 中已用步骤和参数，保留旧组已有收益，避免为了改善新组而让旧组退化。"
@@ -1073,7 +1074,7 @@ def send(approved, approved_digest, mock=False, *, api_key=None, on_receipt=None
         return output
     if approved.stage == "bayesian_revision":
         if not isinstance(output, dict):
-            raise ValueError("DeepSeek 未返回贝叶斯复验候选")
+            raise ValueError("DeepSeek 未返回重新复核的候选方案")
         return output
     if approved.stage=='registered_graph':
         if isinstance(output, dict):

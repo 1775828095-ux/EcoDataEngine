@@ -1056,6 +1056,7 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
     """A failed recipe is not a failed task; admit exploration, never that recipe."""
     from .release_gate import allowed
     from .recipe_trials import continuation_steps,UNSCORED
+    from .paired_risk import RULE as PAIRED_RULE
     from .sampling_risk import BAYESIAN_RULE
 
     for task_id in dict.fromkeys(row.get("task") for row in rows):
@@ -1090,7 +1091,7 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
                         or report.get('basis')=='joint_grid_holdout_unavailable' for report in reports)):
                 numeric.append(row)
                 continue
-            if any(report.get("acceptance_sampling", {}).get("acceptance_rule") == BAYESIAN_RULE for report in reports):
+            if any(report.get("acceptance_sampling", {}).get("acceptance_rule") in {BAYESIAN_RULE, PAIRED_RULE} for report in reports):
                 continue
             failures = [failure for report in reports
                         for failure in report.get("acceptance_sampling", {}).get("failures", ())]
@@ -1235,7 +1236,7 @@ def finalize_recipes(plan, rows, *, mock, api_key, progress):
             if row:
                 audit = row["local_holdout_review"][0]["acceptance_sampling"]
                 from .sampling_risk import recipe_summary
-                if audit.get("strata"):
+                if audit.get("strata") and "risk" not in audit:
                     evidence = "方案已通过本地正式分层回检。"
                 elif "sample_size" not in audit:
                     evidence = f"验收 {audit['inspected']} 组，其中 {audit['failed']} 组不适配。"
@@ -1377,7 +1378,8 @@ def explanation_text(row):
         lines.extend(["", "正式初筛"])
         if report.get("sampled_scores"):
             score = report["sampled_scores"][0]
-            lines.append(f"独立实测 {report['count']} 点，RMSE {score['candidate']['RMSE']:.4g}，"
+            label = "分层复核实测" if report.get("acceptance_sampling", {}).get("strata") else "留出实测"
+            lines.append(f"{label} {report['count']} 点，RMSE {score['candidate']['RMSE']:.4g}，"
                          f"原网格 RMSE {score['baseline']['RMSE']:.4g}。")
         show_blocks(report.get("blocked_comparison", {}))
         audit = report.get("acceptance_sampling", {})
@@ -2024,7 +2026,7 @@ def recommend_regime_plan(
                 output[mask],background,np.asarray(y_true)[mask],"sealed_group_review",
                 retained=background,request=dict(variable=variable,unit=review_unit))
             return str(dates[i]), scores, reason
-        audit = recipe_trials.audit(len(dates),"independent_date",check,seed=seed)
+        audit = recipe_trials.audit(len(dates),"independent_date",check,seed=seed,paired=True)
         report["batch_review"] = audit["acceptance_sampling"]
         if audit["status"]!="checked":
             report["verdict"] = "GROUP_AUDIT_FAILED"

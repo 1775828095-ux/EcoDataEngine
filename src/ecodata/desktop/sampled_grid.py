@@ -278,7 +278,8 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         name, inputs, truth = panel(sealed,index)
         return name, *score(predict(context(inputs),graphs[chosen],name),inputs,truth,sampling=True)
 
-    audit = recipe_trials.audit(len(sealed)*area,'withheld_time_and_spatial_block',trial,seed=seed)
+    audit = recipe_trials.audit(len(sealed)*area, 'withheld_time_and_spatial_block',
+                                trial, seed=seed, paired=True)
     checked = audit['sampled_scores']
     if not checked:
         raise ValueError('确认样本无有效参考')

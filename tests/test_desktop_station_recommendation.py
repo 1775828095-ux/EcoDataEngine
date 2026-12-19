@@ -330,7 +330,8 @@ def test_early_statistical_rejection_preserves_failure_and_search_admission(monk
                               background=280., observed=282.))
     trial = station_recommendation.Trial(frame, frame, frame, {})
 
-    def early_rejection(population, unit, evaluate, *, scope=None):
+    def early_rejection(population, unit, evaluate, *, scope=None, paired=False):
+        assert paired
         assert population == 8 and unit == "withheld_station_times"
         assert evaluate(0)[1] is not None
         return dict(status="failed", basis="recipe_numeric_rejected", count=2, checks=[],

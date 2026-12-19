@@ -133,10 +133,21 @@ def evaluate_recipe(population, unit, test, *, seed=None, **policy):
 def recipe_summary(audit):
     if "risk" in audit:
         risk = audit["risk"]
-        text = f"成对复核已检查 {audit['inspected']}/{audit['population']} 个单元。"
+        available = audit.get("available_population", audit["population"])
+        text = f"成对复核已检查 {audit['inspected']}/{available} 个单元。"
+        if audit.get("strata"):
+            text += "，".join(f"{r['label']} {r['inspected']}/{r['population']}" for r in audit["strata"]) + "。"
+            text += "已调组仅用于检查退化。"
         if risk:
-            text += (f"误差最高一成的平均 RMSE 从 {risk['baseline_cvar']:.4g} 变为 "
-                     f"{risk['candidate_cvar']:.4g}，最大局部增幅（经尺度校正）为 {risk['peak_excess']:.1%}。")
+            metric = "归一化加权损失" if risk.get("metric") == "weighted_loss" else "RMSE"
+            if audit.get("panel_risks"):
+                label = risk["panel"].replace("overall", "总体").replace("gap_fill", "补缺").replace("fusion", "融合")
+                text += f"当前显示{label}。"
+            peak = "超出可计算范围" if risk.get("peak_unbounded") else f"{risk['peak_excess']:.1%}"
+            text += (f"误差最高一成的平均{metric}从 {risk['baseline_cvar']:.4g} 变为 "
+                     f"{risk['candidate_cvar']:.4g}，最大局部增幅（经尺度校正）为 {peak}。")
+        if audit.get("excluded_count"):
+            text += f"结论仅覆盖排除 {audit['excluded_count']} 个已用单元后的剩余总体。"
         return text + audit.get("reason", "")
     if audit.get("pooled_error_increased"):
         return audit["reason"]
@@ -234,8 +245,10 @@ def sample_other_units(population, groups, count, rng):
     return selected
 
 
-def evaluate_revision_sample(population, unit, test, scope):
+def evaluate_revision_sample(population, unit, test, scope, *, fixed_quota=False):
     """Evaluate development cohorts or an equal-sized, frozen two-stratum sample."""
+    if scope["mode"] not in {"development", "census", "stratified"}:
+        raise ValueError("未识别的重荐复核方式")
     tuning = scope["mode"] == "development"
     census = scope["mode"] == "census"
     old = scope["previous"]
@@ -249,6 +262,10 @@ def evaluate_revision_sample(population, unit, test, scope):
         sizes = len(old), len(new)
         queues = old, new
         labels = "前轮已调组", "本轮新增调参组"
+    elif census and fixed_quota:
+        sizes = len(participating), population - len(participating)
+        queues = sorted(participating), [i for i in range(population) if i not in participating]
+        labels = "已调组", "未调组"
     elif census:
         sizes = (population,)
         queues = (range(population),)
@@ -287,10 +304,13 @@ def evaluate_revision_sample(population, unit, test, scope):
         if census and not unscored:
             probability = float(20 * len(failures) < population)
     else:
-        best_possible = stratified_posterior(sizes, (quota, quota), (0, 0)) if quota else None
+        if quota and not fixed_quota:
+            best_possible = stratified_posterior(sizes, (quota, quota), (0, 0))
         for pair in zip(*queues):
             for stratum, index in enumerate(pair):
                 inspect(index, stratum)
+            if fixed_quota:
+                continue  # Paired review must finish the locked draw before computing diagnostics.
             if not unscored:
                 probability = stratified_posterior(sizes, [item["scored"] for item in strata],
                                                    [item["failed"] for item in strata])
@@ -300,7 +320,9 @@ def evaluate_revision_sample(population, unit, test, scope):
                     optimistic = stratified_posterior(sizes, (quota, quota), [item["failed"] for item in strata])
                     if optimistic < BAYESIAN_TARGET:
                         break
-    passed = probability is not None and not unscored and probability >= BAYESIAN_TARGET
+        if fixed_quota and quota and not unscored:
+            probability = stratified_posterior(sizes, (quota, quota), [item["failed"] for item in strata])
+    passed = not fixed_quota and probability is not None and not unscored and probability >= BAYESIAN_TARGET
     insufficient = best_possible is not None and best_possible < BAYESIAN_TARGET
     return dict(status="checked" if passed else "pending" if tuning or unscored or not checked or insufficient else "failed",
                 acceptance_rule=BAYESIAN_RULE, prior="complete_population" if census else

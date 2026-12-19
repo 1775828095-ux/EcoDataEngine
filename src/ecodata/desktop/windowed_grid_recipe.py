@@ -414,7 +414,8 @@ def review(scan, task, steps, *, independent=False):
             return group, metrics, failure
 
         unit = "withheld_spatial_block" if a.times is None else "withheld_time_and_spatial_block"
-        report=recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,seed=task.get('window_trial_seed'))
+        report = recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,
+                                     seed=task.get("window_trial_seed"), paired=True)
         if graph is not None:report.update(evaluated_graph=graph,graph_execution=traces)
         return report
 

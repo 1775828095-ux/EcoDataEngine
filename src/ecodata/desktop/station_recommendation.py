@@ -742,7 +742,7 @@ def formal_review(trial, option, request, *, scope=None):
         score, issue = trial.score(option, trial.formal.iloc[[index]], request, sampling=True)
         return index, score, issue
 
-    report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope)
+    report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope, paired=True)
     audit = report["acceptance_sampling"]
     report["unit_scores"] = report["sampled_scores"]
     inspected = trial.formal.iloc[audit["inspected_indices"]]
