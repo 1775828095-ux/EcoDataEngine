@@ -648,10 +648,16 @@ def prune_honest_tree(
     min_block_win_fraction: float = 0.5,
     max_boundary_jump_ratio: float = 2.0,
     prune_on_boundary_jump: bool = True,
+    rollback_base: str | None = None,
 ) -> tuple[RegimeNode, list[dict[str, Any]]]:
     """Bottom-up Athey & Imbens (2016) honest pruning on disjoint validation blocks."""
     blocks = np.asarray(block_ids, dtype=object)
     pruned_log: list[dict[str, Any]] = []
+
+    def has_rollback(node):
+        if node.condition is None:
+            return node.reason == "local_baseline_fallback"
+        return has_rollback(node.left) or has_rollback(node.right)
 
     def distinct_leaf_candidates(node: RegimeNode) -> set[str | None]:
         if node.condition is None:
@@ -671,6 +677,8 @@ def prune_honest_tree(
 
         def collapse(why: str, details: dict[str, Any] | None = None) -> RegimeNode:
             pruned_log.append({"node_id": node.node_id, "reason": why, "details": details or {}})
+            if rollback_base is not None and (has_rollback(left_pruned) or has_rollback(right_pruned)):
+                return RegimeNode(node_id=node.node_id, candidate_id=rollback_base, reason="local_baseline_fallback")
             return RegimeNode(
                 node_id=node.node_id,
                 candidate_id=parent_id,
@@ -1025,6 +1033,7 @@ def run_dynamic_regime_workflow(
     discovery_reserve=None,
     adaptive_sampling: bool = False,
     independent_groups: bool = False,
+    local_peak_limit: float | None = None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
@@ -1149,7 +1158,9 @@ def run_dynamic_regime_workflow(
                 baseline_id=base,budget=budget,seed=seed)
         if fitted_tree.condition is not None:
             fitted_tree,local = optimize(fitted_tree,X_obs,predictions,y_arr,blocks,
-                                        disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction)
+                                        disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction,
+                                        peak_limit=local_peak_limit)
+    rollback_base = base if local.get("local_repair") else None
     pruned_tree, pruned_log = prune_honest_tree(
         fitted_tree,
         X_obs,
@@ -1162,6 +1173,7 @@ def run_dynamic_regime_workflow(
         min_block_win_fraction=min_block_win_fraction,
         max_boundary_jump_ratio=max_boundary_jump_ratio,
         prune_on_boundary_jump=prune_on_boundary_jump,
+        rollback_base=rollback_base,
     )
 
     # Also compute open-source sklearn baseline comparator when caller supplied external rules/tree.
@@ -1262,6 +1274,8 @@ def run_dynamic_regime_workflow(
                     if node.node_id not in unstable:
                         return node
                     pruned_log.append(dict(node_id=node.node_id,reason="insufficient_or_unstable_discovery"))
+                    if rollback_base is not None:
+                        return RegimeNode(node_id=node.node_id,candidate_id=rollback_base,reason="local_baseline_fallback")
                     return RegimeNode(node_id=node.node_id,candidate_id=global_best_id,
                                       reason="insufficient_or_unstable_discovery")
                 return node.model_copy(update=dict(left=fallback(node.left),right=fallback(node.right)))
@@ -1269,7 +1283,8 @@ def run_dynamic_regime_workflow(
             pruned_tree, extra_log = prune_honest_tree(
                 pruned_tree,X_obs,predictions,y_arr,blocks,val_mask,budget=budget,
                 min_relative_gain=min_relative_gain,min_block_win_fraction=min_block_win_fraction,
-                max_boundary_jump_ratio=max_boundary_jump_ratio,prune_on_boundary_jump=prune_on_boundary_jump)
+                max_boundary_jump_ratio=max_boundary_jump_ratio,prune_on_boundary_jump=prune_on_boundary_jump,
+                rollback_base=rollback_base)
             pruned_log.extend(extra_log)
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)

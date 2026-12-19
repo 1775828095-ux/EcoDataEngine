@@ -32,6 +32,7 @@ rasterio==1.5.1
 ruptures==1.1.10
 scipy==1.18.1
 shapely==2.1.2
+sliceline==0.3.1
 streamlit==1.64.0
 threadpoolctl==3.7.0
 torch==2.14.1

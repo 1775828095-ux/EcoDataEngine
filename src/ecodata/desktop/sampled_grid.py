@@ -171,11 +171,13 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         extra = None if name is None else lambda pos: geo(name,ctx.sources[0].dataset[variable].shape[1:],pos)
         return np.asarray(predict_frozen(ctx,registry,graph,extra=extra),dtype=ref.dtype)[0]
 
-    def score(values, inputs, truth):
+    def score(values, inputs, truth, *, sampling=False):
         best = min(inputs,key=lambda v:np.nansum((v-truth)**2))
+        request = dict(task.get('scoring_request') or {}, variable=task['quantity'], unit=task['unit'])
+        if 'sampling_absolute_tolerance' in task:
+            request['sampling_absolute_tolerance'] = task['sampling_absolute_tolerance']
         return recipe_trials.score(values,best,truth,'reduced_scale_grid_proxy',
-                                   retained=np.stack(inputs),request=dict(task.get('scoring_request') or {},
-                                       variable=task['quantity'],unit=task['unit']))
+                                   retained=np.stack(inputs),sampling=sampling,request=request)
 
     population = len(dev)*area
     edges = np.arange(min(population,recipe_trials.BAYESIAN_CHECKPOINT)+1,dtype=np.int64)
@@ -268,7 +270,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         progress('候选图已冻结，正在独立确认')
     def trial(index):
         name, inputs, truth = panel(sealed,index)
-        return name, *score(predict(context(inputs),graphs[chosen],name),inputs,truth)
+        return name, *score(predict(context(inputs),graphs[chosen],name),inputs,truth,sampling=True)
 
     audit = recipe_trials.audit(len(sealed)*area,'withheld_time_and_spatial_block',trial,seed=seed)
     checked = audit['sampled_scores']

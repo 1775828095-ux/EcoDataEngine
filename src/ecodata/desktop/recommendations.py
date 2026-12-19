@@ -1382,7 +1382,7 @@ def explanation_text(row):
         show_blocks(report.get("blocked_comparison", {}))
         audit = report.get("acceptance_sampling", {})
         from .sampling_risk import BAYESIAN_RULE, recipe_summary
-        if audit.get("acceptance_rule") == BAYESIAN_RULE:
+        if audit.get("acceptance_rule") == BAYESIAN_RULE or "risk" in audit:
             lines.append(recipe_summary(audit))
         if report.get("reason"):
             lines.append(report["reason"])
@@ -1881,6 +1881,16 @@ def recommend_regime_plan(
         rule_origin = "deepseek_initial_classification"
     elif refine_groups and not api_key and not mock and on_request is None:
         rule_origin = "local_observable_tree"
+        if review_unit is not None:
+            from .paired_risk import propose
+            split = propose(X_obs[obs_cols].iloc[sample],
+                            {k:(v if isinstance(v, WindowPrediction) else np.asarray(v))[sample]
+                             for k,v in predictions.items()},
+                            np.asarray(y_true)[sample], blocks[sample], base,
+                            budget.min_leaf_samples, budget.min_independent_units)
+            if split is not None:
+                proposed_tree = RegimeNode(**split)
+                rule_origin = "sliceline_discovery"
     else:
         try:
             if progress:
@@ -1965,6 +1975,7 @@ def recommend_regime_plan(
             proposed_tree, X_obs[obs_cols], predictions, np.asarray(y_true), blocks, sampled_fit,
             budget, ask, seed=seed, baseline=base)
 
+    from .paired_risk import PEAK_LIMIT
     report = run_dynamic_regime_workflow(
         X_obs[obs_cols],
         predictions,
@@ -1986,6 +1997,7 @@ def recommend_regime_plan(
         discovery_reserve=reserve,
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
+        local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
     )
     if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never

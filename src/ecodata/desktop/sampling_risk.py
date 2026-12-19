@@ -131,6 +131,15 @@ def evaluate_recipe(population, unit, test, *, seed=None, **policy):
 
 
 def recipe_summary(audit):
+    if "risk" in audit:
+        risk = audit["risk"]
+        text = f"成对复核已检查 {audit['inspected']}/{audit['population']} 个单元。"
+        if risk:
+            text += (f"误差最高一成的平均 RMSE 从 {risk['baseline_cvar']:.4g} 变为 "
+                     f"{risk['candidate_cvar']:.4g}，最大局部增幅（经尺度校正）为 {risk['peak_excess']:.1%}。")
+        return text + audit.get("reason", "")
+    if audit.get("pooled_error_increased"):
+        return audit["reason"]
     units = {"withheld_spatial_block": "空间块", "withheld_time_and_spatial_block": "时空块",
              "withheld_station": "个站点", "withheld_month": "个月", "withheld_utc_day": "个 UTC 日",
              "withheld_day": "天"}

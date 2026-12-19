@@ -1,5 +1,6 @@
 """Shared quality decision and finite-population gate for fixed local trials."""
 import numpy as np
+from . import paired_risk
 
 from ecodata.algorithms.reliable_selection import aggregate, common_gain, make_policy
 from ecodata.algorithms.spatial_fusion_task import blend_fields
@@ -73,16 +74,17 @@ def review(scan, task_id, task, steps, *, model=None, independent=False):
         return dict(status="pending", basis="holdout_overlap_unverified", count=0, checks=[],
                     reason=task["holdout_lock_error"])
     try:
+        margin = task.get("sampling_absolute_tolerance") if task else None
         if route == "independent_grid_search":
             scoring = model_request(dict(task="multisource", variable="precipitation", unit="mm",
-                                         semantic_type="continuous"), model, daily_amount=True)
+                                         semantic_type="continuous", sampling_absolute_tolerance=margin), model, daily_amount=True)
             return independent_alignment.review(scan, task_id, dict(task, scoring_request=scoring), steps,
                                                 independent=independent)
         adapters = {"windowed_grid_recipe": windowed_grid_recipe.review,
                     "indexed_table_recipe": indexed_table_recipe.review, "station_grid": station_grid.review}
         if route in adapters:
             scoring = model_request(dict(task="multisource", variable=task["quantity"], unit=task["unit"],
-                                         semantic_type="continuous"), model)
+                                         semantic_type="continuous", sampling_absolute_tolerance=margin), model)
             return adapters[route](scan, dict(task, scoring_request=scoring), steps, independent=independent)
     except indexed_table_recipe.IndexRequired as error:
         return dict(status="pending", basis="joint_recipe_index_required", count=0, checks=[], reason=str(error))
@@ -107,7 +109,25 @@ def combine(aligned, variable, steps):
     return output, evidence
 
 
-def score(candidate, baseline, truth, reference, *, retained, request=None):
+# Fixed before inspection. This margin applies only to the per-unit defect count.
+SAMPLING_RELATIVE_MARGIN = 0.01
+
+
+def _absolute_margin(request, unit):
+    spec = request.get("sampling_absolute_tolerance")
+    if spec is None:
+        return 0.
+    if (not isinstance(spec, dict) or not unit or spec.get("unit") != unit
+            or not isinstance(spec.get("evidence"), str) or not spec["evidence"].strip()):
+        raise ValueError("抽检绝对容限须注明与任务一致的单位和观测精度或工程依据")
+    value = spec.get("value")
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not np.isfinite(value) or value < 0):
+        raise ValueError("抽检绝对容限须为有限非负数")
+    return float(value)
+
+
+def score(candidate, baseline, truth, reference, *, retained, request=None, sampling=True):
     from ecodata.evaluation.metrics import paired_score_arrays
     # Losses are normalized. Convert the measured dtype resolution to that
     # same scale, without changing any reported error or final quality gate.
@@ -139,17 +159,47 @@ def score(candidate, baseline, truth, reference, *, retained, request=None):
     magnitude = float(np.linalg.norm(baseline[expected].astype(float))/np.sqrt(expected.sum()))
     absolute = max(floor,2*epsilon*magnitude)
     relative = max(2*epsilon,1e-9)*abs(gain["baseline_loss"])
-    normalized = absolute * sum(w/policy["scales"][k] for k,w in policy["weights"].items())
-    tolerance = max(policy["delta"],policy["roundoff_tolerance"],normalized+relative)
+    scale_factor = sum(w/policy["scales"][k] for k,w in policy["weights"].items())
+    numeric = max(policy["roundoff_tolerance"], absolute * scale_factor + relative)
+    tolerance = max(policy["delta"], numeric)
+    if sampling:
+        margin = _absolute_margin(request or {}, unit)
+        tolerance = max(tolerance, margin * scale_factor, SAMPLING_RELATIVE_MARGIN * gain["baseline_loss"])
     result = dict(candidate=observed[0], baseline=observed[1], count=int(expected.sum()), reference=reference,
                   candidate_loss=gain["candidate_loss"], baseline_loss=gain["baseline_loss"],
                   baseline_median=float(np.median(baseline[expected])),
                   absolute_tolerance=absolute,relative_loss_tolerance=relative,
                   loss_tolerance=tolerance, scoring_rule=policy["version"], metric_weights=policy["weights"])
+    if sampling:
+        result.update(numeric_loss_tolerance=numeric, numerical_rmse_tolerance=numeric / scale_factor,
+                      sampling_absolute_tolerance=margin, sampling_relative_margin=SAMPLING_RELATIVE_MARGIN,
+                      practical_loss_tolerance=policy["delta"])
     from ecodata.evaluation.blocked_confirmation import block_error_change
     result["paired_error_change"] = block_error_change(*observed)
-    failed = gain["gain"] < -tolerance
+    failed = (gain["candidate_loss"] > gain["baseline_loss"] + tolerance
+              if sampling else gain["gain"] < -tolerance)
     return result, "recipe_score_below_single_source" if failed else None
+
+
+def check_pooled_error(report, scores):
+    """Keep the unit margin out of the pooled RMSE comparison, including on recheck."""
+    if report["status"] != "checked":
+        return
+    groups = {}
+    for row in scores:
+        if "numerical_rmse_tolerance" in row:
+            groups.setdefault(row.get("assessment", "overall"), []).append(row)
+    for label, rows in groups.items():
+        counts = [r["count"] for r in rows]
+        def rms(values):
+            return float(np.sqrt(np.average(np.square(values), weights=counts)))
+        base = rms([r["baseline"]["RMSE"] for r in rows])
+        candidate = rms([r["candidate"]["RMSE"] for r in rows])
+        numeric = rms([r["numerical_rmse_tolerance"] for r in rows])
+        report.setdefault("pooled_rmse", {})[label] = dict(baseline=base, candidate=candidate, numerical=numeric)
+        if candidate > base + numeric:
+            report.update(status="failed", pooled_error_increased=True,
+                          reason="已检记录的总体 RMSE 高于单源基准。")
 
 
 def sample_acceptance(population, unit, check, *, scope=None, excluded=(), seed=None):
@@ -176,7 +226,7 @@ def reference_positions(size, phase, seed, *, partitions=4):
     return np.sort(order[phase::partitions])
 
 
-def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
+def audit(population, unit, trial, *, excluded=(), scope=None, seed=None, paired=False):
     if not population or len(excluded) == population:
         return dict(status="pending", basis="no_disjoint_partition", population=0, unit=unit, count=0, checks=[])
     scores = []
@@ -192,7 +242,13 @@ def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
             return dict(unit=str(group), rule=reason, unscored=reason in UNSCORED)
         return None
 
-    report = sample_acceptance(population, unit, check, scope=scope, excluded=excluded,**({'seed':seed} if seed is not None else {}))
+    report = None
+    if (paired or unit in {"independent_date", "withheld_station_times"}) and not scope and not excluded:
+        report = paired_risk.review(population, unit, check, scores, seed)
+    if report is None:
+        scores.clear()
+        report = sample_acceptance(population, unit, check, scope=scope, excluded=excluded,**({'seed':seed} if seed is not None else {}))
+    check_pooled_error(report, scores)
     basis = ("joint_recipe_acceptance_passed" if report["status"] == "checked" else
              "recipe_numeric_rejected" if report["status"] == "failed" else
              "recipe_scoring_reference_insufficient" if report["unscored"] else
@@ -204,10 +260,20 @@ def audit(population, unit, trial, *, excluded=(), scope=None,seed=None):
     report["feedback"] = audit_feedback(report, scores)
     return dict(status=report["status"], basis=basis, count=sum(item["count"] for item in scores),
                 checks=["fixed_alignment_gap_fusion_trial"], acceptance_sampling=report, sampled_scores=scores,
-                reason="；".join(reasons[code] for code in sorted(missing)) if report["status"] == "pending" else "")
+                reason="；".join(reasons[code] for code in sorted(missing)) if missing else report.get("reason", ""))
 
 
 def audit_feedback(audit, scores):
+    if audit.get("acceptance_rule") == paired_risk.RULE:
+        if audit.get("unscored"):
+            return dict(action="check_reference")
+        if audit["status"] == "checked":
+            return dict(action="accept")
+        if audit["status"] == "pending":
+            return dict(action="expand_sample", remaining=audit["remaining_after_review"])
+        return paired_risk.diagnose(scores) or dict(action="global_search")
+    if audit.get("pooled_error_increased"):
+        return dict(action="global_search")
     if audit.get("unscored"):
         return dict(action="check_reference",rules=sorted({r["rule"] for r in audit["unscored_units"]}))
     if audit.get("status")=="checked":
@@ -296,8 +362,10 @@ def revision_feedback(report):
 
     cohorts = [dict(item, **summarize([score for score in scores if score.get("review_cohort") == item["label"]]))
                for item in audit.get("strata", ())]
+    diagnostics = (dict(acceptance_rule=audit["acceptance_rule"], posterior_diagnostic_only=True)
+                   if audit.get("posterior_diagnostic_only") else {})
     return dict(population=audit["population"], inspected=audit["inspected"], scored=audit["scored"],
-                failed=audit["failed"], posterior_probability=audit["posterior_probability"],
+                failed=audit["failed"], posterior_probability=audit["posterior_probability"], **diagnostics,
                 unscored=audit.get("unscored", 0), development_only=audit.get("development_only", False),
                 feedback=audit.get("feedback"),assessment=report.get("basis"), reason=report.get("reason"),
                 cohorts=cohorts, **summarize(scores),

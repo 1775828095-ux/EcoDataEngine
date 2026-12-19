@@ -283,7 +283,7 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
                   excluded=(), scope=None, mask_phase=None,graph=None):
     import numpy as np
     from .grid_preparation import trial_recipe
-    from .recipe_trials import sample_acceptance, score_cohort
+    from .recipe_trials import check_pooled_error, sample_acceptance, score_cohort
 
     count = filled = unresolved = 0
     scores = []
@@ -308,6 +308,7 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
         return None
 
     report = sample_acceptance(len(reserved), "withheld_utc_day", check_day, excluded=excluded, scope=scope)
+    check_pooled_error(report, scores)
     failures = {row["rule"] for row in report["failures"]}
     if report["status"] == "checked" and "spatial.blend" in steps and not scores:
         basis = "recipe_coverage_budget_insufficient"
@@ -315,7 +316,7 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
         basis = "joint_recipe_acceptance_passed"
     elif report["status"] == "pending":
         basis = "recipe_scoring_reference_insufficient" if report["unscored"] else "recipe_coverage_budget_insufficient"
-    elif failures and failures <= {"recipe_score_below_single_source", "both_sources_missing_on_holdout"}:
+    elif report.get("pooled_error_increased") or (failures and failures <= {"recipe_score_below_single_source", "both_sources_missing_on_holdout"}):
         basis = "recipe_numeric_rejected"
     else:
         basis = "joint_recipe_acceptance_rejected"
@@ -325,7 +326,7 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
                 sampled_days=report["inspected"], graph_execution=graph is not None and bool(scores),
                 gap_filling=dict(filled=filled, unresolved=unresolved),
                 acceptance_sampling=report, sampled_scores=scores, fusion_score_groups=len(scores), alignment=alignment,
-                reason=("部分留出 UTC 日缺少可比较的双源网格或评分参考。"
+                reason=report.get("reason") or ("部分留出 UTC 日缺少可比较的双源网格或评分参考。"
                         if basis == "recipe_scoring_reference_insufficient" else
                         "两类可同量抽取的回检组不足，全部通过也无法达到后验放行阈值。"
                         if scope and not report["development_only"] and report["status"] == "pending" else ""))

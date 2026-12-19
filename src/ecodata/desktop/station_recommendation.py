@@ -213,7 +213,7 @@ class Trial:
     predictions: dict = field(default_factory=dict,repr=False)
     fitting_history: dict = field(default_factory=dict,repr=False)
 
-    def score(self, option, points, request):
+    def score(self, option, points, request, *, sampling=False):
         baseline = points.background.to_numpy(float)
         correction = option["correction"]
         candidate = baseline
@@ -258,7 +258,7 @@ class Trial:
                 candidate = baseline * points.station.map({k: v[1] for k, v in coefficients.items()}).to_numpy(float)
         return recipe_trials.score(candidate, baseline, points.observed.to_numpy(float),
                                    "heldout_station_observations",
-                                   retained=self.training.background.to_numpy(float), request=request)
+                                   retained=self.training.background.to_numpy(float), request=request, sampling=sampling)
 
 
 def sample_development_times(evaluation, times):
@@ -497,6 +497,7 @@ def score_request(task, target):
 
     nonneg = infer_nonnegative(task["quantity"], unit=task["unit"], explicit=task.get("nonnegative"))
     return model_request(dict(task="multisource", variable=task["quantity"], unit=task["unit"],
+                              sampling_absolute_tolerance=task.get("sampling_absolute_tolerance"),
                               temporal_semantics=task.get('temporal_semantics', 'instantaneous'),
                               semantic_type="continuous", nonnegative=nonneg), target)
 
@@ -734,7 +735,7 @@ def formal_review(trial, option, request, *, scope=None):
                     reason=f"正式初筛需要至少 {MIN_FORMAL} 个可评分的留出实测点，当前只有 {available} 个。")
 
     def evaluate_point(index):
-        score, issue = trial.score(option, trial.formal.iloc[[index]], request)
+        score, issue = trial.score(option, trial.formal.iloc[[index]], request, sampling=True)
         return index, score, issue
 
     report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope)
@@ -760,7 +761,7 @@ def formal_review(trial, option, request, *, scope=None):
     if report["status"] != "failed" and audit["scored"] < MIN_FORMAL:
         report.update(status="pending", basis="station_formal_minimum", count=0,
                       reason=f"正式初筛需要至少 {MIN_FORMAL} 个实测点成功评分。")
-    elif report["status"] == "failed":
+    elif report["status"] == "failed" and not audit.get("pooled_error_increased") and "risk" not in audit:
         report["reason"] = (f"已评分 {audit['scored']} 个留出实测点，{audit['failed']} 个不适配，"
                             f"整批不适配率低于 5% 的后验概率为 {audit['posterior_probability']:.2%}。")
     return report

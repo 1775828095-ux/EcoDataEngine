@@ -926,7 +926,7 @@ def review(scan, task, steps, *, independent=False):
                                                   request=task.get("scoring_request"))
             return index, metrics, reason
 
-        return recipe_trials.audit(len(keys), f"withheld_{source.category}", trial, scope=scope)
+        return recipe_trials.audit(len(keys), f"withheld_{source.category}", trial, scope=scope, paired=BIAS in steps)
 
 
 def native_update(scan,task,frame,values,delivery_status,task_id,*,purpose='selected_product',digest_cache=None):
