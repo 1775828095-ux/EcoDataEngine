@@ -122,14 +122,37 @@ def evaluate(case, work, mode):
                     inspect.signature(paired.observable_features).parameters
                     else paired.observable_features(*args))
         candidate, _ = apply_frozen_policy(report["frozen_tree"],features,preds)
+        before, _ = apply_frozen_policy(report.get("before_freeze_review", report["frozen_tree"]),features,preds)
+        uniform = preds[report["global_best_candidate"]]
+        panel = report.get("discovery_panel", {})
+        review = report.get("freeze_review", {})
+        initial = report.get("initial_partition", {})
         if path:
             np.testing.assert_allclose(outcome, candidate[:stop])
+        trial = report.get("trial_artifact")
+        if trial:
+            assert path is None and report["delivery_review"]["status"] == "TRIAL_AVAILABLE"
+            with xr.open_dataset(root/trial) as trial_data:
+                assert trial_data.attrs["delivery_status"] == "TRIAL_ONLY"
+                np.testing.assert_allclose(trial_data[variable].values, candidate[:stop])
+        gate = report.get("delivery_review", {})
         observed, reference = future.observed.to_numpy(), bg[stop:]
         check = front.observed.to_numpy()[seal:]
         return dict(case=case, mode=mode, origin=report["rule_origin"], verdict=report["verdict"],
                     rows=report["discovery_fit_rows"], repair=local.get("local_repair",False),
                     risks=len(local.get("repair_comparison",{}).get("risk_groups",[])),
-                    product=bool(path),
+                    product=bool(path), trial=bool(trial), final_gate=gate.get("status"),
+                    confirmation_rmse_changes=[float(change["rmse_change"]) for change in
+                                               gate.get("confirmation",{}).get("differences",[])],
+                    available=report["split_blocks"]["discovery"],
+                    initial_split=initial.get("split", bool(local["groups"])),
+                    feature=initial.get("feature"), panel=panel.get("method"),
+                    repair_decision=local.get("repair_comparison", {}).get("decision"),
+                    uniform_risk=review.get("reason")=="uniform_risk",
+                    local_vetoes=len(review.get("local_vetoes",[])),
+                    frozen=report["frozen_tree"].get("candidate_id") if not report["frozen_tree"].get("condition") else "multiple",
+                    uniform=score(observed,reference,uniform[stop:]),
+                    before=score(observed,reference,before[stop:]),
                     candidate=score(observed,reference,candidate[stop:]),
                     baseline=score(observed,reference,reference),
                     delivered=score(check,bg[seal:stop],outcome[seal:]),
@@ -145,6 +168,25 @@ def run(args):
     if args.mode == "tree":
         from ecodata.desktop import paired_risk
         paired_risk.propose = lambda *a, **kw: None  # controlled tree-only ablation
+    if args.panel != "production":
+        # Separate processes per arm. Keep identical masks, candidate arrays,
+        # ranking, pruning and confirmation; change discovery sampling only.
+        from ecodata.algorithms import dynamic_regime_selection as dr
+        def comparison(mask, blocks, budget, seed, features, *, paired=False):
+            ix = np.flatnonzero(mask)
+            if args.panel == "full":
+                return ix, ix, ix, "all_discovery"
+            n = min(4 * budget.min_leaf_samples, len(ix))
+            if args.panel == "random":
+                sample = np.random.default_rng(seed).choice(ix, size=n, replace=False)
+                return sample, sample, sample, "random"
+            from ecodata.algorithms.environment_features import anchors
+            ordered, _pilot, _profile, _ = production(mask, blocks, budget, seed, features, paired=False)
+            sample = ordered[:n]
+            profile = np.union1d(sample, np.asarray(anchors(features, ix, 8), dtype=int))
+            return sample, sample, profile, "balanced"
+        production = dr.development_panel
+        dr.development_panel = comparison
     cases = json.loads((work/"cases.json").read_text())
     result = [evaluate(c,work,args.mode) for c in cases]
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False)+"\n", encoding="utf-8")
@@ -157,5 +199,6 @@ if __name__ == "__main__":
     cli.add_argument("--work",required=True,type=Path)
     cli.add_argument("--prepare",type=Path)
     cli.add_argument("--mode",choices=["auto","tree"],default="auto")
+    cli.add_argument("--panel",choices=["production","random","balanced","full"],default="production")
     cli.add_argument("--output",type=Path)
     run(cli.parse_args())

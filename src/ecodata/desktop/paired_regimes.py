@@ -157,17 +157,26 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
             references.append(truth)
             scorer = BlockedSearchValidation(truth, variable)
             metrics.extend([scorer(output.sel(time=truth.time)), scorer(base.sel(time=truth.time))])
-        gate = review(*metrics, quality_pass=bool(np.isfinite(values).all()),
+        quality = bool(np.isfinite(values).all() and (not request.get("nonnegative") or (values >= 0).all()))
+        gate = review(*metrics, quality_pass=quality,
                       risk_limits=request.get("review_risk_limits"))
         from ecodata.algorithms.precipitation_response import amount, enforce_response
         if amount(variable, request.get("temporal_semantics")):
             enforce_response(gate, output, base, references, variable)
         apply_recommendation_isolation(gate, isolation)
         report["delivery_review"] = gate
-        if gate["recommended"]:
-            path = directory / "regime_product.nc"
+        report["group_delivery_status"] = gate["status"]
+        trial = (gate["status"] == "TRIAL_AVAILABLE" and gate.get("candidate_trial_available")
+                 and quality and all(item["passed"] for item in gate.get("precipitation_response", {}).values()))
+        if gate["recommended"] or trial:
+            path = directory / ("regime_product.nc" if gate["recommended"] else "regime_trial.nc")
+            if trial:
+                output.attrs["delivery_status"] = "TRIAL_ONLY"
             output.to_netcdf(path, engine="h5netcdf")
             with xr.open_dataset(path) as reread:
                 xr.testing.assert_allclose(output, reread)
-            product = str(path)
+            if gate["recommended"]:
+                product = str(path)
+            else:
+                report["trial_artifact"] = path.name
     return report, product

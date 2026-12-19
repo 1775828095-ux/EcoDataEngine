@@ -104,6 +104,12 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
             except (ValueError, OSError, KeyError, EcoDataError) as exc:
                 report, grouped = dict(verdict="UNAVAILABLE", reason=str(exc)), None
             station["regime_decision"] = report["verdict"]
+            station["group_delivery_status"] = report.get("group_delivery_status", report["verdict"])
+            if not grouped and report.get("trial_artifact") == "regime_trial.nc":
+                # Never route a trial file to default products or native writes.
+                name = f"station-{index}-group-trial.nc"
+                files.append((name, (local / "regime_trial.nc").read_bytes()))
+                report["trial_artifact"] = station["group_trial_artifact"] = name
             files.append((f"station-{index}-group-review.json", json.dumps(
                 report, ensure_ascii=False, default=str).encode()))
             if grouped:

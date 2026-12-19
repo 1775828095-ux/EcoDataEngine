@@ -33,7 +33,7 @@ def materialize(values, recipes, needed):
             values[key] = blend_fields(values[a], values[b], recipe["weight"])
 
 
-def _local_safe(candidate, baseline, truth, blocks, limit):
+def _local_risk(candidate, baseline, truth, blocks, limit):
     """Screen a leaf against the original source, using the same peak scale as review."""
     _, ids = np.unique(blocks, return_inverse=True)
     counts = np.bincount(ids)
@@ -42,7 +42,15 @@ def _local_safe(candidate, baseline, truth, blocks, limit):
         return np.sqrt(squares.mean()), np.sqrt(np.bincount(ids, weights=squares) / counts)
     ref, b = errors(baseline)
     overall, c = errors(candidate)
-    return bool(overall <= ref and np.all(c - b <= limit * np.maximum(ref, b)))
+    # Use the same block scale as the original peak guard. Count a whole
+    # block once, irrespective of how many pixels or records it contains.
+    violations = int(np.count_nonzero(c - b > limit * np.maximum(ref, b)))
+    return dict(safe=bool(np.isfinite(overall) and overall <= ref and not violations),
+                severe_blocks=violations, rmse=float(overall), baseline_rmse=float(ref))
+
+
+def _local_safe(candidate, baseline, truth, blocks, limit):
+    return _local_risk(candidate, baseline, truth, blocks, limit)["safe"]
 
 
 def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction,
@@ -95,7 +103,7 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
 
         if repair:
             previous = prior[len(trials)]
-            if node.node_id not in at_risk:
+            if len(trials) not in at_risk:
                 trials.append(previous)
                 return node
             entry["replaces"] = previous["selected"]
@@ -107,21 +115,39 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
         entry["graph_rmse"] = {k:s["RMSE"] for k,s in scores.items()}
         # Rank replacements on discovery only. An unsafe graph may still
         # contribute to a blend if the resulting prediction passes the guard.
-        if not safe(best, train):
+        if not safe(best, train) or best == entry.get("replaces"):
             entry["screened_out"] = best
             ranked = sorted(original, key=lambda k: scores[k]["RMSE"])
-            best = next(k for k in ranked if safe(k, train))
+            # A discovery winner can first fail in validation. Do not simply
+            # re-submit it, or use validation scores to rank the alternatives.
+            best = next(k for k in ranked if k != entry["replaces"] and safe(k, train))
             entry["alternative"] = best
         incumbent = scores[best]["RMSE"]
         loss = scores[global_id]["RMSE"]
         entry["failures"] = int(np.count_nonzero(
             np.abs(preds[global_id][train]-truth[train]) > np.abs(preds[base][train]-truth[train])+1e-6))
-        # Keep successful groups. For the others fit convex combinations of the
-        # strongest graph with up to three alternative graph outputs.
+        # In a repair, prefer graphs that compensate the anchor's errors.
+        # Every already evaluated graph can enter; fit at most MAX_ROUNDS
+        # weights, and do not retry a rejected leaf blend unchanged.
         if ("screened_out" in entry or incumbent >= loss*(1-margin)) and incumbent > 0:
             anchor = best
             a = np.asarray(preds[anchor][train],float)
             others = sorted((k for k in original if k!=anchor),key=lambda k:scores[k]["RMSE"])
+            if repair:
+                previous_recipe = recipes.get(entry["replaces"])
+                if previous_recipe:
+                    others = [k for k in others if {k,anchor} != set(previous_recipe["parents"])]
+                residual = a - truth[train]
+                def potential(k):
+                    shift = np.asarray(preds[k][train], float) - a
+                    norm = float(shift @ shift)
+                    if norm <= 0 or not np.isfinite(norm):
+                        return 0.
+                    reduction = -float(shift @ residual)
+                    # Only interior mixtures can improve on both endpoints.
+                    return reduction**2 / norm if 0 < reduction < norm else 0.
+                others.sort(key=potential, reverse=True)
+                entry["blend_candidates"] = others[:MAX_ROUNDS]
             for other in others[:MAX_ROUNDS]:
                 b = np.asarray(preds[other][train],float)
                 diff = a-b
@@ -147,22 +173,18 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
                     recipes[best] = spec
                     preds[best] = Blend(preds[anchor],preds[other],w)
         # Validation can veto this frozen choice, never rank another graph.
-        if (repair and "screened_out" in entry and best != base
-                and incumbent >= loss*(1-margin) and not safe(global_id, train)):
-            # A stable alternative can trail an unsafe winner on average.
-            # Freeze one discovery choice; validation only vetoes this choice.
-            if best != entry["replaces"] and safe(best, val) and improves(
-                    preds[best][val], preds[entry["replaces"]][val], val, entry):
+        if repair:
+            # Test only the frozen, development-ranked substitute. Compare it
+            # with the original input, not a graph known to fail the peak guard.
+            if best != base and safe(best, val) and improves(
+                    preds[best][val], preds[base][val], val, entry):
                 return choose(best, "verified_safe_substitute")
-            return rollback("unverified_substitute")
+            entry.update(fallback=base, rollback="unverified_substitute")
+            return choose(base, "local_baseline_fallback")
         if best==global_id or incumbent >= loss*(1-margin):
             return rollback("no_local_gain")
         if not improves(preds[best][val], preds[global_id][val], val, entry):
             return rollback("local_validation_failed")
-        if not safe(best, val):
-            return rollback("local_peak_or_rmse_failed")
-        if repair and best == base:
-            return choose(base,"local_baseline_fallback")
         return choose(best,"local_gain_verified")
 
     chosen = visit(tree,discovery,validation)
@@ -175,40 +197,54 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
         aggregate_risk = not _local_safe(output[validation], preds[base][validation],
                                          truth[validation], blocks[validation], peak_limit)
         risks = []
-        for leaf, scope in _discovery_leaves(chosen, features, discovery | validation):
+        validation_peak_groups = 0
+        # Preserve traversal positions as distinct identities even for two
+        # supplied leaves with the same display name.
+        for index, (leaf, scope) in enumerate(_discovery_leaves(chosen, features, discovery | validation)):
             if leaf.candidate_id == base:
                 continue
             train, val = discovery & scope, validation & scope
-            reasons = []
+            reasons, evidence = [], {}
             if not supported(train) or not supported(val):
                 if aggregate_risk:
                     reasons.append("insufficient_support")
             else:
                 for phase, mask in (("development", train), ("validation", val)):
-                    if not _local_safe(preds[leaf.candidate_id][mask], preds[base][mask],
-                                       truth[mask], blocks[mask], peak_limit):
+                    evidence[phase] = _local_risk(preds[leaf.candidate_id][mask], preds[base][mask],
+                                                  truth[mask], blocks[mask], peak_limit)
+                    if not evidence[phase]["safe"]:
                         reasons.append(phase)
+                validation_peak_groups += int(evidence["validation"]["severe_blocks"] > 0)
             if reasons:
-                at_risk.add(leaf.node_id)
-                risks.append(dict(group=leaf.node_id, triggers=reasons))
-        comparison.update(aggregate_risk=aggregate_risk, risk_groups=risks)
+                at_risk.add(index)
+                risks.append(dict(group=leaf.node_id, triggers=reasons, evidence=evidence))
+        comparison.update(aggregate_risk=aggregate_risk, risk_groups=risks,
+                          validation_peak_groups=validation_peak_groups)
         repair = bool(at_risk)
         if repair:
             prior, trials = trials, []
             repaired = visit(chosen, discovery, validation)
             revised, _, _ = _policy_predictions(repaired, features, preds, validation)
-            # Compare to the original mapping, not just to a weak baseline.
-            # Only one mapping proceeds to pruning and sealed confirmation.
-            repair = improves(revised[validation], output[validation], validation, comparison)
-            # Never exchange a local improvement for a new severe regression.
-            if repair and not aggregate_risk and not _local_safe(
-                    revised[validation], preds[base][validation], truth[validation],
-                    blocks[validation], peak_limit):
-                repair = False
-                comparison["veto"] = "new_aggregate_risk"
+            # A risky policy may have a better *average* than its replacement.
+            # Require the same validation margin and block wins against the
+            # original source for a safety override, plus non-inferior blocks
+            # versus the risky policy. All independent delivery gates still run.
+            candidate = revised[validation]
+            baseline = preds[base][validation]
+            better = improves(candidate, output[validation], validation, comparison)
+            reference = {}
+            baseline_gain = improves(candidate, baseline, validation, reference)
+            risk = _local_risk(candidate, baseline, truth[validation], blocks[validation], peak_limit)
+            safety = (validation_peak_groups > 0 and baseline_gain and
+                      comparison["block_win_fraction"] >= win_fraction)
+            repair = bool(risk["safe"] and (better or safety))
+            comparison.update(baseline_comparison=reference, revised_risk=risk,
+                              decision=("improved" if better else "safety_first") if repair else "rejected")
             if repair:
                 chosen = repaired
             else:
+                comparison["veto"] = "aggregate_risk" if not risk["safe"] else "insufficient_validation_gain"
+                comparison["attempted_groups"] = [trials[i] for i in sorted(at_risk)]
                 trials = prior
     selected = {entry["selected"] for entry in trials}
     recipes = {k:v for k,v in recipes.items() if k in selected}

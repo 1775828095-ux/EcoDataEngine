@@ -1793,7 +1793,7 @@ def recommend_regime_plan(
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
     from ecodata.algorithms.dynamic_regime_selection import (
-        RegimeNode, split_honest_blocks, representative_rows, discovery_pilot, refine_proposed_groups,
+        RegimeNode, split_honest_blocks, development_panel, refine_proposed_groups,
         UnobservableConditionError,
         resolve_scale_budget,
         rules_to_tree,
@@ -1814,16 +1814,19 @@ def recommend_regime_plan(
     blocks = np.asarray(block_ids)
     splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
     discover = splits["discovery"]
+    from ecodata.algorithms.group_racing import WindowPrediction
     reserve = None
+    station_panel = task_id == "paired_fusion" and not any(
+        isinstance(p, WindowPrediction) for p in predictions.values())
+    panel_method = "full_discovery"
     if refine_groups:
-        planned = representative_rows(discover, blocks, budget, seed, features=X_obs[obs_cols])
-        sample = discovery_pilot(planned, budget)
+        planned, sample, profile, panel_method = development_panel(
+            discover, blocks, budget, seed, X_obs[obs_cols], paired=station_panel)
         reserve = np.zeros(len(discover), dtype=bool)
         reserve[planned] = True
     else:
-        sample = np.flatnonzero(discover)
-    summaries = summarize_observable_features(X_obs[obs_cols].iloc[sample])
-    from ecodata.algorithms.group_racing import WindowPrediction
+        sample = profile = np.flatnonzero(discover)
+    summaries = summarize_observable_features(X_obs[obs_cols].iloc[profile])
     if refine_groups and (len(predictions) < 2 or
             any(not np.isfinite(np.asarray(p)).all() for p in predictions.values()
                 if not isinstance(p, WindowPrediction))
@@ -1968,9 +1971,10 @@ def recommend_regime_plan(
         from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
         _, labels = assign_tree_candidates(proposed_tree, X_obs[obs_cols], mask=discover)
         for leaf in set(labels[discover]):
-            planned = representative_rows(discover & (labels == leaf), blocks, budget, seed, features=X_obs[obs_cols])
+            planned, leaf_sample, _, _ = development_panel(
+                discover & (labels == leaf), blocks, budget, seed, X_obs[obs_cols], paired=station_panel)
             reserve[planned] = True
-            sampled_fit[discovery_pilot(planned, budget)] = True
+            sampled_fit[leaf_sample] = True
         proposed_tree, group_log = refine_proposed_groups(
             proposed_tree, X_obs[obs_cols], predictions, np.asarray(y_true), blocks, sampled_fit,
             budget, ask, seed=seed, baseline=base)
@@ -1998,6 +2002,7 @@ def recommend_regime_plan(
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
+        discovery_probes=np.setdiff1d(profile, sample),
     )
     if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never
@@ -2024,9 +2029,15 @@ def recommend_regime_plan(
         if audit["status"]!="checked":
             report["verdict"] = "GROUP_AUDIT_FAILED"
     report.update(
-        group_trials=group_log, discovery_profile_rows=len(sample),
+        group_trials=group_log, discovery_profile_rows=len(profile),
+        discovery_panel=dict(method=panel_method, available=int(discover.sum()),
+                             pilot=len(sample), minimum_for_split=2*budget.min_leaf_samples,
+                             additional_profile_rows=len(profile)-len(sample),
+                             eligible_blocks=int(len(np.unique(blocks[discover]))),
+                             pilot_blocks=int(len(np.unique(blocks[sample])))),
         discovery_coverage={col: dict(eligible_max=float(X_obs[col].to_numpy()[discover].max()),
-                                      pilot_max=float(X_obs[col].to_numpy()[sample].max()))
+                                      pilot_max=float(X_obs[col].to_numpy()[sample].max()),
+                                      profile_max=float(X_obs[col].to_numpy()[profile].max()))
                             for col in obs_cols if col in ("rain_level", "pollutant_level",
                                 "pollutant_peak", "spatial_gradient", "temporal_change")},
         task=task_id,

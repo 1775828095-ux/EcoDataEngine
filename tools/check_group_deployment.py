@@ -68,7 +68,25 @@ def routes():
     return result
 
 
-def stream(work, count):
+def learn_grid_rule():
+    """Unseen output grids use this frozen split; no full-image labels enter training."""
+    dates = np.repeat(np.arange(80), 20)
+    contrast = np.tile([1., 49., 1., 51., 1.], 320)
+    # Same paired alternatives as the production graphs below. Truth is
+    # specified analytically for the controlled test only.
+    a = np.repeat(np.arange(80, dtype=float) + 100., 20)
+    target = a + 2 * (contrast > 20.)
+    report = recommend_regime_plan(
+        pd.DataFrame(dict(spatial_gradient=contrast)), dict(a=a, blend=a+2),
+        target, dates, task_id="windowed_grid_fusion", variable="PM10", review_unit="ug/m3",
+        baseline_id="a", refine_groups=True, confirmation_mask=dates >= 60,
+        fixed_strata=np.zeros(len(dates)), seed=42)
+    if report["verdict"] != "DYNAMIC_VALIDATED" or not report["batch_review"]["status"] == "checked":
+        raise AssertionError((report["verdict"], report.get("pruned_log")))
+    return report
+
+
+def stream(work, count, learned=False):
     paths = []
     plane = np.indices((512,512)).sum(0).astype("f4")
     plane[:,::61] += 50.
@@ -81,25 +99,46 @@ def stream(work, count):
                 ds.createDimension(name,size)
                 coord = ds.createVariable(name,"i4",(name,))
                 coord[:] = np.arange(size)
-            v = ds.createVariable("pm", "f4", ("time","lat","lon"))
+            v = ds.createVariable("pm", "f8" if learned else "f4", ("time","lat","lon"))
             v.setncatts(dict(physical_variable="PM10", units="ug/m3",
                             spatial_semantics="grid_estimate", temporal_semantics="instantaneous"))
             for i in range(count):
                 v[i] = plane+i+8*j
     rule = dict(node_id="root",condition=dict(feature="spatial_gradient",op=">",threshold=20.),
                 left=dict(node_id="high",candidate_id="blend"),right=dict(node_id="low",candidate_id="a"))
+    audit = {}
+    if learned:
+        report = learn_grid_rule()
+        rule = report["frozen_tree"]
+        audit = dict(tree=rule, method=report["rule_origin"], decision=report["verdict"],
+                     selection_rows=report["discovery_fit_rows"],
+                     confirmation_rows=report["three_way_confirmation"]["equal_sample_count"])
     graph = dict(_graph(0,False),regime=rule,environment=dict(variable="PM10",unit="ug/m3"),
                  branches={"a":_graph(0,False),"blend":_graph(0,False,.75)})
     r = stream_frozen_graph(paths,"pm",graph,work/"result.nc",block_frames=4)
     # Independent full-frame finite differences, no calls to the router.
     jumps = np.abs(np.diff(plane,axis=1))>20
     affected = np.pad(jumps,((0,0),(0,1))) | np.pad(jumps,((0,0),(1,0)))
+    max_error = 0.
     with nc.Dataset(r["output"]) as f:
         for i in range(count):
-            np.testing.assert_array_equal(f["pm"][i],plane+i+2*affected)
+            actual = np.asarray(f["pm"][i])
+            expected = (plane+i+2*affected).astype(actual.dtype)
+            if learned:
+                # The executor's normalized weighted sum and a+2 can round
+                # differently. Keep routing exact, separately bound roundoff.
+                np.testing.assert_array_equal(actual != plane+i, affected)
+                error = np.abs(actual-expected)
+                if not np.all(error <= 2*np.spacing(expected)):
+                    raise AssertionError("More than two representable steps from the independent oracle")
+                max_error = max(max_error, float(error.max()))
+            else:
+                np.testing.assert_array_equal(actual,expected)
     assert r["assignment_counts"]["blend"] == int(affected.sum())*count
     mem = psutil.Process().memory_info()
-    return dict(frames=count, oracle="exact", peak_working_set_bytes=getattr(mem,"peak_wset",None),
+    return dict(frames=count, oracle="exact_routing_2ulp" if learned else "exact",
+                max_absolute_difference=max_error, peak_working_set_bytes=getattr(mem,"peak_wset",None),
+                learning=audit, input_file_bytes=r["input_file_bytes"],
                 **{k:r[k] for k in ("assignment_counts","values_read_back","sha256_numeric","wall_seconds")})
 
 
@@ -107,10 +146,11 @@ if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--frames",type=int)
+    parser.add_argument("--learn",action="store_true")
     args = parser.parse_args()
     if args.frames:
         with TemporaryDirectory() as folder:
-            report = stream(Path(folder),args.frames)
+            report = stream(Path(folder),args.frames,args.learn)
     else:
         report = dict(routes=routes(),mechanism=[stress(s) for s in (False,True)])
     print(report)
