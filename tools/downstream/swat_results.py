@@ -52,9 +52,22 @@ def upstream(root, channel):
     return {zones[node] for node in seen}
 
 
+def discharge_path(root, comid, channel):
+    """Only accept the official fish_ alias on the declared matching reach."""
+    name = f"comid_{comid}.out"
+    if (root/name).is_file():
+        return root/name
+    alias = "fish_" + name
+    entries = rows(root/"object.prt")[2:]
+    assigned = [r[1:4] for r in entries if r[4] == alias]
+    if assigned != [["sdc", str(channel), "tot"]] or not (root/alias).is_file():
+        raise ValueError("Missing or ambiguous discharge output")
+    return root/alias
+
+
 def flow(root, comid, channel, name):
     """OBJECT.PRT uses daily volumes. Verify against the monthly channel rate in m³/s."""
-    table = root / f"comid_{comid}.out"
+    table = discharge_path(root, comid, channel)
     daily = rows(table)
     if daily[0][:7] != ["jday", "mon", "day", "yr", "name", "type", "flo"]:
         raise ValueError("Unexpected OBJECT.PRT header")
@@ -156,8 +169,8 @@ def read_run(where, huc, arm):
     return root, actual
 
 
-def score_basin(work, huc):
-    site, comid, channel = BASINS[huc]
+def score_basin(work, huc, binding=None):
+    site, comid, channel = BASINS[huc] if binding is None else binding
     where = work/"swat"/huc
     plan = json.loads((where/"policy/decisions.json").read_text(encoding="utf8"))
     meta = json.loads((work/"usgs"/(site+".2019.reach.json")).read_text(encoding="utf8"))
@@ -194,17 +207,18 @@ def score_basin(work, huc):
         records.append(dict(huc=huc,site=site,channel=channel,comid=comid,arm=arm,run=root.name,
                             engine_sha256=run["inputs"][run["command"][0]],exit=run["exit"],
                             input_files=len(run["inputs"]),changed_pcp_files=len(changed),
-                            flow_sha256=digest(root/f"comid_{comid}.out"), LSU_sha256=digest(root/"lsunit_wb_day.txt"),
+                            flow_sha256=digest(discharge_path(root, comid, channel)), LSU_sha256=digest(root/"lsunit_wb_day.txt"),
                             log_sha256=digest(root.with_suffix(".log")),observations_sha256=digest(raw)))
     pairs.to_csv(where/"pairs.csv",index_label="date")
     return results, records
 
 
-def summarize(work, out, region='mo'):
+def summarize(work, out, region='mo', *, cohort=None):
     out.mkdir(parents=True, exist_ok=True)
     stats, runs = [], []
-    for huc in COHORTS[region]:
-        s, r = score_basin(work,huc)
+    cases = COHORTS[region] if cohort is None else cohort
+    for huc, binding in cases.items():
+        s, r = score_basin(work, huc, binding)
         stats.extend(s)
         runs.extend(r)
     df = pd.DataFrame(stats)

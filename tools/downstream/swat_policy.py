@@ -12,8 +12,25 @@ from swat_native import digest, rows
 from swat_weather import BASINS, DATES, region_for
 
 
-def support(mo):
-    records = pd.read_parquet(mo)
+def support(mo, *, projects=None):
+    filters = None
+    if projects is not None:
+        # Conservative bounding rectangle for 60 km at the project latitudes.
+        # Selection still uses the exact same distance function for each zone.
+        points = []
+        for path in projects.glob("*.pcp"):
+            with path.open(encoding="latin1") as f:
+                next(f)
+                next(f)
+                points.append(tuple(map(float, next(f).split()[2:4])))
+        if not points or not np.isfinite(points).all():
+            raise ValueError("Missing project weather coordinates")
+        lat, lon = np.array(points).T
+        if not ((np.abs(lat) <= 60).all() and (lon < -80).all() and (lon > -105).all()):
+            raise ValueError("Unexpected NAM region")
+        filters = [("latitude", ">=", lat.min()-0.6), ("latitude", "<=", lat.max()+0.6),
+                   ("longitude", ">=", lon.min()-1.2), ("longitude", "<=", lon.max()+1.2)]
+    records = pd.read_parquet(mo, filters=filters)
     records["date"] = pd.to_datetime(records.time_utc)
     panel = records.pivot(index="date", columns="station_id", values="precipitation").reindex(DATES)
     # Development-period coverage only. Never filter on future completeness or discharge.
@@ -150,12 +167,14 @@ def keep_unsupported(weather, folder, reason):
                       candidate_keys={})
 
 
-def compute(work, huc, limit=None):
+def compute(work, huc, limit=None, *, expansion=False):
     where = work/"swat"/huc
-    observations = work/(region_for(huc)+".parquet")
+    region = "expand" if expansion else region_for(huc)
+    observations = work/(region+".parquet")
     weather_hash = digest(observations)
-    panel, loc = support(observations)
-    projects = where/"original"
+    # The expansion uses the verified 2016–19 single run with unmodified PCP files.
+    projects = where/("single" if expansion else "original")
+    panel, loc = support(observations, projects=projects if expansion else None)
     folder = where/"policy"
     folder.mkdir(exist_ok=True)
     results = {}

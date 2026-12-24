@@ -27,10 +27,11 @@ PALETTE = {
 }
 
 
-def collect(pilots):
+def collect(pilots, cohorts=None):
+    cohorts = COHORTS if cohorts is None else cohorts
     frames, ratios = [], []
     for region, folder in pilots.items():
-        cohort = COHORTS[region]
+        cohort = cohorts[region]
         def read(file):
             df = pd.read_csv(folder/file, dtype={"huc":str,"site":str})
             if set(df.huc) != set(cohort) or not df.site.eq(df.huc.map({h:v[0] for h,v in cohort.items()})).all():

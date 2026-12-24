@@ -11,11 +11,12 @@ from swat_native import ENGINE, digest
 from swat_weather import COHORTS
 
 
-def receipts(work, out, region='mo'):
+def receipts(work, out, region='mo', *, cohort=None, historical=True):
     runs = []
-    for huc, (site, comid, channel) in COHORTS[region].items():
+    cases = COHORTS[region] if cohort is None else cohort
+    for huc in cases:
         folder = work/"swat"/huc
-        for arm in ("original", *ARMS):
+        for arm in (("original", *ARMS) if historical else ARMS):
             record = json.loads((folder/(arm+".json")).read_text(encoding="utf8"))
             if not record["success"]:
                 raise ValueError("Unfinished scenario")

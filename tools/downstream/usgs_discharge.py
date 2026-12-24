@@ -24,17 +24,27 @@ MAX_DAYS = 10_000  # one station, one daily series, one page
 
 
 def daily_url(site: str, start: date, end: date) -> str:
-    if not re.fullmatch(r"[0-9]{8,15}", site):
+    return daily_group_url((site,), start, end)
+
+
+def daily_group_url(sites, start: date, end: date) -> str:
+    """Bound a combined daily query to a single page, preserving station order."""
+    if (not sites or len(sites) != len(set(sites))
+            or any(not re.fullmatch(r"[0-9]{8,15}", site) for site in sites)):
         raise ValueError("Use the complete USGS site number, including leading zeros")
-    if not 0 <= (end - start).days < MAX_DAYS:
-        raise ValueError("Require 1–10000 calendar days per snapshot")
+    if not 1 <= ((end - start).days + 1) * len(sites) <= MAX_DAYS:
+        raise ValueError("Require 1–10000 station days per snapshot")
     return API + "daily/items?" + urlencode(dict(
-        f="json", monitoring_location_id="USGS-" + site, parameter_code="00060",
-        statistic_id="00003", datetime=f"{start}/{end}", limit=MAX_DAYS))
+        f="json", monitoring_location_id=",".join("USGS-" + s for s in sites), parameter_code="00060",
+        statistic_id="00003", datetime=f"{start}/{end}", limit=MAX_DAYS), safe=",")
 
 
-def normalize(raw: dict, location: dict, site: str, start: date, end: date) -> tuple[list, dict]:
-    url = daily_url(site, start, end)
+def normalize(raw: dict, location: dict, site: str, start: date, end: date, *, requested=None) -> tuple[list, dict]:
+    requested = (site,) if requested is None else requested
+    url = daily_group_url(requested, start, end)
+    allowed = {"USGS-" + s for s in requested}
+    if site not in requested:
+        raise ValueError("Station outside daily request")
     info = location["properties"]
     if (location["id"] != "USGS-" + site or info["monitoring_location_number"] != site
             or info["agency_code"] != "USGS" or info["site_type_code"] != "ST"):
@@ -49,10 +59,13 @@ def normalize(raw: dict, location: dict, site: str, start: date, end: date) -> t
     lon, lat = location["geometry"]["coordinates"]
     for feature in raw["features"]:
         d = feature["properties"]
-        if (d["monitoring_location_id"] != "USGS-" + site or d["parameter_code"] != "00060"
-                or d["statistic_id"] != "00003" or d["unit_of_measure"] != "ft^3/s"
-                or feature["geometry"]["coordinates"] != [lon, lat]):
+        if (d["monitoring_location_id"] not in allowed or d["parameter_code"] != "00060"
+                or d["statistic_id"] != "00003" or d["unit_of_measure"] != "ft^3/s"):
             raise ValueError("Station, coordinates, parameter, statistic or unit mismatch")
+        if d["monitoring_location_id"] != "USGS-" + site:
+            continue
+        if feature["geometry"]["coordinates"] != [lon, lat]:
+            raise ValueError("Coordinates differ from station")
         when = date.fromisoformat(d["time"])
         if when in rows or not start <= when <= end:
             raise ValueError("Duplicate or out-of-window local day")
@@ -69,6 +82,8 @@ def normalize(raw: dict, location: dict, site: str, start: date, end: date) -> t
                           flow_m3s=value * CFS_TO_CMS if valid else "", unit="m3/s",
                           approval_status=d["approval_status"], qualifier="|".join(flags),
                           eligible=int(valid and approved and not flags))
+    if not rows:
+        raise ValueError("No records for station")
     summary = dict(
         station_id=site, name=info["monitoring_location_name"], huc=info["hydrologic_unit_code"],
         longitude=lon, latitude=lat, drainage_area_mi2=info["drainage_area"],

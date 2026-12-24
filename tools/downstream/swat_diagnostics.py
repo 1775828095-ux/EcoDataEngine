@@ -64,7 +64,7 @@ def upstream_proxy(rows):
     return pd.DataFrame(result)
 
 
-def diagnostics(work, out, region='mo'):
+def diagnostics(work, out, region='mo', *, cohort=None):
     out.mkdir(parents=True,exist_ok=True)
     source = work/(region+".parquet")
     source_hash = digest(source)
@@ -72,7 +72,8 @@ def diagnostics(work, out, region='mo'):
     ref = rain.pivot(index="time_utc",columns="station_id",values="precipitation")
     ref.index = pd.to_datetime(ref.index)
     decisions, cases = [], []
-    for huc,(site,comid,channel) in COHORTS[region].items():
+    bindings = COHORTS[region] if cohort is None else cohort
+    for huc,(site,comid,channel) in bindings.items():
         root = work/"swat"/huc
         zone_set = upstream(root/"single",channel)
         meta = json.loads((work/"usgs"/(site+".2019.reach.json")).read_text())

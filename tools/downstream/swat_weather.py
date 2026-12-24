@@ -27,7 +27,8 @@ def region_for(huc):
     return region
 
 
-BOUNDS = {"mo": (37.5, 41.5, -94., -89.), "mn": (43., 49.5, -98.5, -91.)}
+BOUNDS = {"mo": (37.5, 41.5, -94., -89.), "mn": (43., 49.5, -98.5, -91.),
+          "expand": (35., 51., -99., -85.)}
 
 
 def gauges(source, region="mo"):
