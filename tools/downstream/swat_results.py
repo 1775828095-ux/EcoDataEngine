@@ -9,7 +9,7 @@ import pandas as pd
 
 from swat_arms import ARMS
 from swat_native import digest, rows
-from swat_weather import BASINS
+from swat_weather import BASINS, COHORTS
 
 YEAR_DAYS = pd.date_range("2019-01-01", "2019-12-31")
 RUN_DAYS = pd.date_range("2016-01-01", "2019-12-31")
@@ -200,10 +200,10 @@ def score_basin(work, huc):
     return results, records
 
 
-def summarize(work, out):
+def summarize(work, out, region='mo'):
     out.mkdir(parents=True, exist_ok=True)
     stats, runs = [], []
-    for huc in BASINS:
+    for huc in COHORTS[region]:
         s, r = score_basin(work,huc)
         stats.extend(s)
         runs.extend(r)
@@ -215,7 +215,8 @@ def summarize(work, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--region", choices=COHORTS, default="mo")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     a = parser.parse_args()
-    summarize(a.work,a.out)
+    summarize(a.work,a.out,a.region)

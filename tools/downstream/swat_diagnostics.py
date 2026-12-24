@@ -13,7 +13,7 @@ from ecodata.algorithms.rain_delivery import assign_policy
 
 from swat_native import digest
 from swat_results import upstream, YEAR_DAYS
-from swat_weather import BASINS
+from swat_weather import COHORTS
 from swat_arms import ARMS
 
 BASE = "original_background"
@@ -64,13 +64,15 @@ def upstream_proxy(rows):
     return pd.DataFrame(result)
 
 
-def diagnostics(work, out):
+def diagnostics(work, out, region='mo'):
     out.mkdir(parents=True,exist_ok=True)
-    rain = pd.read_parquet(work/"mo.parquet")
+    source = work/(region+".parquet")
+    source_hash = digest(source)
+    rain = pd.read_parquet(source)
     ref = rain.pivot(index="time_utc",columns="station_id",values="precipitation")
     ref.index = pd.to_datetime(ref.index)
     decisions, cases = [], []
-    for huc,(site,comid,channel) in BASINS.items():
+    for huc,(site,comid,channel) in COHORTS[region].items():
         root = work/"swat"/huc
         zone_set = upstream(root/"single",channel)
         meta = json.loads((work/"usgs"/(site+".2019.reach.json")).read_text())
@@ -88,7 +90,15 @@ def diagnostics(work, out):
                 raise ValueError("Confirmation reused")
             direct, algorithm = (contribution(folder,audit,table) if decision["accepted"]
                                  else (0, {BASE:len(table)}))
-            pair = ref[decision["reference"]].reindex(YEAR_DAYS).dropna()
+            if decision.get("gauge_sha256", source_hash) != source_hash:
+                raise ValueError("Gauge archive differs from frozen decisions")
+            if decision["verdict"] == "UNSUPPORTED":
+                if (decision["accepted"] or decision["trial"] or decision["reference"] is not None
+                        or not table[list(ARMS)].eq(table.single, axis=0).all().all()):
+                    raise ValueError("Unsupported area changed or has manufactured evidence")
+                pair = pd.Series(dtype=float, index=YEAR_DAYS[:0])
+            else:
+                pair = ref[decision["reference"]].reindex(YEAR_DAYS).dropna()
             errors = table.loc[pair.index,list(ARMS)].sub(pair,axis=0)
             rmse = (errors.pow(2).mean()**.5).to_dict()
             info = audit.get("daily_delivery", {})
@@ -116,7 +126,8 @@ def diagnostics(work, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--region", choices=COHORTS, default="mo")
     parser.add_argument("--work",required=True,type=Path)
     parser.add_argument("--out",required=True,type=Path)
     args = parser.parse_args()
-    diagnostics(args.work,args.out)
+    diagnostics(args.work,args.out,args.region)

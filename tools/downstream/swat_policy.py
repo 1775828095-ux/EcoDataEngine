@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 
 from swat_native import digest, rows
-from swat_weather import BASINS, DATES
+from swat_weather import BASINS, DATES, region_for
 
 
 def support(mo):
@@ -23,28 +23,36 @@ def support(mo):
     return panel, loc
 
 
-def local_inputs(weather, panel, loc):
+class InsufficientSupport(ValueError):
+    """The background is valid, but available observations cannot support local fitting."""
+
+
+def background(weather):
     header = rows(weather)
     lat, lon = map(float, header[2][2:4])
     day = [int(r[0])*1000 + int(r[1]) for r in header[3:]]
     primary = pd.Series([float(r[2]) for r in header[3:]], index=day).reindex(DATES.year*1000 + DATES.dayofyear)
     if not np.isfinite(primary).all() or (primary < 0).any():
         raise ValueError("Project precipitation incomplete")
+    return lat, lon, primary.to_numpy(float)
+
+
+def local_inputs(weather, panel, loc):
+    lat, lon, bg = background(weather)
     distance = 111.195*np.hypot(loc.latitude - lat, (loc.longitude-lon)*np.cos(np.radians(lat)))
     nearby = distance[distance <= 60].sort_values(kind="stable")
-    if len(nearby) < 4 or nearby.iloc[0] > 30:
-        raise ValueError("No suitable development reference or donors")
+    if nearby.empty or nearby.iloc[0] > 30:
+        raise InsufficientSupport("no_reference_within_30km")
     ref = nearby.index[0]
     others = loc.loc[nearby.index]
     sep = 111.195*np.hypot(others.latitude - loc.loc[ref].latitude,
                            (others.longitude-loc.loc[ref].longitude)*np.cos(np.radians(lat)))
     donors = nearby[sep > 1].iloc[:4]
     if len(donors) < 3:
-        raise ValueError("Too few spatially distinct donors")
+        raise InsufficientSupport("fewer_than_3_distinct_donors_within_60km")
     vals = panel[donors.index].to_numpy(float)
     weights = np.where(np.isfinite(vals), 1/np.square(np.maximum(donors.to_numpy(), 1.)), 0.)
     available = (weights > 0).sum(axis=1) >= 2
-    bg = primary.to_numpy(float)
     idw = np.divide((np.nan_to_num(vals)*weights).sum(axis=1), weights.sum(axis=1),
                     out=bg.copy(), where=available)
     reference = panel[ref].to_numpy(float).copy()
@@ -69,7 +77,7 @@ def route(frame, available, folder):
     train = frame.loc[(frame.grid_time.dt.year == 2015) & frame.observed.notna()]
     test = frame.loc[frame.grid_time.dt.year == 2018]
     if len(train) < 60 or test.observed.count() < 60:
-        raise ValueError("Too few training or confirmation days")
+        raise InsufficientSupport("too_few_training_or_confirmation_days")
     variable = "precipitation"
     folder.mkdir(parents=True, exist_ok=False)
     for key, name in [("background","application_input.nc"), ("idw","idw.nc")]:
@@ -125,9 +133,28 @@ def route(frame, available, folder):
                      candidate_keys=Counter(str(k) for k in keys[clock.year == 2019]))
 
 
+def keep_unsupported(weather, folder, reason):
+    """Keep unsupported zone-days in every control. No fake validation or pseudo-observations."""
+    lat, lon, bg = background(weather)
+    folder.mkdir(parents=True, exist_ok=False)
+    data = pd.DataFrame({arm: bg for arm in ("single", "fixed", "uniform", "candidate", "delivered")},
+                        index=DATES).loc["2019"]
+    if not np.array_equal(data.single, data.single.round(2)):
+        raise ValueError("Original precision cannot be preserved")
+    report = dict(verdict="UNSUPPORTED", reason=str(reason), eligible_for_search=False)
+    (folder/"audit.json").write_text(json.dumps(report, indent=2), encoding="utf8")
+    return data, dict(reference=None, reference_distance_km=None, donors_km={}, lat=lat, lon=lon,
+                      accepted=False, trial=False, verdict="UNSUPPORTED", stage=str(reason),
+                      changed={key: 0 for key in data}, review=None, proxy_confirmation_days=None,
+                      proxy_train_days=None, supported_days=0, uniform_key="original_background",
+                      candidate_keys={})
+
+
 def compute(work, huc, limit=None):
     where = work/"swat"/huc
-    panel, loc = support(work/"mo.parquet")
+    observations = work/(region_for(huc)+".parquet")
+    weather_hash = digest(observations)
+    panel, loc = support(observations)
     projects = where/"original"
     folder = where/"policy"
     folder.mkdir(exist_ok=True)
@@ -139,14 +166,19 @@ def compute(work, huc, limit=None):
         path = folder/(code+".csv")
         if record.exists():
             data = json.loads(record.read_text(encoding="utf8"))
-            if data["sha256"] != digest(path) or digest(file) != data["source_sha256"] or data["program"] != digest(Path(__file__)):
+            if (data["sha256"] != digest(path) or digest(file) != data["source_sha256"]
+                    or data["program"] != digest(Path(__file__)) or data.get("gauge_sha256") != weather_hash):
                 raise ValueError("Cached decision changed. Use fresh experiment directory")
         else:
-            frame, available, info = local_inputs(file, panel, loc)
-            output, detail = route(frame, available, private)
+            try:
+                frame, available, info = local_inputs(file, panel, loc)
+                output, detail = route(frame, available, private)
+            except InsufficientSupport as reason:
+                output, detail = keep_unsupported(file, private, reason)
+                info = {}
             output.to_csv(path, index_label="date",float_format="%.2f")
             data = dict(**info, **detail, sha256=digest(path), source_sha256=digest(file),
-                        program=digest(Path(__file__)))
+                        program=digest(Path(__file__)), gauge_sha256=weather_hash)
             record.write_text(json.dumps(data,indent=2,default=str),encoding="utf8")
         print(code, data["verdict"], data["stage"], data["changed"],flush=True)
         results[code] = data

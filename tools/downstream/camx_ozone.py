@@ -19,6 +19,7 @@ ARCHIVE = "hourly_44201_2019"
 MONTHS = (5, 7, 9)
 KEY = ["site", "start_utc"]
 ONE_HOUR = pd.Timedelta(hours=1)
+METHODS = ("original", "fixed", "approved", "all_corrected")
 SOURCE = "https://aqs.epa.gov/aqsweb/airdata/" + ARCHIVE + ".zip"
 COLUMNS = ["State Code", "County Code", "Site Num", "Parameter Code", "POC",
            "Latitude", "Longitude", "Datum", "Date GMT", "Time GMT", "Sample Measurement",
@@ -147,7 +148,7 @@ def prepare(archive: Path, work: Path):
 
 def pairs(observed, simulated):
     """Pair complete days only. No inference about source, solver success or delivery."""
-    required = {"original", "fixed", "approved", "all_corrected"}
+    required = set(METHODS)
     if set(observed.role) != {"holdout"} or not required.issubset(simulated.method.unique()):
         raise ValueError("Require a held-out cohort and all four comparison routes")
     observed, simulated = observed.copy(), simulated.copy()
@@ -186,19 +187,30 @@ def pairs(observed, simulated):
     return joined.reset_index(), pd.DataFrame(metrics)
 
 
-def compare(work, case, model, output):
+def frozen_holdout(work, case):
     manifest = json.loads((work / "manifest.json").read_text(encoding="utf8"))
-    if case not in {entry["case"] for entry in manifest["cases"]}:
+    matches = [entry for entry in manifest["cases"] if entry["case"] == case]
+    if len(matches) != 1:
         raise ValueError("Unknown frozen case")
+    entry = matches[0]
+    start = pd.Timestamp(entry["proposed_start_utc"])
+    if (entry["hours"] != 24 or start.tzinfo is None or start.year != 2019
+            or start.tz_convert("UTC").strftime("TX19-%m%d") != case):
+        raise ValueError("Invalid frozen window")
     key = f"holdout/{case}.csv"
     if digest(work / key) != manifest["files"][key]:
         raise ValueError("Changed observation cohort")
-    joined, metrics = pairs(pd.read_csv(work / key), pd.read_csv(model))
+    return work / key, start
+
+
+def compare(work, case, model, output):
+    cohort, _ = frozen_holdout(work, case)
+    joined, metrics = pairs(pd.read_csv(cohort), pd.read_csv(model))
     output.mkdir(parents=True, exist_ok=False)
     joined.to_csv(output / "pairs.csv", index=False)
     metrics.to_csv(output / "numerical_only.csv", index=False)
     (output / "scope.json").write_text(json.dumps({
-        "case": case, "source_table_sha256": digest(model), "heldout_sha256": digest(work / key),
+        "case": case, "source_table_sha256": digest(model), "heldout_sha256": digest(cohort),
         "verified_native_execution": False, "scope": "station table comparison only"
     }, indent=2), encoding="utf8")
 

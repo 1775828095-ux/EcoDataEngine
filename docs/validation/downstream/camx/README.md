@@ -34,9 +34,29 @@ python -m pytest -q tests/test_downstream_camx_ozone.py
 ## 求解条件具备后
 
 1. 固定排放、气象、边界、参数和时段，保存各组原始工程配置、求解器版本、命令、输入哈希、实际加载的物种与数值、运行日志、退出状态以及时序结果。先检查重启状态是否绕过初始场。分开记录原始、固定方法、平台实际交付、全部订正四组，完整保留平台的拒绝及回退。通过独立站实测评分前，不得用其浓度参与选型、校准或复核。
-2. 对每组原生臭氧逐时平均结果按真实网格、坐标系和时间支持提取相同站点的值。用独立核对过的测站表导出 `site,latitude,longitude,datum,start_utc,end_utc,method,o3_ppb`。经纬度是目标站坐标，时刻带显式时区，单行一小时，方法名依次为 `original,fixed,approved,all_corrected`。另保存实际格点与测站映射。不能拿起报时刻快照充当逐时平均。
+2. 用 [camx_extract.py](../../../../tools/downstream/camx_extract.py) 从每组原生逐时平均结果提取相同站点的值。先核对冻结表哈希，只读站点信息和时间覆盖，不用浓度筛站。四组分别指定一个完整覆盖窗口的 NetCDF。下方文件名仅示意本地路径。脚本生成 `model.csv`、零基行列映射 `cells.csv` 和记录输入输出哈希、网格及单位的 `extraction.json`。
 3. `compare` 只进行站点表数值核查。用同一批具备 24 个小时实测的站，逐项对齐所有方法。缺失、坐标不同、重复或时段长度不合格时停止。主指标为逐站逐时 RMSE，另报平均偏差与各站日内最高小时浓度的 MAE，单位 ppb。配对表和指标只保存在实验目录。此输出无法单独证明实际运行过模型，需与前述原生证据一起审查。
 
 ```powershell
-python tools/downstream/camx_ozone.py compare --work "$Camx/replication" --case TX19-0515 --model "$Camx/TX19-0515-model.csv" --output "$Camx/TX19-0515-pairs"
+$run = "$Camx/TX19-0515"
+python tools/downstream/camx_extract.py --work "$Camx/replication" --case TX19-0515 --output "$run/extracted" `
+  --original "$run/original.avrg.grd01.nc" --fixed "$run/fixed.avrg.grd01.nc" `
+  --approved "$run/approved.avrg.grd01.nc" --all-corrected "$run/all_corrected.avrg.grd01.nc"
+python tools/downstream/camx_ozone.py compare --work "$Camx/replication" --case TX19-0515 --model "$run/extracted/model.csv" --output "$Camx/TX19-0515-pairs"
+```
+
+### 原生格式与实文件检查
+
+依据 [CAMx 7.20 官方源码](https://www.camx.com/getmedia/CAMx_v7.20.src.220430.tgz) 中的 `IO_NCF`、`CAMx/getznth.f` 和 `CAMx/lcpgeo.f90`。源码包 SHA-256 为 `68245b1588f5ca659d97cecef6ac0c3f7244de3ff0c0898ef9d7c5a9d0a21509`。
+
+- 得州入口核对版本 7.20、CB6r5、`CAMx_NAME` 和 `FILEDESC` 均为 `AVERAGE`。要求所有变量的 `TFLAG`、`ETFLAG` 一致，按模型时间加 `ITZON` 小时得到 UTC，完整、连续且每段一小时。读取 `O3(TSTEP,LAY,ROW,COL)` 的模型第 1 层，ppmv 或 ppm 乘 1,000，ppbv 或 ppb 原值。质量浓度、瞬时场、缺测和负模拟值均停止处理。
+- 仅接入 Lambert 正形圆锥投影。按 CAMx 半径 6,370 km 的球面投影原站经纬度，保留 NAD83/WGS84 标记，忽略两基准的细微角度差，边界附近应人工复核。用文件二维经纬度反查网格中心，允许单精度舍入误差至多 10 m 且不超过格距 1%。取站点所在单元，含西南边界、排除东北边界。越界直接报错，不裁剪或删站。四组需同网格、同层数、同化学配置标记。仍需另查实际层高、工程参数和运行证据。
+
+[官方测试包](https://www.camx.com/download/camx-test-case/)中 `outputs/CAMx.v7.40.36.12.20160611.avrg.grd01.nc` 的 SHA-256 为 `f080bb8c42c46674552d87403831bb840113f55d3ecef878b8b64537f9a0b90b`。在原文件自身的 2016-06-11 UTC 时段测试，北纬 30°、西经 97.1° 落在第 21 行、第 70 列（零基），共 24 小时，首末值 38.766619、21.365074 ppb。用同一文件请求三个 2019 窗口均因日期不符被拒绝。这里只核验读取和错期拦截，四组提取至计分另用合成测试。尚无得州 7.20 的实际输出可验。
+
+本地 `$Camx` 下保留源码、[官方输出归档](https://www.camx.com/getmedia/CAMx7-40-test_run-outputs-260801.tgz)（`740-stream.tgz`）、上述单个 NetCDF 和 `frozen` 观测目录。复现时把同名 NetCDF 放在该目录根部，用 `prepare` 生成 `frozen`，设置以下环境变量启用实文件测试。
+
+```powershell
+$env:CAMX_TEST_DATA = $Camx
+python -B -m pytest -q -p no:cacheprovider -o addopts='' tests/test_downstream_camx_extract.py tests/test_downstream_camx_ozone.py
 ```

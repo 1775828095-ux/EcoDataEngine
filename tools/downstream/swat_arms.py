@@ -1,4 +1,4 @@
-"""Frozen downstream protocol for three MO sub-basin gauges in the NAM model."""
+"""Frozen downstream protocol for the two cohorts of sub-basin gauges in the NAM model."""
 import argparse
 from pathlib import Path
 import json

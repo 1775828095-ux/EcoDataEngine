@@ -12,11 +12,103 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "downstre
 try:
     import swat_arms as arms
     import swat_diagnostics as diagnostics
+    import swat_comparison as comparison
     import swat_native as native
     import swat_policy as policy
+    import swat_impact as impact
+    import swat_weather as weather
     import swat_results as results
 finally:
     sys.path.pop(0)
+
+
+def test_frozen_region_and_gauge_coverage_must_not_cross():
+    assert weather.region_for("07020002") == "mn"
+    assert weather.region_for("07110005") == "mo"
+    assert not set(weather.MISSOURI).intersection(weather.MINNESOTA)
+    with pytest.raises(ValueError):
+        weather.region_for("unknown")
+
+
+def test_sparse_zones_cannot_swallow_invalid_precipitation(tmp_path):
+    dates = policy.DATES
+    source = tmp_path/"zone.pcp"
+    source.write_text("zone\nheader\n5 0 39 -92 100\n" +
+                      "".join(f"{d.year} {d.timetuple().tm_yday} 1.25\n" for d in dates))
+    loc = pd.DataFrame(dict(latitude=[39.,39.,39.], longitude=[-92.01,-92.1,-92.2]))
+    with pytest.raises(policy.InsufficientSupport, match="fewer_than_3") as exc:
+        policy.local_inputs(source, pd.DataFrame(), loc)
+    table, info = policy.keep_unsupported(source, tmp_path/"policy", exc.value)
+    assert table.index.equals(results.YEAR_DAYS)
+    assert (table == 1.25).all().all() and not info["accepted"] and not info["trial"]
+    assert info["reference"] is None and info["verdict"] == "UNSUPPORTED"
+    loc.latitude = 49.
+    with pytest.raises(policy.InsufficientSupport, match="no_reference"):
+        policy.local_inputs(source, pd.DataFrame(), loc)
+    source.write_text(source.read_text().replace("1.25", "-1.25", 1))
+    with pytest.raises(ValueError, match="precipitation incomplete"):
+        policy.local_inputs(source, pd.DataFrame(), loc)
+
+
+def test_impact_distinguishes_actual_donor_and_other_changes():
+    rows = pd.DataFrame(dict(zone=["a","b"], accepted=[1,1], connected=[1,0],
+                             changed_days=[5,8], aux_amount_days=[0,8], verdict=["OK","OK"]))
+    out = impact.exposure(rows, 3)
+    assert out["written"] == 13 and out["upstream"] == 5 and out["upstream_auxiliary"] == 0
+    assert out["exposure"] == "upstream_without_direct_amount"
+    rows.loc[0, "aux_amount_days"] = 3
+    assert impact.exposure(rows, 3)["exposure"] == "upstream_auxiliary_amount"
+    rows.connected = 0
+    assert impact.exposure(rows, 0)["exposure"] == "outside_gauge_network"
+    with pytest.raises(ValueError, match="routing"):
+        impact.exposure(rows, 1)
+    rows.loc[0, "accepted"] = 0
+    with pytest.raises(ValueError, match="review"):
+        impact.exposure(rows, 0)
+
+
+def test_missing_month_is_not_a_tie_and_changes_use_only_scored_days():
+    days = results.YEAR_DAYS
+    frame = pd.DataFrame({arm: 3. for arm in arms.ARMS}, index=days)
+    frame["eligible"] = (days.month == 2).astype(int)
+    frame["observed"] = np.where(frame.eligible.eq(1), 2., np.nan)
+    frame["delivered"] = 2.
+    out = impact.monthly(frame)
+    assert (out.comparison == "no_observations").sum() == 11
+    assert out.eligible_flow_changes.sum() == 28
+    assert out.loc[0, "eligible"] == 0 and np.isnan(out.loc[0, "rmse_single"])
+    assert out.loc[1, "comparison"] == "better" and out.loc[1, "rmse_delivered"] == 0
+    frame.loc[days[0], "observed"] = 9.
+    with pytest.raises(ValueError, match="eligible"):
+        impact.monthly(frame)
+
+
+def test_comparison_requires_unique_months_and_consistent_paired_sums(tmp_path, monkeypatch):
+    monkeypatch.setitem(comparison.COHORTS, "sample", {"001": ("002", 4, 2)})
+    months = pd.DataFrame({"huc":"001","site":"002","month":range(1,13),
+                           "eligible":1,"sse_change":-3.})
+    arms_table = pd.DataFrame({"huc":"001","site":"002","arm":arms.ARMS,"n":12,"rmse":[2.,1.,1.,.5,1.]})
+    exposure = pd.DataFrame([dict(huc="001",site="002",eligible=12)])
+    for name, table in [("metrics",arms_table), ("months",months), ("exposure",exposure)]:
+        table.to_csv(tmp_path/(name+".csv"),index=False)
+    rows, delta = comparison.collect({"sample":tmp_path})
+    assert rows.eligible.sum() == rows.annual_eligible.iloc[0] == 12
+    assert len(rows) == 12 and set(delta.outcome) == {"better", "tie", "worse"}
+    assert list(delta.site.unique()) == ["002"]
+    arms_table.loc[0, "n"] = 11
+    arms_table.to_csv(tmp_path/"metrics.csv", index=False)
+    with pytest.raises(ValueError, match="Different observations"):
+        comparison.collect({"sample":tmp_path})
+    arms_table.loc[0, "n"] = 12
+    arms_table.to_csv(tmp_path/"metrics.csv", index=False)
+    months.loc[0, "sse_change"] = 0
+    months.to_csv(tmp_path/"months.csv",index=False)
+    with pytest.raises(AssertionError):
+        comparison.collect({"sample":tmp_path})
+    months.loc[0, "month"] = 2
+    months.to_csv(tmp_path/"months.csv",index=False)
+    with pytest.raises(ValueError, match="Duplicate"):
+        comparison.collect({"sample":tmp_path})
 
 
 def test_upstream_proxy_weights_zone_days_and_keeps_unsupported_zones_unscored():

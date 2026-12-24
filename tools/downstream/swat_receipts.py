@@ -8,12 +8,12 @@ import pandas as pd
 
 from swat_arms import ARMS
 from swat_native import ENGINE, digest
-from swat_weather import BASINS
+from swat_weather import COHORTS
 
 
-def receipts(work, out):
+def receipts(work, out, region='mo'):
     runs = []
-    for huc, (site, comid, channel) in BASINS.items():
+    for huc, (site, comid, channel) in COHORTS[region].items():
         folder = work/"swat"/huc
         for arm in ("original", *ARMS):
             record = json.loads((folder/(arm+".json")).read_text(encoding="utf8"))
@@ -44,19 +44,23 @@ def receipts(work, out):
                              project_sha256=record["archive_sha256"],log_sha256=digest(log),
                              basin_wb_yr_sha256=digest(source/"basin_wb_yr.txt")))
     pd.DataFrame(runs).to_csv(out/"runs.csv",index=False,lineterminator="\n")
-    log = work/"swat/07110006/delivered.log"
+    first_delivery = next((r for r in runs if r["arm"] == "delivered"), None)
+    selected_run = first_delivery or next(r for r in runs if r["arm"] == "single")
+    log = work/"swat"/selected_run["huc"]/(selected_run["arm"]+".log")
     lines = log.read_text(encoding="latin1").splitlines()
     selected = [line.strip() for line in lines if "Revision 61.0" in line or
                 "Execution successfully completed" in line or
                 re.search(r"Original Simulation\s+12\s+31\s+2019", line)]
-    (out/"07110006-native.log.txt").write_text("\n".join(selected)+"\n",encoding="utf8",newline="\n")
+    (out/(selected_run["huc"]+"-native.log.txt")).write_text("\n".join(selected)+"\n",encoding="utf8",newline="\n")
 
 
 def changes(out):
     df = pd.read_csv(out/"metrics.csv",dtype={"huc":str,"site":str})
     summaries = []
     for huc, table in df.groupby("huc"):
-        scores = table.set_index("arm",verify_integrity=True)
+        if table.arm.duplicated().any():
+            raise ValueError("Duplicate arm")
+        scores = table.set_index("arm")
         if set(scores.index) != set(ARMS) or scores.n.nunique() != 1:
             raise ValueError("Incomplete paired metrics")
         selected = scores.loc["delivered"]
@@ -74,8 +78,9 @@ def changes(out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--region", choices=COHORTS, default="mo")
     parser.add_argument("--work",required=True,type=Path)
     parser.add_argument("--out",required=True,type=Path)
     args = parser.parse_args()
-    receipts(args.work,args.out)
+    receipts(args.work,args.out,args.region)
     changes(args.out)

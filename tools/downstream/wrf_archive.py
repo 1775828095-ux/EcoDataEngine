@@ -165,7 +165,27 @@ def summarize(case, label, rows, expected):
     return out
 
 
-def run_case(case, source):
+def sst_delta(reference, field, support):
+    """Measure changes on the original support without filtering out bad readbacks."""
+    check_grid(reference, field)
+    if not support.any():
+        raise ValueError("empty SST support")
+    land = reference["LANDMASK"] != field["LANDMASK"]
+    ice = reference["SEAICE"] != field["SEAICE"]
+    a, b = reference["SST"], field["SST"]
+    if not (np.isfinite(a[support]).all() and np.isfinite(b[support]).all()):
+        raise ValueError("missing SST at matched water cells")
+    delta = np.abs(a[support] - b[support])
+    outside = ~support & ~np.isclose(a, b, rtol=0, atol=1e-5, equal_nan=True)
+    land_ice = (reference["LANDMASK"] == 1) & (reference["SEAICE"] > 0)
+    return dict(matched=int(support.sum()), mask_diff=int(land.sum()),
+                mask_diff_matched=int(land[support].sum()), ice_diff=int(ice.sum()),
+                ice_diff_matched=int(ice[support].sum()), sst_max_abs_K=float(delta.max()),
+                changed=int((delta > 1e-5).sum()), changed_outside=int(outside.sum()),
+                changed_outside_land_ice=int((outside & land_ice).sum()))
+
+
+def run_case(case, source, readback=None):
     start, hours, raw, history = CASES[case]
     stamp, initial = next(frames(source / raw, "wrfinput_d01", start))
     if stamp != start:
@@ -197,14 +217,13 @@ def run_case(case, source):
         if when in found:
             raise ValueError("repeated output frame")
         found.add(when)
-        check_grid(initial, field)
+        changes = sst_delta(initial, field, valid)
+        if readback is not None:
+            readback.append(dict(case=case, utc=when.isoformat(), lead_h=int((when-start).total_seconds()/3600),
+                                 source="archived_wrfinput_to_wrfout", **changes))
         if when == start:
-            delta = np.abs(initial["SST"] - field["SST"])
-            if not np.isfinite(delta[valid]).all():
-                raise ValueError("missing initial SST at matched water cells")
-            mismatch = initial["LANDMASK"] != field["LANDMASK"]
-            row.update(archive=field["title"], sst_max_abs_K=float(delta[valid].max()) if valid.any() else None,
-                       mask_diff=int(mismatch.sum()), mask_diff_matched=int((mismatch & valid).sum()))
+            row.update(archive=field["title"], **{key: changes[key] for key in
+                       ("sst_max_abs_K", "mask_diff", "mask_diff_matched")})
             continue
         for station, groups in records.items():
             for label, rows in groups.items():
@@ -232,9 +251,9 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    cases, pairs, metrics, files = [], [], [], set()
+    cases, pairs, metrics, files, readback = [], [], [], set(), []
     for case in CASES:
-        result, obs, stats, used = run_case(case, args.source)
+        result, obs, stats, used = run_case(case, args.source, readback)
         cases.append(result)
         pairs.extend(obs)
         metrics.extend(stats)
@@ -242,6 +261,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     write_rows(args.out / "case_inventory.csv", cases)
     write_rows(args.out / "archived_pairing.csv", metrics)
+    if readback:
+        write_rows(args.out / "archived_sst.csv", readback)
     if pairs:
         write_rows(args.out / "station_pairs.csv", pairs)
     hashes = {f.name: sha(f) for f in sorted(files)}

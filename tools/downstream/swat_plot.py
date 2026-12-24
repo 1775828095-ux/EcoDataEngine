@@ -98,6 +98,12 @@ def hydrographs(cases, out):
 
 
 def changes(cases, out):
+    deltas = [(huc, site, {"single": r.delivered - r.single, "fixed": r.delivered - r.fixed})
+              for huc, site, _, r in cases]
+    plot_deltas(deltas, out / "rmse_changes.svg")
+
+
+def plot_deltas(cases, destination):
     height = 2.55 + .86 * len(cases)
     fig = Figure(figsize=(12.4, height))
     fig.text(.052, 1-.45/height, "平台交付相对两种对照的流量误差变化", fontsize=17, weight="bold")
@@ -115,7 +121,7 @@ def changes(cases, out):
     extent = 0.
     for control, marker, offset in (("single", "o", -.13), ("fixed", "D", .13)):
         name, color, *_ = STYLE[control]
-        dx = [r.delivered - r[control] for *_, r in cases]
+        dx = [r[control] for _, _, r in cases]
         extent = max(extent, max(map(abs, dx)))
         yy = np.arange(len(cases)) + offset
         ax.hlines(yy, 0., dx, color=color, lw=1.5)
@@ -129,7 +135,7 @@ def changes(cases, out):
                bbox_to_anchor=(.045, 1-.94/height), ncol=2)
     fig.text(.052, .19/height, "零差可能源于回退，也可能是误差相同。是否使用了融合输入应以实际写入记录为准。每个流域只计一个案例。",
              color=MUTED, fontsize=9.5)
-    _save(fig, out / "rmse_changes.svg")
+    _save(fig, destination)
 
 
 def render(work, out):
