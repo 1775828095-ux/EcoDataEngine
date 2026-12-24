@@ -1,6 +1,8 @@
-# WRF 存档预检和原生求解缺口
+# WRF 原生开发预检和存档验证
 
-本机验证了 3 份已有 WRF 初始场与 NOAA OISST 的日期、网格和单位，2 份存档模拟结果可与沿海逐时气象站配对。**本轮原生三路求解 0 例，可用于判断融合改善的案例 0 例。** 所有数据均为开发预检，后续确认应另留天气过程。未调用在线推荐。
+已在 D 盘便携 Linux 环境完成 [2023 年 3 月、6 月、9 月三次起报](expansion.md)。每次都实际跑完 geogrid、ungrib、metgrid、REAL、WRF，再从该次 REAL 输出分别运行固定各半和[平台海温替换](retrospective.md)，每路均配到 6 站、3 个时次。见[首例结果场](single.svg)。三个过程均保留了海温改动，原始参数下近地层温度和风速却逐格不变。[另设物理诊断](physics.md)验证了原始设置之外的响应。
+
+**正式融合验证仍为 0 例。** 前日资料时间不覆盖起报，同日资料包含未来信息。另核验 3 份已有 WRF 初始场与 NOAA OISST 的日期、网格和单位，2 份存档模拟结果可与沿海逐时气象站配对。所有数据均为开发预检，后续确认应另留天气过程。未调用在线推荐。
 
 ## 预检结果
 
@@ -22,11 +24,13 @@
 
 ## 原生求解和下一步
 
-Windows 本机 `wsl --list --verbose` 未列出已安装的 Linux 发行版。PATH 和 D 盘均未找到 WRF/WPS 可执行文件，原生命令未启动，退出码不适用。仓库 [SST 演示](../../../../src/ecodata/interface/wrf_runner.py) 只接受特定快照并运行 36 秒。W23 配套资料为 FNL，另存的 `v431_test_case.tar.gz` 实际起报为 2019-09-04 12 UTC，只有 metgrid 文件且首帧没有 SST。不能将这些资料称为本轮 GFS 三路试验。
+[Windows 便携环境和命令](portable.md) · [Linux 基线与输入清单](native.md) · [平台工程预检](retrospective.md) · [海温物理响应](physics.md) · [补充开发样本](expansion.md)
+
+首次预检时本机缺少 WSL 发行版和 WRF/WPS 可执行文件。现已在 D 盘准备独立运行环境，详见[原生运行记录](native.md)。仓库 [SST 演示](../../../../src/ecodata/interface/wrf_runner.py) 只接受特定快照并运行 36 秒。W23 旧存档配套资料为 FNL，另存的 `v431_test_case.tar.gz` 实际起报为 2019-09-04 12 UTC，只有 metgrid 文件且首帧没有 SST。不能将这些资料称为本轮 GFS 三路试验。
 
 后续按[协作要求](../../../../协作需求.md)在具备 [WRF/WPS 编译与运行环境](https://www2.mmm.ucar.edu/wrf/users/wrf_users_guide/build/html/compiling.html) 的 Linux 主机上预先选定新沿海过程。先运行 [GFS](https://gdex.ucar.edu/datasets/d084001/) 原始海温基线。固定其余输入，逐时核对 met_em、wrfinput 和起报帧，再运行固定对照和真实交付对照。只有原生输出、实测配对、独立性和实际海温写入证据齐全才进入正式计数。
 
-[三路起报海温核对](readback.md)提供单源、固定、平台交付三套文件的回读命令及失败判定。脚本只核对起报快照。新增读取器已解析三份真实存档初始场和两份对应起报帧，记录见本地 `pairs04/archive_snapshot_check.json`。两个 WRF 测试文件共 21 项通过。目前只有小型测试文件覆盖完整三路核对，尚无真实三路文件可验。
+[三路起报海温核对](readback.md)提供单源、固定、平台交付三套文件的回读命令及失败判定。该脚本只核对起报快照。读取器已解析三份真实存档初始场和两份对应起报帧，记录见本地 `pairs04/archive_snapshot_check.json`。仍缺通过正式准入的前日产品，不能以同日离线试验替代。存档、驱动、回读、物理诊断和便携环境的离线测试共 33 项通过。
 
 ## 复现
 
@@ -39,5 +43,5 @@ Windows 本机 `wsl --list --verbose` 未列出已安装的 Linux 发行版。PA
 ```powershell
 python tools/downstream/wrf_archive.py --source $Source --out $Out
 python tools/downstream/wrf_plot.py "$Out/station_pairs.csv" "$Out/archive.svg"
-python -m pytest tests/test_downstream_wrf_archive.py tests/test_downstream_wrf_readback.py
+python -m pytest tests/test_downstream_wrf_archive.py tests/test_downstream_wrf_readback.py tests/test_downstream_wrf_gfs.py tests/test_downstream_wrf_retro.py
 ```
