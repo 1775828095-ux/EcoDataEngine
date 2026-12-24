@@ -79,7 +79,7 @@ def time_slice(ds, start):
     return slice(offset, offset + 24)
 
 
-def grid_cells(ds, sites):
+def grid_cells(ds, sites, *, subset=False):
     """CAMx 7.20 lcpgeo.f90 uses a 6370 km sphere. Origin is the SW corner."""
     a = ds.attrs
     if (a.get("GDTYP"), a.get("CPROJ")) != (2, 2) or a.get("XCENT") != a.get("P_GAM"):
@@ -107,8 +107,10 @@ def grid_cells(ds, sites):
     cols = np.floor((np.array(x) - a["XORIG"]) / a["XCELL"]).astype(int)
     rows = np.floor((np.array(y) - a["YORIG"]) / a["YCELL"]).astype(int)
     outside = (cols < 0) | (cols >= a["NCOLS"]) | (rows < 0) | (rows >= a["NROWS"])
-    if outside.any():
+    if outside.any() and not subset:
         raise ValueError(f"Stations outside CAMx grid: {sites.site[outside].tolist()}")
+    if subset:
+        sites, rows, cols = sites.loc[~outside], rows[~outside], cols[~outside]
     mapped = sites.assign(row_0=rows, col_0=cols, model_layer=1,
                           grid_lon=lon[rows, cols], grid_lat=lat[rows, cols])
     return mapped, {k: float(a[k]) for k in keys}
