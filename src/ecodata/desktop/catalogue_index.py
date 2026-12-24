@@ -50,6 +50,83 @@ def indexed(payload):
     return result, snapshot
 
 
+def compact_evidence(task):
+    """Group identical port checks and reference repeated evidence within one task."""
+    changed = False
+    protocol = task.get("graph_protocol") or {}
+    audit = protocol.get("registry_port_audit")
+    if audit and all(isinstance(row, dict) and "id" in row and "ids" not in row for row in audit):
+        groups = []
+        previous = None
+        for row in audit:
+            check = {k: v for k, v in row.items() if k != "id"}
+            text = encode(check)
+            if text != previous:
+                groups.append(dict(check, ids=[]))
+                previous = text
+            groups[-1]["ids"].append(row["id"])
+        if len(groups) < len(audit):
+            protocol["registry_port_audit"] = groups
+            changed = True
+    seen = {}
+    for index, trial in enumerate(task.get("development_trials") or ()):
+        if isinstance(trial, dict) and trial.get("blocked_comparison"):
+            key = encode(trial["blocked_comparison"])
+            first = seen.setdefault(key, index)
+            if index != first and len(key) > 256:
+                trial["blocked_comparison"] = {"same_as": f"development_trials[{first}].blocked_comparison"}
+                changed = True
+    return changed
+
+
+def compact_request(body):
+    """Only compress the already bounded public request. Never change the local plan."""
+    envelope = json.loads(body)
+    system, user = envelope["messages"]
+    payload = json.loads(user["content"])
+    field = "algorithms" if payload["stage"] == "registered_graph" else "shared_algorithm_catalogue"
+    catalogue = payload.get(field)
+    if not isinstance(catalogue, dict) or not catalogue or not all(isinstance(r, dict) for r in catalogue.values()):
+        return body
+
+    if "contract_definitions" not in payload:
+        # Full-catalogue stages must retain every field and never require an extra call.
+        occurrences, definitions = {}, {}
+        for row in catalogue.values():
+            for key in ("input_ports", "output_port", "parent_bindings", "sample_requirements",
+                        "input_contract", "output_contract", "parameter_json_schema"):
+                value = row.get(key)
+                if not isinstance(value, (list, dict)):
+                    continue
+                text = encode(value)
+                if len(text) > 64:
+                    occurrences.setdefault(text, []).append((row, key))
+        for fields in occurrences.values():
+            if len(fields) < 2:
+                continue
+            name = "p" + str(len(definitions))
+            row, key = fields[0]
+            definitions[name] = row[key]
+            for row, key in fields:
+                row[key] = {"$ref": name}
+        if definitions:
+            payload["contract_definitions"] = definitions
+            system["content"] += " 目录中含 $ref 的字段完整值见 contract_definitions 同名项，使用前请还原。"
+
+    if payload["stage"] in {"station_proposal", "recommendation", "bayesian_revision"}:
+        changed = compact_evidence(payload)
+        for task in payload.get("tasks", ()):
+            changed |= compact_evidence(task)
+        if changed:
+            system["content"] += " registry_port_audit 中同一项检查适用于其 ids 中每个算法。development_trials 的引用下标在本任务内从 0 开始。"
+
+    # A task change need not invalidate the common catalogue prefix.
+    prefix = {key: payload.pop(key) for key in (field, "contract_definitions", "catalogue_sha256") if key in payload}
+    user["content"] = encode({**prefix, **payload})
+    compact = encode(envelope).encode()
+    return compact if len(compact) <= len(body) else body
+
+
 def expand(body, snapshot, ids):
     envelope = json.loads(body)
     system, user = envelope["messages"]

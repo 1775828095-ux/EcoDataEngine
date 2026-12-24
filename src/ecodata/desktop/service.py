@@ -778,6 +778,9 @@ def preview(summary, file=None, *, local_evidence=None):
         brief = dump(validation)
         if file is not None:
             Path(file).write_text(dump(bounded),encoding="utf8")
+    if stage in ALGORITHM_PROPOSAL_STAGES or snapshot:
+        from .catalogue_index import compact_request
+        body = compact_request(body)
     return Preview(stage,body,hashlib.sha256(body).hexdigest(),brief,snapshot)
 
 def verify_api_key(key):
@@ -814,7 +817,7 @@ def tool_turn(messages, tools, api_key=None, progress=None, *, attempts=None,tot
     body = json.dumps(dict(model='deepseek-flash', messages=messages, **({"tools": tools} if tools else {}),
         thinking=dict(type='disabled'), max_tokens=16384, stream=True,
         response_format=dict(type='json_object'),
-        stream_options=dict(include_usage=True)), ensure_ascii=False).encode('utf8')
+        stream_options=dict(include_usage=True)), ensure_ascii=False, separators=(',', ':')).encode('utf8')
     request = urllib.request.Request('https://api.deepseek.com/chat/completions', data=body,
         headers={'Authorization':'Bearer ' + key, 'Content-Type':'application/json'})
     opener = urllib.request.build_opener(NoRedirect(), APIHTTPSHandler(

@@ -477,8 +477,9 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
         target_model=summary['target_model'], input_kind='directory' if tools.root.is_dir() else 'archive_or_file',
         goal='识别数据、工程控制及依赖，按证据规划后续处理', classification_scope=scope,
         task_goal=summary.get('task_goal'),saved_input_context=saved_context, file_types=page(tools.file_cards),
-        task_requirements=summary.get('task_requirements', {})), ensure_ascii=False))]
+        task_requirements=summary.get('task_requirements', {})), ensure_ascii=False, separators=(',', ':')))]
     transcript = []
+    first_results = {}
     final = None
     calls = 0
     format_repair_requested=False
@@ -538,8 +539,15 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
                 response = tools.call(request['function']['name'], arguments)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 response = dict(ok=False, error=str(error))
-            messages.append(dict(role='tool', tool_call_id=request['id'],
-                content=json.dumps(response, ensure_ascii=False, default=str)))
+            content = json.dumps(response, ensure_ascii=False, default=str, separators=(',', ':'))
+            if response.get('ok') and len(content) > 256:
+                # Reference only a full, identical public result still in this conversation.
+                identity = (request['function']['name'], json.dumps(arguments, sort_keys=True), content)
+                first_id = first_results.setdefault(identity, request['id'])
+                if first_id and first_id != request['id']:
+                    content = json.dumps(dict(ok=True, same_result_as_tool_call_id=first_id,
+                        note='沿用该编号的完整结果，无需重读。'), ensure_ascii=False)
+            messages.append(dict(role='tool', tool_call_id=request['id'], content=content))
             transcript.append(dict(tool=request['function'], result=response))
             feedback(dict(batch=1, phase='file_tools', failure=None, rows=response,
                           notice=request['function']['name']))

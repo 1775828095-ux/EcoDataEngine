@@ -2,11 +2,12 @@
 from contextlib import contextmanager
 from http.client import HTTPSConnection, IncompleteRead, RemoteDisconnected
 import json
+import os
 import socket
 import ssl
 import tempfile
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +18,43 @@ TOTAL_TIMEOUT = 900
 ATTEMPTS = 3
 STAGES = {"file_classification":"文件分类", "decision":"资料判断", "recommendation":"算法推荐",
           "fusion_review":"融合复核", "output_check":"输出检查"}
+_call_lock = Lock()
+_calls = 0
+
+
+class CallBudgetExceeded(Exception):
+    """Stop a batch without treating the blocked call as a rejected candidate."""
+
+
+def _check_budget(*, reserve=False):
+    """Count requests at the transport boundary, including tool turns and retries."""
+    global _calls
+    with _call_lock:
+        cap = os.getenv("ECODATA_DS_MAX_CALLS")
+        if cap is not None:
+            if not cap.isascii() or not cap.isdecimal():
+                raise CallBudgetExceeded("ECODATA_DS_MAX_CALLS 必须是非负整数，已阻止 DeepSeek 请求。")
+            if _calls >= int(cap):
+                raise CallBudgetExceeded(f"已达到本进程 DeepSeek 调用上限（ECODATA_DS_MAX_CALLS={cap}），已阻止请求。")
+        if reserve:
+            _calls += 1
+        return _calls
+
+
+def _log_usage(stage, call, reply):
+    path = os.getenv("ECODATA_DS_USAGE_LOG")
+    if not path or path.startswith((r"\\", "//")):
+        return
+    usage = reply.get("usage") if isinstance(reply, dict) else None
+    allowed = {"prompt_tokens", "completion_tokens", "total_tokens",
+               "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"}
+    counts = {k:v for k,v in usage.items() if k in allowed and type(v) is int and v >= 0} if isinstance(usage, dict) else {}
+    try:
+        with _call_lock, Path(path).open("a", encoding="utf8") as log:
+            log.write(json.dumps(dict(stage=stage, call=call, usage=counts)) + "\n")
+    except (OSError, ValueError, TypeError):
+        # A local logging issue must never trigger another paid request.
+        pass
 
 
 class ConnectTimeout(TimeoutError):
@@ -182,16 +220,20 @@ def fetch(request, opener, stage, digest, progress, *, attempts=None,total_timeo
     for attempt in range(1,limit+1):
         connected = False
         started = time.monotonic()
+        call = reply = None
         try:
             with waiting(progress,stage,attempt,attempt_limit=limit) as update:
+                call = _check_budget(reserve=True)
                 with opener.open(request,timeout=CONNECT_TIMEOUT) as response:
                     connected = True
                     update("已连接，等待思考结果")
                     if total_timeout is not None:
                         sock=getattr(getattr(getattr(response,'fp',None),'raw',None),'_sock',None)
                         if sock is not None:sock.settimeout(min(READ_TIMEOUT,total_timeout))
-                        return read_reply(response,update,total_timeout=total_timeout)
-                    return read_reply(response,update)
+                        reply = read_reply(response,update,total_timeout=total_timeout)
+                    else:
+                        reply = read_reply(response,update)
+                    return reply
         except urllib.error.HTTPError as error:
             retry = error.code in {429,500,502,503,504}
             message = f"官网返回 HTTP {error.code}"
@@ -206,6 +248,10 @@ def fetch(request, opener, stage, digest, progress, *, attempts=None,total_timeo
             record_failure(stage,digest,attempt,time.monotonic()-started,error,message)
             if not retry or attempt==limit:
                 raise ValueError(f"DeepSeek {message}；共尝试 {attempt} 次，耗时 {time.monotonic()-overall:.1f} 秒。") from None
+        finally:
+            if call is not None:
+                _log_usage(stage, call, reply)
+        _check_budget()
         delay = attempt*2
         progress(f"DeepSeek {message} · {delay} 秒后自动重试（第 {attempt+1}/{ATTEMPTS} 次）")
         time.sleep(delay)
