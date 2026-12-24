@@ -62,5 +62,7 @@ def review_response(candidate, background, references, variable):
 def enforce_response(gate, candidate, background, references, variable):
     response = review_response(candidate, background, references, variable)
     gate['precipitation_response'] = response
-    if gate['recommended'] and not all(v['passed'] for v in response.values()):
-        gate.update(status='PRECIPITATION_OCCURRENCE_DEGRADED', recommended=False)
+    if (gate['recommended'] or gate.get('candidate_trial_available') or gate.get('status') == 'TRIAL_AVAILABLE') and not all(
+            v['passed'] for v in response.values()):
+        gate.update(status='PRECIPITATION_OCCURRENCE_DEGRADED', recommended=False,
+                    decision='KEEP_BASELINE', candidate_trial_available=False, accuracy_recommended=False)

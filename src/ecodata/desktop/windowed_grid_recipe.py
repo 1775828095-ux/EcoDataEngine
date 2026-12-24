@@ -414,7 +414,8 @@ def review(scan, task, steps, *, independent=False):
             return group, metrics, failure
 
         unit = "withheld_spatial_block" if a.times is None else "withheld_time_and_spatial_block"
-        report=recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,seed=task.get('window_trial_seed'))
+        report = recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,
+                                     seed=task.get("window_trial_seed"), paired=True)
         if graph is not None:report.update(evaluated_graph=graph,graph_execution=traces)
         return report
 
@@ -448,6 +449,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
                 outputs[key], _ = window_algorithm_graph(
                     registry, graph, task, a, frame_affine, t, left, right, other_grid=b)
         return outputs
+    from ecodata.algorithms.environment_features import discovery_frames, panel_positions, grid_signals
+    discover = discovery_frames(days, sealed)
     rows, references, dates, seals, pixels = [], [], [], [], []
     for index, ((t, _), (left, right)) in enumerate(zip(times, pairs, strict=True)):
         inputs = [reconstruction_grid_input(x, affine, a.crs, method) for x in (left, right)]
@@ -455,13 +458,13 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         rng = np.random.default_rng(index)
         size = min(64, left.size)
         positions = rng.integers(np.arange(size)*left.size//size, np.arange(1,size+1)*left.size//size)
-        selected = np.isfinite(left.flat[positions])
-        positions = positions[selected]
+        positions = panel_positions(inputs, left, positions, discover[index], task["quantity"], task["unit"])
         if not len(positions):
             raise ValueError("缩尺度参考样本不足")
         first, second = inputs
         rows.append(build_observable_pair_frame(first.flat[positions],second.flat[positions],
-            extra=grid_features(positions,left.shape,a.times[t],affine)))
+            extra={**grid_features(positions,left.shape,a.times[t],affine),
+                   **grid_signals(first, second, positions, task["quantity"], task["unit"])}))
         references.extend(left.flat[positions])
         dates.extend([days[index].isoformat()] * len(positions))
         seals.extend([sealed[index]] * len(positions))
@@ -512,7 +515,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         for start in range(0,len(valid),65536):
             pos = valid[start:start+65536]
             features = build_observable_pair_frame(left.flat[pos],right.flat[pos],
-                extra=grid_features(pos,left.shape,a.times[t],current_affine))
+                extra={**grid_features(pos,left.shape,a.times[t],current_affine),
+                       **grid_signals(left, right, pos, task["quantity"], task["unit"])})
             assigned, _ = assign_tree_candidates(tree, features)
             needed = set(assigned)-vals.keys()
             parents = {p for k in needed if k in mixes for p in mixes[k]["parents"]}

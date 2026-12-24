@@ -50,8 +50,13 @@ def predict_frozen(context, registry, graph, *, counts=None, extra=None):
             return cache[key]
         for start in range(0,len(indices),65536):
             ix = indices[start:start+65536]
+            features = extra(ix) if extra else {}
+            if graph.get("environment"):
+                from .environment_features import grid_signals
+                frames = [s.dataset[variable].values for s in context.sources]
+                features.update(grid_signals(*frames, ix, **graph["environment"]))
             assigned, _ = assign_tree_candidates(tree,build_observable_pair_frame(
-                a[ix],b[ix],extra=extra(ix) if extra else None))
+                a[ix],b[ix],extra=features))
             for key in set(assigned):
                 pos = ix[assigned==key]
                 if counts is not None:
@@ -78,6 +83,27 @@ def _validate(graph):
         if row['operation'] != 'source' and row['operation'] not in TIME_SEPARABLE:
             raise ValueError('Operation has no audited time-separability contract: '+row['operation'])
         pending.extend(row['parents'])
+
+
+_STORAGE_ATTRS = frozenset({"_FillValue", "missing_value", "scale_factor", "add_offset", "_Unsigned"})
+
+
+def _physical_attrs(var):
+    # netCDF4 masks and unpacks before execution. Never reinterpret decoded
+    # predictions using raw storage codes or bounds from a packed integer.
+    skip = _STORAGE_ATTRS
+    if any(key in var.ncattrs() for key in ("scale_factor", "add_offset", "_Unsigned")):
+        skip = skip.union({"valid_min", "valid_max", "valid_range"})
+    return {k: var.getncattr(k) for k in var.ncattrs() if k not in skip}
+
+
+def _field(var, left, right):
+    data = var[left:right]
+    if np.ma.isMaskedArray(data) and np.ma.is_masked(data):
+        if not np.issubdtype(data.dtype, np.floating):
+            data = data.astype(np.float64)
+        return data.filled(np.nan)
+    return np.asarray(data)
 
 
 def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
@@ -110,9 +136,14 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
     try:
         inputs = [netCDF4.Dataset(str(p)) for p in paths]
         for ds in inputs:
-            ds.set_auto_mask(False)
+            ds.set_auto_maskandscale(True)
         ref = inputs[0]
         arr = ref.variables[variable]
+        # Packed data and integer sources can produce fractional values.
+        # Keep simple unencoded floating-point deployments at their native precision.
+        dtype = (arr.dtype if np.issubdtype(arr.dtype, np.floating)
+                 and not any(k in arr.ncattrs() for k in ("scale_factor", "add_offset"))
+                 else np.float64)
         dims, shape = arr.dimensions, arr.shape
         if not dims or dims[0] != 'time' or any(d not in ref.variables for d in dims):
             raise ValueError('Explicit leading time and named dimension coordinates required')
@@ -121,7 +152,8 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
             if other.dimensions != dims or other.shape != shape:
                 raise ValueError('Sources must already have equal dimensions and shapes')
             for d in dims:
-                if not np.array_equal(ref.variables[d][:], ds.variables[d][:]):
+                axis = ds.variables[d][:]
+                if np.ma.is_masked(axis) or not np.array_equal(ref.variables[d][:], axis):
                     raise ValueError('Sources must already have identical coordinate arrays')
             for key in ('units','physical_variable','spatial_semantics','temporal_semantics'):
                 if not hasattr(arr,key) or getattr(arr,key) != getattr(other,key,None):
@@ -133,16 +165,17 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                 coord = dest.createVariable(d, ref.variables[d].dtype, (d,))
                 coord.setncatts({k:ref.variables[d].getncattr(k) for k in ref.variables[d].ncattrs() if k!='_FillValue'})
                 coord[:] = ref.variables[d][:]
-            target = dest.createVariable(variable, arr.dtype, dims,
+            target = dest.createVariable(variable, dtype, dims,
                 chunksizes=(min(block_frames,shape[0]),*shape[1:]), fill_value=False)
-            target.setncatts({k:arr.getncattr(k) for k in arr.ncattrs() if k!='_FillValue'})
+            target.setncatts(_physical_attrs(arr))
             for left in range(0,shape[0],block_frames):
                 right = min(left+block_frames,shape[0])
                 bundles = []
                 for i, ds in enumerate(inputs):
                     coords = {d:ds.variables[d][left:right] if d=='time' else ds.variables[d][:] for d in dims}
-                    data = xr.Dataset({variable:(dims,ds.variables[variable][left:right],
-                        {k:ds.variables[variable].getncattr(k) for k in ds.variables[variable].ncattrs() if k!='_FillValue'})},coords=coords,
+                    field = ds.variables[variable]
+                    data = xr.Dataset({variable:(dims, _field(field, left, right), _physical_attrs(field))},
+                        coords=coords,
                         attrs={k:ds.getncattr(k) for k in ds.ncattrs()})
                     data.attrs.setdefault('source_id','source'+str(i))
                     bundles.append(EcoDataBundle(data))
@@ -160,14 +193,14 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                         t,y,x = np.unravel_index(pos,(right-left,*shape[1:]))
                         return dict(latitude=coords["lat"][y],longitude=coords["lon"][x],
                                     month=months[t],hour=hours[t])
-                values = np.asarray(predict_frozen(context,registry,graph,counts=counts,extra=extra),dtype=arr.dtype)
+                values = np.asarray(predict_frozen(context,registry,graph,counts=counts,extra=extra),dtype=dtype)
                 if values.shape != (right-left,*shape[1:]) or not np.isfinite(values).all():
                     raise ValueError('Incomplete/nonfinite frozen deployment output')
                 if (model_constraints or {}).get('nonnegative') and (values<0).any():
                     raise ValueError('Nonnegative output gate failed')
                 target[left:right] = values
                 dest.sync()
-                back = np.asarray(target[left:right])
+                back = _field(target, left, right)
                 if not np.array_equal(values,back):
                     raise ValueError('Complete slab readback differs')
                 digest.update(back.tobytes())

@@ -37,11 +37,14 @@ PUBLIC_AXES = {
 def plan_name(steps, family=None):
     from .recommendations import ALGORITHM_NAMES
 
+    rain_names = {"rain.occurrence_gated_blend": "降水干湿判别融合",
+                  "rain.disagreement_shrinkage": "降水分歧收缩融合",
+                  "rain.common_wet_shrinkage": "共同湿日降水融合"}
     single_names = {
         "spatial.residual_idw": "残差反距离权重校正",
         "spatial.blend": "同源估计加权组合",
     } if family == "SINGLE_SOURCE" else {}
-    return " + ".join(single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
+    return " + ".join(rain_names.get(step) or single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
                       for step in steps)
 
 
@@ -560,7 +563,20 @@ def cards(result, check):
                     baseline=mutation.get('baseline_final') or {}
                     review=mutation.get('recommendation_review')
                     has_product=bool(mutation.get('product'))
-                    recommended=bool(best) and has_product and (review is None or review['recommended'])
+                    delivered = (mutation.get("group_delivery") if has_product
+                                 and mutation.get("delivery_status") == "GROUP_POLICY_ACCEPTED" else None)
+                    if delivered:
+                        steps = delivered["steps"]
+                        family = delivered["family"]
+                        label = {"dynamic":"动态分组", "uniform":"统一方案", "fixed":"固定分层"}[delivered["kind"]]
+                        items.append(dict(task=entry["task"], title=f"{label} · {plan_name(steps, family)} · {mutation['station']}",
+                            source_type=FAMILY_NAMES.get(family, "来源待核验"), family=label, rank=1,
+                            selected=True, metrics=delivered["metrics"], methods=steps, steps=steps,
+                            parameters="", proxy=False, format_line=format_line, performed=True,
+                            selection_label="默认交付", selection_reference="独立确认期站点观测",
+                            selection_reason="分组规则与算法在确认前固定，已通过独立确认和交付复核。",
+                            reason="本次默认下载使用该方案。", audit=[f"默认文件 {delivered['default_file']}"]))
+                    recommended=not delivered and bool(best) and has_product and (review is None or review['recommended'])
                     retained=has_product and mutation.get('delivery_status')=='BASELINE_RETAINED'
                     confirmation=(f"后段复核 RMSE {final['RMSE']:.4g}；背景对照 {baseline['RMSE']:.4g}；样本 {final['denominator']}（不参与选型）"
                         if 'RMSE' in final and 'RMSE' in baseline else '后段复核未完成')
@@ -596,7 +612,7 @@ def cards(result, check):
                     algorithm = plan_name(operations, source_family) if operations else "未取得算法记录"
                     items.append(dict(task=entry['task'],title=f"{algorithm} · {mutation.get('station', '')}".strip(' ·'),
                         source_type=source_type if best else "",
-                        family='实际数值变异',rank=1,selected=recommended,metrics=metrics,methods=operations,steps=operations,
+                        family='实际数值变异',rank=2 if delivered else 1,selected=recommended,metrics=metrics,methods=operations,steps=operations,
                         parameters='',proxy=False,format_line=format_line,performed=bool(mutation.get('product')),audit=audit,
                         selection_reason='从已注册且契约相容的算法生成图，以真实验证误差选型；不是全局最优保证。',
                         selection_reference='隔离的中段验证观测',reason=reason))
@@ -786,13 +802,16 @@ def selection_summaries(items, failures, recommendations, *, result=None):
         g_rmse=(three_way.get('global_best') or {}).get('RMSE')
         f_rmse=(three_way.get('fixed_stratum') or {}).get('RMSE')
         d_rmse=(three_way.get('dynamic_regime') or {}).get('RMSE')
-        verdict=regime.get('verdict')
+        verdict=regime.get('three_way_verdict', regime.get('verdict'))
         reason=(
             f"判定 {verdict}（规则来源 {regime.get('rule_origin', 'unknown')}）。"
             f"全局 RMSE={g_rmse:.4g}" if isinstance(g_rmse, (int, float)) else f"判定 {verdict}。"
         )
         if isinstance(f_rmse, (int, float)) and isinstance(d_rmse, (int, float)):
             reason += f"，固定分层 RMSE={f_rmse:.4g}，动态条件分群 RMSE={d_rmse:.4g}。"
+        if "daily_delivery" in regime:
+            verdict_status = regime.get("group_delivery_status", regime.get("verdict"))
+            reason += f" 三方比较仅用于对照，独立交付复核结果为 {verdict_status}。"
         wins=three_way.get('dynamic_block_wins_vs_global')
         if wins:
             reason += f" 独立分块胜率（vs全局）{wins}。"

@@ -444,8 +444,10 @@ def propose_honest_sklearn_tree(
 ) -> RegimeNode:
     """Fit a shallow scikit-learn DecisionTreeRegressor on discovery gain only.
 
-    Target predicted by the tree is ``L(baseline) - min_{c != baseline} L(c)``
-    (squared-error advantage), computed strictly inside ``discovery_mask``.
+    Each output is a candidate's paired advantage against the baseline.
+    Taking the best loss first hides switches between two equally good
+    specialists. Bounded contrasts are used only for proposing partitions.
+    Candidate ranking and all acceptance checks keep the original losses.
     Extracted splits are pure deployment-observable predicates.
     """
     cols = list(observable_features) if observable_features is not None else list(X_obs.columns)
@@ -465,8 +467,10 @@ def propose_honest_sklearn_tree(
         [(np.asarray(predictions[cid][idx], dtype=float) - y_disc) ** 2 for cid in candidate_order if cid != base],
         axis=1,
     )
-    gain = base_err - np.min(alt_errs, axis=1)
-    finite = np.isfinite(gain) & np.all(np.isfinite(x_disc), axis=1)
+    scale = base_err[:, None] + alt_errs
+    gain = np.divide(base_err[:, None] - alt_errs, scale,
+                     out=np.zeros_like(alt_errs), where=scale > 0)
+    finite = np.all(np.isfinite(gain) & np.isfinite(scale), axis=1) & np.all(np.isfinite(x_disc), axis=1)
     if finite.sum() < max(4, budget.min_leaf_samples * 2):
         best, _ = _best_candidate_on_mask(predictions, y_true, discovery_mask, candidate_order, baseline_id=base)
         return RegimeNode(node_id="sk_root", candidate_id=best, reason="sklearn_insufficient_discovery_points")
@@ -649,6 +653,7 @@ def prune_honest_tree(
     max_boundary_jump_ratio: float = 2.0,
     prune_on_boundary_jump: bool = True,
     rollback_base: str | None = None,
+    rain_local_search=None,
 ) -> tuple[RegimeNode, list[dict[str, Any]]]:
     """Bottom-up Athey & Imbens (2016) honest pruning on disjoint validation blocks."""
     blocks = np.asarray(block_ids, dtype=object)
@@ -658,6 +663,11 @@ def prune_honest_tree(
         if node.condition is None:
             return node.reason == "local_baseline_fallback"
         return has_rollback(node.left) or has_rollback(node.right)
+
+    def has_repair(node):
+        if node.condition is None:
+            return node.reason in {"local_baseline_fallback", "verified_safe_substitute"}
+        return has_repair(node.left) or has_repair(node.right)
 
     def distinct_leaf_candidates(node: RegimeNode) -> set[str | None]:
         if node.condition is None:
@@ -672,6 +682,13 @@ def prune_honest_tree(
         right_pruned = prune_node(node.right, mask & (~go_left))
 
         parent_id = node.candidate_id or next(iter(distinct_leaf_candidates(left_pruned)))
+        if rollback_base is not None and (
+            has_rollback(left_pruned) or has_rollback(right_pruned)
+            or left_pruned.reason == "verified_safe_substitute"
+            or right_pruned.reason == "verified_safe_substitute"
+            or (rain_local_search is not None and (has_repair(left_pruned) or has_repair(right_pruned)))
+        ):
+            parent_id = rollback_base
         if parent_id not in predictions:
             parent_id = next(iter(predictions))
 
@@ -689,26 +706,37 @@ def prune_honest_tree(
         right_mask = mask & (~go_left)
         left_blocks = int(len(np.unique(blocks[left_mask]))) if np.any(left_mask) else 0
         right_blocks = int(len(np.unique(blocks[right_mask]))) if np.any(right_mask) else 0
-        if (
-            left_blocks < budget.min_independent_units
-            or right_blocks < budget.min_independent_units
-            or int(left_mask.sum()) < budget.min_leaf_samples
-            or int(right_mask.sum()) < budget.min_leaf_samples
-        ):
-            return collapse(
-                "insufficient_independent_units",
-                {
-                    "left_blocks": left_blocks,
-                    "right_blocks": right_blocks,
-                    "required_blocks": budget.min_independent_units,
-                    "left_samples": int(left_mask.sum()),
-                    "right_samples": int(right_mask.sum()),
-                },
-            )
+        left_short = left_blocks < budget.min_independent_units or left_mask.sum() < budget.min_leaf_samples
+        right_short = right_blocks < budget.min_independent_units or right_mask.sum() < budget.min_leaf_samples
+        if left_short or right_short:
+            support = dict(left_blocks=left_blocks, right_blocks=right_blocks,
+                           required_blocks=budget.min_independent_units,
+                           left_samples=int(left_mask.sum()), right_samples=int(right_mask.sum()))
+            # A sparse branch may only reproduce the original input. Its few
+            # samples cannot qualify a fitted policy, or disqualify its sibling.
+            sparse = left_pruned if left_short else right_pruned
+            if (rain_local_search is None or rollback_base is None or left_short == right_short
+                    or not min(left_blocks, right_blocks) or sparse.condition is not None
+                    or sparse.candidate_id != rollback_base):
+                return collapse("insufficient_independent_units", support)
+            parent_id = rollback_base
+            support["unchanged_branch"] = sparse.node_id
+            pruned_log.append(dict(node_id=node.node_id, reason="sparse_branch_kept_at_baseline",
+                                   details=support))
 
         left_cands = distinct_leaf_candidates(left_pruned)
         right_cands = distinct_leaf_candidates(right_pruned)
         if len(left_cands | right_cands) <= 1:
+            if rain_local_search is not None:
+                # Compress identical decisions without restoring a rejected parent.
+                # Merging preserves all predictions; its ancestors still need validation.
+                winner = next(iter(left_cands | right_cands))
+                reason = ("local_baseline_fallback" if has_rollback(left_pruned) or has_rollback(right_pruned)
+                          else "verified_safe_substitute" if has_repair(left_pruned) or has_repair(right_pruned)
+                          else "same_winner_no_split_need")
+                pruned_log.append(dict(node_id=node.node_id, reason="same_winner_no_split_need",
+                                       details=dict(winner=winner)))
+                return RegimeNode(node_id=node.node_id, candidate_id=winner, reason=reason)
             return collapse("same_winner_no_split_need", {"winner": next(iter(left_cands | right_cands))})
 
         cand_tree = RegimeNode(
@@ -719,10 +747,20 @@ def prune_honest_tree(
             candidate_id=parent_id,
             reason=node.reason,
         )
-        split_pred, _, split_leaves = _policy_predictions(cand_tree, X_obs, predictions, mask)
+        split_pred, routed, split_leaves = _policy_predictions(cand_tree, X_obs, predictions, mask)
         parent_pred = predictions[parent_id]
-        split_m = _metrics_from_errors(split_pred, y_true, mask)
-        parent_m = _metrics_from_errors(parent_pred, y_true, mask)
+        contrast = mask
+        if rain_local_search is not None and parent_id == rollback_base:
+            # Unchanged rows contribute neither artificial block wins nor
+            # dilution of a supported sibling's gain. Audit all boundaries below.
+            contrast = mask & (routed != rollback_base)
+            if (contrast.sum() < budget.min_leaf_samples
+                    or np.unique(blocks[contrast]).size < budget.min_independent_units):
+                return collapse("insufficient_independent_units", {"changed_samples": int(contrast.sum())})
+        split_m = _metrics_from_errors(split_pred, y_true, contrast)
+        parent_m = _metrics_from_errors(parent_pred, y_true, contrast)
+        if rain_local_search is not None and min(split_m["count"], parent_m["count"]) != contrast.sum():
+            return collapse("incomplete_validation_coverage")
         if not math.isfinite(split_m["RMSE"]) or not math.isfinite(parent_m["RMSE"]):
             return collapse("non_finite_validation_metrics")
 
@@ -736,8 +774,8 @@ def prune_honest_tree(
         # Check block-level repeatability across independent validation blocks.
         block_wins = 0
         evaluated_blocks = 0
-        for blk in np.unique(blocks[mask]):
-            bmask = mask & (blocks == blk)
+        for blk in np.unique(blocks[contrast]):
+            bmask = contrast & (blocks == blk)
             if not (np.any(bmask & go_left) and np.any(bmask & (~go_left))):
                 # Only count blocks that genuinely support or contrast the parent, or check per-block RMSE change.
                 pass
@@ -872,7 +910,7 @@ def _cluster_paired_rmse_ci(
     }
 
 
-def representative_rows(mask, blocks, budget, seed):
+def representative_rows(mask, blocks, budget, seed, *, features=None):
     """Take a repeatable, balanced sample of independent units within one class."""
     rng = np.random.default_rng(seed)
     indices = np.flatnonzero(mask)
@@ -882,6 +920,16 @@ def representative_rows(mask, blocks, budget, seed):
     # Sort once, then shuffle within each unit and visit units in random order.
     order = np.argsort(units, kind="stable")
     cuts = np.flatnonzero(units[order][1:] != units[order][:-1]) + 1
+    from .environment_features import cover_events
+    per_unit = {"small": 4, "medium": 8, "large": 16}[budget.scale_tier]
+    target = min(len(indices), budget.trial_budget * 2 * per_unit)
+    # Algorithm trials are not days. A daily series may have just one
+    # observation per independent block. Fill the existing row budget first.
+    if len(cuts) + 1 == len(indices):
+        bands = np.array_split(order, target)
+        selected = indices[[rng.choice(band) for band in bands]]
+        rng.shuffle(selected)
+        return cover_events(selected, indices, features, blocks)
     groups = [rng.permutation(indices[group]) for group in np.split(order, cuts)]
     if budget.scale_tier == "small":
         rng.shuffle(groups)
@@ -890,7 +938,6 @@ def representative_rows(mask, blocks, budget, seed):
         # from each band; large runs expand the same nested panel in stages.
         bands = np.array_split(np.arange(len(groups)), min(len(groups), budget.trial_budget * 2))
         groups = [groups[int(rng.choice(band))] for band in bands]
-    per_unit = {"small": 4, "medium": 8, "large": 16}[budget.scale_tier]
     limit = min(len(groups), budget.trial_budget * 2)
     selected = []
     for depth in range(per_unit):
@@ -898,7 +945,53 @@ def representative_rows(mask, blocks, budget, seed):
         for group in groups[:limit]:
             if len(group) > depth:
                 selected.append(int(group[depth]))
-    return np.array(selected, dtype=int)
+    if len(selected) < 2 * budget.min_leaf_samples:
+        spare = np.setdiff1d(indices, selected, assume_unique=True)
+        selected.extend(rng.permutation(spare)[:target-len(selected)])
+    return cover_events(np.array(selected, dtype=int), indices, features, blocks)
+
+
+def development_panel(mask, blocks, budget, seed, features, *, paired=False):
+    """Separate rare-event profiling from the population used to estimate loss.
+
+    Paired station predictions are already evaluated. Small development pools
+    need no subsampling. For larger single-row blocks take equal-mass strata
+    in the observable input distribution, with a nested reserve. Dense grids
+    keep the bounded time/space queue and lazy frame execution.
+    """
+    from .environment_features import anchors
+
+    eligible = np.flatnonzero(mask)
+    if paired and len(eligible) < 500:
+        return eligible, eligible, eligible, "development_census"
+    planned = representative_rows(mask, blocks, budget, seed)
+    pilot = discovery_pilot(planned, budget)
+    method = "block_balanced"
+    if paired and len(planned) and len(np.unique(blocks[eligible])) == len(eligible):
+        for name in ("rain_level", "pollutant_level"):
+            if name not in features:
+                continue
+            values = features[name].to_numpy(dtype=float)[eligible]
+            if not np.isfinite(values).all() or np.ptp(values) == 0:
+                continue
+            # Equal-inclusion systematic sample, in rank order. Randomize ties
+            # before sorting, then interleave pilot and reserve strata.
+            rng = np.random.default_rng(seed)
+            order = rng.permutation(len(values))
+            ordered = eligible[order[np.argsort(values[order], kind="stable")]]
+            positions = ((np.arange(len(planned)) + rng.random()) * len(ordered) / len(planned)).astype(int)
+            draw = ordered[positions]
+            start = int(rng.integers(2))
+            parity = np.arange(len(draw)) % 2 == start
+            planned = np.r_[draw[parity], draw[~parity]]
+            pilot = discovery_pilot(planned, budget)
+            method = "equal_mass_intensity"
+            break
+    # Additional peaks describe the input and test risk. They never displace
+    # ordinary days or receive an extra vote in the RMSE ranking.
+    extra = anchors(features, eligible, 8)
+    profile = np.unique(np.r_[pilot, np.asarray(extra, dtype=int)])
+    return planned, pilot, profile, method
 
 
 def discovery_pilot(ordered_rows, budget):
@@ -954,6 +1047,8 @@ def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, bud
                 "right": visit(node.right, active & ~part, depth + 1, pending)})
         if not active.any() or remaining == 0:
             return node
+        # This mask is already sampled for the group. Do not inject
+        # extreme rows a second time when computing the ranking sent back.
         ix = representative_rows(active, blocks, budget, seed + len(log))
         losses = {cid: (values[ix] - truth[ix]) ** 2
                   for cid, values in predictions.items()}
@@ -1008,6 +1103,87 @@ def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, bud
     return visit(tree, mask, 0, 0), log
 
 
+def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, probes,
+                         base, uniform, peak_limit, budget, pruning, *,
+                         rain_local_search=None, candidate_order=None):
+    """Veto unresolved local harm before opening confirmation, including after pruning."""
+    from .group_optimization import _local_risk
+
+    def check(key, scope):
+        if key == base:
+            return {}
+        evidence = {}
+        for phase, panel in (("development", discovery | probes), ("validation", validation)):
+            mask = panel & scope
+            # Supplemental probes can veto a policy but never supply missing fit support.
+            support = mask & ~probes if rain_local_search is not None else mask
+            if (support.sum() < budget.min_leaf_samples or
+                    np.unique(blocks[support]).size < budget.min_independent_units):
+                evidence[phase] = dict(safe=False, reason="insufficient_support")
+            else:
+                evidence[phase] = _local_risk(preds[key][mask], preds[base][mask],
+                                               truth[mask], blocks[mask], peak_limit,
+                                               rain_local_search=rain_local_search)
+        return evidence
+
+    def safe(evidence):
+        return all(v["safe"] for v in evidence.values())
+
+    all_rows = discovery | probes | validation
+    evidence = check(uniform, all_rows)
+    fallback = uniform if safe(evidence) else base
+    audit = dict(uniform=uniform, uniform_review=evidence, fallback=fallback,
+                 extra_risk_rows=int(probes.sum()), local_vetoes=[])
+
+    def visit(node, scope):
+        if node.condition is None:
+            if node.candidate_id == base:
+                return node
+            tests = check(node.candidate_id, scope)
+            if safe(tests):
+                return node
+            audit["local_vetoes"].append(dict(group=node.node_id, candidate=node.candidate_id,
+                                               evidence=tests))
+            return RegimeNode(node_id=node.node_id, candidate_id=base, reason="local_baseline_fallback")
+        side = evaluate_condition(X, node.condition)
+        return node.model_copy(update=dict(left=visit(node.left, scope & side),
+                                           right=visit(node.right, scope & ~side)))
+
+    if tree.condition is not None:
+        tree = visit(tree, all_rows)
+        if audit["local_vetoes"]:
+            # A veto changes the surface. Repeat validation and continuity
+            # against the original input, never search on the held labels.
+            tree, entries = prune_honest_tree(tree, X, preds, truth, blocks, validation,
+                                               budget=budget, rollback_base=base,
+                                               rain_local_search=rain_local_search, **pruning)
+            audit["repruned"] = entries
+    if tree.condition is None:
+        # Never resurrect a rejected local parent, even if it wins globally.
+        protected = tree.reason == "local_baseline_fallback"
+        if rain_local_search is not None and not protected:
+            from .group_optimization import rain_uniform_candidate
+            # A shared substitute has already displaced a risky winner locally.
+            # Test it on the pooled panels without reviving the rejected parent.
+            choices = ([base, tree.candidate_id] if tree.reason == "verified_safe_substitute"
+                       else candidate_order or [base, uniform])
+            fallback, review = rain_uniform_candidate(
+                preds, choices, truth, blocks, discovery, validation,
+                probes, base, budget, peak_limit, rain_local_search,
+                pruning.get("min_relative_gain", .01), pruning.get("min_block_win_fraction", .5))
+            audit.update(fallback=fallback, uniform_search=review)
+        selected = base if protected else fallback
+        if rain_local_search is not None:
+            audit["fallback"] = selected
+        audit.update(collapsed_from=tree.candidate_id, selected=selected,
+                     reason="local_veto" if protected else
+                            "uniform_risk" if rain_local_search is not None and selected == base else
+                            "uniform_verified" if selected == uniform else
+                            "verified_safe_substitute" if selected != base else "uniform_risk")
+        tree = RegimeNode(node_id=tree.node_id, candidate_id=selected, reason=audit["reason"])
+    return tree, audit
+
+
 def run_dynamic_regime_workflow(
     X_obs: pd.DataFrame,
     predictions: dict[str, np.ndarray],
@@ -1032,13 +1208,19 @@ def run_dynamic_regime_workflow(
     discovery_sample=None,
     discovery_reserve=None,
     adaptive_sampling: bool = False,
+    discovery_probes=None,
     independent_groups: bool = False,
     local_peak_limit: float | None = None,
+    rain_local_search: dict[str, float] | None = None,
+    graph_trials=None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Execute the full honest dynamic regime selection & 3-way confirmation benchmark."""
     if not predictions:
         raise ValueError("At least one candidate algorithm prediction array is required")
+    if rain_local_search is not None and (
+            not independent_groups or respect_explicit_leaves or local_peak_limit is None):
+        raise ValueError("Rain search requires independently validated groups and a peak limit")
     n = len(X_obs)
     y_arr = np.asarray(y_true, dtype=float)
     blocks = np.asarray(block_ids, dtype=object)
@@ -1061,6 +1243,12 @@ def run_dynamic_regime_workflow(
         ledger.assert_unexposed(conf_fp)
 
     disc_mask = splits["discovery"]
+    probes = np.zeros(n, dtype=bool)
+    if discovery_probes is not None:
+        idx = np.asarray(discovery_probes, dtype=int)
+        if idx.ndim != 1 or (idx < 0).any() or (idx >= n).any() or not disc_mask[idx].all():
+            raise ValueError("Risk probes must stay inside discovery blocks")
+        probes[idx] = True
     if discovery_sample is not None:
         sampled_mask = np.asarray(discovery_sample, dtype=bool)
         if sampled_mask.shape != disc_mask.shape or not sampled_mask.any() or np.any(sampled_mask & ~disc_mask):
@@ -1074,6 +1262,20 @@ def run_dynamic_regime_workflow(
             raise ValueError("Discovery reserve must contain the pilot and stay inside discovery blocks")
     val_mask = splits["honest_validation"]
     conf_mask = splits["confirmation"]
+    requested_mask = disc_mask.copy()
+    if independent_groups and adaptive_sampling and discovery_sample is not None:
+        # Top up before observing any scores. An initial tie or a single
+        # winner on an undersized sample is not a decision to stop.
+        deficit = 2 * budget.min_leaf_samples - int(disc_mask.sum())
+        units = np.unique(blocks[disc_mask])
+        if deficit > 0 or len(units) < budget.min_independent_units:
+            remaining = pool_mask & ~disc_mask
+            extra = representative_rows(remaining, blocks, budget, seed + 1)
+            unseen = ~np.isin(blocks[extra], units)
+            extra = np.r_[extra[unseen], extra[~unseen]]
+            count = max(deficit, budget.min_independent_units - len(units))
+            disc_mask = disc_mask.copy()
+            disc_mask[extra[:count]] = True
 
     # Build/validate dynamic candidate tree using ONLY observable features + discovery split.
     if proposed_tree is not None:
@@ -1149,18 +1351,34 @@ def run_dynamic_regime_workflow(
         respect_explicit_leaves=respect_explicit_leaves,
     )
     local = dict(groups=[],recipes={})
+    uniform_candidate, uniform_review = None, {}
     if independent_groups and not respect_explicit_leaves:
         from .group_optimization import optimize
+        supplied_predictions = predictions
         predictions = dict(predictions)
         if fitted_tree.condition is None and proposed_tree is not None:
             fitted_tree = propose_honest_sklearn_tree(
                 X_obs,predictions,y_arr,disc_mask,observable_features=obs_cols,
                 baseline_id=base,budget=budget,seed=seed)
+        if rain_local_search is not None:
+            # Capture original support before a rollback or prune can merge
+            # a problematic region into another. Never rank local trial IDs.
+            from .group_optimization import development_uniform_review
+            regions = [(leaf.node_id, mask) for leaf, mask in
+                       _discovery_leaves(fitted_tree, X_obs, disc_mask | probes | val_mask)]
+            uniform_candidate, uniform_review = development_uniform_review(
+                predictions, candidate_order, y_arr, blocks, disc_mask, val_mask,
+                probes & ~disc_mask, regions, base, budget, local_peak_limit, rain_local_search,
+                min_relative_gain, min_block_win_fraction)
         if fitted_tree.condition is not None:
             fitted_tree,local = optimize(fitted_tree,X_obs,predictions,y_arr,blocks,
                                         disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction,
-                                        peak_limit=local_peak_limit)
-    rollback_base = base if local.get("local_repair") else None
+                                        peak_limit=local_peak_limit, rain_local_search=rain_local_search,
+                                        discovery_probes=probes & ~disc_mask, graph_trials=graph_trials)
+            for entry in local["groups"]:
+                for key in entry.get("trial_keys", ()):
+                    supplied_predictions[key] = predictions[key]
+    rollback_base = base if local.get("local_repair") or rain_local_search is not None else None
     pruned_tree, pruned_log = prune_honest_tree(
         fitted_tree,
         X_obs,
@@ -1174,6 +1392,7 @@ def run_dynamic_regime_workflow(
         max_boundary_jump_ratio=max_boundary_jump_ratio,
         prune_on_boundary_jump=prune_on_boundary_jump,
         rollback_base=rollback_base,
+        rain_local_search=rain_local_search,
     )
 
     # Also compute open-source sklearn baseline comparator when caller supplied external rules/tree.
@@ -1224,11 +1443,6 @@ def run_dynamic_regime_workflow(
         budget=budget,
         baseline_id=base,
     )
-    fixed_conf_pred = np.full(n, np.nan, dtype=float)
-    for idx in np.flatnonzero(conf_mask):
-        cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
-        fixed_conf_pred[idx] = predictions[cid][idx]
-
     # 3. Policy: Frozen Pruned Dynamic Regime Policy.
     if fallback_to_honest_sklearn_on_collapse and not local["groups"] and sklearn_pruned.condition is not None:
         # Strict validation-only comparison (never inspect conf_mask for selection).
@@ -1250,7 +1464,7 @@ def run_dynamic_regime_workflow(
                          len(np.unique(blocks[subset])) >= budget.min_independent_units)
             selected = leaf.candidate_id
             checks = []
-            if added_mask.any():
+            if added_mask.any() and (rain_local_search is None or (subset & added_mask).any()):
                 for panel in (initial_mask, added_mask):
                     use = subset & panel
                     checks.append(_best_candidate_on_mask(
@@ -1268,10 +1482,14 @@ def run_dynamic_regime_workflow(
                 stable = supported and all(w == selected for w in checks)
             stability.append(dict(leaf=leaf.node_id, rows=int(subset.sum()), winners=checks, stable=bool(stable)))
         if not all(item["stable"] for item in stability):
+            # Supplied node labels need not be unique. Match by traversal order.
             unstable = {item["leaf"] for item in stability if not item["stable"]}
+            checks_by_leaf = iter(stability)
             def fallback(node):
                 if node.condition is None:
-                    if node.node_id not in unstable:
+                    stable = (next(checks_by_leaf)["stable"] if rain_local_search is not None
+                              else node.node_id not in unstable)
+                    if stable:
                         return node
                     pruned_log.append(dict(node_id=node.node_id,reason="insufficient_or_unstable_discovery"))
                     if rollback_base is not None:
@@ -1284,8 +1502,35 @@ def run_dynamic_regime_workflow(
                 pruned_tree,X_obs,predictions,y_arr,blocks,val_mask,budget=budget,
                 min_relative_gain=min_relative_gain,min_block_win_fraction=min_block_win_fraction,
                 max_boundary_jump_ratio=max_boundary_jump_ratio,prune_on_boundary_jump=prune_on_boundary_jump,
-                rollback_base=rollback_base)
+                rollback_base=rollback_base, rain_local_search=rain_local_search)
             pruned_log.extend(extra_log)
+    freeze_review = {}
+    ungated_tree = pruned_tree
+    if independent_groups and not respect_explicit_leaves and local_peak_limit is not None:
+        pruning = dict(min_relative_gain=min_relative_gain, min_block_win_fraction=min_block_win_fraction,
+                       max_boundary_jump_ratio=max_boundary_jump_ratio,
+                       prune_on_boundary_jump=prune_on_boundary_jump)
+        pruned_tree, freeze_review = _guard_frozen_groups(
+            pruned_tree, X_obs, predictions, y_arr, blocks, disc_mask, val_mask,
+            probes & ~disc_mask, base, global_best_id, local_peak_limit, budget, pruning,
+            rain_local_search=rain_local_search, candidate_order=candidate_order)
+        pruned_log.extend(freeze_review.get("repruned", []))
+    # Freeze the alternative before reading any sealed losses. A multi-leaf tree
+    # that happens to take one path on confirmation is never recast as uniform.
+    frozen_uniform = (pruned_tree.candidate_id if rain_local_search is not None
+                      and pruned_tree.condition is None and pruned_tree.candidate_id != base else None)
+    daily_delivery = None
+    if rain_local_search is not None and independent_groups and fixed_strata is not None and not respect_explicit_leaves:
+        from .rain_delivery import freeze_policy
+        daily_delivery = freeze_policy(
+            X_obs, predictions, np.where(conf_mask, np.nan, y_arr), blocks, disc_mask, val_mask, base, budget,
+            pruned_tree, uniform_candidate, regions, candidate_order, strata, rain_local_search,
+            local_peak_limit, min_relative_gain, min_block_win_fraction, max_boundary_jump_ratio,
+            confirmation=conf_mask)
+    fixed_conf_pred = np.full(n, np.nan, dtype=float)
+    for idx in np.flatnonzero(conf_mask):
+        cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
+        fixed_conf_pred[idx] = predictions[cid][idx]
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 
@@ -1352,13 +1597,22 @@ def run_dynamic_regime_workflow(
         "budget": budget.model_dump(),
         "split_blocks": splits["block_counts"],
         "discovery_fit_rows": int(disc_mask.sum()),
-        "discovery_added_rows": int((disc_mask & ~pilot_mask).sum()),
+        "initial_partition": dict(origin=proposer_origin, split=raw_tree.condition is not None,
+                                  reason=raw_tree.reason, feature=raw_tree.condition.feature if raw_tree.condition else None),
+        "freeze_review": freeze_review,
+        "before_freeze_review": ungated_tree.model_dump(),
+        "discovery_added_rows": int((disc_mask & ~requested_mask).sum()),
+        "preflight_added_rows": int((pilot_mask & ~requested_mask).sum()),
         "discovery_stability": stability,
         "sampling_rounds": sampling,
         "supplement_rows": int(added_mask.sum()),
         "confirmation_fingerprint": conf_fp,
         "pruned_log": pruned_log,
         "frozen_tree": pruned_tree.model_dump(),
+        **({"daily_delivery": daily_delivery} if daily_delivery is not None else {}),
+        **({"frozen_uniform_candidate": frozen_uniform,
+            "development_uniform_candidate": uniform_candidate,
+            "development_uniform_review": uniform_review} if rain_local_search is not None else {}),
         "group_optimization": local,
         "active_candidates_on_confirmation": active_candidates,
         "global_best_candidate": global_best_id,

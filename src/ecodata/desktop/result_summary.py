@@ -71,6 +71,49 @@ def station_method(best, *, paired=False):
     return steps, family
 
 
+def station_group_delivery(report, station, filename):
+    """Only describe algorithms contributing to the approved file, not the initial graph."""
+    from ecodata.algorithms.rain_regimes import GATED, SHRUNK, WET_ONLY
+    steps = []
+    recipes = report.get("group_optimization", {}).get("recipes", {})
+    graphs = report.get("candidate_graphs", {})
+    counts = report["deployed_candidate_counts"]
+    source_key = report["candidate_graph_key"]
+    _, family = station_method(station["best"], paired=True)
+
+    def visit(key):
+        nonlocal family
+        if key == "original_background":
+            return
+        if key in recipes:
+            for parent in recipes[key]["parents"]:
+                visit(parent)
+            steps.append("spatial.blend")
+        elif key in (GATED, SHRUNK, WET_ONLY):
+            visit(source_key)
+            steps.append(key)
+            family = "MULTISOURCE"
+        elif key in graphs:
+            steps.extend(n["algorithm"] for n in graphs[key]["nodes"])
+        elif key == source_key:
+            steps.extend(report.get("candidate_steps") or (["spatial.idw"] if key == "idw" else [key]))
+            if key == "idw":
+                family = "MULTISOURCE"
+        else:
+            steps.append(key)
+
+    if source_key not in counts:
+        family = None
+    for key in counts:
+        visit(key)
+    if any(s.startswith("bias.prior_series_") or s.startswith("bias.xsdba_") for s in steps):
+        family = "MULTISOURCE"
+    return dict(default_file=filename, status="GROUP_POLICY_ACCEPTED",
+                kind=report.get("delivery_policy", {}).get("kind", "dynamic"),
+                metrics=report["confirmation_metrics"], steps=list(dict.fromkeys(steps)), family=family,
+                counts=counts, basis=report["reference_basis"])
+
+
 def candidate_options(result):
     """List scored candidates with a saved path for deploying the exact graph."""
     from .output_review import search_alignment, searches
@@ -102,7 +145,19 @@ def candidate_options(result):
             run = detail.get("mutation_search") or {}
             best = run.get("best") or {}
             default = run.get("product")
+            delivered = run.get("group_delivery")
+            if (delivered and default and Path(default).is_file() and scored_metrics(delivered.get("metrics", {}))
+                    and run.get("delivery_status") == "GROUP_POLICY_ACCEPTED"):
+                steps = delivered["steps"]
+                family = delivered["family"]
+                options.append(dict(task=f"{group['task']} · 站点 {run['station']}", key="approved_station_policy",
+                    rank=1, metrics=delivered["metrics"], steps=steps, title=plan_name(steps, family),
+                    source_type=FAMILY_NAMES.get(family, "来源待核验"), parameters={"counts":delivered["counts"]},
+                    selected=True, phase="station", reference_basis="HELD_STATION_OBSERVATIONS",
+                    product=default, default_product=default, trace=[dict(operation=op) for op in steps], trial=False))
             chosen = run.get("candidate_product") or default
+            if delivered and chosen == default:
+                continue
             review = run.get("recommendation_review") or {}
             if (not default or not chosen or not Path(chosen).is_file() or not Path(default).is_file()
                     or not scored_metrics(best.get("metrics") or {})
@@ -116,7 +171,7 @@ def candidate_options(result):
             if not steps:
                 continue
             options.append(dict(task=f"{group['task']} · 站点 {run['station']}", key=best["key"],
-                rank=1, metrics=score, steps=steps, title=plan_name(steps, family),
+                rank=2 if delivered else 1, metrics=score, steps=steps, title=plan_name(steps, family),
                 source_type=FAMILY_NAMES.get(family, "来源待核验"), parameters={},
                 selected=default == chosen, phase="station", reference_basis="HELD_STATION_OBSERVATIONS",
                 product=chosen, default_product=default, trace=best.get("trace", []),
