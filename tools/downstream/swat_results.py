@@ -172,6 +172,20 @@ def read_run(where, huc, arm, *, year=2019):
     return root, actual
 
 
+def gauge_observations(raw, site, year_days):
+    """Use the same immutable USGS days for solving and for the published comparison."""
+    obs = pd.read_csv(raw,dtype={"station_id":str},parse_dates=["date"]).set_index("date")
+    if (not obs.index.equals(year_days) or not obs.station_id.eq(site).all() or not obs.unit.eq("m3/s").all()
+            or not obs.eligible.isin([0,1]).all()):
+        raise ValueError("Wrong USGS gauge, dates or units")
+    ok = obs.eligible.eq(1)
+    if not (obs.loc[ok,"approval_status"].eq("Approved").all() and obs.loc[ok,"qualifier"].isna().all()):
+        raise ValueError("Unapproved or qualified flow")
+    if ok.sum() < 2 or not np.isfinite(obs.loc[ok,"flow_m3s"]).all():
+        raise ValueError("Insufficient or invalid eligible discharge")
+    return obs
+
+
 def score_basin(work, huc, binding=None, *, year=2019, verified_controls=None):
     year_days = pd.date_range(f"{year}-01-01", f"{year}-12-31")
     site, comid, channel = BASINS[huc] if binding is None else binding
@@ -182,13 +196,8 @@ def score_basin(work, huc, binding=None, *, year=2019, verified_controls=None):
     if ((meta["station_id"],int(meta["comid"]),meta["channel"],meta["huc8"]) != (site,comid,channel,huc)
             or meta["sha256"][raw.name] != digest(raw) or meta["external_recalls"]):
         raise ValueError("Unverified reference or upstream conditions")
-    obs = pd.read_csv(raw,dtype={"station_id":str},parse_dates=["date"]).set_index("date")
-    if (not obs.index.equals(year_days) or not obs.station_id.eq(site).all() or not obs.unit.eq("m3/s").all()
-            or not obs.eligible.isin([0,1]).all()):
-        raise ValueError("Wrong USGS gauge, dates or units")
+    obs = gauge_observations(raw, site, year_days)
     ok = obs.eligible.eq(1)
-    if not (obs.loc[ok,"approval_status"].eq("Approved").all() and obs.loc[ok,"qualifier"].isna().all()):
-        raise ValueError("Unapproved or qualified flow")
     pairs = pd.DataFrame(dict(eligible=ok.astype(int), observed=obs.flow_m3s.where(ok)))
     results, records, flows = [], [], {}
     def location(arm):

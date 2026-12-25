@@ -1,0 +1,45 @@
+{
+  "year": 2014,
+  "enrolled": 30,
+  "verified": 9,
+  "paired_days": 2263,
+  "status": {
+    "pending": 17,
+    "verified": 9,
+    "no_verified_gauge_series": 4
+  },
+  "controls": {
+    "single": {
+      "better": 1,
+      "tie": 5,
+      "worse": 3,
+      "min_delta_rmse_m3s": -0.021455152000084965,
+      "max_delta_rmse_m3s": 0.012818073438193522,
+      "rmse_better_but_peak_worse": 1
+    },
+    "fixed": {
+      "better": 3,
+      "tie": 2,
+      "worse": 4,
+      "min_delta_rmse_m3s": -1.1955828930477495,
+      "max_delta_rmse_m3s": 1.1710060455323967,
+      "rmse_better_but_peak_worse": 1
+    },
+    "uniform": {
+      "better": 2,
+      "tie": 3,
+      "worse": 4,
+      "min_delta_rmse_m3s": -2.1780118709193417,
+      "max_delta_rmse_m3s": 0.8615333618523096,
+      "rmse_better_but_peak_worse": 0
+    },
+    "candidate": {
+      "better": 3,
+      "tie": 3,
+      "worse": 3,
+      "min_delta_rmse_m3s": -0.06713328034328114,
+      "max_delta_rmse_m3s": 0.2851931937857195,
+      "rmse_better_but_peak_worse": 1
+    }
+  }
+}
