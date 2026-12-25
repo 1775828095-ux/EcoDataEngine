@@ -35,15 +35,25 @@ def versions(baseline):
     return actual
 
 
-def cohorts(previous, current):
+def cohorts(previous, current, intermediate=None):
     old, new = [], []
     prepare(previous, identities=old)
-    frames, metadata = prepare(current, year=2024, exclude=old, identities=new)
+    prior = {}
+    assert len(old) == 48
+    if intermediate is not None:
+        second = []
+        prepare(intermediate, year=2024, exclude=old, identities=second)
+        if len(second) != 48:
+            raise ValueError("The previous 2024 station panel has changed")
+        old.extend(second)
+        prior = dict(intermediate_sha256=digest(intermediate), excluded_2024=len(second))
+    year = 2024 if intermediate is None else 2025
+    frames, metadata = prepare(current, year=year, exclude=old, identities=new)
     for i in (0, 1):
         keys = {entry[i] for entry in new}
         assert len(keys) == len(new) and keys.isdisjoint(entry[i] for entry in old)
-    assert len(old) == 48 and len(new) == 3 * len(frames)
-    return frames, dict(metadata, excluded_2023=len(old), previous_sha256=digest(previous),
+    assert len(new) == 3 * len(frames)
+    return frames, dict(metadata, **prior, excluded_2023=48, previous_sha256=digest(previous),
                         source_sha256=digest(current), identity_overlap=0, coordinate_overlap=0)
 
 
@@ -101,9 +111,9 @@ def evaluate_arm(frames, mode, arm):
     return summary, rows
 
 
-def run(previous, current, output, baseline):
+def run(previous, current, output, baseline, intermediate=None):
     hashes = versions(baseline)
-    frames, manifest = cohorts(previous, current)
+    frames, manifest = cohorts(previous, current, intermediate)
     output.mkdir(exist_ok=True, parents=True)
     print(manifest, flush=True)
     variants = ["original"] if baseline else [*ARMS, "random", "balanced", "contrast"]
@@ -125,6 +135,7 @@ def run(previous, current, output, baseline):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, required=True)
+    parser.add_argument("--intermediate", type=Path, help="Also exclude the 2024 panel and evaluate 2025")
     parser.add_argument("--current", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--baseline", action="store_true", help="Use with original src on PYTHONPATH")
