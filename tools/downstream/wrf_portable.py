@@ -167,7 +167,8 @@ tar -cf /dev/vdd single fixed replacement
 """
 
 REVIEW = UPDATE.replace("single fixed replacement", "single fixed platform")
-STEPS = {"review": ("wrf_skin.sh", REVIEW), "single": ("wrf_d01.sh", SINGLE), "retro": ("wrf_retro.sh", RETRO),
+TRIAL = UPDATE.replace("single fixed replacement", "trial")
+STEPS = {"trial": ("wrf_skin.sh", TRIAL), "review": ("wrf_skin.sh", REVIEW), "single": ("wrf_d01.sh", SINGLE), "retro": ("wrf_retro.sh", RETRO),
          "update": ("wrf_skin.sh", UPDATE)}
 
 FINISH = """
@@ -180,14 +181,15 @@ exit "$rc"
 
 
 def seed(destination, source, mode):
-    if mode in ("review","update"):
-        third = "platform" if mode=="review" else "replacement"
+    if mode in ("review", "update", "trial"):
+        arms = {"review": ("single", "fixed", "platform"),
+                "update": ("single", "fixed", "replacement"), "trial": ("trial",)}[mode]
         stamp = f"{DAY[:4]}-{DAY[4:6]}-{DAY[6:]}"
         names = {"geo_em.d01.nc", "namelist.input", "namelist.wps", "exits.txt"}
         names.update(f"met_em.d01.{stamp}_{hour}:00:00.nc" for hour in ("00", "03"))
         names.update(f"{exe}.{ext}" for exe in ("geogrid", "ungrib", "metgrid")
                      for ext in ("log", "console"))
-        allowed = {f"{arm}/{name}" for name in names for arm in ("single", "fixed", third)}
+        allowed = {f"{arm}/{name}" for name in names for arm in arms}
         with tarfile.open(source/"seed.tar", "r:") as src, tarfile.open(
                 destination, "x", format=tarfile.GNU_FORMAT) as dest:
             for item in src:

@@ -1,0 +1,9 @@
+cycle,role,arm,reference,delta_K,delta_C,delta_m_s
+20230901,new_weather_process,platform,single,0.00000,0.00000,0.00000
+20230901,new_weather_process,platform,fixed,-0.90414,0.01077,0.01299
+20230901,new_weather_process,trial,single,0.31746,-0.00555,-0.00567
+20230901,new_weather_process,trial,fixed,-0.58668,0.00522,0.00732
+20231201,new_weather_process,platform,single,0.00000,0.00000,0.00000
+20231201,new_weather_process,platform,fixed,0.04623,-0.00764,-0.03448
+20231201,new_weather_process,trial,single,-0.14132,0.00619,0.02021
+20231201,new_weather_process,trial,fixed,-0.09509,-0.00145,-0.01427

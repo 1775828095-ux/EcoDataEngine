@@ -12,11 +12,11 @@ from time import sleep
 import requests
 
 if __package__:
-    from .wrf_cycle import DAY, START, REVIEW_DAYS
+    from .wrf_cycle import DAY, START, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS
 else:
-    from wrf_cycle import DAY, START, REVIEW_DAYS
+    from wrf_cycle import DAY, START, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS
 
-S3 = "s3.us-east-1.amazonaws.com" if DAY in {"20230930", "20231231", *REVIEW_DAYS} else "s3.amazonaws.com"
+S3 = "s3.us-east-1.amazonaws.com" if DAY in {"20230930", "20231231", *REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS} else "s3.amazonaws.com"
 SOURCE = f"https://noaa-gfs-bdp-pds.{S3}/gfs.{DAY}/00/atmos/gfs.t00z.pgrb2.0p25.f"
 _worker = local()
 LEVELS = (10, 15, 20, 30, 40, 50, 70, 100, 150, 200, 250, 300, 350, 400, 450, 500,

@@ -126,8 +126,10 @@ def verify(source, prepared, run, weather, out):
     verify_targets(raw,targets,support,run,weather,out,ARMS)
 
 
-def verify_targets(raw, targets, support, run, weather, out, arms, *, reviewed=False):
-    evidence = dict(scope="reviewed_SST_delivery" if "platform" in arms else "post_metgrid_diagnostic_only",
+def verify_targets(raw, targets, support, run, weather, out, arms, *, reviewed=False, trial_run=None):
+    if ("trial" in arms) != (trial_run is not None) or (trial_run is not None and reviewed):
+        raise ValueError("trial requires a separate diagnostic archive and cannot be marked adopted")
+    evidence = dict(scope="unadopted_trial_diagnostic" if trial_run else ("reviewed_SST_delivery" if "platform" in arms else "post_metgrid_diagnostic_only"),
                     reviewed_fusion=reviewed,
                     support=int(support.sum()), cases={}, issues=[])
     all_rows, metrics = [], []
@@ -136,7 +138,7 @@ def verify_targets(raw, targets, support, run, weather, out, arms, *, reviewed=F
     observations = baseline.site_observations(weather)
     pairs, _ = baseline.station_pairs(first[-1], weather, "single", observations=observations)
     for arm in arms:
-        data = baseline.files(run, arm)
+        data = baseline.files(trial_run if arm == "trial" else run, arm)
         met0, met3, real, t0, t3 = baseline.read_run(data)
         options = baseline.settings(data["namelist.output"])
         if (options != {"SST_UPDATE": 1, "SST_SKIN": 0}

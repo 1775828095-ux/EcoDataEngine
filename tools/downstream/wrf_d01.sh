@@ -6,9 +6,12 @@ ulimit -s unlimited
 case "${EDE_WRF_DAY:-20230331}" in
     20230331) month=03; day=31 ;;
     20230630) month=06; day=30 ;;
+    20230901) month=09; day=01 ;;
+    20231201) month=12; day=01 ;;
     20230930) month=09; day=30 ;;
     20231231) month=12; day=31 ;;
     20230417) month=04; day=17 ;;
+    20230517) month=05; day=17 ;;
     20231017) month=10; day=17 ;;
     20231117) month=11; day=17 ;;
     *) echo "Unregistered UTC cycle" >&2; exit 2 ;;
