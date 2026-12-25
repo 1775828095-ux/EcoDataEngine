@@ -117,11 +117,12 @@ The workbench can usually identify common datasets from their files and metadata
 
 ### Check what you can share before starting
 
-> **Check permissions for restricted data.** If a sample check fails, some tasks automatically send randomly perturbed copies of all values in authorized fields to DeepSeek in batches. Perturbation cannot guarantee anonymity. If you have permission to share only a small sample, keep these data out of online processing.
+> **Check permissions for restricted data.** The workbench does not automatically send a full copy when a sample check fails. If sample coverage is insufficient, some tasks offer **Add samples or review the full copy** in the check details. Check the fields and record count before approving. If you may share only a small sample, select **No** in **Review the full perturbed dataset**.
 
 - **Work locally.** Tasks that support local algorithms can run without a usable API key. Tasks that depend on online identification or recommendations may stop after some checks. For strictly offline work, check saved credentials, the `DEEPSEEK_API_KEY` environment variable and network settings. An empty key field does not rule out a stored key.
 - **Use online recommendations.** Once you have permission, follow the [illustrated connection steps](#deepseek). After verification, the workbench attempts to store the key in Windows Credential Manager. If saving fails, the current connection remains usable. You may need to enter the key again next time.
 - **Review what may be sent.** Clicking **Start automatic processing** can initiate requests. They may include file structure, field lists, project documentation excerpts, summary statistics, samples and summaries of output checks. Remove unrelated or sensitive material first. Computers configured to archive runs on GitHub may separately upload a run summary.
+- **Review additional data.** If you approve a full copy, the workbench sends all records for the selected fields to DeepSeek in batches. It adds random variation to continuous values, which cannot guarantee anonymity. Uploading native GeoTIFFs requires separate approval. These files retain location information.
 
 ### Three checks after receiving a recommendation
 
