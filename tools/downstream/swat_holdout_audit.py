@@ -66,9 +66,9 @@ def frozen_arms(frame, good, report, decision, year):
     return written, pd.Series(direct,index=dates), result.delivered
 
 
-def bind_transfer(frame, available, weather, data, decision):
-    """Keep donor identities and distances. Never expose 2020 reference to the model."""
-    days = pd.date_range("2020-01-01", "2020-12-31")
+def bind_transfer(frame, available, weather, data, decision, *, year=2020):
+    """Keep donor identities and distances. Never expose future reference to the model."""
+    days = pd.date_range(f"{year}-01-01", f"{year}-12-31")
     lat, lon, bg = background(weather,days)
     if lat != decision["lat"] or lon != decision["lon"]:
         raise ValueError("Weather station moved")

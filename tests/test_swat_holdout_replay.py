@@ -42,13 +42,15 @@ def test_application_labels_are_ignored_and_changed_donors_cannot_be_substituted
                   batch_review=dict(status="checked"),delivery_review=dict(recommended=True))
     first = frozen_arms(frame,good,report,meta,year)[0]
     assert (first.delivered==2.).all()
-    if year == 2019:
-        new = pd.DataFrame({"other":11.,"a":999.,"b":5.},index=pd.date_range("2020-01-01","2020-12-31"))
-        extended, good = bind_transfer(frame,good,src,new,meta)
-        frozen = frozen_arms(extended,good,report,meta,year)[0]
-        assert len(frozen.loc["2020"])==366
-        assert frozen.loc["2020"].eq(1.).all().all()
-        pd.testing.assert_frame_equal(frozen.loc[dates],first)
+    next_year = str(year+1)
+    new = pd.DataFrame({"other":11.,"a":999.,"b":5.},
+                       index=pd.date_range(next_year+"-01-01",next_year+"-12-31"))
+    kwargs = {} if year == 2019 else {"year":2015}
+    extended, good = bind_transfer(frame,good,src,new,meta,**kwargs)
+    frozen = frozen_arms(extended,good,report,meta,year)[0]
+    assert len(frozen.loc[next_year]) == len(new)
+    assert frozen.loc[next_year].eq(1.).all().all()
+    pd.testing.assert_frame_equal(frozen.loc[dates],first)
     frame.loc[dates.year == year,"observed"]=77.
     with pytest.raises(ValueError,match="leaked"):
         frozen_arms(frame,np.ones(len(frame),bool),report,meta,year)

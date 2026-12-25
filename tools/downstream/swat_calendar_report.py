@@ -114,10 +114,14 @@ def verify_native(archive, work, huc, lock, scores, audit):
             raise ValueError('Unexpected engine or incomplete native log')
 
 
-def export(work, year, output, archive=None):
+def export(work, year, output, archive=None, *, hucs=None):
     cohort = pd.read_csv(REFERENCE/'cases.csv', dtype=str)
     if len(cohort) != 30 or cohort.huc8.nunique() != 30 or cohort.station_id.nunique() != 30:
         raise ValueError("Unexpected cohort")
+    if hucs is not None:
+        if not hucs or len(set(hucs)) != len(hucs) or not set(hucs) <= set(cohort.huc8):
+            raise ValueError("Invalid diagnostic subset")
+        cohort = cohort.loc[cohort.huc8.isin(hucs)]
     scores, checks, status, series = [], [], [], {}
     for r in cohort.itertuples():
         h = r.huc8
@@ -200,10 +204,10 @@ def export(work, year, output, archive=None):
                                            encoding='utf8',newline='\n')
     comparisons.to_csv(output/'comparisons.csv',index=False,lineterminator='\n')
     print(pd.crosstab(comparisons.control,comparisons.result))
-    draw(comparisons,series,year,output)
+    draw(comparisons,series,year,output,enrolled=len(cohort))
 
 
-def draw(comparisons,series,year,output):
+def draw(comparisons,series,year,output,*,enrolled=30):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -215,7 +219,7 @@ def draw(comparisons,series,year,output):
               'candidate':'#729fad','delivered':'#00846b','observed':'#242425'}
     fig = plt.figure(figsize=(13, 4.1+3.5*len(examples)), layout='constrained')
     grid = fig.add_gridspec(1+len(examples),2)
-    fig.suptitle(f'SWAT+   /   {year}      ·      {len(deltas)} of 30 basins verified      ·      '
+    fig.suptitle(f'SWAT+   /   {year}      ·      {len(deltas)} of {enrolled} basins verified      ·      '
                  'Daily discharge RMSE, delivery minus control', fontsize=14)
     for i, arm in enumerate(('single','fixed')):
         ax = fig.add_subplot(grid[0,i])

@@ -107,12 +107,12 @@ def peak_diagnosis(valid, rain_delta):
     return result
 
 
-def flow_diagnoses(work, output, year, zones):
+def flow_diagnoses(work, output, year, zones, *, enrolled=30):
     table = load_table(output/"scores.csv")
     linked = load_table(output/"rain_vs_flow.csv")
     cases = load_table(output/"cases.csv")
     ready = cases[cases.status.eq("verified")]
-    if (cases.huc.duplicated().any() or cases.site.duplicated().any() or len(cases) != 30
+    if (cases.huc.duplicated().any() or cases.site.duplicated().any() or len(cases) != enrolled
             or not cases.year.eq(year).all() or not cases.status.isin(["verified","no_verified_gauge_series"]).all()
             or set(table.huc) != set(ready.huc) or set(linked.huc) != set(ready.huc)
             or linked.huc.duplicated().any()):
