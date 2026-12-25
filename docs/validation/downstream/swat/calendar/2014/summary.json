@@ -1,0 +1,26 @@
+{
+  "year": 2014,
+  "basins": 30,
+  "zones": 1161,
+  "approved": 43,
+  "direct": 42,
+  "changed": 4038,
+  "rejected_by_stage": {
+    "fewer_than_3_distinct_donors_within_60km": 100,
+    "no_reference_within_30km": 202,
+    "risk_or_occurrence": 53,
+    "regional_veto": 160,
+    "TRIAL_AVAILABLE": 69,
+    "GROUP_AUDIT_FAILED": 139,
+    "gain_not_verified": 138,
+    "no_plan_reached_screen": 238,
+    "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": 43,
+    "too_few_training_or_confirmation_days": 18,
+    "CONFIRMATION_FAILED": 1
+  },
+  "rebalanced": 264,
+  "accepted_gain": 35,
+  "accepted_loss": 6,
+  "accepted_missing": 2,
+  "refitted": true
+}

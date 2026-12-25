@@ -127,7 +127,7 @@ mount -t ext4 -o ro,noload /dev/vdb /base
 mkswap /dev/vde
 swapon /dev/vde
 cd /case
-mkdir -p single fixed replacement
+mkdir -p single fixed replacement platform
 tar -xf /dev/vdc
 export PATH=/base/pilot:$PATH
 export LD_LIBRARY_PATH=/base/pilot:/pilot

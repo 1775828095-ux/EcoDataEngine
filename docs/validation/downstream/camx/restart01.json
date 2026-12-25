@@ -1,0 +1,52 @@
+{
+  "case": "CAMx 7.40 master05",
+  "run_sha256": "c681940d7018966ca23c0f32bfa61b081a1ba029bcd8faafca22d98567bdf151",
+  "restart_sha256": "33d269173620311d27259b057cf8c8e7fe5221c74aa6c28be1e282d26178b86b",
+  "mass_sha256": "05783ca78107dccdfa9a21cdc86110e906e966f119374cc6a05a90c82b0f74b7",
+  "met_sha256": "912fd507dbfe837ef5ec6d3bb2f2016190d9c087b7e0bae02196433395197044",
+  "average_sha256": "5a4b390df2195cd611830c26d6a6b1fed7ca8d5accba9157853ae5db9c11e8cc",
+  "snapshot_utc": "2016-06-10T01:00:00+00:00",
+  "native_o3_unit": "umol m-3",
+  "restart_mol": 297197694782.077,
+  "native_mol": "2.9720E+11",
+  "station_windows": {
+    "development": {
+      "sites": 654,
+      "cells": 491,
+      "start_utc": "2016-06-09T23:00:00+00:00",
+      "end_utc": "2016-06-10T00:00:00+00:00",
+      "eligible_as_instantaneous": 0
+    },
+    "review": {
+      "sites": 248,
+      "cells": 165,
+      "start_utc": "2016-06-09T23:00:00+00:00",
+      "end_utc": "2016-06-10T00:00:00+00:00",
+      "eligible_as_instantaneous": 0
+    },
+    "evaluation": {
+      "sites": 237,
+      "cells": 178,
+      "start_utc": "2016-06-10T00:00:00+00:00",
+      "end_utc": "2016-06-10T01:00:00+00:00",
+      "eligible_as_instantaneous": 0
+    }
+  },
+  "hourly_baseline_vs_aqs": {
+    "sites": 237,
+    "cells": 178,
+    "observed_ppb": 47.09282700421941,
+    "model_ppb": 52.04616771531507,
+    "bias_ppb": 4.953340711095665,
+    "mae_ppb": 9.605770620112681,
+    "rmse_ppb": 12.185063614138636
+  },
+  "model_only_abs_endpoint_minus_hourly_ppb": {
+    "mean": 2.4614613622969213,
+    "median": 2.179950129103389,
+    "p95": 5.35986218306811,
+    "max": 10.348060493678716
+  },
+  "eligible_for_00_utc_initial_update": false,
+  "scope": "Later native snapshot only. Hourly AQS cannot verify instantaneous O3."
+}

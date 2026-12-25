@@ -1,0 +1,27 @@
+{
+  "year": 2020,
+  "basins": 30,
+  "zones": 1161,
+  "approved": 45,
+  "direct": 32,
+  "changed": 3282,
+  "rejected_by_stage": {
+    "regional_veto": 152,
+    "no_reference_within_30km": 164,
+    "fewer_than_3_distinct_donors_within_60km": 98,
+    "gain_not_verified": 127,
+    "no_plan_reached_screen": 250,
+    "TRIAL_AVAILABLE": 70,
+    "GROUP_AUDIT_FAILED": 154,
+    "risk_or_occurrence": 63,
+    "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": 45,
+    "collapsed": 1,
+    "too_few_training_or_confirmation_days": 35,
+    "CONFIRMATION_FAILED": 2
+  },
+  "rebalanced": 194,
+  "accepted_gain": 31,
+  "accepted_loss": 8,
+  "accepted_missing": 5,
+  "refitted": false
+}

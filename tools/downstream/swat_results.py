@@ -65,19 +65,20 @@ def discharge_path(root, comid, channel):
     return root/alias
 
 
-def flow(root, comid, channel, name):
+def flow(root, comid, channel, name, *, year=2019):
     """OBJECT.PRT uses daily volumes. Verify against the monthly channel rate in m³/s."""
+    run_days = RUN_DAYS if year == 2019 else pd.date_range(f"{year-3}-01-01", f"{year}-12-31")
     table = discharge_path(root, comid, channel)
     daily = rows(table)
     if daily[0][:7] != ["jday", "mon", "day", "yr", "name", "type", "flo"]:
         raise ValueError("Unexpected OBJECT.PRT header")
     values = []
-    for d, r in zip(RUN_DAYS, daily[1:], strict=True):
+    for d, r in zip(run_days, daily[1:], strict=True):
         if ([int(t) for t in r[:4]] != [d.timetuple().tm_yday,d.month,d.day,d.year] or
                 r[4:6] != ["chandeg",name]):
             raise ValueError("Wrong day or channel")
         values.append(float(r[6])/86400.)
-    daily_flow = pd.Series(values, index=RUN_DAYS)
+    daily_flow = pd.Series(values, index=run_days)
     if not np.isfinite(daily_flow).all() or daily_flow.min() < 0:
         raise ValueError("Invalid daily discharge")
     monthly = {}
@@ -99,7 +100,7 @@ def flow(root, comid, channel, name):
             if when in monthly or r[6] != name:
                 raise ValueError("Repeated or wrong channel")
             monthly[when] = float(r[j])
-    means = daily_flow.groupby([RUN_DAYS.year,RUN_DAYS.month]).mean()
+    means = daily_flow.groupby([run_days.year,run_days.month]).mean()
     if set(monthly) != set(means.index):
         raise ValueError("Monthly rate coverage")
     # Four significant digits in channel_sd_mon.txt.
@@ -125,7 +126,9 @@ def read_rain(root):
     return values
 
 
-def audit_weather(where, root, arm, plans, connected):
+def audit_weather(where, root, arm, plans, connected, *, year=2019):
+    run_days = RUN_DAYS if year == 2019 else pd.date_range(f"{year-3}-01-01", f"{year}-12-31")
+    year_days = run_days[run_days.year == year]
     used = read_rain(root)
     errors, changes, physical, exact = [], 0, 0, 0
     for zone, plan in plans.items():
@@ -133,20 +136,20 @@ def audit_weather(where, root, arm, plans, connected):
         if digest(source) != plan["sha256"]:
             raise ValueError("Unfrozen weather plan")
         plan_table = pd.read_csv(source, parse_dates=["date"]).set_index("date")
-        if not plan_table.index.equals(YEAR_DAYS):
+        if not plan_table.index.equals(year_days):
             raise ValueError("Incomplete weather plan")
         expected = plan_table[arm].to_numpy()
         base = plan_table.single.to_numpy()
         if arm == "delivered" and not plan["accepted"] and not np.array_equal(expected,base):
             raise ValueError("Rejected delivery")
         for d, val in enumerate(expected,1):
-            observed = used[(zone,2019,d)]
+            observed = used[(zone,year,d)]
             errors.append(abs(observed-val))
             if val != base[d-1]:
                 changes += 1
                 physical += int(zone in connected)
                 exact += int(observed != base[d-1])
-    if len(used) != len(plans)*len(RUN_DAYS) or not np.isfinite(errors).all() or max(errors) > .00051:
+    if len(used) != len(plans)*len(run_days) or not np.isfinite(errors).all() or max(errors) > .00051:
         raise ValueError(f"Model-side precipitation mismatch in {root}: max {max(errors)} mm")
     if exact != changes:
         raise ValueError("A planned precipitation change did not reach the model")
@@ -154,14 +157,14 @@ def audit_weather(where, root, arm, plans, connected):
                 max_rain_error_mm=max(errors))
 
 
-def read_run(where, huc, arm):
+def read_run(where, huc, arm, *, year=2019):
     manifest = json.loads((where/(arm+".json")).read_text(encoding="utf8"))
     key = manifest.get("reused",arm)
     actual = json.loads((where/(key+".json")).read_text(encoding="utf8"))
     root = where/key
     if (not manifest["success"] or manifest["arm"] != arm or manifest["huc"] != huc
             or not actual["success"] or actual["exit"] != 0 or actual["inputs"] != manifest["inputs"]
-            or actual["time_sim"] != ["0","2016","0","2019","0"]):
+            or actual["time_sim"] != ["0",str(year-3),"0",str(year),"0"]):
         raise ValueError("Missing successful matched solve")
     for filename, expected in {**actual["inputs"], **actual["outputs"]}.items():
         if digest(root/filename) != expected:
@@ -169,17 +172,18 @@ def read_run(where, huc, arm):
     return root, actual
 
 
-def score_basin(work, huc, binding=None):
+def score_basin(work, huc, binding=None, *, year=2019, verified_controls=None):
+    year_days = pd.date_range(f"{year}-01-01", f"{year}-12-31")
     site, comid, channel = BASINS[huc] if binding is None else binding
     where = work/"swat"/huc
     plan = json.loads((where/"policy/decisions.json").read_text(encoding="utf8"))
-    meta = json.loads((work/"usgs"/(site+".2019.reach.json")).read_text(encoding="utf8"))
-    raw = work/"usgs"/(site+".2019.csv")
+    meta = json.loads((work/"usgs"/(site+f".{year}.reach.json")).read_text(encoding="utf8"))
+    raw = work/"usgs"/(site+f".{year}.csv")
     if ((meta["station_id"],int(meta["comid"]),meta["channel"],meta["huc8"]) != (site,comid,channel,huc)
             or meta["sha256"][raw.name] != digest(raw) or meta["external_recalls"]):
         raise ValueError("Unverified reference or upstream conditions")
     obs = pd.read_csv(raw,dtype={"station_id":str},parse_dates=["date"]).set_index("date")
-    if (not obs.index.equals(YEAR_DAYS) or not obs.station_id.eq(site).all() or not obs.unit.eq("m3/s").all()
+    if (not obs.index.equals(year_days) or not obs.station_id.eq(site).all() or not obs.unit.eq("m3/s").all()
             or not obs.eligible.isin([0,1]).all()):
         raise ValueError("Wrong USGS gauge, dates or units")
     ok = obs.eligible.eq(1)
@@ -187,20 +191,22 @@ def score_basin(work, huc, binding=None):
         raise ValueError("Unapproved or qualified flow")
     pairs = pd.DataFrame(dict(eligible=ok.astype(int), observed=obs.flow_m3s.where(ok)))
     results, records, flows = [], [], {}
-    source, common = read_run(where,huc,"single")
+    def location(arm):
+        return (verified_controls or {}).get(arm, where)
+    source, common = read_run(location("single"),huc,"single",year=year)
     connected = upstream(source, channel)
     for arm in ARMS:
-        root, run = read_run(where,huc,arm)
+        root, run = read_run(location(arm),huc,arm,year=year)
         if run["archive_sha256"] != meta["sha256"][huc+".zip"]:
             raise ValueError("Archive mismatch")
         changed = {k for k in common["inputs"] if common["inputs"][k] != run["inputs"][k]}
         if set(common["inputs"]) != set(run["inputs"]) or not changed <= {k+".pcp" for k in plan}:
             raise ValueError("Changes outside precipitation inputs")
-        rain = audit_weather(where, root, arm, plan, connected)
-        series = flow(root,comid,channel,meta["name"])
+        rain = audit_weather(where, root, arm, plan, connected, year=year)
+        series = flow(root,comid,channel,meta["name"], year=year)
         flows[arm] = series
-        np.testing.assert_array_equal(series.loc[:"2018"], flows["single"].loc[:"2018"])
-        pairs[arm] = series.loc["2019"]
+        np.testing.assert_array_equal(series.loc[:str(year-1)], flows["single"].loc[:str(year-1)])
+        pairs[arm] = series.loc[str(year)]
         scores = metrics(pairs.observed[ok],pairs.loc[ok,arm])
         results.append(dict(huc=huc, site=site, arm=arm, **scores, **rain,
                             changed_flow_days=int((pairs.single != pairs[arm]).sum()), run=root.name))

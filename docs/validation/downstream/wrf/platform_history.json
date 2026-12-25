@@ -1,0 +1,1238 @@
+{
+  "inventory": [
+    {
+      "key": "20230417",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202304/oisst-avhrr-v02r01.20230401.nc",
+        "range": null,
+        "sha256": "e3cb0741b8727c62e5ba0b4f7def4b5a2054d005f4fbbca7e9bb7a1a0fcd547f",
+        "server_last_modified": "2023-04-16T15:18:08+00:00",
+        "bytes": 1505572
+      }
+    },
+    {
+      "key": "20231017",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202310/oisst-avhrr-v02r01.20231001.nc",
+        "range": null,
+        "sha256": "98c6e61d2fa2e56a5340014b831926c02fb76f176bfb3469d9e2a7c06d6de6bc",
+        "server_last_modified": "2023-10-16T16:18:09+00:00",
+        "bytes": 1514941
+      }
+    },
+    {
+      "key": "20231117",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202311/oisst-avhrr-v02r01.20231101.nc",
+        "range": null,
+        "sha256": "3018a1c11c51f2d67c7fbbcdd02b62040b62d917f9278f5bad8f904984bcbdfb",
+        "server_last_modified": "2023-11-16T16:17:17+00:00",
+        "bytes": 1498516
+      }
+    },
+    {
+      "key": "20220917",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220901.nc",
+        "range": null,
+        "sha256": "1631352ec29b43e5545aa45bfeb3ac4f84ee3cf159fe2866d0c4abedacd4c5c1",
+        "server_last_modified": "2022-09-16T15:16:49+00:00",
+        "bytes": 1508178
+      }
+    },
+    {
+      "key": "20220918",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220902.nc",
+        "range": null,
+        "sha256": "df59d20d68e68248d44cfa6e02e0fd04516bb0b050b26c42902d73d8790068ca",
+        "server_last_modified": "2022-09-17T15:16:33+00:00",
+        "bytes": 1510618
+      }
+    },
+    {
+      "key": "20220919",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220903.nc",
+        "range": null,
+        "sha256": "e529aac4261c5246fed80961a90edc3609f955a3b1c6e989203d8940a8ae62cb",
+        "server_last_modified": "2022-09-18T17:16:47+00:00",
+        "bytes": 1514028
+      }
+    },
+    {
+      "key": "20220920",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220904.nc",
+        "range": null,
+        "sha256": "f957c3087db1ea072f559da8d05917ee197ef717fefe20e9db9f10aaba95feb5",
+        "server_last_modified": "2022-09-19T15:17:09+00:00",
+        "bytes": 1516621
+      }
+    },
+    {
+      "key": "20220921",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220905.nc",
+        "range": null,
+        "sha256": "dcf79161ac07d1cf94244447e20d272aea347fedab0cfc77d7a43d69a14bf23a",
+        "server_last_modified": "2022-09-20T15:17:04+00:00",
+        "bytes": 1517993
+      }
+    },
+    {
+      "key": "20220922",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220906.nc",
+        "range": null,
+        "sha256": "963761f802754c9a2b4c23249690298e93bc049838e1cfa08b43a5a639d99e35",
+        "server_last_modified": "2022-09-21T15:17:06+00:00",
+        "bytes": 1517456
+      }
+    },
+    {
+      "key": "20220923",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220907.nc",
+        "range": null,
+        "sha256": "09176821b0e92829c88f2b91f6a80b41102696b138caf0dc8900c1f377c67306",
+        "server_last_modified": "2022-09-22T15:16:59+00:00",
+        "bytes": 1516735
+      }
+    },
+    {
+      "key": "20220924",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220908.nc",
+        "range": null,
+        "sha256": "d552a27332f76ff39d9fdf0d2b5cb8ba2b51a24b2b398243bacef0704f23e595",
+        "server_last_modified": "2022-09-23T15:17:00+00:00",
+        "bytes": 1511866
+      }
+    },
+    {
+      "key": "20220925",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220909.nc",
+        "range": null,
+        "sha256": "1d9bdac7ffc5113f83a69f478c4f733e6550bfb77378c23766c795d52045f961",
+        "server_last_modified": "2022-09-24T15:16:49+00:00",
+        "bytes": 1507373
+      }
+    },
+    {
+      "key": "20220926",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220910.nc",
+        "range": null,
+        "sha256": "df70bf45fc1d026ccbdecd4957a9609b5babf0bbbeeef2caa0ebf449fe6f5ca6",
+        "server_last_modified": "2022-09-25T15:16:56+00:00",
+        "bytes": 1504330
+      }
+    },
+    {
+      "key": "20220927",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220911.nc",
+        "range": null,
+        "sha256": "8c11d1373c4fcb5e2284589bf290e87c7ad1bd7c5e5eaa0b01c4cbd02af5a338",
+        "server_last_modified": "2022-09-26T16:16:56+00:00",
+        "bytes": 1503110
+      }
+    },
+    {
+      "key": "20220928",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202209/oisst-avhrr-v02r01.20220912.nc",
+        "range": null,
+        "sha256": "c20d00b1d95f28e42748f84d51fb470089613a70158dcf779907fea0733336e6",
+        "server_last_modified": "2022-09-27T16:16:46+00:00",
+        "bytes": 1503073
+      }
+    },
+    {
+      "key": "20221017",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221001.nc",
+        "range": null,
+        "sha256": "85a6c69dc435bcc3e47354d4077b12afb93d0c053e579fe20a8ec352e5d04d62",
+        "server_last_modified": "2022-10-16T16:16:55+00:00",
+        "bytes": 1503638
+      }
+    },
+    {
+      "key": "20221018",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221002.nc",
+        "range": null,
+        "sha256": "8870a82e0682e4c5d842aa4d7ab8008b2af293e287a4a5f15c013efed9b361a5",
+        "server_last_modified": "2022-10-17T16:16:49+00:00",
+        "bytes": 1500769
+      }
+    },
+    {
+      "key": "20221019",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221003.nc",
+        "range": null,
+        "sha256": "4c75651dd50db4e3ab65baf3c626ef862f068a6dfd74a20656beb7e5b56d2c47",
+        "server_last_modified": "2022-10-18T16:17:10+00:00",
+        "bytes": 1496555
+      }
+    },
+    {
+      "key": "20221020",
+      "status": "NOT_AVAILABLE",
+      "reason": "source timestamp not prior to issue: oisst-avhrr-v02r01.20221004.nc"
+    },
+    {
+      "key": "20221021",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221005.nc",
+        "range": null,
+        "sha256": "d9d43a5acd4e37851f567e1d9790bb1cfc99f407d16d69bda4c4b8aabab4f3a9",
+        "server_last_modified": "2022-10-20T19:16:53+00:00",
+        "bytes": 1499134
+      }
+    },
+    {
+      "key": "20221022",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221006.nc",
+        "range": null,
+        "sha256": "4679c31854d53ccb639ded93b178ecc101fe72b4007edd6d8ae7d5c1dfedc7a5",
+        "server_last_modified": "2022-10-21T15:16:49+00:00",
+        "bytes": 1497326
+      }
+    },
+    {
+      "key": "20221023",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221007.nc",
+        "range": null,
+        "sha256": "cb9eb763f003c6570a0bb6f010fa97420d47daa9619b06680a7d1e176d6036c9",
+        "server_last_modified": "2022-10-22T15:16:39+00:00",
+        "bytes": 1498348
+      }
+    },
+    {
+      "key": "20221024",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221008.nc",
+        "range": null,
+        "sha256": "2e1c2e944e078e3ae7298e8ca326dbbc65817e6c1affd3cb0b05b778d57ac805",
+        "server_last_modified": "2022-10-23T16:16:48+00:00",
+        "bytes": 1498542
+      }
+    },
+    {
+      "key": "20221025",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221009.nc",
+        "range": null,
+        "sha256": "469c3defaf23c05eb5043669ca250ea35a68473cbace8084e599a86fb6b228db",
+        "server_last_modified": "2022-10-24T15:16:47+00:00",
+        "bytes": 1496535
+      }
+    },
+    {
+      "key": "20221026",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221010.nc",
+        "range": null,
+        "sha256": "2effe0134c0e3a0a7262cb50f433e1bfad9604ddf114952c2947e281359c883c",
+        "server_last_modified": "2022-10-25T16:16:53+00:00",
+        "bytes": 1492748
+      }
+    },
+    {
+      "key": "20221027",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221011.nc",
+        "range": null,
+        "sha256": "6b5b76d6e3605f82b18217f59f88c55569e15622c6e4d696cd43c2ac69f7ca8d",
+        "server_last_modified": "2022-10-26T15:17:08+00:00",
+        "bytes": 1495023
+      }
+    },
+    {
+      "key": "20221028",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202210/oisst-avhrr-v02r01.20221012.nc",
+        "range": null,
+        "sha256": "1865faf4c7505d7c38edcfe7e0f037a9a8506e3e176dbc837fca538492ec68aa",
+        "server_last_modified": "2022-10-27T21:17:04+00:00",
+        "bytes": 1497695
+      }
+    },
+    {
+      "key": "41001",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41001/41001h2022.nc",
+        "range": null,
+        "sha256": "1a004ded188be03c80f6103d0eae81fbadb8dcef3578f92571caf96599a227b6",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2454924
+      }
+    },
+    {
+      "key": "41002",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41002/41002h2022.nc",
+        "range": null,
+        "sha256": "b342000c3fb91f086c9c3f0a85a787f771b000119db6cb4f06165c04c7c976a6",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945712
+      }
+    },
+    {
+      "key": "41004",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41004/41004h2022.nc",
+        "range": null,
+        "sha256": "00b8f0911f44c6b9757c093e528423061967bdc62b73774d112c1262f46ee347",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945820
+      }
+    },
+    {
+      "key": "41008",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41008/41008h2022.nc",
+        "range": null,
+        "sha256": "d04033314402137d9cc82673890f79fedf078cdd40aaa09805471a5d58847926",
+        "server_last_modified": "2022-12-31T22:50:00+00:00",
+        "bytes": 493860
+      }
+    },
+    {
+      "key": "41009",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41009/41009h2022.nc",
+        "range": null,
+        "sha256": "997fd645d0ae655cb5b02fcb3293ff3567852bf2acad4c4a013517819173911b",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945596
+      }
+    },
+    {
+      "key": "41010",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41010/41010h2022.nc",
+        "range": null,
+        "sha256": "bf9df0b378ced51f0a815bd321cc356fa8206260507f21e066e0fd79a9da3227",
+        "server_last_modified": "2022-12-31T14:30:00+00:00",
+        "bytes": 2942520
+      }
+    },
+    {
+      "key": "41012",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41012/41012h2022.nc"
+    },
+    {
+      "key": "41013",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41013/41013h2022.nc",
+        "range": null,
+        "sha256": "74a6b6973ac4744df11f21844c69c05a1fa90eb7d223a5c936def91f69a3be2b",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945632
+      }
+    },
+    {
+      "key": "41025",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41025/41025h2022.nc",
+        "range": null,
+        "sha256": "89c215bbb1e067f0f706a45426eaffe51dfe9ebb56faf6928bf682d5b145a7d8",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945460
+      }
+    },
+    {
+      "key": "41046",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41046/41046h2022.nc",
+        "range": null,
+        "sha256": "246d0bfda6972659dae771d1af6a4e3892071ab71393023aa527b128967f98eb",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945776
+      }
+    },
+    {
+      "key": "41047",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41047/41047h2022.nc",
+        "range": null,
+        "sha256": "1d811a63a189130c7cf322d00b1d7aa4388ed0663033f5321e80fa6516136555",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945708
+      }
+    },
+    {
+      "key": "41048",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41048/41048h2022.nc",
+        "range": null,
+        "sha256": "714858446c74c0486b120b9843d8e3974e9dfc9a688d879d4be4a64f101b5ab6",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2942344
+      }
+    },
+    {
+      "key": "41064",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41064/41064h2022.nc",
+        "range": null,
+        "sha256": "4ab7f8f6e8d36b55c337f8bda7bd2a8da2ede3b409e807afaa6eee4a683f4f9f",
+        "server_last_modified": "2022-12-29T15:08:00+00:00",
+        "bytes": 371652
+      }
+    },
+    {
+      "key": "41065",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41065/41065h2022.nc",
+        "range": null,
+        "sha256": "7e3338a2ac144e8b6659a9985e32de7e9b49d8b88a2bb072c1563fff2c6aee9a",
+        "server_last_modified": "2022-12-31T23:35:00+00:00",
+        "bytes": 544700
+      }
+    },
+    {
+      "key": "41067",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41067/41067h2022.nc"
+    },
+    {
+      "key": "41068",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41068/41068h2022.nc"
+    },
+    {
+      "key": "41070",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41070/41070h2022.nc"
+    },
+    {
+      "key": "41076",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41076/41076h2022.nc",
+        "range": null,
+        "sha256": "69097747a67c0dd04842e2440c49313b8241de11d51f7b7a827f13d91dda5648",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 673756
+      }
+    },
+    {
+      "key": "41080",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41080/41080h2022.nc"
+    },
+    {
+      "key": "41081",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41081/41081h2022.nc"
+    },
+    {
+      "key": "41083",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41083/41083h2022.nc"
+    },
+    {
+      "key": "41086",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41086/41086h2022.nc"
+    },
+    {
+      "key": "41088",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41088/41088h2022.nc"
+    },
+    {
+      "key": "41089",
+      "status": "NOT_AVAILABLE",
+      "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41089/41089h2022.nc"
+    },
+    {
+      "key": "42003",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42003/42003h2022.nc",
+        "range": null,
+        "sha256": "f6b2bd2418e2b772f05598369fbc5e604ba981a5b7e7e663ca3fc7bc092d916d",
+        "server_last_modified": "2022-09-21T14:10:00+00:00",
+        "bytes": 372168
+      }
+    },
+    {
+      "key": "42036",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42036/42036h2022.nc",
+        "range": null,
+        "sha256": "65fc202555d19ac582a40f61fc402d58a307c61b3bdbccc8eac301fdedbe6012",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945648
+      }
+    },
+    {
+      "key": "42039",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42039/42039h2022.nc",
+        "range": null,
+        "sha256": "f62f9d5699afdc4ebd4899ad067526c5b940adf2cf72079b565d85c4268a7e34",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945648
+      }
+    },
+    {
+      "key": "42098",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42098/42098h2022.nc",
+        "range": null,
+        "sha256": "5754b05f96e0bfcd2a580fe0d654fea147e68eb88dd914da6f937cf7509d8637",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 873532
+      }
+    },
+    {
+      "key": "42099",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42099/42099h2022.nc",
+        "range": null,
+        "sha256": "0d8f5661a60fc81f9f5a2bbdc5e4284b883560760db46c8bb4f943834e73bf35",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 983964
+      }
+    },
+    {
+      "key": "44008",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44008/44008h2022.nc",
+        "range": null,
+        "sha256": "e0c1b105c69f36489f4d032018a69a1a4289e7fb0a61f315240debd99e7d7e0e",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945760
+      }
+    },
+    {
+      "key": "44009",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44009/44009h2022.nc",
+        "range": null,
+        "sha256": "4035d99a943158647d580d96b431d1b1d26727d06f603b797e823788d31765bc",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2915412
+      }
+    },
+    {
+      "key": "44014",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44014/44014h2022.nc",
+        "range": null,
+        "sha256": "2f2d84750d92b884a48602094af65344dfffab3621612143b6951f003de7be69",
+        "server_last_modified": "2022-10-03T17:00:00+00:00",
+        "bytes": 2225776
+      }
+    },
+    {
+      "key": "44017",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44017/44017h2022.nc",
+        "range": null,
+        "sha256": "fff20d80dc1d7453ab6ffe935c3e36ffef175d653191601d8989177c1cd26335",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2943920
+      }
+    },
+    {
+      "key": "44025",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44025/44025h2022.nc",
+        "range": null,
+        "sha256": "6d451285b6ed5473307580c1a232322d6ac4b7acbdd8652d4017cbe5f7d7a742",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2944360
+      }
+    },
+    {
+      "key": "44065",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44065/44065h2022.nc",
+        "range": null,
+        "sha256": "daa05fa8ec01343e2387d49ebf635efdcd3ff0355522f34499acbfba76af9dfb",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2945776
+      }
+    },
+    {
+      "key": "44066",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44066/44066h2022.nc",
+        "range": null,
+        "sha256": "5a579f5957469910bedde6226600a024d3d8ca5d262bc5b0b02ebb71863c0877",
+        "server_last_modified": "2022-12-31T23:50:00+00:00",
+        "bytes": 2641968
+      }
+    },
+    {
+      "key": "44089",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44089/44089h2022.nc",
+        "range": null,
+        "sha256": "cbfb4aeb32d46bf2a237e9d592986c63994764bc1639dcb8f44bc9d32d9cc1f1",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 983728
+      }
+    },
+    {
+      "key": "44091",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44091/44091h2022.nc",
+        "range": null,
+        "sha256": "3a39a1a7fc6f3f0a521b1dd855fa6dfbed7475ad2c42515faf0a1ee805b9ff72",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 834260
+      }
+    },
+    {
+      "key": "44097",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44097/44097h2022.nc",
+        "range": null,
+        "sha256": "a0bf365e1e4e483347948df7b7009cfa65c240e8b0688395167ea0ead3e3e77e",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 981264
+      }
+    },
+    {
+      "key": "44099",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44099/44099h2022.nc",
+        "range": null,
+        "sha256": "6ca369edeb4f7ee788bda64117e2fcb871aa6b0e35d210f28425a4ab5f145dfa",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 879956
+      }
+    },
+    {
+      "key": "44100",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44100/44100h2022.nc",
+        "range": null,
+        "sha256": "7d722a7761766e386674b498b4eaa5c6d18ea7d4a05d3c50e496436fdb4d7596",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 826144
+      }
+    },
+    {
+      "key": "44095",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44095/44095h2022.nc",
+        "range": null,
+        "sha256": "c2cc97f42a0e416d3eaad957bb825dbcb532b7875d44a4777f3a9276b301efa4",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 979416
+      }
+    },
+    {
+      "key": "44056",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44056/44056h2022.nc",
+        "range": null,
+        "sha256": "a820ddf46c53b6b1587c7a372557eeb7cc1a2aed5d401ae11defa5928d58d311",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 796676
+      }
+    },
+    {
+      "key": "44086",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44086/44086h2022.nc",
+        "range": null,
+        "sha256": "3f95359a1cf1a8fcf944609549c8ce12748c715e2bd6f9616d118f26c0cfdcbf",
+        "server_last_modified": "2022-12-31T23:56:00+00:00",
+        "bytes": 983612
+      }
+    },
+    {
+      "key": "44088",
+      "status": "AVAILABLE",
+      "source": {
+        "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44088/44088h2022.nc",
+        "range": null,
+        "sha256": "8d441e9640e97c8ae7d3fda4148c7bbaefbf7f261e48e0b175b50d28a0518095",
+        "server_last_modified": "2022-12-31T23:30:00+00:00",
+        "bytes": 981892
+      }
+    }
+  ],
+  "gfs": {
+    "20220917": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "536fd14e5c9cb1469cd3c50b6f1b46561da70ad3706087563b9c558618a236e2",
+        "server_last_modified": "2022-09-17T03:34:32+00:00"
+      },
+      "TMP.grb2": {
+        "range": "405071409-405635541",
+        "sha256": "74d04ca4ae4817627d66456324f3c4f1a0ddb5341940568513e76b982f6c9f50",
+        "server_last_modified": "2022-09-17T03:35:01+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "494137761-494253876",
+        "sha256": "49ddc2469552bb91134ce32b2a7451f6fdc3896002a7c13331141638cb325ce3",
+        "server_last_modified": "2022-09-17T03:35:01+00:00"
+      },
+      "LAND.grb2": {
+        "range": "494105725-494137760",
+        "sha256": "e1827b726427e1fcf762ef770599e3565606aa1781bb066bc2d86a435dc6768f",
+        "server_last_modified": "2022-09-17T03:35:01+00:00"
+      }
+    },
+    "20220918": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "ff4654f89f45888c519576865aacd6d40ebc37258cab6f332d6243119cfbf342",
+        "server_last_modified": "2022-09-18T03:35:04+00:00"
+      },
+      "TMP.grb2": {
+        "range": "407795117-408356972",
+        "sha256": "4c76a7495e4b0b51c025f8e8aaeb3d5c72a12b0a5bfb458b897806e0755eb1a0",
+        "server_last_modified": "2022-09-18T03:35:32+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "497526502-497641437",
+        "sha256": "53a893a9ec6a578438897f9d04ed5fe79d9283c57ac1e53fad7f4b4ea3863b3d",
+        "server_last_modified": "2022-09-18T03:35:32+00:00"
+      },
+      "LAND.grb2": {
+        "range": "497494466-497526501",
+        "sha256": "4c7a004957b1e2217028d9290793ad886855fb8d32c0ca2399e285ec49ecb172",
+        "server_last_modified": "2022-09-18T03:35:32+00:00"
+      }
+    },
+    "20220919": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "c2faab078650e2839ce8af27cd26f662ba49ac3287e23f9c5bafb5597c42d10a",
+        "server_last_modified": "2022-09-19T03:35:43+00:00"
+      },
+      "TMP.grb2": {
+        "range": "410972357-411535463",
+        "sha256": "1261b40aeef5c0bd54ace6e29df4c567bc2463057855974d8303b5d51d156543",
+        "server_last_modified": "2022-09-19T03:35:57+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "500797267-500910128",
+        "sha256": "c3f50d2b65cb7056db6f88dc087c37651b5f804dc19b609a8585a4db514d61e5",
+        "server_last_modified": "2022-09-19T03:35:57+00:00"
+      },
+      "LAND.grb2": {
+        "range": "500765231-500797266",
+        "sha256": "ec7c22b2cc3e4053e552193ef2c84ff001156c2a62667bd83f96c319fae47217",
+        "server_last_modified": "2022-09-19T03:35:57+00:00"
+      }
+    },
+    "20220920": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "0e9357b0f40b7de0a4e21c36ef3b7eb42863a50022f98f0f54ddfa9e863ede73",
+        "server_last_modified": "2022-09-20T03:35:07+00:00"
+      },
+      "TMP.grb2": {
+        "range": "400135309-400700112",
+        "sha256": "afc7a0cdb8e5c548fa9a4b7aad752d418b4d23d2242d936f3e9d086ca199378f",
+        "server_last_modified": "2022-09-20T03:35:36+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "489506715-489616995",
+        "sha256": "f7e2b383cd7009ce169f24ba5167a1a2ae374d3389ce23d073c0fffd372c038f",
+        "server_last_modified": "2022-09-20T03:35:36+00:00"
+      },
+      "LAND.grb2": {
+        "range": "489474679-489506714",
+        "sha256": "7979698a156fffdb0ea1261275052bbba195bde7301f75e6b5f7cc1bb7dbe2ba",
+        "server_last_modified": "2022-09-20T03:35:36+00:00"
+      }
+    },
+    "20220921": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "5332ce7447c75e15f78d67828a9e1e9ba45296cad081ed29db5739c04819b126",
+        "server_last_modified": "2022-09-21T03:35:22+00:00"
+      },
+      "TMP.grb2": {
+        "range": "398649729-399210375",
+        "sha256": "ccd8403a645f6a61b1427d1a60bc022e62d391007ebf006b80fc554b3fe28e09",
+        "server_last_modified": "2022-09-21T03:35:42+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "485512224-485622189",
+        "sha256": "a348ef029dc50f2c1d867c332503fce1d967915a6b699eff4dd0db771c9fae7e",
+        "server_last_modified": "2022-09-21T03:35:42+00:00"
+      },
+      "LAND.grb2": {
+        "range": "485480188-485512223",
+        "sha256": "2c00863ed012508652ef41e8444086dd678f6be8914f565442fb153cbd83234c",
+        "server_last_modified": "2022-09-21T03:35:42+00:00"
+      }
+    },
+    "20220922": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "2aeefa82aefdf9b35c85c3b4d40d796c2677f11f61d7471d0110704b709c38fc",
+        "server_last_modified": "2022-09-22T03:38:11+00:00"
+      },
+      "TMP.grb2": {
+        "range": "390011756-390575839",
+        "sha256": "3bf576bee4dd0f0aed8832ba27697fbdf1c6c3ed67bd1b762376816f949773cf",
+        "server_last_modified": "2022-09-22T03:38:24+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "472883454-472992723",
+        "sha256": "8524dcfff90ec33c6734b72ff5c7808754bf908dd1ae0d682e8b2db838a721fe",
+        "server_last_modified": "2022-09-22T03:38:24+00:00"
+      },
+      "LAND.grb2": {
+        "range": "472851418-472883453",
+        "sha256": "89f00a2114f857391e52bf69bac2bc1770c470c496334ed07377ebfe0acd6bf7",
+        "server_last_modified": "2022-09-22T03:38:24+00:00"
+      }
+    },
+    "20220923": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "8f2016172ea3f7fd493fead64535e7751366d5f42b9366cf193261c7383cfa3a",
+        "server_last_modified": "2022-09-23T03:33:56+00:00"
+      },
+      "TMP.grb2": {
+        "range": "395758975-396321444",
+        "sha256": "c6211f396828e7e8c8fa28a00757b4ef1276e691e7b2542ba465f91431aec58e",
+        "server_last_modified": "2022-09-23T03:34:15+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "481323331-481432290",
+        "sha256": "1152764d0140d9491396d2e3ab9c0dc1cbb05b20d6aa9e96d9daa38085b622cf",
+        "server_last_modified": "2022-09-23T03:34:15+00:00"
+      },
+      "LAND.grb2": {
+        "range": "481291295-481323330",
+        "sha256": "58dc7a7dc897a20aef892d43582f36e74dfde5f5710df06597910435d3e8ec3f",
+        "server_last_modified": "2022-09-23T03:34:15+00:00"
+      }
+    },
+    "20220924": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "22fd6e2276c80cfee0b306351029348de5d0072fead99771f7576c0f612c95dc",
+        "server_last_modified": "2022-09-24T03:34:07+00:00"
+      },
+      "TMP.grb2": {
+        "range": "396229294-396789759",
+        "sha256": "f9a7163387512d44e9a1eac6bf9a22941431800a64373aab3acd9b2a02ddcf3e",
+        "server_last_modified": "2022-09-24T03:34:37+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "483707414-483816617",
+        "sha256": "e4c01003963d6ead66414bff540d024a1098bdfbdbbe4cd0dbed41cbe34a8327",
+        "server_last_modified": "2022-09-24T03:34:37+00:00"
+      },
+      "LAND.grb2": {
+        "range": "483675378-483707413",
+        "sha256": "f8b5675624158be589416eee136e732711b96f7659ba35dc23f396f5bb2dfed4",
+        "server_last_modified": "2022-09-24T03:34:37+00:00"
+      }
+    },
+    "20220925": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "75d2765b9078635af730e8c6feacc78f7ca87ebbbfc06110c4f9be53ca6c78ef",
+        "server_last_modified": "2022-09-25T03:34:20+00:00"
+      },
+      "TMP.grb2": {
+        "range": "398617638-399180536",
+        "sha256": "578b7fe176bc14b66f89f5122de540248c4f133b68a6fe5e8659cc8cb39e7485",
+        "server_last_modified": "2022-09-25T03:35:23+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "477919474-478031891",
+        "sha256": "ee761d6affa4682a5f72211d318d167dc9a151bfd27c0467fdfe8a89885f700c",
+        "server_last_modified": "2022-09-25T03:35:23+00:00"
+      },
+      "LAND.grb2": {
+        "range": "477887438-477919473",
+        "sha256": "484a36bf1e9b0fe4e5dec0cf3e4b160f5ea3c365c1efe1669d77f45b851fd7f0",
+        "server_last_modified": "2022-09-25T03:35:23+00:00"
+      }
+    },
+    "20220926": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "6007415da5925f0f11275b679d8f3d4b1301fe05152c91bb3e9e525fa706e552",
+        "server_last_modified": "2022-09-26T03:33:49+00:00"
+      },
+      "TMP.grb2": {
+        "range": "412563094-413122019",
+        "sha256": "3fb889e70a12c6631e862232dcf9e25cec3ab214a4d4c1399a68fa45df5559db",
+        "server_last_modified": "2022-09-26T03:34:19+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "501616178-501731762",
+        "sha256": "69407141064c943e6e68792db905dcda4fb3188ef057da62398c31e937f34a3a",
+        "server_last_modified": "2022-09-26T03:34:19+00:00"
+      },
+      "LAND.grb2": {
+        "range": "501584142-501616177",
+        "sha256": "940a26f49c76913cde38224e4e6b369751f553801bfdd867de1e1ae8d7a181df",
+        "server_last_modified": "2022-09-26T03:34:19+00:00"
+      }
+    },
+    "20220927": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "230b0e9bd902a8bb66adbca2a9ca73b8e9eac4a45c3c3a20068e4ef01b104294",
+        "server_last_modified": "2022-09-27T03:34:01+00:00"
+      },
+      "TMP.grb2": {
+        "range": "405872589-406432369",
+        "sha256": "3e1d0a6b3231be951782365c28dced23d807f2b2d0a235b9ca169f2975c9a82c",
+        "server_last_modified": "2022-09-27T03:34:18+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "495520783-495636900",
+        "sha256": "b2831bb99d924923dc82c30b39854b98a83fec839a52df1dd246bf1d3f54e758",
+        "server_last_modified": "2022-09-27T03:34:18+00:00"
+      },
+      "LAND.grb2": {
+        "range": "495488747-495520782",
+        "sha256": "4d5143ad4342315471b950b9355e572eb26b1617b83e1551a93595c303ec48a3",
+        "server_last_modified": "2022-09-27T03:34:18+00:00"
+      }
+    },
+    "20220928": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "a319bca10ad57ba195bd5382978727318c5832f69e32fce0d187bc61455b9cd9",
+        "server_last_modified": "2022-09-28T03:34:08+00:00"
+      },
+      "TMP.grb2": {
+        "range": "406645006-407207254",
+        "sha256": "c1f757a2046b6ecc279a46b664602e002ef6899f4e8400d89490fb5c210f93f3",
+        "server_last_modified": "2022-09-28T03:34:27+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "495235381-495353049",
+        "sha256": "4aaa4c93286f6e645ac5c520e897bb9f8c2ee526971a661a2482f281c4c2c2ea",
+        "server_last_modified": "2022-09-28T03:34:27+00:00"
+      },
+      "LAND.grb2": {
+        "range": "495203345-495235380",
+        "sha256": "5e2ee05030fc5910c3b9698bd05431c5a023168c522c1d32f8a9c3d8cc6949a2",
+        "server_last_modified": "2022-09-28T03:34:27+00:00"
+      }
+    },
+    "20221017": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "fc26625168e60d3e2a492a87f9878ca33c2d5f3fa65afea6b505e60b15eee35a",
+        "server_last_modified": "2022-10-17T03:32:19+00:00"
+      },
+      "TMP.grb2": {
+        "range": "411193554-411755878",
+        "sha256": "fb1a75093201baeaad89d542874749fc3aecd7ef1f937e236a5ee309a824e2b7",
+        "server_last_modified": "2022-10-17T03:32:51+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "501520681-501643447",
+        "sha256": "f7e2d52276f4b425cdee50d6d881b5ac81e57ba464eb709035d7b76061954a06",
+        "server_last_modified": "2022-10-17T03:32:51+00:00"
+      },
+      "LAND.grb2": {
+        "range": "501488645-501520680",
+        "sha256": "a6399e1184acd8c34551d48b6f438bdfa9325d2735247a769b718522350482bb",
+        "server_last_modified": "2022-10-17T03:32:51+00:00"
+      }
+    },
+    "20221018": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "184211f302b5a112c472ba916529840179f367f592c65770fab898d76c480bfe",
+        "server_last_modified": "2022-10-18T03:34:53+00:00"
+      },
+      "TMP.grb2": {
+        "range": "411275284-411838141",
+        "sha256": "011c4f7b959f12caf403862c12d0315d87f8f541cae648c3eade6ed705c29945",
+        "server_last_modified": "2022-10-18T03:50:54+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "501900420-502025701",
+        "sha256": "c79edc6e0a5f1ce9928cd1ab481cffff276dd2ee51f9e68da2da8afbc5b29137",
+        "server_last_modified": "2022-10-18T03:50:54+00:00"
+      },
+      "LAND.grb2": {
+        "range": "501868384-501900419",
+        "sha256": "8118f6fe8e0243ce6dbfcc24ae08ff1fc2dcdd5a8b1f6de394895b940ea1c3a1",
+        "server_last_modified": "2022-10-18T03:50:54+00:00"
+      }
+    },
+    "20221019": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "fc1db2ba0bff5aba270255bab053b2c61842928ac9422c5eebf972dbb6339db7",
+        "server_last_modified": "2022-10-19T03:34:48+00:00"
+      },
+      "TMP.grb2": {
+        "range": "406158856-406720281",
+        "sha256": "05c59d9885ebab5b9c630d5475f7d5aed6c74a2a21cd6722e3fac560da081f8b",
+        "server_last_modified": "2022-10-19T03:35:20+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "496239396-496365480",
+        "sha256": "abd773dea6c6267910586a85caaaf10981804150bb9ac2a441e723c2f188f125",
+        "server_last_modified": "2022-10-19T03:35:20+00:00"
+      },
+      "LAND.grb2": {
+        "range": "496207360-496239395",
+        "sha256": "7cd50a69baffb4f4626c43b4831495c9af415d85e64a387ce6d759788f5e41f0",
+        "server_last_modified": "2022-10-19T03:35:20+00:00"
+      }
+    },
+    "20221021": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "1084b62a16abee3168c56facb0e6f219663a264648958d1c0c201861159673f8",
+        "server_last_modified": "2022-10-21T03:35:29+00:00"
+      },
+      "TMP.grb2": {
+        "range": "413954697-414517981",
+        "sha256": "446913b2c66787b8ba0718bb3eecc81c6f65041d06b4dcd8599944e11d295737",
+        "server_last_modified": "2022-10-21T03:35:24+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "504078559-504204260",
+        "sha256": "8df7441ce8e421a465a6b4f3c743faeb2d9dc80a8eeb27bc07d316bbd48386cd",
+        "server_last_modified": "2022-10-21T03:35:24+00:00"
+      },
+      "LAND.grb2": {
+        "range": "504046523-504078558",
+        "sha256": "5c97cc960172e7366d46e3285dca995b429a81586dc3c61bd8960d0feebff6e2",
+        "server_last_modified": "2022-10-21T03:35:24+00:00"
+      }
+    },
+    "20221022": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "845be50d61b9bbe6a62f2cc52792d304cacd6f766c7544f04e830bf972fc4f22",
+        "server_last_modified": "2022-10-22T03:35:22+00:00"
+      },
+      "TMP.grb2": {
+        "range": "414372665-414935966",
+        "sha256": "41808c35d06fbfaa33be26d066e3574a8d3affc945d04e40a51b05129ebb1bbb",
+        "server_last_modified": "2022-10-22T03:36:32+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "504331087-504456526",
+        "sha256": "eab2ec85ff1ce155a60502ddb01e3042ae276104a50f2784752bc352163cb2f5",
+        "server_last_modified": "2022-10-22T03:36:32+00:00"
+      },
+      "LAND.grb2": {
+        "range": "504299051-504331086",
+        "sha256": "0b6273cb982cb1092e6477e49a6a1b24ab0fad8e426e64a0e2506207170c6ca3",
+        "server_last_modified": "2022-10-22T03:36:32+00:00"
+      }
+    },
+    "20221023": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "38a776c43f4110351c950b7f082082301045fc958108259cbe939e622e8658af",
+        "server_last_modified": "2022-10-23T03:35:42+00:00"
+      },
+      "TMP.grb2": {
+        "range": "411966632-412533209",
+        "sha256": "7e3a0d6e92b9360fbf6fb78515da435d1fa1ea86f307aadc2c8851ff8327211b",
+        "server_last_modified": "2022-10-23T03:36:03+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "501259114-501382153",
+        "sha256": "303b028e13c63b5371914b061da7a3d22fec548ab875b1db2c11d6b5c94b7362",
+        "server_last_modified": "2022-10-23T03:36:03+00:00"
+      },
+      "LAND.grb2": {
+        "range": "501227078-501259113",
+        "sha256": "31426db6f58734e9559d0d87324a55b63d577c8cf9a81f962fa2ceccbfaa9a05",
+        "server_last_modified": "2022-10-23T03:36:03+00:00"
+      }
+    },
+    "20221024": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "316b8ae5e9642c7f6d9de40074cb83c4c3c3800c7588e20fbea2194903c49452",
+        "server_last_modified": "2022-10-24T03:49:10+00:00"
+      },
+      "TMP.grb2": {
+        "range": "410015656-410582210",
+        "sha256": "67899f49053e35975777efd67f0d5058f521d1cc879ecb398dc30ead18714a68",
+        "server_last_modified": "2022-10-24T03:34:42+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "498758860-498880974",
+        "sha256": "d44924fbde2e22f798432aa74569bb8f44e16e9bcaa8da933bf8289081fffbe6",
+        "server_last_modified": "2022-10-24T03:34:42+00:00"
+      },
+      "LAND.grb2": {
+        "range": "498726824-498758859",
+        "sha256": "99e70117eb6ebd9ac4643261ff64697f13031b3c6e56f7c40b031de34aaff76a",
+        "server_last_modified": "2022-10-24T03:34:42+00:00"
+      }
+    },
+    "20221025": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "181b1c8a7733583789b901b926714eb9660b3dd2ad7ea0561c144aaa453eed02",
+        "server_last_modified": "2022-10-25T03:33:25+00:00"
+      },
+      "TMP.grb2": {
+        "range": "414210387-414776879",
+        "sha256": "e8541b072ba1010e03ffbf8ea749eed1c25fc9a6aea05c34a5f98ba4c05a8730",
+        "server_last_modified": "2022-10-25T03:33:55+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "503675766-503797113",
+        "sha256": "3eebcb7231ad357dec1ce9e69a66a35f7fdcc1a32da4b9edb93c9b3f619db675",
+        "server_last_modified": "2022-10-25T03:33:55+00:00"
+      },
+      "LAND.grb2": {
+        "range": "503643730-503675765",
+        "sha256": "15523e8f4eaddd44f551da668bef17dbdd8a2f162bb7c32a5e02cf2f7f0ac687",
+        "server_last_modified": "2022-10-25T03:33:55+00:00"
+      }
+    },
+    "20221026": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "3ca1751ea35c9dc931a5868817e04e14194c7e8ff824b29aa7ccdec0d3c11e78",
+        "server_last_modified": "2022-10-26T03:47:39+00:00"
+      },
+      "TMP.grb2": {
+        "range": "411006941-411576103",
+        "sha256": "1ad7c7411afad258651468da2c74658bf045b826817013191a182a6126689cf1",
+        "server_last_modified": "2022-10-26T03:33:15+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "500935423-501057919",
+        "sha256": "625f6f35198b58c3c3889df68a220e22bfba1048ddf3ea3c87a16bfc411e88a4",
+        "server_last_modified": "2022-10-26T03:33:15+00:00"
+      },
+      "LAND.grb2": {
+        "range": "500903387-500935422",
+        "sha256": "f143ea2043ccec6c49b5a7679cc7a8fc9867092d6fceac5c4ac1655b2ce94c84",
+        "server_last_modified": "2022-10-26T03:33:15+00:00"
+      }
+    },
+    "20221027": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "aa380b9d437717361469716a8bf99109d6f153dfb539b03a59fe69958f0600a1",
+        "server_last_modified": "2022-10-27T03:33:15+00:00"
+      },
+      "TMP.grb2": {
+        "range": "412920388-413487178",
+        "sha256": "73e23c6f63b23db29113d8617c7833c244446e68e6ab7917b7d71705dacf32f9",
+        "server_last_modified": "2022-10-27T03:33:46+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "502100075-502223435",
+        "sha256": "5f058cacfe2c6f8c2d9ea6e0c9f0e8dd2f0f10e571b5bfb0b37abd7c9592855a",
+        "server_last_modified": "2022-10-27T03:33:46+00:00"
+      },
+      "LAND.grb2": {
+        "range": "502068039-502100074",
+        "sha256": "48cf4ccb841024d9562662d50d286184515f921173889fab55e1383258b1c559",
+        "server_last_modified": "2022-10-27T03:33:46+00:00"
+      }
+    },
+    "20221028": {
+      "f000.idx": {
+        "range": null,
+        "sha256": "57d0ddcf60726abb2117a774f4bcf5fcce3d815cb0d307f4ca2720310e32ebe4",
+        "server_last_modified": "2022-10-28T03:33:19+00:00"
+      },
+      "TMP.grb2": {
+        "range": "410297287-410862331",
+        "sha256": "f5cb41b7e51c3511a33ed8ebf7c105dde481e0f259214cecef91e1ffbd0d5fa5",
+        "server_last_modified": "2022-10-28T03:34:27+00:00"
+      },
+      "ICEC.grb2": {
+        "range": "500106304-500229226",
+        "sha256": "ab21fcdeda73393bccb816d32b1576db2c5bba2699086989b3ada72ff626a98b",
+        "server_last_modified": "2022-10-28T03:34:27+00:00"
+      },
+      "LAND.grb2": {
+        "range": "500074268-500106303",
+        "sha256": "48049c00cfc04ea55bf013fe225b5e889f99e606f3a4293b0ac29f2f9282a86b",
+        "server_last_modified": "2022-10-28T03:34:27+00:00"
+      }
+    }
+  }
+}
