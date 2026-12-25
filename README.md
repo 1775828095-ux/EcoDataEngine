@@ -10,6 +10,8 @@
 
 # EcoData Engine
 
+[桌面版用户手册](docs/user-guide/zh.md) · [English user guide](docs/user-guide/en.md) · [教学数据与官网发布说明](docs/user-guide/README.md)
+
 P1 implements one reproducible file pipeline:
 
 ```text

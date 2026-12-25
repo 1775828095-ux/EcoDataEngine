@@ -1,0 +1,2043 @@
+{
+  "grid": "8751090b2e9dddbb7a8e9d528849795fa06a7cfe6b02b31214583f6990576b04",
+  "history": {
+    "source_inventory_sha256": "e8e8e9625b49731df3480df6583d8d42a62319acb37f38a1f5a7189959ebb15e",
+    "sources": [
+      {
+        "station": "41001",
+        "longitude": -72.25,
+        "latitude": 34.65999984741211,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41002",
+        "longitude": -74.94499969482422,
+        "latitude": 31.760000228881836,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41004",
+        "longitude": -79.0989990234375,
+        "latitude": 32.50199890136719,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41008",
+        "longitude": -80.86599731445312,
+        "latitude": 31.399999618530273,
+        "offset_seconds": [
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600,
+          -600
+        ]
+      },
+      {
+        "station": "41009",
+        "longitude": -80.18499755859375,
+        "latitude": 28.507999420166016,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41010",
+        "longitude": -78.48500061035156,
+        "latitude": 28.878000259399414,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41013",
+        "longitude": -77.76399993896484,
+        "latitude": 33.441001892089844,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41025",
+        "longitude": -75.4540023803711,
+        "latitude": 35.0099983215332,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          -600,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41047",
+        "longitude": -71.46600341796875,
+        "latitude": 27.46299934387207,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "41048",
+        "longitude": -69.572998046875,
+        "latitude": 31.83099937438965,
+        "offset_seconds": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "station": "41064",
+        "longitude": -76.9489974975586,
+        "latitude": 34.207000732421875,
+        "offset_seconds": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          480,
+          480,
+          480,
+          480,
+          480,
+          480,
+          480,
+          480,
+          480,
+          480
+        ]
+      },
+      {
+        "station": "41065",
+        "longitude": -79.61900329589844,
+        "latitude": 32.801998138427734,
+        "offset_seconds": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "station": "41076",
+        "longitude": -79.65899658203125,
+        "latitude": 32.5359992980957,
+        "offset_seconds": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "station": "42003",
+        "longitude": -85.61599731445312,
+        "latitude": 25.924999237060547,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "station": "42036",
+        "longitude": -84.50800323486328,
+        "latitude": 28.500999450683594,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "42039",
+        "longitude": -86.00700378417969,
+        "latitude": 28.78700065612793,
+        "offset_seconds": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "station": "42098",
+        "longitude": -82.93099975585938,
+        "latitude": 27.59000015258789,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "42099",
+        "longitude": -84.2750015258789,
+        "latitude": 27.349000930786133,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44009",
+        "longitude": -74.68399810791016,
+        "latitude": 38.45100021362305,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "44014",
+        "longitude": -74.84200286865234,
+        "latitude": 36.60900115966797,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "station": "44066",
+        "longitude": -72.64399719238281,
+        "latitude": 39.61800003051758,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "station": "44089",
+        "longitude": -75.32499694824219,
+        "latitude": 37.75400161743164,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44091",
+        "longitude": -73.7699966430664,
+        "latitude": 39.768001556396484,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44099",
+        "longitude": -75.72200012207031,
+        "latitude": 36.915000915527344,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44100",
+        "longitude": -75.59300231933594,
+        "latitude": 36.257999420166016,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44095",
+        "longitude": -75.33000183105469,
+        "latitude": 35.75,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44056",
+        "longitude": -75.71399688720703,
+        "latitude": 36.20000076293945,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44086",
+        "longitude": -75.4209976196289,
+        "latitude": 36.000999450683594,
+        "offset_seconds": [
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240,
+          -240
+        ]
+      },
+      {
+        "station": "44088",
+        "longitude": -74.84100341796875,
+        "latitude": 36.611000061035156,
+        "offset_seconds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "excluded": {
+      "41012": "missing archive",
+      "41046": "outside W23",
+      "41067": "missing archive",
+      "41068": "missing archive",
+      "41070": "missing archive",
+      "41080": "missing archive",
+      "41081": "missing archive",
+      "41083": "missing archive",
+      "41086": "missing archive",
+      "41088": "missing archive",
+      "41089": "missing archive",
+      "44008": "outside W23",
+      "44017": "outside W23",
+      "44025": "outside W23",
+      "44065": "outside W23",
+      "44097": "outside W23",
+      "41048": "incomplete common ocean support or no valid buoy temperature",
+      "41065": "incomplete common ocean support or no valid buoy temperature",
+      "41076": "incomplete common ocean support or no valid buoy temperature",
+      "42039": "incomplete common ocean support or no valid buoy temperature"
+    },
+    "valid_dates": [
+      "20220917",
+      "20220918",
+      "20220919",
+      "20220920",
+      "20220921",
+      "20220922",
+      "20220923",
+      "20220924",
+      "20220925",
+      "20220926",
+      "20220927",
+      "20220928",
+      "20221017",
+      "20221018",
+      "20221019",
+      "20221021",
+      "20221022",
+      "20221023",
+      "20221024",
+      "20221025",
+      "20221026",
+      "20221027",
+      "20221028"
+    ],
+    "max_offset_seconds": 600,
+    "operator": "nearest GFS surface over ocean, containing OISST cell"
+  },
+  "decision": {
+    "default": "original_GFS",
+    "selected_share": 0.75,
+    "method": "fusion.primary_weighted_mean",
+    "comparator": "GFS",
+    "checks": {
+      "GFS": {
+        "version": "blocked_confirmation_v2_aggregate_risk",
+        "status": "TRIAL_AVAILABLE",
+        "recommended": false,
+        "selection": {
+          "sufficient": false,
+          "differences": [
+            {
+              "block": "0|time-block-0",
+              "rmse_change": -0.2596122903911717,
+              "mae_change": -0.2891914844512655
+            },
+            {
+              "block": "0|time-block-1",
+              "rmse_change": -0.27612368679579413,
+              "mae_change": -0.29552083856916217
+            },
+            {
+              "block": "0|time-block-2",
+              "rmse_change": -0.31122510823739535,
+              "mae_change": -0.3568589389323904
+            },
+            {
+              "block": "1|time-block-0",
+              "rmse_change": -0.1659215698411564,
+              "mae_change": -0.13669152259825523
+            },
+            {
+              "block": "1|time-block-1",
+              "rmse_change": -0.19399209757331237,
+              "mae_change": -0.20573661327361492
+            },
+            {
+              "block": "1|time-block-2",
+              "rmse_change": -0.4571937613332926,
+              "mae_change": -0.454334974288912
+            },
+            {
+              "block": "3|time-block-0",
+              "rmse_change": -0.024340857186091525,
+              "mae_change": -0.02774140834804939
+            },
+            {
+              "block": "3|time-block-1",
+              "rmse_change": -0.1419233284897919,
+              "mae_change": -0.04242510795592125
+            },
+            {
+              "block": "3|time-block-2",
+              "rmse_change": -0.1753684733639502,
+              "mae_change": -0.18233447074888431
+            },
+            {
+              "block": "4|time-block-0",
+              "rmse_change": -0.08373258639216868,
+              "mae_change": -0.08744168678918152
+            },
+            {
+              "block": "4|time-block-1",
+              "rmse_change": -0.08218558457139696,
+              "mae_change": -0.07289899984994008
+            },
+            {
+              "block": "4|time-block-2",
+              "rmse_change": -0.019008615640701776,
+              "mae_change": 0.0019967913627757516
+            }
+          ],
+          "objective_change": -0.18255232998468535,
+          "stable_gain": true,
+          "roundoff_only_tolerance": 1.4210854715202004e-14,
+          "aggregate_gain": true,
+          "uncertainty": {
+            "status": "CONDITIONAL_INTERVAL",
+            "units": 3,
+            "resampling_unit": "date clusters",
+            "interpretation": "Conditional block-resampling interval; block independence and future coverage are not established",
+            "method": "paired cluster percentile bootstrap",
+            "confidence_level": 0.95,
+            "resamples": 4999,
+            "seed": 20261125,
+            "lower": -0.240698989643835,
+            "upper": -0.13340182595264707,
+            "gain_supported": true,
+            "leave_one_unit_out_range": [
+              -0.2071275820007044,
+              -0.15347900015511046
+            ]
+          },
+          "local_risk": {
+            "status": "UNASSESSED_TOLERANCE",
+            "degraded_blocks": 1,
+            "total_blocks": 12,
+            "degraded_fraction": 0.08333333333333333,
+            "worst_rmse_increase": -0.019008615640701776,
+            "worst_mae_increase": 0.0019967913627757516,
+            "violations": [],
+            "basis": "Observed changes only; no task harm tolerance inferred"
+          }
+        },
+        "confirmation": {
+          "sufficient": false,
+          "differences": [
+            {
+              "block": "0|time-block-0",
+              "rmse_change": -0.1809731796791571,
+              "mae_change": -0.14654166357856213
+            },
+            {
+              "block": "0|time-block-1",
+              "rmse_change": -0.17881510134177264,
+              "mae_change": -0.1106890726089318
+            },
+            {
+              "block": "0|time-block-2",
+              "rmse_change": -0.11003405793786192,
+              "mae_change": -0.11145454406736804
+            },
+            {
+              "block": "1|time-block-0",
+              "rmse_change": -0.44679613514109257,
+              "mae_change": -0.42910162607826885
+            },
+            {
+              "block": "1|time-block-1",
+              "rmse_change": -0.47325095766361946,
+              "mae_change": -0.4896481990813868
+            },
+            {
+              "block": "1|time-block-2",
+              "rmse_change": -0.31999017439729605,
+              "mae_change": -0.31809303760525154
+            },
+            {
+              "block": "3|time-block-0",
+              "rmse_change": -0.35292829735238274,
+              "mae_change": -0.35805346171057784
+            },
+            {
+              "block": "3|time-block-1",
+              "rmse_change": -0.3556067076994065,
+              "mae_change": -0.3820410966872885
+            },
+            {
+              "block": "3|time-block-2",
+              "rmse_change": -0.2642884913113743,
+              "mae_change": -0.2595742940902426
+            },
+            {
+              "block": "4|time-block-0",
+              "rmse_change": 0.04732275602749114,
+              "mae_change": 0.09925052324931971
+            },
+            {
+              "block": "4|time-block-1",
+              "rmse_change": -0.0756027609476686,
+              "mae_change": -0.03639383316038902
+            },
+            {
+              "block": "4|time-block-2",
+              "rmse_change": -0.01020833543874311,
+              "mae_change": 0.023389464616776934
+            }
+          ],
+          "objective_change": -0.22676428690690703,
+          "stable_gain": true,
+          "roundoff_only_tolerance": 1.4210854715202004e-14,
+          "aggregate_gain": true,
+          "uncertainty": {
+            "status": "CONDITIONAL_INTERVAL",
+            "units": 3,
+            "resampling_unit": "date clusters",
+            "interpretation": "Conditional block-resampling interval; block independence and future coverage are not established",
+            "method": "paired cluster percentile bootstrap",
+            "confidence_level": 0.95,
+            "resamples": 4999,
+            "seed": 20261125,
+            "lower": -0.2708188819131168,
+            "upper": -0.17613026477131885,
+            "gain_supported": true,
+            "leave_one_unit_out_range": [
+              -0.25208129797470114,
+              -0.2047369894038021
+            ]
+          },
+          "local_risk": {
+            "status": "UNASSESSED_TOLERANCE",
+            "degraded_blocks": 2,
+            "total_blocks": 12,
+            "degraded_fraction": 0.16666666666666666,
+            "worst_rmse_increase": 0.04732275602749114,
+            "worst_mae_increase": 0.09925052324931971,
+            "violations": [],
+            "basis": "Observed changes only; no task harm tolerance inferred"
+          }
+        },
+        "confirmation_used_for_search": false,
+        "confirmation_retries": 0,
+        "policy": {
+          "version": "blocked_confirmation_v2_aggregate_risk",
+          "blocks": 3,
+          "min_times_per_block": 2,
+          "objective": "Equal-block mean RMSE",
+          "confirmation": "Disjoint locations and later dates, once after freezing",
+          "acceptance": "Aggregate gain in both stages, paired block uncertainty, declared local risk limits",
+          "insufficient": "Quality-valid candidate may be tried; baseline remains default until confirmed",
+          "confidence": "No statistical confidence or universal accuracy guarantee",
+          "resampling": {
+            "method": "paired cluster percentile bootstrap",
+            "confidence_level": 0.95,
+            "resamples": 4999,
+            "seed": 20261125
+          },
+          "local_risk": "No default tolerance percent; undeclared local harm limits remain UNKNOWN"
+        },
+        "warning": "Paired block intervals are conditional diagnostics; not calibrated future guarantees or independent pixel replicates",
+        "decision": "TRIAL",
+        "candidate_trial_available": true,
+        "range_comparison": {
+          "selection": {
+            "phase": "selection",
+            "blocks": [
+              {
+                "block": "0|time-block-0",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.3977497179821455,
+                  "RMSE": 0.3977497179821455,
+                  "MAE": 0.30677905082703205,
+                  "Bias": -0.2657281398773307,
+                  "denominator": 20,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.6573620083733172,
+                  "RMSE": 0.6573620083733172,
+                  "MAE": 0.5959705352782976,
+                  "Bias": -0.5959705352782976,
+                  "denominator": 20,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.2596122903911717,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "0|time-block-1",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.42794168980826763,
+                  "RMSE": 0.42794168980826763,
+                  "MAE": 0.3331427742453256,
+                  "Bias": -0.2794390622307386,
+                  "denominator": 17,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.7040653766040618,
+                  "RMSE": 0.7040653766040618,
+                  "MAE": 0.6286636128144878,
+                  "Bias": -0.6286636128144878,
+                  "denominator": 17,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.27612368679579413,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "0|time-block-2",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.5175518077817383,
+                  "RMSE": 0.5175518077817383,
+                  "MAE": 0.3804909527301845,
+                  "Bias": -0.35504378676415627,
+                  "denominator": 16,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.8287769160191336,
+                  "RMSE": 0.8287769160191336,
+                  "MAE": 0.7373498916625749,
+                  "Bias": -0.7373498916625749,
+                  "denominator": 16,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.31122510823739535,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "1|time-block-0",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.34162265480261217,
+                  "RMSE": 0.34162265480261217,
+                  "MAE": 0.3242749691009408,
+                  "Bias": 0.3242749691009408,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5075442246437686,
+                  "RMSE": 0.5075442246437686,
+                  "MAE": 0.460966491699196,
+                  "Bias": -0.460966491699196,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.1659215698411564,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "1|time-block-1",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.336964477565756,
+                  "RMSE": 0.336964477565756,
+                  "MAE": 0.2559315919876042,
+                  "Bias": 0.212680888175953,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5309565751390684,
+                  "RMSE": 0.5309565751390684,
+                  "MAE": 0.4616682052612191,
+                  "Bias": -0.43059196472165695,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.19399209757331237,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "1|time-block-2",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.1441294537443545,
+                  "RMSE": 0.1441294537443545,
+                  "MAE": 0.11426129341126057,
+                  "Bias": 0.0023025989532357016,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.6013232150776471,
+                  "RMSE": 0.6013232150776471,
+                  "MAE": 0.5685962677001726,
+                  "Bias": -0.5685962677001726,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.4571937613332926,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "3|time-block-0",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.35411790153720013,
+                  "RMSE": 0.35411790153720013,
+                  "MAE": 0.33322470188142006,
+                  "Bias": -0.33322470188142006,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.37845875872329166,
+                  "RMSE": 0.37845875872329166,
+                  "MAE": 0.36096611022946945,
+                  "Bias": -0.36096611022946945,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.024340857186091525,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "3|time-block-1",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.3045546579525037,
+                  "RMSE": 0.3045546579525037,
+                  "MAE": 0.2692444324493408,
+                  "Bias": -0.02045016288758461,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.4464779864422956,
+                  "RMSE": 0.4464779864422956,
+                  "MAE": 0.31166954040526207,
+                  "Bias": -0.28059997558591476,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.1419233284897919,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "3|time-block-2",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.2117988408267585,
+                  "RMSE": 0.2117988408267585,
+                  "MAE": 0.16125950813292889,
+                  "Bias": 0.144179534912098,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.3871673141907087,
+                  "RMSE": 0.3871673141907087,
+                  "MAE": 0.3435939788818132,
+                  "Bias": -0.3435939788818132,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.1753684733639502,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "4|time-block-0",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.4317455438335898,
+                  "RMSE": 0.4317455438335898,
+                  "MAE": 0.35920241276422377,
+                  "Bias": 0.15812799533207075,
+                  "denominator": 24,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5154781302257585,
+                  "RMSE": 0.5154781302257585,
+                  "MAE": 0.4466440995534053,
+                  "Bias": -0.440134668350197,
+                  "denominator": 24,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.08373258639216868,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "4|time-block-1",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.3542896683369235,
+                  "RMSE": 0.3542896683369235,
+                  "MAE": 0.2955002228418948,
+                  "Bias": 0.10319748719532147,
+                  "denominator": 24,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.43647525290832045,
+                  "RMSE": 0.43647525290832045,
+                  "MAE": 0.3683992226918349,
+                  "Bias": -0.3639310042063168,
+                  "denominator": 24,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.08218558457139696,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "4|time-block-2",
+                "status": "EVALUATED",
+                "phase": "selection",
+                "candidate": {
+                  "objective": 0.5582774313365075,
+                  "RMSE": 0.5582774313365075,
+                  "MAE": 0.4602280974388104,
+                  "Bias": 0.0789676626523222,
+                  "denominator": 24,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5772860469772093,
+                  "RMSE": 0.5772860469772093,
+                  "MAE": 0.45823130607603463,
+                  "Bias": -0.3727652072906267,
+                  "denominator": 24,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.019008615640701776,
+                "lower_error": "candidate"
+              }
+            ],
+            "used_for_selection": true,
+            "measured_blocks": 12,
+            "candidate_better": 12,
+            "baseline_better": 0,
+            "equivalent": 0,
+            "limitation": "Observed ranges only; unobserved dates, regions and unresolved fine scales remain UNKNOWN"
+          },
+          "confirmation": {
+            "phase": "confirmation",
+            "blocks": [
+              {
+                "block": "0|time-block-0",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.37671971224957174,
+                  "RMSE": 0.37671971224957174,
+                  "MAE": 0.345001098087859,
+                  "Bias": -0.1614293507167385,
+                  "denominator": 14,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5576928919287288,
+                  "RMSE": 0.5576928919287288,
+                  "MAE": 0.49154276166642114,
+                  "Bias": -0.3988103594098545,
+                  "denominator": 14,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.1809731796791571,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "0|time-block-1",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.3887525068582069,
+                  "RMSE": 0.3887525068582069,
+                  "MAE": 0.3642886495590233,
+                  "Bias": -0.09669535160065834,
+                  "denominator": 20,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5675676081999795,
+                  "RMSE": 0.5675676081999795,
+                  "MAE": 0.4749777221679551,
+                  "Bias": -0.408593559265114,
+                  "denominator": 20,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.17881510134177264,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "0|time-block-2",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.33237365029319355,
+                  "RMSE": 0.33237365029319355,
+                  "MAE": 0.270401992797855,
+                  "Bias": -0.012652206420909806,
+                  "denominator": 20,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.44240770823105546,
+                  "RMSE": 0.44240770823105546,
+                  "MAE": 0.38185653686522303,
+                  "Bias": -0.26986942291257493,
+                  "denominator": 20,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.11003405793786192,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "1|time-block-0",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.2835125125718945,
+                  "RMSE": 0.2835125125718945,
+                  "MAE": 0.2531147638956668,
+                  "Bias": 0.1883375167846566,
+                  "denominator": 3,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.7303086477129871,
+                  "RMSE": 0.7303086477129871,
+                  "MAE": 0.6822163899739356,
+                  "Bias": -0.6822163899739356,
+                  "denominator": 3,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.44679613514109257,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "1|time-block-1",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.20194874529074006,
+                  "RMSE": 0.20194874529074006,
+                  "MAE": 0.1839452266693229,
+                  "Bias": -0.1839452266693229,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.6751997029543595,
+                  "RMSE": 0.6751997029543595,
+                  "MAE": 0.6735934257507097,
+                  "Bias": -0.6735934257507097,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.47325095766361946,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "1|time-block-2",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.23308125701115515,
+                  "RMSE": 0.23308125701115515,
+                  "MAE": 0.21677939891816322,
+                  "Bias": -0.21677939891816322,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5530714314084512,
+                  "RMSE": 0.5530714314084512,
+                  "MAE": 0.5348724365234148,
+                  "Bias": -0.5348724365234148,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.31999017439729605,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "3|time-block-0",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.3012635449746228,
+                  "RMSE": 0.3012635449746228,
+                  "MAE": 0.29082756042481606,
+                  "Bias": -0.29082756042481606,
+                  "denominator": 3,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.6541918423270056,
+                  "RMSE": 0.6541918423270056,
+                  "MAE": 0.6488810221353939,
+                  "Bias": -0.6488810221353939,
+                  "denominator": 3,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.35292829735238274,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "3|time-block-1",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.22366124967707138,
+                  "RMSE": 0.22366124967707138,
+                  "MAE": 0.1665523290634212,
+                  "Bias": -0.16207044124604408,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.5792679573764778,
+                  "RMSE": 0.5792679573764778,
+                  "MAE": 0.5485934257507097,
+                  "Bias": -0.5485934257507097,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.3556067076994065,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "3|time-block-2",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.19344927100313436,
+                  "RMSE": 0.19344927100313436,
+                  "MAE": 0.17529966831207844,
+                  "Bias": -0.1261555433273429,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.45773776231450863,
+                  "RMSE": 0.45773776231450863,
+                  "MAE": 0.434873962402321,
+                  "Bias": -0.434873962402321,
+                  "denominator": 4,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.2642884913113743,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "4|time-block-0",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.767568363979129,
+                  "RMSE": 0.767568363979129,
+                  "MAE": 0.6230684757232628,
+                  "Bias": 0.2627096494038786,
+                  "denominator": 12,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 0.7202456079516378,
+                  "RMSE": 0.7202456079516378,
+                  "MAE": 0.5238179524739431,
+                  "Bias": -0.4238869984944434,
+                  "denominator": 12,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": 0.04732275602749114,
+                "lower_error": "baseline"
+              },
+              {
+                "block": "4|time-block-1",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 1.173543123704262,
+                  "RMSE": 1.173543123704262,
+                  "MAE": 0.9161897420883207,
+                  "Bias": -0.07972751855851357,
+                  "denominator": 16,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 1.2491458846519305,
+                  "RMSE": 1.2491458846519305,
+                  "MAE": 0.9525835752487097,
+                  "Bias": -0.286094927787758,
+                  "denominator": 16,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.0756027609476686,
+                "lower_error": "candidate"
+              },
+              {
+                "block": "4|time-block-2",
+                "status": "EVALUATED",
+                "phase": "confirmation",
+                "candidate": {
+                  "objective": 0.993270866632589,
+                  "RMSE": 0.993270866632589,
+                  "MAE": 0.6859269678592668,
+                  "Bias": 0.23931942582129295,
+                  "denominator": 16,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "baseline": {
+                  "objective": 1.0034792020713321,
+                  "RMSE": 1.0034792020713321,
+                  "MAE": 0.6625375032424898,
+                  "Bias": 0.027634358406089632,
+                  "denominator": 16,
+                  "accuracy_assessed": true,
+                  "spatial_structure": {
+                    "status": "NOT_APPLICABLE",
+                    "reason": "A regular reference raster is required; paired stations are not a raster"
+                  }
+                },
+                "RMSE_change": -0.01020833543874311,
+                "lower_error": "candidate"
+              }
+            ],
+            "used_for_selection": false,
+            "measured_blocks": 12,
+            "candidate_better": 11,
+            "baseline_better": 1,
+            "equivalent": 0,
+            "limitation": "Observed ranges only; unobserved dates, regions and unresolved fine scales remain UNKNOWN"
+          }
+        },
+        "evidence_status": "INSUFFICIENT"
+      }
+    },
+    "selection": {
+      "0.25": {
+        "objective": 1.050091479946852,
+        "RMSE": 1.139955453555142,
+        "MAE": 0.931418620499974,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      },
+      "0.5": {
+        "objective": 0.6430663819727815,
+        "RMSE": 0.7075823813572565,
+        "MAE": 0.5835382103119974,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      },
+      "0.75": {
+        "objective": 0.36506198712569643,
+        "RMSE": 0.43027739408161486,
+        "MAE": 0.3387784362639356,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      },
+      "0.9": {
+        "objective": 0.40984489530457674,
+        "RMSE": 0.47728189019906636,
+        "MAE": 0.3796584634972993,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      },
+      "0.95": {
+        "objective": 0.4738871188116747,
+        "RMSE": 0.5297934552201481,
+        "MAE": 0.4359424267199237,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      }
+    },
+    "controls": {
+      "GFS": {
+        "objective": 0.5476143171103818,
+        "RMSE": 0.5940503888068154,
+        "MAE": 0.5033068714525676,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      },
+      "OISST_PERSISTENCE": {
+        "objective": 1.4931140275112649,
+        "RMSE": 1.606740633987489,
+        "MAE": 1.3293284089773294,
+        "denominator": 149,
+        "evaluation_fingerprint": "c6240824f5087807e5f29fded6fae8ff4ab53f00634e18c1cf8125500607ed6d"
+      }
+    },
+    "confirmation": {
+      "objective": 0.4557620670204641,
+      "RMSE": 0.6667901420460247,
+      "MAE": 0.4603054229418461,
+      "denominator": 120,
+      "evaluation_fingerprint": "6c57fd4ff62fd5ea253b2028f6eff8d2b37bfbb754602cc2a7f2558af524c9c8"
+    },
+    "selection_sites": [
+      "42003",
+      "42098",
+      "41009",
+      "41008",
+      "41013",
+      "44056",
+      "41047",
+      "41001",
+      "44095",
+      "44100",
+      "44088",
+      "44009",
+      "44091"
+    ],
+    "confirmation_sites": [
+      "42099",
+      "42036",
+      "41010",
+      "41004",
+      "41064",
+      "44099",
+      "41002",
+      "41025",
+      "44086",
+      "44014",
+      "44089",
+      "44066"
+    ],
+    "selection_days": [
+      "2022-09-17",
+      "2022-09-18",
+      "2022-09-19",
+      "2022-09-20",
+      "2022-09-21",
+      "2022-09-22",
+      "2022-09-23",
+      "2022-09-24",
+      "2022-09-25",
+      "2022-09-26",
+      "2022-09-27",
+      "2022-09-28"
+    ],
+    "confirmation_days": [
+      "2022-10-17",
+      "2022-10-18",
+      "2022-10-19",
+      "2022-10-21",
+      "2022-10-22",
+      "2022-10-23",
+      "2022-10-24",
+      "2022-10-25",
+      "2022-10-26",
+      "2022-10-27",
+      "2022-10-28"
+    ],
+    "evidence": "pre-cycle historical buoy match only",
+    "upstream_independence_established": false,
+    "downstream_observations_used": false,
+    "forecast_skill_established": false
+  }
+}

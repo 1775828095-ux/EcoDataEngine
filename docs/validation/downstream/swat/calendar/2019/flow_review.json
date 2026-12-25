@@ -1,0 +1,44 @@
+{
+  "year": 2019,
+  "enrolled": 30,
+  "verified": 22,
+  "paired_days": 6584,
+  "status": {
+    "verified": 22,
+    "pending": 8
+  },
+  "controls": {
+    "single": {
+      "better": 7,
+      "tie": 13,
+      "worse": 2,
+      "min_delta_rmse_m3s": -0.06919894367823787,
+      "max_delta_rmse_m3s": 0.008160966362252609,
+      "rmse_better_but_peak_worse": 5
+    },
+    "fixed": {
+      "better": 9,
+      "tie": 2,
+      "worse": 11,
+      "min_delta_rmse_m3s": -3.1295698951711977,
+      "max_delta_rmse_m3s": 1.8555663931029969,
+      "rmse_better_but_peak_worse": 3
+    },
+    "uniform": {
+      "better": 8,
+      "tie": 2,
+      "worse": 12,
+      "min_delta_rmse_m3s": -3.9651410374708753,
+      "max_delta_rmse_m3s": 2.128649320105019,
+      "rmse_better_but_peak_worse": 1
+    },
+    "candidate": {
+      "better": 7,
+      "tie": 2,
+      "worse": 13,
+      "min_delta_rmse_m3s": -0.6024944601407931,
+      "max_delta_rmse_m3s": 1.047655405791545,
+      "rmse_better_but_peak_worse": 2
+    }
+  }
+}

@@ -61,8 +61,10 @@ def test_prior_station_node_uses_held_background_only_and_rejects_incompatible_f
     with pytest.raises(ValueError,match='background values only'):
         predict_partition(graph,fit,application.assign(observed=9999),'wind_speed','m/s')
     bad=dict(nodes=[first,node('again','bias.prior_series_ratio',['addition'])],output='again')
-    with pytest.raises(ValueError,match='Already calibrated'):
+    from ecodata.algorithms.prior_graph_replay import DOUBLE_CORRECTION
+    with pytest.raises(ValueError) as rejected:
         predict_partition(bad,fit,application[keys],'wind_speed','m/s')
+    assert str(rejected.value) == DOUBLE_CORRECTION
 
 
 def test_indexed_station_tables_score_the_submitted_graph_on_real_file_keys(tmp_path):

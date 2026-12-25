@@ -1056,6 +1056,7 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
     """A failed recipe is not a failed task; admit exploration, never that recipe."""
     from .release_gate import allowed
     from .recipe_trials import continuation_steps,UNSCORED
+    from .paired_risk import RULE as PAIRED_RULE
     from .sampling_risk import BAYESIAN_RULE
 
     for task_id in dict.fromkeys(row.get("task") for row in rows):
@@ -1090,7 +1091,7 @@ def continue_rejected_search(rows, gated, *, after_revision=False):
                         or report.get('basis')=='joint_grid_holdout_unavailable' for report in reports)):
                 numeric.append(row)
                 continue
-            if any(report.get("acceptance_sampling", {}).get("acceptance_rule") == BAYESIAN_RULE for report in reports):
+            if any(report.get("acceptance_sampling", {}).get("acceptance_rule") in {BAYESIAN_RULE, PAIRED_RULE} for report in reports):
                 continue
             failures = [failure for report in reports
                         for failure in report.get("acceptance_sampling", {}).get("failures", ())]
@@ -1207,8 +1208,19 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
             candidate.update(final_verified_recommendation=True,
                              final_recommendation_origin=candidate["recommendation_origin"])
         rows[index] = candidate
-    if any(task.get('graph_protocol') for task in tasks.values()):
-        continue_rejected_search(rows,gated,after_revision=True)
+    # Review can replace a previously refused graph. Rebuild only its provisional
+    # search admissions, never the independent station or prepared-search rows.
+    revised = {row["task"] for row in rows if row.get("bayesian_revision_status")}
+    if revised:
+        rows[:] = [row for row in rows if not (
+            row["task"] in revised and row.get("id") == "legal_candidate_search"
+            and row.get("recommendation_origin") == "platform_search_continuation"
+            and not row.get("supplementary_evidence_exposed"))]
+        for task_id in revised:
+            execution = gated.get(tuple(task_id.split(":", 1)), {})
+            if execution.get("search_after_rejection", {}).get("protocol") == "rejected-recipe-search-v1":
+                execution.pop("search_after_rejection")
+    continue_rejected_search(rows, gated, after_revision=True)
     return receipts
 
 
@@ -1235,7 +1247,7 @@ def finalize_recipes(plan, rows, *, mock, api_key, progress):
             if row:
                 audit = row["local_holdout_review"][0]["acceptance_sampling"]
                 from .sampling_risk import recipe_summary
-                if audit.get("strata"):
+                if audit.get("strata") and "risk" not in audit:
                     evidence = "方案已通过本地正式分层回检。"
                 elif "sample_size" not in audit:
                     evidence = f"验收 {audit['inspected']} 组，其中 {audit['failed']} 组不适配。"
@@ -1377,7 +1389,8 @@ def explanation_text(row):
         lines.extend(["", "正式初筛"])
         if report.get("sampled_scores"):
             score = report["sampled_scores"][0]
-            lines.append(f"独立实测 {report['count']} 点，RMSE {score['candidate']['RMSE']:.4g}，"
+            label = "分层复核实测" if report.get("acceptance_sampling", {}).get("strata") else "留出实测"
+            lines.append(f"{label} {report['count']} 点，RMSE {score['candidate']['RMSE']:.4g}，"
                          f"原网格 RMSE {score['baseline']['RMSE']:.4g}。")
         show_blocks(report.get("blocked_comparison", {}))
         audit = report.get("acceptance_sampling", {})
@@ -1720,7 +1733,7 @@ def classify_development_sample(features, blocks, task, send, *, request_evidenc
     blocks = np.asarray(blocks)
     budget = resolve_scale_budget(len(features), blocks)
     all_rows = np.ones(len(features), dtype=bool)
-    sample = representative_rows(all_rows, blocks, budget, 11)
+    sample = representative_rows(all_rows, blocks, budget, 11, features=features)
     if len(np.unique(blocks[sample])) < budget.min_independent_units:
         raise ValueError("分类开发样本缺少独立分块")
     payload = dict(stage="regime_partition", phase="classify_inputs", task=task["id"],
@@ -1754,7 +1767,7 @@ def classify_development_sample(features, blocks, task, send, *, request_evidenc
     _, classes = assign_tree_candidates(tree, features)
     profiles = {}
     for label in sorted(set(classes)):
-        ix = representative_rows(classes == label, blocks, budget, 11)
+        ix = representative_rows(classes == label, blocks, budget, 11, features=features)
         profiles[label] = dict(count=int((classes == label).sum()), sampled_units=len(np.unique(blocks[ix])),
             field_samples={col:export_sample(features.iloc[ix][col], limit=4)["perturbed_samples"]
                            for col in features})
@@ -1789,11 +1802,15 @@ def recommend_regime_plan(
     candidate_descriptions=None,
     initial_classification=None,
     review_unit=None,
+    rain_local_search=None,
+    rain_state=None,
+    graph_trials=None,
+    sampling_absolute_tolerance=None,
     seed=20261205,
 ):
     """Joint DeepSeek + honest open-source regime partitioning and 3-way confirmation."""
     from ecodata.algorithms.dynamic_regime_selection import (
-        RegimeNode, split_honest_blocks, representative_rows, discovery_pilot, refine_proposed_groups,
+        RegimeNode, split_honest_blocks, development_panel, refine_proposed_groups,
         UnobservableConditionError,
         resolve_scale_budget,
         rules_to_tree,
@@ -1813,17 +1830,35 @@ def recommend_regime_plan(
     import numpy as np
     blocks = np.asarray(block_ids)
     splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
+    allocation_state = None
+    if (task_id == "paired_fusion" and refine_groups and rain_local_search is not None
+            and rain_state is not None and budget.max_depth >= 2 and initial_classification is None
+            and not api_key and not mock and on_request is None and confirmation_mask is not None):
+        from ecodata.algorithms.rain_regimes import balance_daily_split
+        allocation_state = rain_state
+        splits = balance_daily_split(allocation_state, X_obs[obs_cols], blocks, splits, budget, seed)
     discover = splits["discovery"]
+    from ecodata.algorithms.group_racing import WindowPrediction
     reserve = None
+    station_panel = task_id == "paired_fusion" and not any(
+        isinstance(p, WindowPrediction) for p in predictions.values())
+    panel_method = "full_discovery"
     if refine_groups:
-        planned = representative_rows(discover, blocks, budget, seed)
-        sample = discovery_pilot(planned, budget)
+        planned, sample, profile, panel_method = development_panel(
+            discover, blocks, budget, seed, X_obs[obs_cols], paired=station_panel)
         reserve = np.zeros(len(discover), dtype=bool)
         reserve[planned] = True
     else:
-        sample = np.flatnonzero(discover)
-    summaries = summarize_observable_features(X_obs[obs_cols].iloc[sample])
-    from ecodata.algorithms.group_racing import WindowPrediction
+        sample = profile = np.flatnonzero(discover)
+    feedback = None
+    if graph_trials is not None:
+        from .group_graph_trials import development_feedback
+        # Global retries can add complete candidates. Leaf-only trials remain
+        # scoped to their own search and never compete as global candidates.
+        predictions = dict(predictions)
+        feedback = development_feedback(X_obs[obs_cols], predictions, y_true, base, sample, budget, graph_trials)
+        candidate_ids = list(predictions)
+    summaries = summarize_observable_features(X_obs[obs_cols].iloc[profile])
     if refine_groups and (len(predictions) < 2 or
             any(not np.isfinite(np.asarray(p)).all() for p in predictions.values()
                 if not isinstance(p, WindowPrediction))
@@ -1881,7 +1916,15 @@ def recommend_regime_plan(
         rule_origin = "deepseek_initial_classification"
     elif refine_groups and not api_key and not mock and on_request is None:
         rule_origin = "local_observable_tree"
-        if review_unit is not None:
+        if rain_state is not None and rain_local_search is not None and budget.max_depth >= 2:
+            from ecodata.algorithms import rain_regimes
+            panel = np.zeros(len(discover), dtype=bool)
+            panel[sample] = True
+            proposed_tree = rain_regimes.propose(
+                rain_state, X_obs[obs_cols], panel, min_leaf_samples=budget.min_leaf_samples)
+            if proposed_tree is not None:
+                rule_origin = "rain_occurrence_intensity"
+        if review_unit is not None and proposed_tree is None:
             from .paired_risk import propose
             split = propose(X_obs[obs_cols].iloc[sample],
                             {k:(v if isinstance(v, WindowPrediction) else np.asarray(v))[sample]
@@ -1968,9 +2011,10 @@ def recommend_regime_plan(
         from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
         _, labels = assign_tree_candidates(proposed_tree, X_obs[obs_cols], mask=discover)
         for leaf in set(labels[discover]):
-            planned = representative_rows(discover & (labels == leaf), blocks, budget, seed)
+            planned, leaf_sample, _, _ = development_panel(
+                discover & (labels == leaf), blocks, budget, seed, X_obs[obs_cols], paired=station_panel)
             reserve[planned] = True
-            sampled_fit[discovery_pilot(planned, budget)] = True
+            sampled_fit[leaf_sample] = True
         proposed_tree, group_log = refine_proposed_groups(
             proposed_tree, X_obs[obs_cols], predictions, np.asarray(y_true), blocks, sampled_fit,
             budget, ask, seed=seed, baseline=base)
@@ -1998,33 +2042,94 @@ def recommend_regime_plan(
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
+        discovery_probes=np.setdiff1d(profile, sample),
+        rain_local_search=rain_local_search,
+        rain_allocation_state=allocation_state,
+        graph_trials=graph_trials,
     )
-    if report["verdict"] == "DYNAMIC_VALIDATED" and review_unit is not None:
+    if graph_trials is not None:
+        receipts.extend(graph_trials.receipts)
+        report.update(group_recommendation_calls=graph_trials.calls, development_feedback=feedback)
+    # A verified root leaf was frozen on development and validation. A losing
+    # multi-leaf policy cannot switch to a different model after confirmation.
+    uniform = (rain_local_search is not None and report["verdict"] == "PRUNED_TO_GLOBAL"
+               and report.get("frozen_uniform_candidate") not in (None, base)
+               and report["frozen_tree"]["candidate_id"] == report["frozen_uniform_candidate"]
+               and report["frozen_tree"].get("condition") is None)
+    daily = report.get("daily_delivery")
+    selected = None
+    if daily is not None:
+        # The comparative research verdict cannot veto the operational winner.
+        report["three_way_verdict"] = report["verdict"]
+        selected = daily["selected"]
+        report["verdict"] = "DAILY_NO_ELIGIBLE_POLICY"
+        if selected:
+            report["delivery_policy"] = selected
+    eligible_review = (selected is not None if daily is not None else
+                       report["verdict"] == "DYNAMIC_VALIDATED" or uniform)
+    if eligible_review and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never
         # return to a search or a recommendation prompt.
         from . import recipe_trials
         from ecodata.algorithms.dynamic_regime_selection import _policy_predictions
         from ecodata.algorithms.group_optimization import Blend
         frozen = dict(predictions)
+        if graph_trials is not None:
+            frozen.update({k: v[0] for k, v in graph_trials.cache.items()})
         for key, spec in report["group_optimization"]["recipes"].items():
             a,b = spec["parents"]
             frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])
         sealed = splits["confirmation"]
         dates = np.unique(blocks[sealed])
-        output,_,_ = _policy_predictions(RegimeNode(**report["frozen_tree"]), X_obs, frozen, sealed)
+        if selected:
+            from ecodata.algorithms.rain_delivery import assign_policy, audit_boundary_jumps
+            output, keys = assign_policy(selected, X_obs, frozen, fixed_strata, sealed)
+            daily["boundary"] = audit_boundary_jumps(
+                X_obs, output, keys, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
+        else:
+            output,_,_ = _policy_predictions(RegimeNode(**report["frozen_tree"]), X_obs, frozen, sealed)
+        review_request = dict(variable=variable, unit=review_unit)
+        if rain_local_search is not None:
+            review_request.update(temporal_semantics="accumulation",
+                                  sampling_absolute_tolerance=sampling_absolute_tolerance)
+            report["rain_review"] = dict(policy="rain_daily_v1",
+                                         sampling_absolute_tolerance=sampling_absolute_tolerance)
         def check(i):
             mask = sealed & (blocks==dates[i])
             background = predictions[base][mask]
             scores, reason = recipe_trials.score(
                 output[mask],background,np.asarray(y_true)[mask],"sealed_group_review",
-                retained=background,request=dict(variable=variable,unit=review_unit))
+                retained=background,request=review_request)
             return str(dates[i]), scores, reason
-        audit = recipe_trials.audit(len(dates),"independent_date",check,seed=seed)
+        audit = recipe_trials.audit(len(dates),"independent_date",check,seed=seed,paired=True)
         report["batch_review"] = audit["acceptance_sampling"]
         if audit["status"]!="checked":
             report["verdict"] = "GROUP_AUDIT_FAILED"
+        elif selected:
+            y = np.asarray(y_true)[sealed]
+            improved = np.mean((output[sealed] - y)**2) < np.mean((predictions[base][sealed] - y)**2)
+            if daily["boundary"]["excessive"]:
+                report["verdict"] = "GROUP_BOUNDARY_FAILED"
+            elif not improved:
+                report["verdict"] = "GROUP_NOT_IMPROVED"
+            else:
+                report["verdict"] = selected["kind"].upper() + "_VALIDATED"
+        elif uniform:
+            y = np.asarray(y_true)[sealed]
+            improved = np.mean((output[sealed] - y)**2) < np.mean((predictions[base][sealed] - y)**2)
+            report["verdict"] = "UNIFORM_VALIDATED" if improved else "UNIFORM_NOT_IMPROVED"
     report.update(
-        group_trials=group_log, discovery_profile_rows=len(sample),
+        group_trials=group_log, discovery_profile_rows=len(profile),
+        discovery_panel=dict(method=panel_method, available=int(discover.sum()),
+                             pilot=len(sample), minimum_for_split=2*budget.min_leaf_samples,
+                             additional_profile_rows=len(profile)-len(sample),
+                             eligible_blocks=int(len(np.unique(blocks[discover]))),
+                             pilot_blocks=int(len(np.unique(blocks[sample])))),
+        discovery_coverage={col: dict(eligible_max=float(X_obs[col].to_numpy()[discover].max()),
+                                      pilot_max=float(X_obs[col].to_numpy()[sample].max()),
+                                      profile_max=float(X_obs[col].to_numpy()[profile].max()))
+                            for col in obs_cols if col in ("rain_level", "pollutant_level",
+                                "pollutant_peak", "spatial_gradient", "temporal_change")},
         task=task_id,
         variable=variable,
         rule_origin=rule_origin,

@@ -1,0 +1,48 @@
+{
+  "case": "W23_GFS",
+  "scope": "single_development_3h",
+  "source_image": "ghcr.io/uomresearchit/wrf-wps:4.3.3",
+  "oci_manifest_sha256": "e0a381199e53050ddad3d5c4e0fa013bca51070066a29456c2d049d3d5591baa",
+  "qemu_win_sha512": "ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8",
+  "debian_kernel_sha256": "14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed",
+  "debian_initrd_sha256": "8931fe75c6fefc90009f833afd6bb52d10e6f30d9723664eeee5f4258a7eabc3",
+  "geog_low_res_mandatory_sha256": "cbdbcc43554d946a38cbce658b7d563afd7a2889f2c0735b8aa3f2206c7256e7",
+  "gfs": [
+    {
+      "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20230331/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+      "lead_hours": 0,
+      "index_sha256": "750d8f32ea6d68c36a289cb2a8636993f7d5e6c0ec0ecb80a24777bd1e0378bc",
+      "selected_bytes": 133566187,
+      "selected_sha256": "5a84ea49964f2268afb7749dff6cefc5f29ecf6a46091f6ac49e9445679ca455",
+      "records": 171
+    },
+    {
+      "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20230331/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+      "lead_hours": 3,
+      "index_sha256": "eebdb6e703e0996ee408093a790e8272fe494b800a3dcc0ca2da297d89ede1d3",
+      "selected_bytes": 129063239,
+      "selected_sha256": "9a57607a96f6b348008c8ecdfe06fe8d17f259769f981c281aec8f8da85d5553",
+      "records": 171
+    }
+  ],
+  "runtime_sha256": {
+    "pilot/geogrid.exe": "9449c4f8fd8a57f1d08f69b8a8de259974b1407601b887b1f8d75b8244c8d935",
+    "pilot/metgrid.exe": "2174cd6313de1f7155c6ac369ef57fbca7f215845f022f6bb43ec365dd6e9333",
+    "pilot/ungrib.exe": "603178a49380abe4394d1ce18f72ac773454e05b407481c873ef38241a37d2c4",
+    "pilot/real.exe": "5e0584e1219a8abb123299510b5aa41f0b5c6c4b380623c46bd554a16564c4dc",
+    "pilot/wrf.exe": "e84eff50273f2d7ce0ee49e049f7b4ee637f7a725917086c97904d8704ec20ef",
+    "geogrid/GEOGRID.TBL": "15af86780bd2d46d15c675fe1ef995acfa66d9265112ee05c38dd3898ed5a568",
+    "metgrid/METGRID.TBL": "ab31ab56114b5b68b07d38dda7499f7baff04a9b5e09d73a63a24e7e301f5030",
+    "Vtable": "a81366de93971792d902869af0d45d163929f6588c0e5e9af14d05f2b9d11718",
+    "GENPARM.TBL": "9c02832a0e4a2ecaf47fcee485539aad95cd732c379c5c258161a88eb3d25ea2",
+    "HLC.TBL": "46b9e9575655ceac80f2ebf23fad59044a46615cffcfeebd69380a6a087df67d",
+    "LANDUSE.TBL": "33707c49b27b1c18bb96a09ef495eff37fc92a85fdc626062fc8cab5f7088ba9",
+    "MPTABLE.TBL": "edd418363e1548ab379000eecd20858e6e4c386cb1ea766e6caa0d57112e62e2",
+    "RRTM_DATA": "45dc91514cf018e133301a1b667deeb17f5b65c49ccfaa9140761a8028bc8ae0",
+    "SOILPARM.TBL": "3898e8fa2e608644200fe8c77d55f84ab430f5a904ad4371451555729817de54",
+    "URBPARM.TBL": "5811226b3db503ae02d8b35cb5cb10e0e90804e451f0f4a5b76a274ee64773d0",
+    "URBPARM_LCZ.TBL": "4e0440e006fe4eb3bc960e739e23b76542558f38008dfc16fa6a4b273f58fb97",
+    "URBPARM_UZE.TBL": "19da35cad1a70a0bc19ee3b183f356e2f5043a32039d22d45844ea2db0a715df",
+    "VEGPARM.TBL": "30f495fa5b7ae95ef7aa3da95f657757a668793729c43d7f425bf2e15f1cf418"
+  }
+}

@@ -1,0 +1,366 @@
+{
+  "20230331": {
+    "protocol": "asof_persistence_v1",
+    "cycle": "2023-03-31T00:00:00Z",
+    "end": "2023-03-31T03:00:00Z",
+    "lag_days": 16,
+    "time_coverage_start": "2023-03-15T00:00:00+00:00",
+    "time_coverage_end": "2023-03-15T23:59:59+00:00",
+    "date_created": "2023-03-30T09:14:00+00:00",
+    "date_modified": "2023-03-30T09:14:00+00:00",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202303/oisst-avhrr-v02r01.20230315.nc",
+    "oisst_sha256": "efb92848a3103f96ab37405b22f89807bfdabc913672143663cdb5d0401e241a",
+    "initial_sha256": "d2043fae8abd110ec82798711503eb421587fad7c88143a98a6cb0250a6fae44",
+    "valid_water": 2234,
+    "arms": {
+      "single": "GFS",
+      "fixed": "GFS and persisted OISST, 0.5 each",
+      "replacement": "persisted OISST on shared coverage"
+    },
+    "evidence_role": "development",
+    "producer_cutoff_passed": true,
+    "publication_time_verified": false,
+    "upstream_independence_verified": false,
+    "forecast_skill_established": false,
+    "used_station_values_for_selection": false,
+    "reviewed_fusion": false,
+    "server_last_modified": "2023-03-30T15:18:28+00:00",
+    "response_passed": true,
+    "issues": [],
+    "retained_cycle_sha256": "9ae3c843abd4c49a5da6a3bf82cb984d9161f93d73864cd645a440a387ee1256",
+    "paired_scores_sha256": "046519b671381ae2ae5fe5d4d66fd778d1ea530d516073f592a6e936b4ae3195",
+    "paired_rows_sha256": "15c017b422ed0a4585b52f55a1aa11594f7742fc9ed5847c6345b56f2eea6c40",
+    "verified_outputs": {
+      "single": {
+        "sha256": {
+          "wrfbdy_d01": "32705b9b71c06e1b868f03b9dbb5396bc262e91e640ffd1efdb160a6f07d1799",
+          "wrfinput_d01": "f202ec7589acdb41eaeefac4f5c722ad75e1044d754a7ba7a2a4fe8258a99f11",
+          "wrflowinp_d01": "2ac0e2bd9e70d9d3906cf36d0cb0e3a45ec28707a0c8cb862535d27464908453",
+          "wrfout_d01_2023-03-31_00:00:00": "33679570c34e9d8f107c9d947decb6a76e1b3592c303ab1d4e1258d7978e7d1b"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 0.0,
+          "TSK": 0.0,
+          "T2": 0.0,
+          "U10": 0.0,
+          "V10": 0.0
+        }
+      },
+      "fixed": {
+        "sha256": {
+          "wrfbdy_d01": "32705b9b71c06e1b868f03b9dbb5396bc262e91e640ffd1efdb160a6f07d1799",
+          "wrfinput_d01": "3388af0357d2bb056d4330d52a1850f556e0ab16ffda85ee945020e8b3f2c494",
+          "wrflowinp_d01": "9b5469981aa9f51e91648b368f3e24f4c879cff15c0395023eb733ab979cb7cc",
+          "wrfout_d01_2023-03-31_00:00:00": "5e6788031580cec3d6053bffea7436cea2debe97332693c2114245c11e8e4644"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 3.219329833984375,
+          "TSK": 3.219329833984375,
+          "T2": 1.025787353515625,
+          "U10": 0.7662663459777832,
+          "V10": 1.3525346517562866
+        }
+      },
+      "replacement": {
+        "sha256": {
+          "wrfbdy_d01": "32705b9b71c06e1b868f03b9dbb5396bc262e91e640ffd1efdb160a6f07d1799",
+          "wrfinput_d01": "066be3ea7cb8401b18715b25478bd61769e41a9f5581c2736dfebaf4565917ad",
+          "wrflowinp_d01": "b63023d96875f3d85dae606ede5d2dbf71dc2a26d0faf34eb975163b2cd7e78e",
+          "wrfout_d01_2023-03-31_00:00:00": "da6a457411327c6f178213a8d42bed226e096e41cb271de2db5cfd36d555d09e"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 6.43865966796875,
+          "TSK": 6.43865966796875,
+          "T2": 2.513153076171875,
+          "U10": 1.439298152923584,
+          "V10": 2.9210504591464996
+        }
+      }
+    }
+  },
+  "20230630": {
+    "protocol": "asof_persistence_v1",
+    "cycle": "2023-06-30T00:00:00Z",
+    "end": "2023-06-30T03:00:00Z",
+    "lag_days": 16,
+    "time_coverage_start": "2023-06-14T00:00:00+00:00",
+    "time_coverage_end": "2023-06-14T23:59:59+00:00",
+    "date_created": "2023-06-29T09:13:00+00:00",
+    "date_modified": "2023-06-29T09:13:00+00:00",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202306/oisst-avhrr-v02r01.20230614.nc",
+    "oisst_sha256": "5505ed6f185d1f358a231940c8f37446298ec56478c6a4e3fa28c839c12603be",
+    "initial_sha256": "6d437bcff04f3190130711d499a88815106dc8069be17013741e60525850d17f",
+    "valid_water": 2234,
+    "arms": {
+      "single": "GFS",
+      "fixed": "GFS and persisted OISST, 0.5 each",
+      "replacement": "persisted OISST on shared coverage"
+    },
+    "evidence_role": "development",
+    "producer_cutoff_passed": true,
+    "publication_time_verified": false,
+    "upstream_independence_verified": false,
+    "forecast_skill_established": false,
+    "used_station_values_for_selection": false,
+    "reviewed_fusion": false,
+    "server_last_modified": "2023-06-29T16:17:45+00:00",
+    "response_passed": true,
+    "issues": [],
+    "retained_cycle_sha256": "fa1616ef98ecdf69d7462b45d9f41dbe538734d1c19dfd893145c5703bba31e0",
+    "paired_scores_sha256": "b517e321f5257024f7d7b1cb122f0af2a485e12affa8b0b7684965abd4e3fdea",
+    "paired_rows_sha256": "41a07e739175dd55689741185b9a81d149a9855f238ebadee6e6f49a4e88ecce",
+    "verified_outputs": {
+      "single": {
+        "sha256": {
+          "wrfbdy_d01": "aa7ccd8ba3144b1a539ae429c9eb34a11d902877fb1b9d3cd84f2496d7fa835d",
+          "wrfinput_d01": "c35d4b93f170d4778658df229234fad74281b96a452efe56c66f1afe53bdce4d",
+          "wrflowinp_d01": "68c768d40f41686ad3ab1328ce7b4ae2b7cbc138455c750dd63b32844fa769f5",
+          "wrfout_d01_2023-06-30_00:00:00": "52802dfc456665d6f2c79eb7a31f8e7d06bb9759b1ff4615328da908636585d2"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 0.0,
+          "TSK": 0.0,
+          "T2": 0.0,
+          "U10": 0.0,
+          "V10": 0.0
+        }
+      },
+      "fixed": {
+        "sha256": {
+          "wrfbdy_d01": "aa7ccd8ba3144b1a539ae429c9eb34a11d902877fb1b9d3cd84f2496d7fa835d",
+          "wrfinput_d01": "ab278dcc777ac8e4e8bb3b4c54b724ee8fb21d691772fac5fa3a8daaf2b070d6",
+          "wrflowinp_d01": "02ee786c0ab3e15bacfb3e3b78ab8ce9f542b5a157e6ec4a8f6b3c761c7c4685",
+          "wrfout_d01_2023-06-30_00:00:00": "6c78ba74b6103cf915314ee0b063b0c1b3e3e014f395b9616970153313bde612"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 2.463165283203125,
+          "TSK": 2.463165283203125,
+          "T2": 1.58612060546875,
+          "U10": 1.082974910736084,
+          "V10": 0.8850569725036621
+        }
+      },
+      "replacement": {
+        "sha256": {
+          "wrfbdy_d01": "aa7ccd8ba3144b1a539ae429c9eb34a11d902877fb1b9d3cd84f2496d7fa835d",
+          "wrfinput_d01": "43c8d388ec0c11fbba94932d47382a0b60762a2acc87d14d8d8997f4a9c86e39",
+          "wrflowinp_d01": "afb97d578921af8884c817e7ecf909c3b123d01f3b000acebdaeb6858fff3668",
+          "wrfout_d01_2023-06-30_00:00:00": "4b7265cf543fa65b63f91ad9f8b19ad31044ab2a4b2f8d0b15d0cd61ba4c2c1a"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 4.926361083984375,
+          "TSK": 4.926361083984375,
+          "T2": 3.04534912109375,
+          "U10": 1.590364694595337,
+          "V10": 1.1955535411834717
+        }
+      }
+    }
+  },
+  "20230930": {
+    "protocol": "asof_persistence_v1",
+    "cycle": "2023-09-30T00:00:00Z",
+    "end": "2023-09-30T03:00:00Z",
+    "lag_days": 16,
+    "time_coverage_start": "2023-09-14T00:00:00+00:00",
+    "time_coverage_end": "2023-09-14T23:59:59+00:00",
+    "date_created": "2023-09-29T09:14:00+00:00",
+    "date_modified": "2023-09-29T09:14:00+00:00",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202309/oisst-avhrr-v02r01.20230914.nc",
+    "oisst_sha256": "32e3504fc1f1ccab91772928b22890eaf3f40b3da377bc8cae8c98e27b4027d2",
+    "initial_sha256": "a93d71ac84d3fb7e46277519df59c9b381c971696835d145022743e7115aee05",
+    "valid_water": 2234,
+    "arms": {
+      "single": "GFS",
+      "fixed": "GFS and persisted OISST, 0.5 each",
+      "replacement": "persisted OISST on shared coverage"
+    },
+    "evidence_role": "development",
+    "producer_cutoff_passed": true,
+    "publication_time_verified": false,
+    "upstream_independence_verified": false,
+    "forecast_skill_established": false,
+    "used_station_values_for_selection": false,
+    "reviewed_fusion": false,
+    "server_last_modified": "2023-09-29T16:18:27+00:00",
+    "response_passed": true,
+    "issues": [],
+    "retained_cycle_sha256": "1694140fad769e4fcd247524eb875ae1c7b488eb92c2b10ccf8b2284323b5964",
+    "paired_scores_sha256": "676a13d930368a5376bcf0daccb0ea9f6571f8134bd2b3e98820bc6b87c37172",
+    "paired_rows_sha256": "a755ccc8adbc806c3961fbba839f23286760e868d59919f0cccf4725349431a2",
+    "verified_outputs": {
+      "single": {
+        "sha256": {
+          "wrfbdy_d01": "85a41729f0449c1cde239d5e68356d8eb53be077a420ca543fd5b14fd50d7287",
+          "wrfinput_d01": "00527f059971ac59c52731c1d6b7033c2bba188dca8f5218468728c572285db1",
+          "wrflowinp_d01": "7043df755f5a372b10d056569179e67f459c8ac666367e79dbc757ef7e7bfc5a",
+          "wrfout_d01_2023-09-30_00:00:00": "015099aa466f5385791563d537f19058b4bf961064f9a0c61c4da5168bd9bbc9"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 0.0,
+          "TSK": 0.0,
+          "T2": 0.0,
+          "U10": 0.0,
+          "V10": 0.0
+        }
+      },
+      "fixed": {
+        "sha256": {
+          "wrfbdy_d01": "85a41729f0449c1cde239d5e68356d8eb53be077a420ca543fd5b14fd50d7287",
+          "wrfinput_d01": "3b8b7b822bb548699c5e4ba25108412cd73f0b5eb46b69c54c3daa74ff8c3c7c",
+          "wrflowinp_d01": "42e4f154965b2aab8b92886c1e6a880ab19223c4d3c79703bfb19a746b6dab85",
+          "wrfout_d01_2023-09-30_00:00:00": "c2722264cb7df0defe6e200dfcea7c59f07e502ab4026443d869472c215f6e8e"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 3.334381103515625,
+          "TSK": 3.334381103515625,
+          "T2": 2.17333984375,
+          "U10": 1.495131254196167,
+          "V10": 1.0290617942810059
+        }
+      },
+      "replacement": {
+        "sha256": {
+          "wrfbdy_d01": "85a41729f0449c1cde239d5e68356d8eb53be077a420ca543fd5b14fd50d7287",
+          "wrfinput_d01": "bd3d0f145881ccb9bad76c5ac1367aaa089b7205973ec42d49fda1c26f8f676a",
+          "wrflowinp_d01": "5ab13ae7b60487543b57a09bb85539f19f282b20ff77b744f1c4c476aa3ca110",
+          "wrfout_d01_2023-09-30_00:00:00": "58d0034c3a76fc322fbfd98ce58df0fb006c17d0404e3c1727f7777a8b3f9088"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 6.668731689453125,
+          "TSK": 6.668731689453125,
+          "T2": 3.761505126953125,
+          "U10": 2.5021661520004272,
+          "V10": 1.3968553394079208
+        }
+      }
+    }
+  },
+  "20231231": {
+    "protocol": "asof_persistence_v1",
+    "cycle": "2023-12-31T00:00:00Z",
+    "end": "2023-12-31T03:00:00Z",
+    "lag_days": 16,
+    "time_coverage_start": "2023-12-15T00:00:00+00:00",
+    "time_coverage_end": "2023-12-15T23:59:59+00:00",
+    "date_created": "2023-12-30T09:12:00+00:00",
+    "date_modified": "2023-12-30T09:12:00+00:00",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202312/oisst-avhrr-v02r01.20231215.nc",
+    "oisst_sha256": "2010da5d0725ceedbc81121c9dfd74195a4b4587d51a332097c2eff2c7ae7fdf",
+    "initial_sha256": "6b9e4efe9314f16bc01ce50ecee76a43057d348d1d0a721f300c4dd48482d49f",
+    "valid_water": 2234,
+    "arms": {
+      "single": "GFS",
+      "fixed": "GFS and persisted OISST, 0.5 each",
+      "replacement": "persisted OISST on shared coverage"
+    },
+    "evidence_role": "held_out",
+    "producer_cutoff_passed": true,
+    "publication_time_verified": false,
+    "upstream_independence_verified": false,
+    "forecast_skill_established": false,
+    "used_station_values_for_selection": false,
+    "reviewed_fusion": false,
+    "server_last_modified": "2023-12-30T17:17:56+00:00",
+    "response_passed": true,
+    "issues": [],
+    "retained_cycle_sha256": "f62b4fa3d688be614bce87808710c9e5d6588154b6cddfb1cdab1acef8863c56",
+    "paired_scores_sha256": "98c9c3ffff757b40da17a3055e807763be6b4a3d8cd52bde4855e640dbed40ff",
+    "paired_rows_sha256": "46cbff6b28e4d7efc197841fce72fdb3a970337ca389cea511a2f0ff86d3fd12",
+    "verified_outputs": {
+      "single": {
+        "sha256": {
+          "wrfbdy_d01": "3a80f927a26e299d4f10c656b9adeaf67900b8b615977e8cb1f27c488d27cb60",
+          "wrfinput_d01": "452098b1facbb379b3fd94b329614f4549515fa721b1ba1c4f449b8f7b0d4572",
+          "wrflowinp_d01": "6fe81d7b1e19aa590a7d30ca4d2b3c8e491abe22ca955710fd5801218ba93f35",
+          "wrfout_d01_2023-12-31_00:00:00": "eeb72963a1120b56d2bb686aa949d66e03370b6bda8be9039235f5edca8e11bc"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 0.0,
+          "TSK": 0.0,
+          "T2": 0.0,
+          "U10": 0.0,
+          "V10": 0.0
+        }
+      },
+      "fixed": {
+        "sha256": {
+          "wrfbdy_d01": "3a80f927a26e299d4f10c656b9adeaf67900b8b615977e8cb1f27c488d27cb60",
+          "wrfinput_d01": "967afb95cbda276e53096cb8d7a47c18ef18b54dd77137f1da562a56696248aa",
+          "wrflowinp_d01": "320a7c635524b034329f32779716be4c7cec2e522407d89dd642d3404859aa4a",
+          "wrfout_d01_2023-12-31_00:00:00": "85cfe39887fd234e56abeddcf33f959bd3b7216878a7a7f19002661d8a9fe690"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 4.154052734375,
+          "TSK": 4.154052734375,
+          "T2": 1.010711669921875,
+          "U10": 0.9623734951019287,
+          "V10": 0.8608062863349915
+        }
+      },
+      "replacement": {
+        "sha256": {
+          "wrfbdy_d01": "3a80f927a26e299d4f10c656b9adeaf67900b8b615977e8cb1f27c488d27cb60",
+          "wrfinput_d01": "0e04daeee8839bef4fc9a73c47e6dd9a845fd54f179d6c9b17ef8e69307316cc",
+          "wrflowinp_d01": "44d8c6dbab7d2ae87c526eb81593d184d9207a992d285bfb318c1423ccf0bec8",
+          "wrfout_d01_2023-12-31_00:00:00": "4f6b677f1d3366afddefcfe07c93fefb4beb6bda5b75819ada2ef524be12465e"
+        },
+        "auxiliary_stream_error_K": [
+          0.0,
+          0.0
+        ],
+        "max_abs_change": {
+          "SST": 8.308135986328125,
+          "TSK": 8.308135986328125,
+          "T2": 1.6182861328125,
+          "U10": 1.7250652760267258,
+          "V10": 2.059621572494507
+        }
+      }
+    }
+  }
+}

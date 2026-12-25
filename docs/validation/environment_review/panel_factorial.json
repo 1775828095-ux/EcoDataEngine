@@ -1,0 +1,221 @@
+{
+  "version": "6dbb6b5",
+  "seed": 20261205,
+  "independent_targets": 48,
+  "arms": {
+    "random_off": {
+      "targets": 48,
+      "ranking_rows": 1152,
+      "extra_risk_rows": 0,
+      "repairs": 17,
+      "products": 0,
+      "trials": 0,
+      "origins": {
+        "local_observable_tree": 34,
+        "sliceline_discovery": 14
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 45,
+        "KEEP_GLOBAL_DEFAULT": 3
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 5.460189,
+        "severe": 72,
+        "changed": 616
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 5.609495,
+        "severe": 12,
+        "changed": 116
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 6.893674,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "random_on": {
+      "targets": 48,
+      "ranking_rows": 1152,
+      "extra_risk_rows": 182,
+      "repairs": 17,
+      "products": 0,
+      "trials": 0,
+      "origins": {
+        "local_observable_tree": 34,
+        "sliceline_discovery": 14
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 45,
+        "KEEP_GLOBAL_DEFAULT": 3
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 5.460189,
+        "severe": 72,
+        "changed": 616
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 5.609495,
+        "severe": 12,
+        "changed": 116
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 6.893674,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "balanced_off": {
+      "targets": 48,
+      "ranking_rows": 1152,
+      "extra_risk_rows": 0,
+      "repairs": 21,
+      "products": 0,
+      "trials": 1,
+      "origins": {
+        "local_observable_tree": 31,
+        "sliceline_discovery": 17
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 38,
+        "DYNAMIC_VALIDATED": 1,
+        "KEEP_GLOBAL_DEFAULT": 5,
+        "GROUP_AUDIT_FAILED": 4
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 5.077237,
+        "severe": 79,
+        "changed": 663
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 5.538415,
+        "severe": 20,
+        "changed": 229
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 6.893674,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "balanced_on": {
+      "targets": 48,
+      "ranking_rows": 1152,
+      "extra_risk_rows": 166,
+      "repairs": 21,
+      "products": 0,
+      "trials": 1,
+      "origins": {
+        "local_observable_tree": 31,
+        "sliceline_discovery": 17
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 41,
+        "DYNAMIC_VALIDATED": 1,
+        "KEEP_GLOBAL_DEFAULT": 4,
+        "GROUP_AUDIT_FAILED": 2
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 5.077237,
+        "severe": 79,
+        "changed": 663
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 5.540573,
+        "severe": 15,
+        "changed": 174
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 6.893674,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 5.615609,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  },
+  "reproduced_previous_arms": [
+    "random_off",
+    "balanced_on"
+  ],
+  "candidate_rmse_paired_stations": {
+    "random_off_to_random_on": {
+      "better": 0,
+      "worse": 0,
+      "tied": 48
+    },
+    "balanced_off_to_balanced_on": {
+      "better": 0,
+      "worse": 3,
+      "tied": 45
+    },
+    "random_off_to_balanced_off": {
+      "better": 8,
+      "worse": 8,
+      "tied": 32
+    },
+    "random_on_to_balanced_on": {
+      "better": 5,
+      "worse": 8,
+      "tied": 35
+    }
+  }
+}

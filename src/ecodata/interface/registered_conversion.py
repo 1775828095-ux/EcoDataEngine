@@ -41,6 +41,26 @@ def accept_netcdf(payload, filename, reference):
     return raw, dict(input_sha256=hashlib.sha256(raw).hexdigest(), reference=str(reference), scope='Exact registered benchmark only; current ZIP used, no fixture substitution')
 
 
+# Coordinates in the official CAMx 7.40 INITIAL stream are signed and immutable.
+# Limit this exception to its exact grid layout. Other stream contracts are unchanged.
+_INITIAL_GRID = {
+    'X': ('COL',), 'Y': ('ROW',), 'layer': ('LAY',),
+    'longitude': ('ROW', 'COL'), 'latitude': ('ROW', 'COL'), 'topo': ('ROW', 'COL'),
+    'z': ('TSTEP', 'LAY', 'ROW', 'COL'),
+}
+
+
+def _check_initial_field(name, var):
+    from ecodata.models.adapters.camx_emissions import GASES, AEROSOLS
+    unit = str(getattr(var, 'units', '')).strip()
+    if var.dimensions != ('TSTEP', 'LAY', 'ROW', 'COL'):
+        raise ValueError('CAMx INITIAL 仅支持完整三维浓度场替换：' + name)
+    if ((name in GASES and unit in ('ppm', 'ppmV')) or
+            (name in AEROSOLS and unit in ('ug/m3', 'ug/m^3'))):
+        return
+    raise ValueError(f'CAMx INITIAL 物种或原始浓度单位无法核验：{name} ({unit})')
+
+
 def compatible_netcdf(raw, reference):
     """Whole-stream replacement: exact contract, new finite values permitted.
 
@@ -57,16 +77,25 @@ def compatible_netcdf(raw, reference):
         if keys!=set(actual.ncattrs())-ignore:raise ValueError('替换流元数据集合不一致')
         for key in keys:
             if not np.array_equal(expected.getncattr(key),actual.getncattr(key)):raise ValueError('替换流网格/机制/时段元数据不一致：'+key)
+        initial = str(getattr(expected,'CAMx_NAME','')).strip() == 'INITIAL'
         for name,var in expected.variables.items():
             other=actual[name]
             if var.dimensions!=other.dimensions or var.dtype!=other.dtype or set(var.ncattrs())!=set(other.ncattrs()):raise ValueError('替换流变量结构不一致：'+name)
             for key in var.ncattrs():
                 if not np.array_equal(var.getncattr(key),other.getncattr(key)):raise ValueError('替换流单位或变量属性不一致：'+name+'.'+key)
             value=np.ma.asarray(other[:]);before=var[:]
-            if name=='TFLAG' or value.dtype.kind not in 'f':
+            if initial and name in _INITIAL_GRID:
+                if (var.dimensions != _INITIAL_GRID[name] or np.ma.getmaskarray(value).any()
+                        or np.ma.getmaskarray(before).any() or not np.isfinite(value).all()
+                        or not np.array_equal(value,before)):
+                    raise ValueError('CAMx INITIAL 网格坐标或层高缺失或发生变化：'+name)
+            elif name=='TFLAG' or value.dtype.kind not in 'f':
                 if not np.array_equal(value,before):raise ValueError('替换流时标或非浮点结构发生变化：'+name)
             else:
                 if np.ma.getmaskarray(value).any() or not np.isfinite(value).all() or (value<0).any():raise ValueError('替换流含缺失、非有限或负值：'+name)
                 fields.append(name)
-                if not np.array_equal(value,before):changed.append(name)
+                if not np.array_equal(value,before):
+                    if initial:
+                        _check_initial_field(name,var)
+                    changed.append(name)
     return dict(input_sha256=hashlib.sha256(raw).hexdigest(),reference=str(reference),validated_fields=fields,changed_fields=changed,scope='Complete same-structure stream replacement; native reading and accuracy are separate checks')

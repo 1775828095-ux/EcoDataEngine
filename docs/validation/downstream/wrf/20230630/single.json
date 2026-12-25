@@ -1,0 +1,78 @@
+{
+  "scope": "single_GFS_development_only",
+  "start": "2023-06-30T00:00:00",
+  "end": "2023-06-30T03:00:00",
+  "program": "OUTPUT FROM WRF V4.3.3 MODEL",
+  "initialization": "OUTPUT FROM REAL_EM V4.3.3 PREPROCESSOR",
+  "effective": {
+    "SST_UPDATE": 0,
+    "SST_SKIN": 0
+  },
+  "exits": [
+    "geogrid.exe 0",
+    "ungrib.exe 0",
+    "metgrid.exe 0",
+    "real.exe 0",
+    "wrf.exe 0"
+  ],
+  "met_sst": [
+    false,
+    false
+  ],
+  "met_flag_sst": [
+    null,
+    null
+  ],
+  "water": 2251,
+  "lakes": 3,
+  "matched_lakes": 0,
+  "wps_lake_diff": 0,
+  "real_tsk_to_sst_max_abs_K": 0.0,
+  "water_met_skt_to_real_sst_max_abs_K": 0.0,
+  "met_to_real_land_diff": 0,
+  "met_skt_to_real_sst_max_abs_K": 0.0,
+  "real_to_start": {
+    "matched": 2234,
+    "mask_diff": 0,
+    "mask_diff_matched": 0,
+    "ice_diff": 0,
+    "ice_diff_matched": 0,
+    "sst_max_abs_K": 0.0,
+    "changed": 0,
+    "changed_outside": 0,
+    "changed_outside_land_ice": 0
+  },
+  "real_to_end": {
+    "matched": 2234,
+    "mask_diff": 0,
+    "mask_diff_matched": 0,
+    "ice_diff": 0,
+    "ice_diff_matched": 0,
+    "sst_max_abs_K": 0.0,
+    "changed": 0,
+    "changed_outside": 0,
+    "changed_outside_land_ice": 0
+  },
+  "sha256": {
+    "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+    "geo_em.d01.nc": "dfba3caa3e0ca0a62fd680eb943e41e689323e6c83b1678ca374b524945bc593",
+    "geogrid.console": "9bd62b7ee59dcdd859ee7ad022086834e6da5a09dad338c30102dbe7e16ba424",
+    "geogrid.log": "a4c1b6cafc52c02b82397e7a33f47d22a85986bc3f1a3f7cb0366d3e581f0c9e",
+    "met_em.d01.2023-06-30_00:00:00.nc": "31b2c818ff1a3a5aaaf5083f9ca2e641ffb82f334fa2c56c71383c58407389a0",
+    "met_em.d01.2023-06-30_03:00:00.nc": "939b3fbccfbcb496d9dcb3ed06ceabd470257ab9c4d1625ba77c1ef10e73b1ea",
+    "metgrid.console": "43c16ad2e8ae5c7eb408915a37e8ecb32a240b8f0a7dae83babe65f8368dd724",
+    "metgrid.log": "3f3ee7ccfdb60d611c4511b7231d4cd3346f47f0145dd4bebfb6cbf75634b913",
+    "namelist.input": "9f5d762c7fad2ff90f13507bf73cfa66a8aa8d49660af9d3584bbe1ae3dc5e14",
+    "namelist.output": "7b30f9bde7640f34d756a8cba904ac7c6864feb464c725f192bb14e8bf386a26",
+    "namelist.wps": "a1c2d3c47241663b491cfa3ef9ac53e882fecc0b7c48283711c3f58f2a2b7025",
+    "real.error.log": "3a4bce791910e8a624d223108e92a678898eed5c4c3b368cbaaf94e29eb84c11",
+    "real.out.log": "5024245778e966f88ae28c009858b73b2eacd94e21d9f341cfca0195fda68e14",
+    "ungrib.console": "9f9bcdddfd5f023c27880a3cfffb19a08f022f604d8ce616c824a5fc39fd487a",
+    "ungrib.log": "00339d8715e878a7ccb18f84f71dbcfd87b016c395edd01884af918373276fb5",
+    "wrf.error.log": "b74c180f67bb14f3cb497887dc46cb58a1048730e20317ea7afbc73026287331",
+    "wrf.out.log": "5594a2a9dae7e3b8dc182e5e85d0ef6ac1a7f25ddbe063dcff63a19320bf032b",
+    "wrfbdy_d01": "e592a64ff9d256a4dbef474d0306a4c3ad912ddcf409b60f1f62635179acab9e",
+    "wrfinput_d01": "6d437bcff04f3190130711d499a88815106dc8069be17013741e60525850d17f",
+    "wrfout_d01_2023-06-30_00:00:00": "fa59f8f664c565c12168e125cc2ca2ed5fb04acc363ed5982064a29b49c548b5"
+  }
+}

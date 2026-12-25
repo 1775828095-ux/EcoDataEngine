@@ -9,7 +9,8 @@ from secrets import randbits
 
 import numpy as np
 
-from .sampling_risk import BAYESIAN_CHECKPOINT, posterior_below_five_percent
+from .sampling_risk import (BAYESIAN_CHECKPOINT, evaluate_revision_sample,
+                            posterior_below_five_percent, sample_other_units)
 
 RULE = "paired_gain_tail_v1"
 ALPHA = .05
@@ -41,8 +42,7 @@ def diagnose(scores):
     """Local search hint only. Never fit or change a recipe on sealed outcomes."""
     if len(scores) < 6 or any("baseline_median" not in s for s in scores):
         return None
-    b = np.array([s["baseline"]["RMSE"] for s in scores])
-    c = np.array([s["candidate"]["RMSE"] for s in scores])
+    b, c = _losses(scores)
     features = {"baseline_value": np.array([s["baseline_median"] for s in scores])}
     parts = [s["unit"].split("/") for s in scores]
     if all(len(p) >= 3 for p in parts):
@@ -107,81 +107,202 @@ def propose(features, predictions, truth, blocks, baseline, minimum, min_blocks)
                 left=dict(node_id="low",candidate_id=pair[0]), right=dict(node_id="high",candidate_id=pair[1]))
 
 
+def _losses(scores):
+    if scores[0].get("metric_weights", {"RMSE": 1.}) != {"RMSE": 1.}:
+        return np.array([s["baseline_loss"] for s in scores]), np.array([s["candidate_loss"] for s in scores])
+    return np.array([s["baseline"]["RMSE"] for s in scores]), np.array([s["candidate"]["RMSE"] for s in scores])
+
+
 def assess(scores, population):
-    b = np.array([s["baseline"]["RMSE"] for s in scores])
-    c = np.array([s["candidate"]["RMSE"] for s in scores])
+    weighted = scores[0].get("metric_weights", {"RMSE": 1.}) != {"RMSE": 1.}
+    b, c = _losses(scores)
     counts = np.array([s["count"] for s in scores])
-    tol = np.array([s["numerical_rmse_tolerance"] for s in scores])
+    tol = np.array([s["numeric_loss_tolerance" if weighted else "numerical_rmse_tolerance"] for s in scores])
     ref = float(np.sqrt(np.average(b*b, weights=counts)))
-    effective = np.where(np.abs(b-c) <= tol, b, c)
-    x = np.divide(b, b+effective, out=np.full(len(b), .5), where=b+effective>0)
-    evidence = capital(x, population)
+    rain = not weighted and all(s.get("rain_date_review") for s in scores)
     census = len(b) == population
+    margin = np.maximum(tol, [s["sampling_absolute_tolerance"] for s in scores]) if rain else tol
+    effective = np.where(np.abs(b-c) <= margin, b, c)
+    if rain and census:
+        # This scale is only known after a census. Never use a sample-dependent
+        # denominator for the sequential bet on an incomplete panel.
+        denom = np.maximum(b + effective, ref)
+        x = .5 + .5*np.divide(b-effective, denom, out=np.zeros(len(b)), where=denom>0)
+        evidence = None
+    else:
+        x = np.divide(b, b+effective, out=np.full(len(b), .5), where=b+effective>0)
+        evidence = capital(x, population)
     supported = bool(x.mean() >= .5) if census else evidence >= 1/ALPHA
-    peak = np.maximum(effective-b,0.) / np.maximum(np.maximum(b,ref),np.finfo(float).tiny)
+    scale = np.maximum(b, ref)
+    # A loss against a perfect baseline is an automatic veto. Keep reports JSON-safe.
+    with np.errstate(over="ignore"):
+        peak = np.divide(np.maximum(effective-b, 0.), scale, out=np.zeros(len(b)), where=scale>0)
+    peak[(scale == 0) & (effective > b)] = np.inf
+    unbounded = bool(np.isinf(peak).any())
     # A good average can be driven by just one unusually successful unit.
     # Require the rest of the panel to cover the upper tail of paired harm.
     benefit = 2*x - 1
     stable = float((benefit.sum() - benefit.max())/(len(b)-1)) if len(b)>1 else float(benefit[0])
-    excess_tail = cvar(peak)
+    excess_tail = None if unbounded else cvar(peak)
     tail_base, tail_candidate = cvar(b), cvar(effective)
-    return dict(mean_paired_gain=float(2*x.mean()-1), gain_supported=supported,
-                evidence_cap=float(min(evidence,1/ALPHA)), alpha=ALPHA, tail_mass=TAIL,
+    result = dict(metric="weighted_loss" if weighted else "RMSE", peak_unbounded=unbounded,
+                mean_paired_gain=float(2*x.mean()-1), gain_supported=supported,
+                evidence_cap=None if evidence is None else float(min(evidence,1/ALPHA)), alpha=ALPHA, tail_mass=TAIL,
                 baseline_cvar=tail_base, candidate_cvar=tail_candidate,
                 stable_gain=stable, excess_cvar=excess_tail,
-                tail_ok=bool(tail_candidate<=tail_base+np.max(tol) and excess_tail<=stable+1e-12),
-                peak_limit=PEAK_LIMIT, peak_excess=float(peak.max()), peak_ok=bool(peak.max()<=PEAK_LIMIT))
+                tail_ok=bool(not unbounded and tail_candidate<=tail_base+np.max(tol) and excess_tail<=stable+1e-12),
+                peak_limit=PEAK_LIMIT, peak_excess=None if unbounded else float(peak.max()),
+                peak_ok=bool(peak.max()<=PEAK_LIMIT))
+    if rain:
+        from ecodata.algorithms.rain_risk import peak_review, stable_error_gain
+        peaks = peak_review(b, c, counts, [s["unit"] for s in scores], PEAK_LIMIT, margin, census=census)
+        # Tail errors in mm, stability in mm². A unit margin cannot hide pooled
+        # harm or turn a single windfall into evidence for a whole station.
+        tail = cvar(c)
+        gain = stable_error_gain(b, c, counts)
+        rounding = float(np.max(tol))
+        result.update(**peaks, policy="rain_daily_v1", practical_ties=int(
+                          np.count_nonzero((np.abs(b-c)>tol) & (np.abs(b-c)<=margin))),
+                      candidate_cvar=tail, stable_mse_gain=gain,
+                      tail_ok=bool(not unbounded and tail <= tail_base + rounding
+                                   and gain >= -rounding * (2*ref + rounding)))
+    return result
 
 
-def review(population, unit, check, scores, seed):
-    """Random order without replacement. Never accept a missing or unscored pair."""
+def valid_pair(row):
+    """Require the two frozen losses and their numerical (not practical) margins."""
+    try:
+        values = (row["baseline"]["RMSE"], row["candidate"]["RMSE"], row["numerical_rmse_tolerance"],
+                  row["baseline_loss"], row["candidate_loss"], row["numeric_loss_tolerance"], row["loss_tolerance"])
+        return (bool(row["metric_weights"]) and row["count"] > 0 and
+                all(math.isfinite(v) and v >= 0 for v in values))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _decision(rows, population, failures, *, tuned=False):
+    """An exposed cohort can veto a recipe but cannot supply independent evidence."""
+    risk = assess(rows, population)
+    if tuned:
+        risk.update(confirmation=False, gain_supported=None, evidence_cap=None)
+    risk["tail_supported"] = len(rows) * TAIL >= 2
+    if failures and not risk["tail_supported"]:
+        return "failed", "已发现局部超限，尾部不足两个完整单元，保留基准。", risk
+    if not risk["peak_ok"]:
+        if risk.get("policy") == "rain_daily_v1":
+            if risk["hard_blocks"]:
+                reason = "降水误差出现超出硬上限的单日退化。"
+            elif risk["consecutive_severe"]:
+                reason = "降水误差连续多日严重退化。"
+            elif not tuned and len(rows) < population and risk["dates_verified"]:
+                return "pending", "尚未核对完整日期，无法确认超限是否孤立。", risk
+            elif not risk["dates_verified"]:
+                reason = "无法核对降水日期，不能按孤立退化放行。"
+            else:
+                reason = "严重退化的降水日数超过孤立退化上限。"
+            return "failed", reason, risk
+        return "failed", "已检单元存在严重局部退化。", risk
+    gain = risk["mean_paired_gain"] >= 0 if tuned else risk["gain_supported"]
+    if gain and risk["tail_ok"]:
+        return "checked", "", risk
+    if not tuned and len(rows) < population:
+        return "pending", "抽检尚不足以确认收益及尾部表现，保留原方案。", risk
+    reason = "高误差单元或局部损失未通过尾部风险检查。" if not risk["tail_ok"] else "成对比较未显示整批收益。"
+    if risk.get("policy") == "rain_daily_v1" and not risk["tail_ok"]:
+        reason = ("降水高误差日期的平均误差增加。" if risk["candidate_cvar"] > risk["baseline_cvar"]
+                  else "剔除收益最大的一天后，降水均方误差增加。")
+    return "failed", reason, risk
+
+
+def _panels(rows, population, failed, label="", *, tuned=False):
+    # One row per channel per unit. Never let better gap filling mask worse fusion.
+    channels = {}
+    for row in rows:
+        channels.setdefault(row.get("assessment", "overall"), []).append(row)
+    for name, items in channels.items():
+        key = f"{label} {name}".strip()
+        local = failed if len(channels) == 1 else any(
+            r["candidate_loss"] > r["baseline_loss"] + r["loss_tolerance"] for r in items)
+        status, reason, risk = _decision(items, population, local, tuned=tuned)
+        yield key, status, reason, dict(risk, panel=key)
+
+
+def _combine(results):
+    results = list(results)
+    if not results:
+        return dict(status="pending", reason="没有可用的独立复核单元。", risk={})
+    severity = {"checked": 0, "pending": 1, "failed": 2}
+    key, status, reason, risk = max(results, key=lambda r: (severity[r[1]], r[3]["gain_supported"] is not None))
+    if len(results) == 1:
+        return dict(status=status, reason=reason, risk=risk)
+    return dict(status=status, reason=f"{key}：{reason}" if reason else "", risk=risk,
+                panel_risks={key: r for key, _, _, r in results})
+
+
+def _revision(population, unit, check, scores, scope):
+    """Complete the original draw, without stopping on a posterior crossing."""
+    report = evaluate_revision_sample(population, unit, check, scope, fixed_quota=True)
+    report.update(acceptance_rule=RULE, posterior_diagnostic_only=True, risk={},
+                  sampling_seed=scope.get("seed"), remaining_after_review=population-report["inspected"])
+    for field in ("posterior_target", "rejectable_share", "best_possible_probability"):
+        report.pop(field, None)
+    if any(f["rule"] != "recipe_score_below_single_source" for f in report["failures"]):
+        report.update(status="failed", reason="留出单元存在缺失输出或不可用结果。")
+    elif report["unscored"]:
+        report.update(status="pending", reason="缺少配对参考，无法完成复核。")
+    else:
+        exposed = set(scope["previous"]) | set(scope["development_new"])
+        results = []
+        for tuned, label, size in ((True, "已调组", len(exposed)), (False, "未调组", population-len(exposed))):
+            rows = [r for r in scores if r["review_cohort"] == label]
+            if rows:
+                failures = any(r["candidate_loss"] > r["baseline_loss"] + r["loss_tolerance"] for r in rows)
+                results.extend(_panels(rows, size, failures, label, tuned=tuned))
+        report.update(_combine(results))
+        if report["status"] == "checked" and not any(r["review_cohort"] == "未调组" for r in scores):
+            report.update(status="pending", reason="全部单元已参与调参，本批复跑不能替代独立确认。")
+    return report
+
+
+def review(population, unit, check, scores, seed, *, excluded=(), scope=None, composite=False):
+    """Random order without replacement. Only an explicitly paired adapter opts into weighted loss."""
+    if scope:
+        return _revision(population, unit, check, scores, scope)
     seed = randbits(64) if seed is None else seed
-    limits = sorted({min(population, BAYESIAN_CHECKPOINT*m) for m in (1,2,4)})
-    order = Random(seed).sample(range(population), limits[-1])
+    available = population - len(excluded)
+    limits = sorted({min(available, BAYESIAN_CHECKPOINT*m) for m in (1, 2, 4)})
+    order = sample_other_units(population, excluded, limits[-1], Random(seed))
     failures, unknown = [], []
-    status, reason, risk = "pending", "", {}
-    for n, i in enumerate(order,1):
-        before = len(scores)
+    decision = dict(status="pending", reason="", risk={})
+    for n, i in enumerate(order, 1):
         failure = check(i)
         if failure:
             if failure["unscored"]:
                 unknown.append(failure)
-                reason = "缺少配对参考，无法完成复核。"
+                decision = dict(status="pending", reason="缺少配对参考，无法完成复核。", risk={})
                 break
             failures.append(failure)
             if failure["rule"] != "recipe_score_below_single_source":
-                status, reason = "failed", "留出单元存在缺失输出或不可用结果。"
+                decision = dict(status="failed", reason="留出单元存在缺失输出或不可用结果。", risk={})
                 break
-        if (len(scores) != before + 1 or not scores[-1].get("count")
-                or scores[-1].get("metric_weights") != {"RMSE": 1.}
-                or "numerical_rmse_tolerance" not in scores[-1]):
-            # Explicit composite objectives use the original multi-metric protocol.
-            return None
-        if n not in limits:
-            continue
-        risk = assess(scores, population)
-        # Do not trade away observed losses when the tail contains less than
-        # two complete review units. More records within a unit do not help.
-        risk["tail_supported"] = n * TAIL >= 2
-        if failures and not risk["tail_supported"]:
-            status, reason = "failed", "已发现局部超限，尾部不足两个完整单元，保留基准。"
-            break
-        if not risk["peak_ok"]:
-            status, reason = "failed", "已检单元存在严重局部退化。"
-            break
-        if risk["gain_supported"] and risk["tail_ok"]:
-            status = "checked"
-            break
-        if n == population:
-            status = "failed"
-            reason = "高误差单元或局部损失未通过尾部风险检查。" if not risk["tail_ok"] else "成对比较未显示整批收益。"
-        else:
-            reason = "抽检尚不足以确认收益及尾部表现，保留原方案。"
-    # Old posterior is retained for audit comparability only, never for this decision.
-    p = None if unknown else posterior_below_five_percent(population,n,len(failures))
-    return dict(status=status, acceptance_rule=RULE, unit=unit, population=population,
+        if n == 1 and not composite and scores[0]["metric_weights"] != {"RMSE": 1.}:
+            return None  # Compatibility for callers without a declared paired objective.
+        if n in limits:
+            # A date's rainfall peak is measured against the full-panel RMSE.
+            # When the frozen budget already covers the complete sealed panel,
+            # do not lock in success or failure on a changing interim scale.
+            # Invalid outputs and unscored dates still stop immediately above.
+            if (unit == "independent_date" and not excluded and n < available == limits[-1]
+                    and len(scores) == n and all(s.get("rain_date_review")
+                    and s.get("metric_weights") == {"RMSE": 1.} for s in scores)):
+                continue
+            decision = _combine(_panels(scores, available, failures))
+            if decision["status"] != "pending":
+                break
+    probability = None if unknown else posterior_below_five_percent(available, n, len(failures))
+    return dict(**decision, acceptance_rule=RULE, unit=unit, population=population,
+                available_population=available, excluded_count=len(excluded), excluded_indices=sorted(excluded),
                 inspected_indices=order[:n], inspected=n, scored=n-len(unknown), sample_size=limits[-1],
                 unscored=len(unknown), unscored_units=unknown, failed=len(failures), failures=failures,
-                remaining_after_review=population-n, sampling_seed=seed, census=n==population,
-                posterior_probability=p, posterior_diagnostic_only=True, risk=risk, reason=reason if status!="checked" else "",
-                allowed_failures=None)
+                remaining_after_review=available-n, sampling_seed=seed, census=n==available,
+                posterior_probability=probability, posterior_diagnostic_only=True, allowed_failures=None)

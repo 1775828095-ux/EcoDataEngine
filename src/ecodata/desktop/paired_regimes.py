@@ -1,5 +1,4 @@
 """Dispatch a frozen block-validated policy on the paired desktop output support."""
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -11,17 +10,40 @@ from ecodata.evaluation.blocked_confirmation import apply_recommendation_isolati
 from .recommendations import recommend_regime_plan
 
 
-def observable_features(rows, clock, background):
+def observable_features(rows, clock, background, variable=None, unit=None):
+    from ecodata.algorithms.environment_features import station_signals
     features = pd.DataFrame(dict(background=np.asarray(background), month=clock.month, hour=clock.hour))
     for coordinate in ('latitude', 'longitude'):
         if coordinate in rows:
             values = rows[coordinate].to_numpy(dtype=float)
             if np.isfinite(values).all():
                 features[coordinate] = values
+    for name, signal in station_signals(rows, clock, background, variable, unit).items():
+        features[name] = signal
     return features
 
 
-def evaluate(frame, station, request, directory, *, api_key, progress=None):
+def extend_rain_predictions(state, features, predictions):
+    """Rebuild the exact training-only rain inputs before evaluating any nested blends."""
+    from ecodata.algorithms import rain_regimes
+    columns, extra = rain_regimes.apply(
+        state, predictions["original_background"], predictions[state["source_id"]])
+    if predictions.keys() & extra.keys() or set(features.columns) & columns.keys():
+        raise ValueError("Rain predictor name collision")
+    for name, values in columns.items():
+        features[name] = values
+    predictions.update(extra)
+
+
+def apply_delivery_policy(report, features, predictions, clock):
+    """Replay the rule chosen before confirmation, including calendar fallback."""
+    if report.get("delivery_policy"):
+        from ecodata.algorithms.rain_delivery import assign_policy
+        return assign_policy(report["delivery_policy"], features, predictions, clock.quarter)
+    return apply_frozen_policy(report["frozen_tree"], features, predictions)
+
+
+def evaluate(frame, station, request, directory, *, api_key, progress=None, history=None):
     protocol = station["paired_protocol"]
     variable = request["variable"]
     if request.get("temporal_semantics", "instantaneous") not in ("instantaneous", "accumulation", "mean"):
@@ -36,7 +58,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         raise ValueError("Candidate has no passed numerical quality check")
     with xr.open_dataset(directory / "application_input.nc") as source, xr.open_dataset(candidate) as other:
         a, b = xr.align(source[variable], other[variable], join="exact")
-        if a.dims != b.dims or a.size != a.sizes["time"] or a.attrs["units"] != b.attrs["units"]:
+        if (a.dims != b.dims or a.size != a.sizes["time"] or a.attrs["units"] != b.attrs["units"]
+                or a.attrs["units"] != request["unit"]):
             raise ValueError("Candidate differs from point-series contract")
         base = source.load()
         bg, pred = a.values.reshape(-1).copy(), b.values.reshape(-1).copy()
@@ -53,7 +76,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         eligible = ~np.isin(days, list(set(days[~sealed]) & set(days[sealed])))
     else:
         eligible = np.ones(len(clock), dtype=bool)
-    features = observable_features(rows.set_index('grid_time').reindex(clock), clock, bg)
+    features = observable_features(rows.set_index('grid_time').reindex(clock), clock, bg, variable, request['unit'])
     cid = str(station["best"]["key"])
     predictions = {"original_background": bg, cid: pred}
     if cid == "original_background" or np.array_equal(bg, pred):
@@ -86,43 +109,96 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
             predictions[correction] = vals
             descriptions[correction] = dict(groups=option["proposed_groups"],steps=option["steps"])
     options = [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]
-    candidate_graphs = {}
-    if options:
-        from ecodata.algorithms.paired_station_search import predict_partition
-        from ecodata.algorithms.registered_graph import graph_signature
-        from ecodata.core.exceptions import EcoDataError
-        columns = ["station","grid_time","background"] + [c for c in ("latitude","longitude") if c in rows]
-        semantics = request.get("temporal_semantics", "instantaneous")
+    candidate_graphs, graph_support = {}, {}
+    from ecodata.algorithms.paired_station_search import infer_nonnegative, predict_partition, station_training_minimum
+    from ecodata.algorithms.registered_graph import graph_signature
+    from ecodata.core.exceptions import EcoDataError
+    from .group_graph_trials import GraphTrials, station_seeds
+    from .station_recommendation import fit_graph_history
+    from types import SimpleNamespace
+    semantics = request.get("temporal_semantics", "instantaneous")
+    positive = infer_nonnegative(variable, unit=request["unit"], explicit=request.get("nonnegative"))
+    trials = None
+    trial_unavailable = None
+    if semantics != "instantaneous" and not (
+            protocol.get("intervals_verified") and protocol.get("temporal_semantics") == semantics
+            and {"interval_start", "interval_end"} <= set(rows)):
+        trial_unavailable = "Grouped interval predictions require verified matching time support"
+        if options:
+            raise ValueError(trial_unavailable)
+    elif not clock.isin(rows.grid_time).all():
+        trial_unavailable = "Station graph input is missing application times"
+        if options:
+            raise ValueError(trial_unavailable)
+    else:
+        columns = ["station", "grid_time", "background"] + [c for c in ("latitude", "longitude", "lat", "lon", "unit") if c in rows]
         if semantics != "instantaneous":
-            if not protocol.get("intervals_verified") or protocol.get("temporal_semantics") != semantics:
-                raise ValueError("Grouped interval predictions require verified matching time support")
             columns.extend(["interval_start", "interval_end"])
             if "temporal_semantics" in rows:
                 columns.append("temporal_semantics")
         query = rows.set_index("grid_time").loc[clock].rename_axis("grid_time").reset_index()[columns]
-        keys = pd.MultiIndex.from_frame(query[["station","grid_time"]])
-        seen = set()
+        keys = pd.MultiIndex.from_frame(query[["station", "grid_time"]])
+        seeds = list(station_seeds(positive))
+        def execute(key, graph):
+            option = dict(graph=graph, time_matching=request.get("time_matching"))
+            fit = fit_graph_history(SimpleNamespace(fitting_history=history or {}), training,
+                                    dict(request, recommended_graphs=[option], recommended_recipes=[]),
+                                    option, query, station_training_minimum)
+            added = fit.loc[~fit.grid_time.isin(training.grid_time)]
+            if not added.empty and (added.grid_time >= clock[eligible].min()).any():
+                raise ValueError("Supplemental history overlaps scoring dates")
+            if pd.DatetimeIndex(fit.grid_time).normalize().intersection(clock[eligible].normalize()).size:
+                raise ValueError("Training overlaps validation or confirmation dates")
+            series = predict_partition(graph, fit, query, variable, request["unit"],
+                                       temporal_semantics=semantics, nonnegative=positive)
+            values = series.reindex(keys).to_numpy(float)
+            if not np.isfinite(values).all() or (positive and np.any(values < 0)):
+                raise ValueError("Incomplete or physically invalid station graph output")
+            if key in predictions and not np.array_equal(predictions[key], values):
+                raise ValueError("Graph identity collision with frozen output")
+            candidate_graphs[key] = graph
+            predictions[key] = values
+            descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
+            graph_support[key] = dict(training_pairs=len(fit), added_pairs=len(added),
+                                      routes=series.attrs.get("execution_routes", []))
+            return values[eligible], graph_support[key]
+
         for option in options:
             graph = option["graph"]
             key = graph_signature(graph)
-            if key in seen:
+            if key in predictions or key in rejected:
                 continue
-            seen.add(key)
             try:
-                values = predict_partition(graph, training, query, variable,
-                                           request["unit"], temporal_semantics=semantics,
-                                           nonnegative=request.get("nonnegative")).reindex(keys).to_numpy(float)
-                if request.get("nonnegative") and np.any(values < 0):
-                    raise ValueError("Negative output violates declared contract")
-                if not np.isfinite(values).all():
-                    raise ValueError("Incomplete application coverage")
-                if not any(np.array_equal(values, old) for old in predictions.values()):
-                    predictions[key] = values
-                    candidate_graphs[key] = graph
-                    descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
-            except (ValueError, KeyError, EcoDataError) as exc:
+                execute(key, graph)
+            except (ValueError, KeyError, ImportError, RuntimeError, EcoDataError) as exc:
                 rejected[key] = str(exc)
-    if len(predictions) < 2:
+        trials = GraphTrials(variable, request["unit"], 1, execute, [*candidate_graphs.values(), *seeds],
+                            positive=positive, api_key=api_key, progress=progress,
+                            context=dict(temporal_semantics=semantics, role="station_background",
+                                         training_pairs=len(training)))
+    from ecodata.algorithms.precipitation_response import amount, enforce_response
+    rain_state = rain_policy = None
+    if (amount(variable, request.get("temporal_semantics")) and request["unit"] == "mm"
+            and len(np.unique(days)) == len(clock)):
+        from .recipe_trials import _absolute_margin
+        from ecodata.algorithms import rain_regimes
+        rain_policy = dict(absolute=_absolute_margin(request, "mm"))
+        if (cid != "original_background" and cid in predictions
+                and np.isfinite([bg, pred]).all() and np.all(bg >= 0) and np.all(pred >= 0)):
+            train = clock.isin(training.grid_time)
+            if train.any():
+                rain_state = rain_regimes.fit(bg[train], pred[train], obs[train], source_id=cid)
+            else:
+                # Desktop station applications contain only post-training rows.
+                # No synthetic historical second source or reuse of selection labels.
+                rain_state = rain_regimes.fit_primary(
+                    training.background.to_numpy(float), training.observed.to_numpy(float), source_id=cid)
+            if rain_state is not None:
+                extend_rain_predictions(rain_state, features, predictions)
+                descriptions[rain_regimes.GATED] = "训练期干湿概率门控降水融合"
+                descriptions[rain_regimes.SHRUNK] = "按两源降水分歧稳健收缩融合"
+                descriptions[rain_regimes.WET_ONLY] = "两源均有降水时稳健融合"
+    if len(predictions) < 2 and trials is None:
         raise ValueError("No distinct complete frozen candidates on this cohort")
     scored = {k: v[eligible] for k, v in predictions.items()}
     report = recommend_regime_plan(
@@ -131,40 +207,65 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None):
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
         candidate_descriptions={k:descriptions[k] for k in predictions},
         initial_classification=request.get("initial_classification"),
+        rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
+        sampling_absolute_tolerance=request.get("sampling_absolute_tolerance"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
+    if rain_state is not None:
+        report["rain_regime_state"] = rain_state
     report["candidate_graph_key"] = cid
+    report["candidate_steps"] = station["best"].get("steps") or [
+        node["operation"] for node in station["best"].get("trace", ()) if node.get("operation") != "source"
+        and node.get("operation") and not node["operation"].startswith("resource.")]
     report["candidate_graphs"] = candidate_graphs
+    report["graph_support"] = graph_support
+    if trial_unavailable:
+        report["graph_trials_unavailable"] = trial_unavailable
     report["excluded_graphs"] = rejected
     report["reference_basis"] = request.get("reference_basis", "held_out_station_measurements")
     report["deployment_scope"] = "observed station locations and application timestamps only"
     product = None
-    if report["verdict"] == "DYNAMIC_VALIDATED":
+    if report["verdict"] in ("DYNAMIC_VALIDATED", "UNIFORM_VALIDATED", "FIXED_VALIDATED"):
         from ecodata.algorithms.group_optimization import materialize
         mixes = report.get("group_optimization",{}).get("recipes",{})
         materialize(predictions,mixes,mixes)
-        values, assignments = apply_frozen_policy(report["frozen_tree"], features, predictions)
-        report["deployed_candidate_counts"] = {k:int((assignments==k).sum()) for k in set(assignments)}
+        values, assignments = apply_delivery_policy(report, features, predictions, clock)
+        counts = {k: int((assignments == k).sum()) for k in sorted(set(assignments))}
+        report["reviewed_candidate_counts"] = counts
         output = base.copy(deep=True)
-        output[variable].values[:] = values.reshape(output[variable].shape)
+        output[variable] = output[variable].copy(data=np.asarray(values, float).reshape(output[variable].shape))
         metrics, references = [], []
         for mask in (eligible & ~sealed, eligible & sealed):
-            truth = base[variable].isel(time=mask).copy(deep=True)
+            truth = base[variable].isel(time=mask).astype(float).copy(deep=True)
             truth.values[:] = obs[mask].reshape(truth.shape)
             truth.attrs["split"] = "search_validation"
             references.append(truth)
             scorer = BlockedSearchValidation(truth, variable)
             metrics.extend([scorer(output.sel(time=truth.time)), scorer(base.sel(time=truth.time))])
-        gate = review(*metrics, quality_pass=bool(np.isfinite(values).all()),
+        confirmation = eligible & sealed
+        residuals = values[confirmation] - obs[confirmation]
+        report["confirmation_metrics"] = dict(RMSE=float(np.sqrt(np.mean(residuals**2))),
+                                              MAE=float(np.mean(np.abs(residuals))),
+                                              count=int(confirmation.sum()))
+        quality = bool(np.isfinite(values).all() and (not positive or (values >= 0).all()))
+        gate = review(*metrics, quality_pass=quality,
                       risk_limits=request.get("review_risk_limits"))
-        from ecodata.algorithms.precipitation_response import amount, enforce_response
         if amount(variable, request.get("temporal_semantics")):
             enforce_response(gate, output, base, references, variable)
         apply_recommendation_isolation(gate, isolation)
         report["delivery_review"] = gate
-        if gate["recommended"]:
-            path = directory / "regime_product.nc"
+        report["group_delivery_status"] = gate["status"]
+        trial = (gate["status"] == "TRIAL_AVAILABLE" and gate.get("candidate_trial_available")
+                 and quality and all(item["passed"] for item in gate.get("precipitation_response", {}).values()))
+        if gate["recommended"] or trial:
+            path = directory / ("regime_product.nc" if gate["recommended"] else "regime_trial.nc")
+            if trial:
+                output.attrs["delivery_status"] = "TRIAL_ONLY"
             output.to_netcdf(path, engine="h5netcdf")
             with xr.open_dataset(path) as reread:
-                xr.testing.assert_allclose(output, reread)
-            product = str(path)
+                xr.testing.assert_equal(output, reread)
+            if gate["recommended"]:
+                report["deployed_candidate_counts"] = counts
+                product = str(path)
+            else:
+                report["trial_artifact"] = path.name
     return report, product

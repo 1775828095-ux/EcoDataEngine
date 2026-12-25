@@ -1,0 +1,154 @@
+{
+  "scope": "retrospective_development_only",
+  "reviewed_fusion": false,
+  "forecast_skill": false,
+  "effective": {
+    "SST_UPDATE": 0,
+    "SST_SKIN": 0
+  },
+  "shared_stages": [
+    "geogrid",
+    "ungrib",
+    "metgrid",
+    "real"
+  ],
+  "exits": [
+    "geogrid.exe 0",
+    "ungrib.exe 0",
+    "metgrid.exe 0",
+    "real.exe 0",
+    "wrf.exe 0"
+  ],
+  "single_history": "fa59f8f664c565c12168e125cc2ca2ed5fb04acc363ed5982064a29b49c548b5",
+  "writeback": "fb7d588f32c52ca4a3c99d508b945e0f6536be3837e89dbb61f8c3f5fef575cd",
+  "arms": {
+    "fixed": {
+      "exits": [
+        "wrf.exe 0"
+      ],
+      "start": {
+        "input_sst_residual_K": 0.0,
+        "changed_sst": 2186,
+        "max_abs_sst_K": 1.227264404296875,
+        "sst_minus_tsk_max_abs_K": 1.227264404296875,
+        "differences_to_single": {
+          "TSK": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "T2": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "U10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "V10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          }
+        }
+      },
+      "end": {
+        "input_sst_residual_K": 0.0,
+        "changed_sst": 2186,
+        "max_abs_sst_K": 1.227264404296875,
+        "sst_minus_tsk_max_abs_K": 1.227264404296875,
+        "differences_to_single": {
+          "TSK": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "T2": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "U10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "V10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          }
+        }
+      },
+      "sha256": {
+        "exits.txt": "197904a8f827a4468bd4fa13e49355262fd548e44d230023d81a895ffcc5b5f5",
+        "namelist.input": "9f5d762c7fad2ff90f13507bf73cfa66a8aa8d49660af9d3584bbe1ae3dc5e14",
+        "namelist.output": "7b30f9bde7640f34d756a8cba904ac7c6864feb464c725f192bb14e8bf386a26",
+        "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "wrf.error.log": "0c2f18fbfb1ab418b155f0100fdfe90d9fe0c53d1d1d6ad8c8aed89156d85428",
+        "wrf.out.log": "1fc000fd87a702fa940e6c9f6fd5cb2f880cd83509da53f8411b04de930e93ea",
+        "wrfbdy_d01": "e592a64ff9d256a4dbef474d0306a4c3ad912ddcf409b60f1f62635179acab9e",
+        "wrfinput_d01": "f38dcbde25c48794a0338c0c3cf211b9e6a26b46705e46574141e998a8abb665",
+        "wrfout_d01_2023-06-30_00:00:00": "cf8c4f12212f772243591315f273d86db1a3c8bc289c46ae1191e0bfadc0fa91"
+      }
+    },
+    "replacement": {
+      "exits": [
+        "wrf.exe 0"
+      ],
+      "start": {
+        "input_sst_residual_K": 0.0,
+        "changed_sst": 2186,
+        "max_abs_sst_K": 2.45452880859375,
+        "sst_minus_tsk_max_abs_K": 2.45452880859375,
+        "differences_to_single": {
+          "TSK": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "T2": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "U10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "V10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          }
+        }
+      },
+      "end": {
+        "input_sst_residual_K": 0.0,
+        "changed_sst": 2186,
+        "max_abs_sst_K": 2.45452880859375,
+        "sst_minus_tsk_max_abs_K": 2.45452880859375,
+        "differences_to_single": {
+          "TSK": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "T2": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "U10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          },
+          "V10": {
+            "nonzero": 0,
+            "max_abs": 0.0
+          }
+        }
+      },
+      "sha256": {
+        "exits.txt": "197904a8f827a4468bd4fa13e49355262fd548e44d230023d81a895ffcc5b5f5",
+        "namelist.input": "9f5d762c7fad2ff90f13507bf73cfa66a8aa8d49660af9d3584bbe1ae3dc5e14",
+        "namelist.output": "7b30f9bde7640f34d756a8cba904ac7c6864feb464c725f192bb14e8bf386a26",
+        "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "wrf.error.log": "aeab1495b028b1a37dbf934596ea8e81e796d82cf4829996aefebb94903e9ea1",
+        "wrf.out.log": "135d682ccf6d44c6a5ed50064bb47ed19b0ef6659567c434212bdd4d46ff7ced",
+        "wrfbdy_d01": "e592a64ff9d256a4dbef474d0306a4c3ad912ddcf409b60f1f62635179acab9e",
+        "wrfinput_d01": "1a03bd9c561d6221f123eb613b4666fdddb9ec870ed51c821272b7cb8bed92e6",
+        "wrfout_d01_2023-06-30_00:00:00": "609004c8e4086c6613b9306d574659135d67b911749201397d8de4d19e7edae9"
+      }
+    }
+  }
+}
