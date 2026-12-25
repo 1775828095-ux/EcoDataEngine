@@ -15,11 +15,11 @@ import numpy as np
 if __package__:
     from . import wrf_archive as archive, wrf_asof as asof, wrf_baseline as baseline
     from . import wrf_sst_history as history, wrf_retro as retro, wrf_update as update
-    from .wrf_cycle import DAY, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS
+    from .wrf_cycle import DAY, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS, EXPANSION_DAYS
 else:
     import wrf_archive as archive, wrf_asof as asof, wrf_baseline as baseline
     import wrf_sst_history as history, wrf_retro as retro, wrf_update as update
-    from wrf_cycle import DAY, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS
+    from wrf_cycle import DAY, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS, EXPANSION_DAYS
 
 ARMS = ("single","fixed","platform")
 DOC = Path(__file__).resolve().parents[2]/"docs/validation/downstream/wrf"
@@ -71,7 +71,13 @@ def fields(source,aux):
     origins = DOC/"trial_origins.json" if DAY in FOLLOWUP_DAYS else PIN
     if DAY in EXTRA_DAYS:
         origins = DOC/"trial_extra_origins.json"
+    if DAY in EXPANSION_DAYS:
+        origins = DOC/"expand_origins.json"
+        if not origins.is_file():
+            origins = DOC/"expand_first.json"
     pin = json.loads(origins.read_text(encoding="utf8"))[DAY]
+    if DAY in EXPANSION_DAYS and pin["status"] != "ACCEPTED":
+        raise ValueError("third-cohort OISST screen not passed")
     if (aux.name != f"oisst-avhrr-v02r01.{day:%Y%m%d}.nc" or archive.sha(aux)!=pin["sha256"]
             or aux.stat().st_size!=pin["bytes"] or pin["source"]!=asof.SOURCE+day.strftime("%Y%m/")+aux.name):
         raise ValueError("OISST field does not match pinned review")
@@ -100,7 +106,7 @@ def fields(source,aux):
                                                  left,right,valid)
     decision.update(cycle_utc=when.isoformat()+"Z",origin=pin,source_dates=dates,lag_days=asof.LAG_DAYS,
                     lock_sha256=LOCK_SHA256,initial_sha256=retro.digest(raw["wrfinput_d01"]),
-                    role="new_weather_process" if DAY in (*REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS) else "engineering_replay")
+                    role="new_weather_process" if DAY in (*REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS, *EXPANSION_DAYS) else "engineering_replay")
     trial = base.copy()
     trial[valid] = platform.predict(left,right,decision["selected_share"]).values[valid]
     return raw,dict(single=base,fixed=fixed,platform=delivered,trial=trial),valid,decision
@@ -208,7 +214,7 @@ def verify(source,aux,folder,weather,*,previous=None):
         raise ValueError("platform delivery changed since staging")
     reuse = None
     if previous is not None:
-        if DAY in (*REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS) or decision["changed_cells"] or decision["default"]!="original_GFS":
+        if DAY in (*REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS, *EXPANSION_DAYS) or decision["changed_cells"] or decision["default"]!="original_GFS":
             raise ValueError("only an unchanged development control can reuse a prior solve")
         reuse = identical_inputs(folder/"inputs/seed.tar",previous/"updated/seed.tar")
     model = (previous if previous is not None else folder)/"model"

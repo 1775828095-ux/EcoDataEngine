@@ -10,10 +10,10 @@ import numpy as np
 
 if __package__:
     from . import wrf_reviewed as reviewed, wrf_reviewed_report as report
-    from .wrf_cycle import DAY, START, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS
+    from .wrf_cycle import DAY, START, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS, EXPANSION_DAYS
 else:
     import wrf_reviewed as reviewed, wrf_reviewed_report as report
-    from wrf_cycle import DAY, START, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS
+    from wrf_cycle import DAY, START, REVIEW_DAYS, FOLLOWUP_DAYS, EXTRA_DAYS, EXPANSION_DAYS
 
 archive, baseline, update = reviewed.archive, reviewed.baseline, reviewed.update
 ARMS = (*reviewed.ARMS, "trial")
@@ -30,7 +30,7 @@ def require_trial(decision):
 
 
 def inputs(root):
-    if DAY not in (*REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS):
+    if DAY not in (*REVIEW_DAYS, *FOLLOWUP_DAYS, *EXTRA_DAYS, *EXPANSION_DAYS):
         raise ValueError("outside the trial protocol")
     if (archive.sha(PROTOCOL) != "5a9a58114b0c569a0ef03ccf9a2737f6912a25854c4121ba65e9d00097d23dca"
             or archive.sha(ORIGINS) != "03e9d4b341044002aae8af303112ffd074db370849112634843b94130d7e75a6"):
@@ -70,6 +70,10 @@ def inputs(root):
                   trial_only_sha256=trial_hash, origin=decision["origin"], dates=decision["source_dates"])
     if DAY in EXTRA_DAYS:
         record["extra_protocol_sha256"] = archive.sha(reviewed.DOC/"trial_extra_protocol.md")
+    if DAY in EXPANSION_DAYS:
+        record["expansion_protocol_sha256"] = archive.sha(reviewed.DOC/"expand_protocol.md")
+        if record["expansion_protocol_sha256"] != "c627c2ca25ebe14ea14c428933fc80e07f829a31eadf6f8a0cba3917a894d246":
+            raise ValueError("unexpected expansion protocol")
     return source, raw, targets, support, record
 
 

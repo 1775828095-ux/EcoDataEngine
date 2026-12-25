@@ -36,7 +36,7 @@ def counts(rows, unit):
 def check_case(folder, day):
     record = report.read_json(folder/"trial.json")
     if (record["cycle"] != day or record["default"] != "original_GFS" or record["adopted"]
-            or record["role"] != ("new_weather_process" if day in (*cycle.FOLLOWUP_DAYS, *cycle.EXTRA_DAYS) else "paired_diagnostic")
+            or record["role"] != ("new_weather_process" if day in (*cycle.FOLLOWUP_DAYS, *cycle.EXTRA_DAYS, *cycle.EXPANSION_DAYS) else "paired_diagnostic")
             or record["decision_sha256"] != trial.reviewed.LOCK_SHA256
             or record["protocol_sha256"] != archive.sha(trial.PROTOCOL)
             or record["gfs_fraction"] != .75 or [g["mode"] for g in record["guests"]] != ["single", "review", "trial"]
@@ -243,10 +243,12 @@ def plot(rows, path, days=DAYS):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
 
-    fig, axes = plt.subplots(2, 3, figsize=(12.4, 6.7))
+    fig, axes = plt.subplots(2, 3, figsize=(12.4, max(6.7, 3 + len(days)*.85)))
     fig.subplots_adjust(left=.134, bottom=.13, top=.75, right=.96, hspace=.64, wspace=.26)
     fig.text(.04, .918, "WRF    /    Coastal forecast error changes", fontsize=18, color="#17334a", weight="bold")
     note = "The last row in each panel is the new process." if days == DAYS else "Two additional seasonal processes."
+    if days != DAYS and days != cycle.EXTRA_DAYS:
+        note = f"Third cohort, {len(days)} verified cycles."
     fig.text(.04, .861, "RMSE difference from each control. Negative values indicate improvement. "+note,
              fontsize=10, color="#475769")
     y = np.arange(len(days), dtype=float)
