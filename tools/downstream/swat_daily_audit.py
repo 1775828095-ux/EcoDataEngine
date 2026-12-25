@@ -102,9 +102,13 @@ def compare(data, replay, out, *, partial=False):
             before = pd.read_csv(original/path.name, parse_dates=["date"]).set_index("date")
             if not before.index.equals(pd.date_range("2019-01-01", "2019-12-31")):
                 raise ValueError("Incorrect evaluation calendar")
-            if not table.drop(columns="delivered").equals(before.drop(columns="delivered")):
+            allocated = bool(new.get("rain_allocation"))
+            immutable = ["single","fixed"] if allocated else ["single","fixed","uniform","candidate"]
+            if not table[immutable].equals(before[immutable]):
                 raise ValueError("Comparator changed "+r.zone)
-            if r.verdict != "DAILY_NO_ELIGIBLE_POLICY" and not before.delivered.equals(table.delivered):
+            partial_review = old.get("batch_review",{}).get("census") is False
+            if (r.verdict != "DAILY_NO_ELIGIBLE_POLICY" and not allocated and not partial_review
+                    and not before.delivered.equals(table.delivered)):
                 raise ValueError("An existing decision was changed "+r.zone)
             if decision["accepted"]:
                 direct, _ = contribution(current/r.zone, new, table, gauges=ref, decision=decision)

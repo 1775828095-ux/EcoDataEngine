@@ -98,6 +98,7 @@ class GraphMutation:
         self.empty_neighbourhoods=0;self.prefix_evaluations=0
         self.proposal_budget_blocked=False
         self._node_lists={};self._candidate_cache={};self.duplicate_proposals=0;self.novel_executions=0
+        self._worker_seeds=[]
         self._raw_bridge_inputs={}
         self._parameter_sources={}
         self.recommendation_receipts=[];self.recommended_parents=[]
@@ -822,7 +823,18 @@ class GraphMutation:
         for row in screened:
             if use_prior:row['candidate_prior']=self.candidate_portraits.score(row['child'])
         screened.sort(key=lambda r:(*self.candidate_portraits.order_key(r['child']),r['child']) if use_prior else (r['child'],))
+        # A cold external worker can consume the station's entire wall
+        # budget before the first edit. Interleave late seeds with real
+        # mutation rather than counting their initialization as a mutation.
+        if (self.request.get('require_mutation_execution') and self.request.get('mutation_control')=='random'
+                and self.request.get('application_contract',{}).get('id')=='paired_station_calibration'
+                and self.best() is not None):
+            for row in screened:
+                spec = self.registry.get(self.records[row['child']]['operation']).spec
+                if any('subprocess' in item.lower() for item in spec.runtime_requirements):
+                    self._worker_seeds.append(row['child'])
         save(self.folder/'initial_screening.json',dict(rows=screened,reference_used=False,
+             deferred_worker_seeds=list(self._worker_seeds),
              complete_root_scan=not self.exhausted() and (initial_limit is None or self.attempts<initial_limit),global_space_complete=False,
              random_truncation=initial_limit is not None,initial_proposal_limit=initial_limit,
              ordering='seeded_producer_round_robin'))
@@ -830,6 +842,7 @@ class GraphMutation:
             if not self.exhausted():self.execute(key,'three_portrait_initialization')
         for row in screened:
             if self.exhausted(): break
+            if row['child'] in self._worker_seeds: continue
             best=self.best()
             # Initial discovery must not consume all measured calls before the
             # first mutation. Retain enough for one edit of the current best;
@@ -958,6 +971,19 @@ class GraphMutation:
         yield from round_robin([insertions(target,spec) for target in targets for spec in specs])
 
     def propose(self, sink, family, strategy, rng,destruction=None):
+        child = self._propose(sink, family, strategy, rng, destruction)
+        # One full rotation of edit families is the maximum delay if no
+        # novel edit is feasible. Recheck budget and avoid double execution.
+        if self._worker_seeds and (self.novel_executions or self.iterations >= 5):
+            pending, self._worker_seeds = self._worker_seeds, []
+            for key in pending:
+                if self.exhausted():
+                    break
+                if key not in self.evaluated:
+                    self.execute(key, 'three_portrait_initialization')
+        return child
+
+    def _propose(self, sink, family, strategy, rng,destruction=None):
         self.iterations+=1
         self.proposal_budget_blocked=False
         candidates={}

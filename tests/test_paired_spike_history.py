@@ -83,3 +83,41 @@ def test_root_parameter_generation_avoids_nonexistent_upstream_history():
         assert list(GraphMutation.options(task, spec, ["raw"])) == [{"replay_training_prefix":False}]
         assert list(GraphMutation.options(task, spec, ["qc"])) == [
             {"replay_training_prefix":True}, {"replay_training_prefix":False}]
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_worker_seed_follows_first_real_edit_without_counting_as_an_edit(exhausted):
+    events = []
+    task = SimpleNamespace(iterations=0, novel_executions=0, _worker_seeds=["cold", "cached"],
+                           evaluated={"cached": {}}, exhausted=lambda: exhausted,
+                           execute=lambda key, origin: events.append((key, origin)))
+
+    def propose(*args):
+        task.iterations += 1
+        events.append(("edit", task.iterations))
+        if task.iterations == 2:
+            task.novel_executions += 1
+            return "evaluated"
+
+    task._propose = propose
+    assert GraphMutation.propose(task, "seed", "algorithm", "random", None) is None
+    assert events == [("edit", 1)]
+    assert GraphMutation.propose(task, "seed", "structure", "random", None) == "evaluated"
+    expected = [("edit", 1), ("edit", 2)]
+    if not exhausted:
+        expected.append(("cold", "three_portrait_initialization"))
+    assert events == expected
+    assert task.novel_executions == 1
+    assert not task._worker_seeds
+
+
+def test_worker_seed_does_not_starve_when_no_mutation_is_possible():
+    events = []
+    task = SimpleNamespace(iterations=0, novel_executions=0, _worker_seeds=["cold"], evaluated={},
+                           exhausted=lambda: False, execute=lambda key, origin: events.append((key, origin)),
+                           _propose=lambda *args: None)
+    for iteration in range(1, 7):
+        task.iterations = iteration
+        GraphMutation.propose(task, "seed", "algorithm", "random", None)
+        assert len(events) == int(iteration >= 5)
+    assert task.novel_executions == 0

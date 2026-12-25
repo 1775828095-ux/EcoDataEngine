@@ -12,7 +12,7 @@ from swat_native import digest, rows
 from swat_weather import BASINS, DATES, region_for
 
 
-def support(mo, *, projects=None):
+def support(mo, *, projects=None, dates=DATES):
     filters = None
     if projects is not None:
         # Conservative bounding rectangle for 60 km at the project latitudes.
@@ -32,10 +32,10 @@ def support(mo, *, projects=None):
                    ("longitude", ">=", lon.min()-1.2), ("longitude", "<=", lon.max()+1.2)]
     records = pd.read_parquet(mo, filters=filters)
     records["date"] = pd.to_datetime(records.time_utc)
-    panel = records.pivot(index="date", columns="station_id", values="precipitation").reindex(DATES)
+    panel = records.pivot(index="date", columns="station_id", values="precipitation").reindex(dates)
     # Development-period coverage only. Never filter on future completeness or discharge.
-    valid = panel.loc[:"2017"].notna().groupby(lambda d: d.year).sum().min() >= 240
-    stations = records.loc[records.date < "2018"].drop_duplicates("station_id").set_index("station_id")
+    valid = panel.loc[:str(dates[0].year+2)].notna().groupby(lambda d: d.year).sum().min() >= 240
+    stations = records.loc[records.date < str(dates[0].year+3)].drop_duplicates("station_id").set_index("station_id")
     loc = stations.loc[valid[valid].index, ["latitude", "longitude"]].astype(float)
     return panel, loc
 
@@ -44,18 +44,18 @@ class InsufficientSupport(ValueError):
     """The background is valid, but available observations cannot support local fitting."""
 
 
-def background(weather):
+def background(weather, dates=DATES):
     header = rows(weather)
     lat, lon = map(float, header[2][2:4])
     day = [int(r[0])*1000 + int(r[1]) for r in header[3:]]
-    primary = pd.Series([float(r[2]) for r in header[3:]], index=day).reindex(DATES.year*1000 + DATES.dayofyear)
+    primary = pd.Series([float(r[2]) for r in header[3:]], index=day).reindex(dates.year*1000 + dates.day_of_year)
     if not np.isfinite(primary).all() or (primary < 0).any():
         raise ValueError("Project precipitation incomplete")
     return lat, lon, primary.to_numpy(float)
 
 
-def local_inputs(weather, panel, loc):
-    lat, lon, bg = background(weather)
+def local_inputs(weather, panel, loc, *, dates=DATES):
+    lat, lon, bg = background(weather, dates)
     distance = 111.195*np.hypot(loc.latitude - lat, (loc.longitude-lon)*np.cos(np.radians(lat)))
     nearby = distance[distance <= 60].sort_values(kind="stable")
     if nearby.empty or nearby.iloc[0] > 30:
@@ -73,14 +73,14 @@ def local_inputs(weather, panel, loc):
     idw = np.divide((np.nan_to_num(vals)*weights).sum(axis=1), weights.sum(axis=1),
                     out=bg.copy(), where=available)
     reference = panel[ref].to_numpy(float).copy()
-    reference[(DATES.year >= 2019) | ~available] = np.nan
-    frame = pd.DataFrame(dict(grid_time=DATES, observed=reference, station=weather.stem,
+    reference[(dates.year >= dates[-1].year) | ~available] = np.nan
+    frame = pd.DataFrame(dict(grid_time=dates, observed=reference, station=weather.stem,
                               latitude=lat, longitude=lon, background=bg, idw=idw))
     return frame, available, dict(reference=ref, reference_distance_km=float(nearby.iloc[0]),
                                   donors_km=donors.to_dict(), lat=lat, lon=lon)
 
 
-def route(frame, available, folder):
+def route(frame, available, folder, *, year=2019):
     from ecodata.desktop import paired_regimes as paired
     from ecodata.desktop.station_recommendation import RATIO
     from ecodata.algorithms.paired_station_search import correction_coefficients
@@ -89,10 +89,10 @@ def route(frame, available, folder):
 
     # GHCN and NAM are compared by reported calendar day. Do not pass invented
     # interval bounds to algorithms that require a verified accumulation window.
-    if frame.loc[frame.grid_time.dt.year >= 2019, "observed"].notna().any():
+    if frame.loc[frame.grid_time.dt.year >= year, "observed"].notna().any():
         raise ValueError("Evaluation labels in policy inputs")
-    train = frame.loc[(frame.grid_time.dt.year == 2015) & frame.observed.notna()]
-    test = frame.loc[frame.grid_time.dt.year == 2018]
+    train = frame.loc[(frame.grid_time.dt.year == year - 4) & frame.observed.notna()]
+    test = frame.loc[frame.grid_time.dt.year == year - 1]
     if len(train) < 60 or test.observed.count() < 60:
         raise InsufficientSupport("too_few_training_or_confirmation_days")
     variable = "precipitation"
@@ -136,8 +136,8 @@ def route(frame, available, folder):
         np.testing.assert_array_equal(delivered, check)
     # A day with too few gauges is outside the local fusion domain for every arm.
     out = pd.DataFrame(dict(single=bg, fixed=(bg+other)/2, uniform=uniform,
-                            candidate=candidate, delivered=delivered), index=clock).loc["2019"].round(2)
-    good = available[clock.year == 2019]
+                            candidate=candidate, delivered=delivered), index=clock).loc[str(year)].round(2)
+    good = available[clock.year == year]
     out.loc[~good, :] = out.loc[~good, "single"].to_numpy()[:, None]
     if not np.isfinite(out.values).all() or (out.values < 0).any():
         raise ValueError("Invalid output")
@@ -147,15 +147,15 @@ def route(frame, available, folder):
                      review=report.get("group_delivery_status"), proxy_confirmation_days=int(test.observed.count()),
                      proxy_train_days=len(train), supported_days=int(good.sum()),
                      uniform_key=report["global_best_candidate"],
-                     candidate_keys=Counter(str(k) for k in keys[clock.year == 2019]))
+                     candidate_keys=Counter(str(k) for k in keys[clock.year == year]))
 
 
-def keep_unsupported(weather, folder, reason):
+def keep_unsupported(weather, folder, reason, *, dates=DATES):
     """Keep unsupported zone-days in every control. No fake validation or pseudo-observations."""
-    lat, lon, bg = background(weather)
+    lat, lon, bg = background(weather, dates)
     folder.mkdir(parents=True, exist_ok=False)
     data = pd.DataFrame({arm: bg for arm in ("single", "fixed", "uniform", "candidate", "delivered")},
-                        index=DATES).loc["2019"]
+                        index=dates).loc[str(dates[-1].year)]
     if not np.array_equal(data.single, data.single.round(2)):
         raise ValueError("Original precision cannot be preserved")
     report = dict(verdict="UNSUPPORTED", reason=str(reason), eligible_for_search=False)
