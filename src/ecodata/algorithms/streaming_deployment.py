@@ -152,15 +152,20 @@ def _field(var, left, right):
 
 
 def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
-                        model_constraints=None, registry=None, progress=None):
+                        model_constraints=None, registry=None, progress=None,
+                        checkpoint_dir=None):
     """Execute an aligned, frozen pointwise graph and verify every output slab.
 
     The input arrays remain on disk. Only a bounded time slab is materialised.
     Unknown operations fail closed; chunking must never change an algorithm.
+    Pass a private checkpoint_dir to retain verified slabs across interruptions.
+    Restart with the same arguments. Final output is always rebuilt and read back.
     """
     if type(block_frames) is not int or block_frames < 1:
         raise ValueError('Positive block_frames required')
     from ecodata.algorithms.platform_search import platform_registry
+    if checkpoint_dir is not None and registry is not None:
+        raise ValueError("Checkpoints require the default platform registry")
     registry = registry or platform_registry()
     _validate(graph)
     for branch in graph.get('branches',{}).values():
@@ -175,11 +180,18 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
     if output.exists() or evidence.exists():
         raise ValueError('Output or receipt already exists')
     output.parent.mkdir(parents=True, exist_ok=True)
+    paths = tuple(paths)
+    cache = None
+    if checkpoint_dir is not None:
+        from .grid_checkpoints import VerifiedSlabs
+        cache = VerifiedSlabs(checkpoint_dir, paths, variable, graph, block_frames, model_constraints)
     # A cancel or a failed readback must not leave a product at its final path.
     with TemporaryDirectory(dir=output.parent, prefix=".frozen-") as folder:
         staged = Path(folder) / "data.nc"
-        receipt = _write_blocks(tuple(paths), variable, graph, staged, block_frames,
-                                model_constraints, registry, progress, counts)
+        receipt = _write_blocks(paths, variable, graph, staged, block_frames,
+                                model_constraints, registry, progress, counts, cache)
+        if cache is not None:
+            receipt["checkpoints"] = cache.finish()
         receipt["output"] = str(output)
         record = Path(folder) / "receipt.json"
         record.write_text(json.dumps(receipt, indent=2), encoding="utf8")
@@ -190,6 +202,8 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
         except BaseException:
             output.unlink(missing_ok=True)
             raise
+        if cache is not None:
+            cache.discard()
         return receipt
 
 
@@ -207,7 +221,7 @@ def _axis_metadata(coord):
 
 
 def _write_blocks(paths, variable, graph, output, block_frames, model_constraints,
-                  registry, progress, counts):
+                  registry, progress, counts, cache=None):
     inputs = []
     start = perf_counter()
     total = finite = blocks = 0
@@ -256,30 +270,35 @@ def _write_blocks(paths, variable, graph, output, block_frames, model_constraint
             target.setncatts(_physical_attrs(arr))
             for left in range(0,shape[0],block_frames):
                 right = min(left+block_frames,shape[0])
-                bundles = []
-                for i, ds in enumerate(inputs):
-                    coords = {d:ds.variables[d][left:right] if d=='time' else ds.variables[d][:] for d in dims}
-                    field = ds.variables[variable]
-                    data = xr.Dataset({variable:(dims, _field(field, left, right), _physical_attrs(field))},
-                        coords=coords,
-                        attrs={k:ds.getncattr(k) for k in ds.ncattrs()})
-                    data.attrs.setdefault('source_id','source'+str(i))
-                    bundles.append(EcoDataBundle(data))
-                context = AlgorithmContext(sources=tuple(bundles),variable=variable,
-                    semantic_type='continuous',model_constraints=dict(model_constraints or {}))
-                extra = None
-                if graph.get("grid_features"):
-                    if dims!=("time","lat","lon"):
-                        raise ValueError("Calendar/position rules require named grid axes")
-                    axis = ref.variables["time"]
-                    dates = netCDF4.num2date(axis[left:right],axis.units,getattr(axis,"calendar","standard"))
-                    months = np.array([stamp.month for stamp in dates])
-                    hours = np.array([stamp.hour for stamp in dates])
-                    def extra(pos):
-                        t,y,x = np.unravel_index(pos,(right-left,*shape[1:]))
-                        return dict(latitude=coords["lat"][y],longitude=coords["lon"][x],
-                                    month=months[t],hour=hours[t])
-                values = np.asarray(predict_frozen(context,registry,graph,counts=counts,extra=extra),dtype=dtype)
+                restored = cache.load(left, (right-left, *shape[1:]), dtype) if cache is not None else None
+                if restored is None:
+                    block_counts = {}
+                    bundles = []
+                    for i, ds in enumerate(inputs):
+                        coords = {d:ds.variables[d][left:right] if d=='time' else ds.variables[d][:] for d in dims}
+                        field = ds.variables[variable]
+                        data = xr.Dataset({variable:(dims, _field(field, left, right), _physical_attrs(field))},
+                            coords=coords,
+                            attrs={k:ds.getncattr(k) for k in ds.ncattrs()})
+                        data.attrs.setdefault('source_id','source'+str(i))
+                        bundles.append(EcoDataBundle(data))
+                    context = AlgorithmContext(sources=tuple(bundles),variable=variable,
+                        semantic_type='continuous',model_constraints=dict(model_constraints or {}))
+                    extra = None
+                    if graph.get("grid_features"):
+                        if dims!=("time","lat","lon"):
+                            raise ValueError("Calendar/position rules require named grid axes")
+                        axis = ref.variables["time"]
+                        dates = netCDF4.num2date(axis[left:right],axis.units,getattr(axis,"calendar","standard"))
+                        months = np.array([stamp.month for stamp in dates])
+                        hours = np.array([stamp.hour for stamp in dates])
+                        def extra(pos):
+                            t,y,x = np.unravel_index(pos,(right-left,*shape[1:]))
+                            return dict(latitude=coords["lat"][y],longitude=coords["lon"][x],
+                                        month=months[t],hour=hours[t])
+                    values = np.asarray(predict_frozen(context,registry,graph,counts=block_counts,extra=extra),dtype=dtype)
+                else:
+                    values, block_counts = restored
                 if values.shape != (right-left,*shape[1:]) or not np.isfinite(values).all():
                     raise ValueError('Incomplete/nonfinite frozen deployment output')
                 if (model_constraints or {}).get('nonnegative') and (values<0).any():
@@ -289,6 +308,10 @@ def _write_blocks(paths, variable, graph, output, block_frames, model_constraint
                 back = _field(target, left, right)
                 if not np.array_equal(values,back):
                     raise ValueError('Complete slab readback differs')
+                if cache is not None and restored is None:
+                    cache.save(left, back, block_counts)
+                for label, n in block_counts.items():
+                    counts[label] = counts.get(label, 0) + n
                 digest.update(back.tobytes())
                 total += values.size
                 finite += int(np.isfinite(back).sum())

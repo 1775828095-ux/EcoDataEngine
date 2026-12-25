@@ -121,3 +121,74 @@ def test_station_time_axis_cannot_become_a_spatial_neighbor(tmp_path, size):
     with pytest.raises(ValueError, match="two spatial"):
         sd.stream_frozen_graph(paths, "p", graph, tmp_path / "out.nc", block_frames=size)
     assert not (tmp_path / "out.nc").exists()
+
+
+def _cancel_cached(inputs):
+    paths, graph, output = inputs
+    folder = output.parent / "resume"
+
+    def cancel(_):
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        sd.stream_frozen_graph(paths, "p", graph, output, block_frames=1, checkpoint_dir=folder,
+                               progress=cancel)
+    assert len(list(folder.glob("*/*.slab"))) == 1
+    assert not output.exists() and not output.with_suffix(".receipt.json").exists()
+    return folder
+
+
+@pytest.mark.parametrize("change", ["none", "content", "graph", "block", "constraints", "order",
+                                    "damaged", "short"])
+def test_checkpoint_reuse_is_bound_to_the_frozen_task(inputs, change, monkeypatch):
+    paths, graph, output = inputs
+    folder = _cancel_cached(inputs)
+    if change == "content":
+        with sd.netCDF4.Dataset(paths[0], "a") as ds:
+            ds["p"][0, 0, 0] = 15
+    elif change == "graph":
+        from ecodata.desktop.sampled_grid import _graph
+        graph = _graph(0, False, .75)
+    elif change == "order":
+        paths = paths[::-1]
+    elif change in ("short", "damaged"):
+        f = next(folder.glob("*/*.slab"))
+        blob = f.read_bytes()
+        f.write_bytes(blob[:12] if change == "short" else blob[:-1] + bytes([blob[-1] ^ 1]))
+    options = dict(block_frames=2 if change == "block" else 1,
+                   model_constraints={"nonnegative": True} if change == "constraints" else None)
+    clean = sd.stream_frozen_graph(paths, "p", graph, output.with_name("control.nc"), **options)
+    from unittest.mock import Mock
+    spy = Mock(wraps=sd.predict_frozen)
+    monkeypatch.setattr(sd, "predict_frozen", spy)
+    result = sd.stream_frozen_graph(paths, "p", graph, output, checkpoint_dir=folder, **options)
+    used = int(change == "none")
+    assert result["checkpoints"]["reused"] == used
+    assert result["checkpoints"]["damaged"] == int(change in ("short", "damaged"))
+    assert result["checkpoints"]["recomputed"] == spy.call_count == clean["blocks"] - used
+    for key in ("sha256_numeric", "assignment_counts", "values_read_back", "finite_values"):
+        assert result[key] == clean[key]
+    assert not (folder / result["checkpoints"]["task_sha256"]).exists()
+
+
+def test_checkpoint_rejects_unversioned_registry(inputs):
+    paths, graph, output = inputs
+    with pytest.raises(ValueError, match="default platform registry"):
+        sd.stream_frozen_graph(paths, "p", graph, output, checkpoint_dir=output.parent, registry=object())
+
+
+def test_checkpoint_source_change_before_publish_blocks_output(inputs, monkeypatch):
+    from ecodata.algorithms import grid_checkpoints as cp
+    paths, graph, output = inputs
+    real = cp._hash
+    calls = []
+    def changed(path):
+        if path == paths[0]:
+            calls.append(path)
+            if len(calls) > 1:
+                return "changed"
+        return real(path)
+    monkeypatch.setattr(cp, "_hash", changed)
+    with pytest.raises(ValueError, match="Input changed"):
+        sd.stream_frozen_graph(paths, "p", graph, output, checkpoint_dir=output.parent / "cache")
+    assert not output.exists() and not output.with_suffix(".receipt.json").exists()
