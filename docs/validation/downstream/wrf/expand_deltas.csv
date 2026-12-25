@@ -11,3 +11,15 @@ cycle,role,arm,reference,delta_K,delta_C,delta_m_s
 20230707,new_weather_process,platform,fixed,-1.18940,-0.01909,-0.01312
 20230707,new_weather_process,trial,single,0.51833,0.00584,0.00055
 20230707,new_weather_process,trial,fixed,-0.67107,-0.01325,-0.01257
+20231007,new_weather_process,platform,single,0.00000,0.00000,0.00000
+20231007,new_weather_process,platform,fixed,-0.04814,-0.00659,-0.00903
+20231007,new_weather_process,trial,single,-0.20201,0.00294,0.00474
+20231007,new_weather_process,trial,fixed,-0.25015,-0.00365,-0.00429
+20230207,new_weather_process,platform,single,0.00000,0.00000,0.00000
+20230207,new_weather_process,platform,fixed,0.14231,0.00516,0.00427
+20230207,new_weather_process,trial,single,-0.09360,-0.00339,-0.00349
+20230207,new_weather_process,trial,fixed,0.04871,0.00177,0.00078
+20230501,new_weather_process,platform,single,0.00000,0.00000,0.00000
+20230501,new_weather_process,platform,fixed,-0.23401,0.01404,-0.01536
+20230501,new_weather_process,trial,single,-0.01018,-0.01637,0.00554
+20230501,new_weather_process,trial,fixed,-0.24419,-0.00233,-0.00982
