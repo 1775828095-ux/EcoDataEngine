@@ -8,8 +8,9 @@ import pandas as pd
 
 from swat_arms import ARMS
 from swat_replay_flow import REFERENCE
-from swat_results import gauge_observations, metrics
-from swat_native import digest
+from swat_calendar import same_columns
+from swat_results import gauge_observations, metrics, score_basin
+from swat_native import ENGINE, digest
 
 
 def check_pairs(values, raw, site, year):
@@ -50,12 +51,18 @@ def link_weather(table, comparisons, zones, proxy):
     """Join only by basin within the same registered year, checking model-side counts."""
     if zones.duplicated(['huc','zone']).any() or not zones.connected.isin([0,1]).all():
         raise ValueError('Ambiguous precipitation zones')
-    linked = zones.loc[zones.connected == 1].groupby('huc')
+    active = zones.loc[zones.connected == 1]
+    linked = active.groupby('huc')
+    changed = active.loc[active.changed_days.gt(0)]
     exposure = pd.DataFrame({
         'expected_changes':zones.groupby('huc').changed_days.sum(),
         'expected_upstream':linked.changed_days.sum(),
         'upstream_aux_amount_days':linked.aux_amount_days.sum(),
         'upstream_reference_days':linked.proxy_n.sum()})
+    counts = ['upstream_changed_zones','upstream_changed_zones_missing_proxy']
+    exposure[counts[0]] = changed.groupby('huc').size()
+    exposure[counts[1]] = changed.loc[changed.proxy_n.eq(0)].groupby('huc').size()
+    exposure[counts] = exposure[counts].fillna(0).astype(int)
     cols = ['huc','site','changed_rain_days','upstream_changes','changed_flow_days']
     rows = table.loc[table.arm == 'delivered',cols]
     selected = comparisons.loc[comparisons.control == 'single'].drop(columns='control')
@@ -67,14 +74,47 @@ def link_weather(table, comparisons, zones, proxy):
             or not rows.upstream_changes.eq(rows.upstream_days).all()
             or not rows.zone_days.eq(rows.upstream_reference_days).all()):
         raise ValueError('Inconsistent weather and flow cohorts')
+    # Unchanged neighbors may have a complete reference while every edited
+    # upstream zone has none. Their zero cannot certify a tie for the edits.
+    supported = rows.upstream_changed_zones.gt(rows.upstream_changed_zones_missing_proxy)
+    available = rows.zone_days.gt(0) & (rows.upstream_changes.eq(0) | supported)
     rows['delta_upstream_proxy_rmse_mm'] = (
-        rows.proxy_rmse_delivered - rows.proxy_rmse_single).where(rows.zone_days > 0)
+        rows.proxy_rmse_delivered - rows.proxy_rmse_single).where(available)
     return rows[['huc','site','changed_rain_days','upstream_changes','upstream_aux_amount_days',
-                 'upstream_reference_days','delta_upstream_proxy_rmse_mm','changed_flow_days',
+                 'upstream_reference_days',*counts,'delta_upstream_proxy_rmse_mm','changed_flow_days',
                  'delta_rmse','result','delta_abs_peak','delta_abs_lag']]
 
 
-def export(work, year, output):
+def verify_native(archive, work, huc, lock, scores, audit):
+    """Recompute from native files without rewriting pairs or the source archive."""
+    where = work/'swat'/huc
+    old = archive/'swat'/huc
+    year = lock['year']
+    if lock['baseline'] != digest(archive/'basins'/(huc+'.zip')):
+        raise ValueError('Changed original basin archive')
+    plans = json.loads((where/'policy/decisions.json').read_bytes())
+    if not plans or any(p['application_year'] != year for p in plans.values()):
+        raise ValueError('Wrong evaluation year')
+    reused = same_columns(old, where, plans) if year == 2019 else set()
+    if (sorted(reused) != lock['controls']
+            or not audit.previous_verified_control.equals(audit.arm.isin(reused))):
+        raise ValueError('Unverified control reuse')
+    controls = {arm:old for arm in reused}
+    results, receipts = score_basin(work, huc, lock['binding'], year=year,
+                                    verified_controls=controls, verify_pairs=True)
+    pd.testing.assert_frame_equal(pd.DataFrame(results), scores, atol=1e-9, rtol=1e-9)
+    records = pd.DataFrame(receipts)
+    pd.testing.assert_frame_equal(records, audit[records.columns])
+    for row in records.itertuples():
+        folder = controls.get(row.arm, where)
+        log = (folder/(row.run+'.log')).read_bytes()
+        completion = (folder/row.run/'success.fin').read_bytes()
+        if row.engine_sha256 != ENGINE or any(
+                b'successfully completed' not in text.lower() for text in (log, completion)):
+            raise ValueError('Unexpected engine or incomplete native log')
+
+
+def export(work, year, output, archive=None):
     cohort = pd.read_csv(REFERENCE/'cases.csv', dtype=str)
     if len(cohort) != 30 or cohort.huc8.nunique() != 30 or cohort.station_id.nunique() != 30:
         raise ValueError("Unexpected cohort")
@@ -106,6 +146,9 @@ def export(work, year, output):
                 or not audit.observations_sha256.eq(digest(work/'usgs'/f'{r.station_id}.{year}.csv')).all()
                 or not df.max_rain_error_mm.le(.00051).all()):
             raise ValueError('Unverified solve or weather')
+        if archive is not None:
+            verify_native(archive, work, h, lock, df, audit)
+            print(year, h, 'native files and pairs verified', flush=True)
         values = pd.read_csv(folder/'pairs.csv', index_col='date', parse_dates=['date'])
         active = check_pairs(values, work/'usgs'/f'{r.station_id}.{year}.csv', r.station_id, year)
         for row in df.itertuples():
@@ -117,12 +160,12 @@ def export(work, year, output):
         series[h] = values
         line.update(status='verified', paired_days=len(active))
     output.mkdir(parents=True,exist_ok=True)
-    pd.DataFrame(status).to_csv(output/'cases.csv',index=False)
+    pd.DataFrame(status).to_csv(output/'cases.csv',index=False,float_format='%.0f',lineterminator='\n')
     if not scores:
         raise ValueError("No complete comparison yet")
     table = pd.concat(scores,ignore_index=True)
-    table.to_csv(output/'scores.csv', index=False)
-    pd.concat(checks, ignore_index=True).to_csv(output/'receipts.csv', index=False)
+    table.to_csv(output/'scores.csv', index=False,lineterminator='\n')
+    pd.concat(checks, ignore_index=True).to_csv(output/'receipts.csv', index=False,lineterminator='\n')
     rows=[]
     for h, group in table.groupby('huc'):
         index = group.set_index('arm')
@@ -132,10 +175,19 @@ def export(work, year, output):
             diff = chosen.rmse-ref.rmse
             rows.append(dict(huc=h, site=chosen.site, control=arm, upstream_days=chosen.upstream_changes,
                 delta_rmse=diff, result='tie' if abs(diff)<1e-9 else 'better' if diff<0 else 'worse',
+                delta_nse=chosen.nse-ref.nse, delta_kge=chosen.kge-ref.kge,
+                delta_abs_pbias_pp=abs(chosen.pbias)-abs(ref.pbias),
                 delta_abs_peak=abs(chosen.peak_error_m3s)-abs(ref.peak_error_m3s),
                 delta_abs_lag=abs(chosen.peak_lag_days)-abs(ref.peak_lag_days)))
     comparisons = pd.DataFrame(rows)
     summary = review_summary(year, status, comparisons)
+    if archive is not None:
+        summary['native_rechecked_arms'] = len(table)
+        runs = pd.concat(checks, ignore_index=True)
+        previous = runs.previous_verified_control
+        summary['previous_control_arms'] = int(previous.sum())
+        summary['unique_native_runs'] = len(runs.drop_duplicates(['huc','previous_verified_control','run']))
+        summary['unique_current_runs'] = len(runs.loc[~previous].drop_duplicates(['huc','run']))
     weather = work.parent/'audit'/str(year)
     if weather.exists():
         if json.loads((weather/'summary.json').read_bytes())['year'] != year:
@@ -143,9 +195,10 @@ def export(work, year, output):
         linked = link_weather(table, comparisons,
                               pd.read_csv(weather/'zone_audit.csv', dtype={'huc':str,'zone':str}),
                               pd.read_csv(weather/'upstream_proxy.csv', dtype={'huc':str}))
-        linked.to_csv(output/'rain_vs_flow.csv', index=False)
-    (output/'flow_review.json').write_text(json.dumps(summary, indent=2, allow_nan=False)+'\n', encoding='utf8')
-    comparisons.to_csv(output/'comparisons.csv',index=False)
+        linked.to_csv(output/'rain_vs_flow.csv', index=False,lineterminator='\n')
+    (output/'flow_review.json').write_text(json.dumps(summary, indent=2, allow_nan=False)+'\n',
+                                           encoding='utf8',newline='\n')
+    comparisons.to_csv(output/'comparisons.csv',index=False,lineterminator='\n')
     print(pd.crosstab(comparisons.control,comparisons.result))
     draw(comparisons,series,year,output)
 
@@ -154,28 +207,49 @@ def draw(comparisons,series,year,output):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    metrics = comparisons.pivot(index='huc',columns='control',values='delta_rmse').sort_values('single')
-    examples = list(dict.fromkeys([metrics.index[0],metrics.index[-1]]))
-    fig, ax = plt.subplots(1+len(examples),1,figsize=(11,3.2*(1+len(examples))),layout='constrained')
-    colors = {'single':'#314869','fixed':'#d97706','uniform':'#875ead',
-              'candidate':'#81a8c9','delivered':'#007754','observed':'#212121'}
-    for arm, offset in [('single',-.16),('fixed',.16)]:
-        ax[0].bar(np.arange(len(metrics))+offset,metrics[arm],width=.32,color=colors[arm],label='vs '+arm)
-    ax[0].axhline(0,color='grey',lw=.7)
-    ax[0].set_xticks(range(len(metrics)),metrics.index,rotation=45,ha='right')
-    ax[0].set_title(f'SWAT+  /  {year}   ·   {len(metrics)} verified basins of 30   ·   lower is better',loc='left')
-    ax[0].set_ylabel('Delivery − control RMSE (m³/s)')
-    for panel,h in zip(ax[1:],examples):
-        frame=series[h]
+    import matplotlib.dates as mdates
+
+    deltas = comparisons.pivot(index='huc',columns='control',values='delta_rmse').sort_values('single')
+    examples = list(dict.fromkeys([deltas.index[0],deltas.index[-1]]))
+    colors = {'single':'#345681','fixed':'#cc7923','uniform':'#855997',
+              'candidate':'#729fad','delivered':'#00846b','observed':'#242425'}
+    fig = plt.figure(figsize=(13, 4.1+3.5*len(examples)), layout='constrained')
+    grid = fig.add_gridspec(1+len(examples),2)
+    fig.suptitle(f'SWAT+   /   {year}      ·      {len(deltas)} of 30 basins verified      ·      '
+                 'Daily discharge RMSE, delivery minus control', fontsize=14)
+    for i, arm in enumerate(('single','fixed')):
+        ax = fig.add_subplot(grid[0,i])
+        values = deltas[arm]
+        ax.bar(np.arange(len(values)),values,color=np.where(values.lt(0),'#00846b','#bd532c'))
+        ax.axhline(0,color='#516073',lw=.8)
+        ax.set_xticks(range(len(values)),values.index,rotation=90,fontsize=8)
+        ax.set_ylabel('RMSE change (m³/s)')
+        ax.set_title('Single source' if i == 0 else 'Fixed 50:50 blend',loc='left',fontsize=11)
+        ax.margins(x=.015)
+        ax.grid(axis='y',alpha=.2)
+    for i,h in enumerate(examples,1):
+        sub = grid[i,:].subgridspec(2,1,height_ratios=(3,1),hspace=.04)
+        top = fig.add_subplot(sub[0])
+        bottom = fig.add_subplot(sub[1], sharex=top)
+        frame = series[h]
         for col in [*ARMS,'observed']:
-            panel.plot(frame.index,frame[col],label=col,color=colors[col],lw=1.2,
-                       ls=':' if col=='observed' else '--' if col=='single' else '-')
-        panel.set_title(f'HUC8 {h}  /  observed gaps left blank',loc='left')
-        panel.set_ylabel('Flow (m³/s)')
-    for panel in ax:
-        panel.legend(ncol=6,frameon=False,fontsize=8)
-        panel.spines[['right','top']].set_visible(False)
-    fig.savefig(output/'flow.png',dpi=175)
+            top.plot(frame.index,frame[col],label=col,color=colors[col],lw=1.2,
+                     ls=':' if col=='observed' else '--' if col=='single' else '-')
+        top.set_title(f'HUC8 {h}    /    ΔRMSE vs single {deltas.loc[h,"single"]:+.5f} m³/s'
+                      '    /    Gaps in observations left blank',loc='left',fontsize=11)
+        top.legend(ncol=6,frameon=False,fontsize=8,loc='upper right')
+        top.set_ylim(0, frame[[*ARMS,'observed']].max().max()*1.25)
+        top.set_ylabel('Flow (m³/s)')
+        top.tick_params(labelbottom=False)
+        bottom.axhline(0,color='#516073',lw=.75)
+        bottom.plot(frame.index,frame.delivered-frame.single,color=colors['delivered'],lw=1)
+        bottom.set_ylabel('Delivery − single\n(m³/s)',fontsize=9)
+        bottom.xaxis.set_major_locator(mdates.MonthLocator())
+        bottom.xaxis.set_major_formatter(mdates.DateFormatter('%b'))
+        bottom.set_xlim(frame.index[[0,-1]])
+    for ax in fig.axes:
+        ax.spines[['right','top']].set_visible(False)
+    fig.savefig(output/'flow.png',dpi=210)
     plt.close(fig)
 
 
@@ -184,4 +258,5 @@ if __name__ == '__main__':
     p.add_argument('work',type=Path)
     p.add_argument('year',type=int,choices=(2014,2019))
     p.add_argument('output',type=Path)
+    p.add_argument('--archive', type=Path, help='Also re-read native outputs and verify controls against this original archive')
     export(**vars(p.parse_args()))

@@ -186,7 +186,8 @@ def gauge_observations(raw, site, year_days):
     return obs
 
 
-def score_basin(work, huc, binding=None, *, year=2019, verified_controls=None):
+def score_basin(work, huc, binding=None, *, year=2019, verified_controls=None,
+                verify_pairs=False):
     year_days = pd.date_range(f"{year}-01-01", f"{year}-12-31")
     site, comid, channel = BASINS[huc] if binding is None else binding
     where = work/"swat"/huc
@@ -224,7 +225,11 @@ def score_basin(work, huc, binding=None, *, year=2019, verified_controls=None):
                             input_files=len(run["inputs"]),changed_pcp_files=len(changed),
                             flow_sha256=digest(discharge_path(root, comid, channel)), LSU_sha256=digest(root/"lsunit_wb_day.txt"),
                             log_sha256=digest(root.with_suffix(".log")),observations_sha256=digest(raw)))
-    pairs.to_csv(where/"pairs.csv",index_label="date")
+    if verify_pairs:
+        saved = pd.read_csv(where/"pairs.csv", index_col="date", parse_dates=["date"])
+        pd.testing.assert_frame_equal(pairs, saved, check_freq=False, atol=1e-12, rtol=1e-12)
+    else:
+        pairs.to_csv(where/"pairs.csv",index_label="date")
     return results, records
 
 
