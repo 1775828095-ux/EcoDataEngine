@@ -682,19 +682,16 @@ def prune_honest_tree(
         right_pruned = prune_node(node.right, mask & (~go_left))
 
         parent_id = node.candidate_id or next(iter(distinct_leaf_candidates(left_pruned)))
-        if rollback_base is not None and (
-            has_rollback(left_pruned) or has_rollback(right_pruned)
-            or left_pruned.reason == "verified_safe_substitute"
-            or right_pruned.reason == "verified_safe_substitute"
-            or (rain_local_search is not None and (has_repair(left_pruned) or has_repair(right_pruned)))
-        ):
+        repaired = rollback_base is not None and (has_repair(left_pruned) or has_repair(right_pruned))
+        if repaired:
             parent_id = rollback_base
         if parent_id not in predictions:
             parent_id = next(iter(predictions))
 
         def collapse(why: str, details: dict[str, Any] | None = None) -> RegimeNode:
             pruned_log.append({"node_id": node.node_id, "reason": why, "details": details or {}})
-            if rollback_base is not None and (has_rollback(left_pruned) or has_rollback(right_pruned)):
+            # Keep the veto visible if a higher ancestor also collapses.
+            if repaired:
                 return RegimeNode(node_id=node.node_id, candidate_id=rollback_base, reason="local_baseline_fallback")
             return RegimeNode(
                 node_id=node.node_id,
@@ -727,7 +724,7 @@ def prune_honest_tree(
         left_cands = distinct_leaf_candidates(left_pruned)
         right_cands = distinct_leaf_candidates(right_pruned)
         if len(left_cands | right_cands) <= 1:
-            if rain_local_search is not None:
+            if repaired or rain_local_search is not None:
                 # Compress identical decisions without restoring a rejected parent.
                 # Merging preserves all predictions; its ancestors still need validation.
                 winner = next(iter(left_cands | right_cands))

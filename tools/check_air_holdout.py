@@ -14,7 +14,7 @@ from replay_environment_review import score
 from summarize_environment_review import pooled
 
 
-def prepare(source):
+def prepare(source, *, year=2023, exclude=(), identities=None):
     raw = pd.read_csv(source, low_memory=False, keep_default_na=False)
     data = raw[(raw["Parameter Code"] == 81102) & raw["Sample Duration"].eq("24-HR BLK AVG")
                & raw.Datum.eq("WGS84") & raw["Pollutant Standard"].eq("PM10 24-hour 2006")
@@ -22,7 +22,7 @@ def prepare(source):
                & raw["Event Type"].isin(["None", "Included"])
                & raw["Observation Percent"].eq(100) & raw["Arithmetic Mean"].ge(0)].copy()
     data["date"] = pd.to_datetime(data["Date Local"])
-    assert data.date.dt.year.eq(2023).all()
+    assert data.date.dt.year.eq(year).all()
     data["site"] = data["State Code"] * 10**7 + data["County Code"] * 10000 + data["Site Num"]
     data = data[~data.duplicated(["site", "POC", "date"], keep=False)]
     by = data.groupby(["site", "POC"], sort=True)
@@ -32,6 +32,11 @@ def prepare(source):
     choices = choices[stable & choices["count"].ge(290)]
     picks = choices.sort_values("count", ascending=False, kind="stable").reset_index()
     picks = picks.drop_duplicates("site").drop_duplicates(["Latitude","Longitude"]).sort_values("site")
+    if exclude:
+        blocked_ids, blocked_coords = zip(*exclude)
+        allowed = ~picks.site.isin(blocked_ids) & ~pd.MultiIndex.from_frame(
+            picks[["Latitude", "Longitude"]]).isin(blocked_coords)
+        picks = picks.loc[allowed]
     table = data.merge(picks[["site","POC"]], on=["site","POC"], validate="m:1").pivot(
         index="date", columns="site", values="Arithmetic Mean").sort_index()
 
@@ -56,6 +61,8 @@ def prepare(source):
                                   longitude=row.Longitude, background=panel.iloc[:,1].to_numpy(),
                                   observed=panel.iloc[:,0].to_numpy(), idw=means,
                                   disagreement=np.abs(panel.iloc[:, 1].to_numpy()-panel.iloc[:, 2].to_numpy())))
+        frame.attrs["sites"] = [(int(i), (float(free.at[i, "Latitude"]), float(free.at[i, "Longitude"])))
+                                for i in panel.columns]
         groups.append((frame, row["State Code"], float(closest.max())))
         used.update(panel.columns)
     # Take a single group per state before taking a second one.
@@ -65,7 +72,9 @@ def prepare(source):
         indexed.append((sequence[state], state, frame, radius))
         sequence[state] += 1
     selected = sorted(indexed, key=lambda item: item[:2])[:16]
-    assert len(selected) == 16 and len(used) == 3 * len(groups)
+    assert selected and (exclude or len(selected) == 16) and len(used) == 3 * len(groups)
+    if identities is not None:
+        identities.extend(item for _, _, f, _ in selected for item in f.attrs["sites"])
     return [f for _, _, f, _ in selected], dict(
         raw=len(raw), filtered=len(data), eligible_sites=len(picks), targets=len(selected),
         states=len({s for _, s, _, _ in selected}), donors=len(selected) * 2,
@@ -73,7 +82,7 @@ def prepare(source):
         paired_days=sum(len(f) for _, _, f, _ in selected))
 
 
-def evaluate(frame):
+def evaluate(frame, *, difference=False):
     from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy
     from ecodata.algorithms.group_optimization import materialize
     from ecodata.algorithms.paired_station_search import correction_coefficients
@@ -102,6 +111,8 @@ def evaluate(frame):
                        reference_basis="EPA_local_date_24h_mean_holdout",
                        recommendation_isolation=dict(status="RESERVED"),
                        regime_candidates=[dict(correction=RATIO, proposed_groups=[], steps=["ratio"])])
+        if difference:
+            request["pollutant_candidate_contrast"] = True
         report, product = paired.evaluate(front, station, request, root, api_key=None)
         bg = frame.background.to_numpy()
         ratio = correction_coefficients(train)[1]
@@ -109,6 +120,9 @@ def evaluate(frame):
         local = report["group_optimization"]
         materialize(preds, local["recipes"], local["recipes"])
         features = paired.observable_features(frame, pd.DatetimeIndex(frame.grid_time), bg, variable, unit)
+        if difference:
+            features["abs_diff"] = np.abs(preds["idw"] - bg)
+            assert report["pollutant_candidate_contrast"]["feature"] == "abs_diff"
         assert "pollutant_level" in features
         candidate, _ = apply_frozen_policy(report["frozen_tree"], features, preds)
         trial = report.get("trial_artifact")
@@ -134,6 +148,9 @@ def evaluate(frame):
         severe = excess > .2 * np.maximum(err, np.sqrt(np.mean(err**2)))
         assert int(severe.sum()) == future(uniform)["severe"]
         return dict(high_days=int(high.sum()), high_severe=int((high & severe).sum()),
+                    fit_rows=int(report["discovery_fit_rows"]),
+                    initial_feature=report["initial_partition"]["feature"],
+                    change_gate=report.get("group_delivery_status", "not_released"),
                     origin=report["rule_origin"], verdict=report["verdict"], repaired=local["local_repair"],
                     trial=bool(trial), product=bool(product),
                     base=future(bg), idw=future(preds["idw"]), candidate=future(candidate),

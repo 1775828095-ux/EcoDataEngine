@@ -77,6 +77,13 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     else:
         eligible = np.ones(len(clock), dtype=bool)
     features = observable_features(rows.set_index('grid_time').reindex(clock), clock, bg, variable, request['unit'])
+    # Optional prospective diagnostic. Derive it from the two aligned, frozen
+    # predictors only. Never trust a precomputed column from an observation table.
+    contrast = request.get("pollutant_candidate_contrast") is True and "pollutant_level" in features
+    if contrast:
+        features["abs_diff"] = np.abs(pred.astype(float) - bg.astype(float))
+        if not np.isfinite(features["abs_diff"]).all():
+            raise ValueError("Nonfinite frozen predictor contrast")
     cid = str(station["best"]["key"])
     predictions = {"original_background": bg, cid: pred}
     if cid == "original_background" or np.array_equal(bg, pred):
@@ -212,6 +219,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     if rain_state is not None:
         report["rain_regime_state"] = rain_state
+    if contrast:
+        report["pollutant_candidate_contrast"] = {"feature": "abs_diff", "candidate": cid}
     report["candidate_graph_key"] = cid
     report["candidate_steps"] = station["best"].get("steps") or [
         node["operation"] for node in station["best"].get("trace", ()) if node.get("operation") != "source"
