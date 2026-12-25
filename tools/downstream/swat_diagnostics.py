@@ -20,24 +20,49 @@ BASE = "original_background"
 RATIO = "bias.prior_series_ratio"
 
 
-def contribution(folder, report, table):
-    """Count changes from the auxiliary amount, holding the occurrence gate and branch fixed."""
+def contribution(folder, report, table, *, gauges=None, decision=None):
+    """Reapply all frozen rules, then remove only the auxiliary amount contribution."""
+    from ecodata.algorithms.group_optimization import materialize
+    from ecodata.desktop.paired_regimes import observable_features
+    from swat_weather import DATES
+
     def values(name):
         with xr.open_dataset(folder/name) as ds:
-            return ds.precipitation.sel(time=YEAR_DAYS).values.copy()
-    a, b = values("application_input.nc"), values("idw.nc")
+            return ds.precipitation.sel(time=DATES).values.copy()
+    primary, secondary = values("application_input.nc"), values("idw.nc")
+    selected = DATES.year == 2019
+    a, b = primary[selected], secondary[selected]
     np.testing.assert_array_equal(table.single.to_numpy(), a)
     state = report["rain_regime_state"]
     features, options = rain_regimes.apply(state, a, b)
-    # The scalar ratio is not needed for the branch choice. Use the exported
-    # ratio result on those rows, and independently check every blend row.
-    exported = values("regime_product.nc")
-    x = pd.DataFrame(features)
-    predictions = {BASE:a, "idw":b, RATIO:exported, **options}
+    exported = values("regime_product.nc")[selected]
+    # Rebuild temporal change columns with the preceding December in scope.
+    rows = pd.DataFrame(index=DATES)
+    if decision:
+        rows["latitude"], rows["longitude"] = decision["lat"], decision["lon"]
+    x = observable_features(rows, DATES, primary, "precipitation", "mm").loc[selected].reset_index(drop=True)
+    for key, vals in features.items():
+        x[key] = vals
+    recipes = report["group_optimization"]["recipes"]
+    ratio_prediction = exported
+    if gauges is not None and decision is not None:
+        # Use only paired training days, matching swat_policy.local_inputs.
+        donors = list(decision["donors_km"])
+        panel = gauges[[decision["reference"], *donors]].reindex(DATES)
+        ref = panel[decision["reference"]]
+        fit = (DATES.year == 2015) & ref.notna() & (panel[donors].notna().sum(axis=1) >= 2)
+        train_sum = primary[fit].sum()
+        if train_sum > 0:
+            ratio_prediction = a * (ref[fit].to_numpy(dtype=float).sum()/train_sum)
+    elif any(RATIO in spec["parents"] for spec in recipes.values()):
+        raise ValueError("Training inputs required for a blend with a fitted ratio")
+    predictions = {BASE:a, "idw":b, RATIO:ratio_prediction, **options}
+    materialize(predictions, recipes, recipes)
     proposed, keys = assign_policy(report["delivery_policy"], x, predictions, YEAR_DAYS.quarter)
     np.testing.assert_allclose(proposed, exported, atol=1.e-9, rtol=0)
     deltas = {BASE:np.zeros(len(a)), RATIO:np.zeros(len(a)), "idw":b-a,
               **rain_regimes.auxiliary_deltas(state, a, b)}
+    materialize(deltas, recipes, recipes)
     delta = np.array([deltas[key][j] for j,key in enumerate(keys)])
     written = table.delivered.to_numpy()
     changed = written != a
@@ -89,7 +114,7 @@ def diagnostics(work, out, region='mo', *, cohort=None):
             audit = json.loads((folder/"audit.json").read_text(encoding="utf8"))
             if audit.get("delivery_review",{}).get("confirmation_used_for_search"):
                 raise ValueError("Confirmation reused")
-            direct, algorithm = (contribution(folder,audit,table) if decision["accepted"]
+            direct, algorithm = (contribution(folder,audit,table,gauges=ref,decision=decision) if decision["accepted"]
                                  else (0, {BASE:len(table)}))
             if decision.get("gauge_sha256", source_hash) != source_hash:
                 raise ValueError("Gauge archive differs from frozen decisions")

@@ -24,7 +24,7 @@ def test_confirmed_table_recipe_can_continue_without_grid_alignment_record(windo
     tasks = []
     monkeypatch.setattr(desktop, "assert_current", lambda scan: None)
     monkeypatch.setattr(selected_processing, "run", lambda scan, selected, *args, **kwargs: tasks.extend(selected))
-    monkeypatch.setattr(window, "work", lambda run, finish: run(lambda message: None))
+    monkeypatch.setattr(window, "work", lambda run, finish, **kwargs: run(lambda message: None))
     window.execute_selected()
     assert tasks[0][1]["recipes"] == [row["steps"]]
 
@@ -74,7 +74,7 @@ def test_input_reset_invalidates_checks_and_empty_selection_cannot_bypass(window
     with pytest.raises(ValueError,match='有效核验记录'):window.continue_recommendations()
 
 
-def test_numeric_rejection_sends_full_copy_without_user_confirmation(window, monkeypatch):
+def test_numeric_rejection_keeps_holdout_local_and_approved_supplement_requires_new_review(window, monkeypatch):
     import json
     from ecodata.desktop import fallback_evidence
 
@@ -114,12 +114,31 @@ def test_numeric_rejection_sends_full_copy_without_user_confirmation(window, mon
     monkeypatch.setattr(fallback_evidence, "transmit", transmit)
     window.send_next_automatic_fallback()
     window.send_next_automatic_fallback()
-    assert len(sent) == 1
+    assert not sent and rejected["execution_release"]["status"] == "failed"
+    assert not fallback_evidence.eligible(rejected)
+    # A separate pre-trial coverage gap can be reviewed after explicit approval.
+    import copy
+    missing = copy.deepcopy(rejected)
+    missing["execution_release"] = dict(status="pending", blockers=[
+        dict(field="D1.F1", reason="insufficient_sample_coverage")])
+    missing["local_holdout_review"] = [dict(status="pending", basis="insufficient_sample_coverage",
+                                            count=0, checks=[], field="D1.F1")]
+    window.recommendation_rows = [missing]
+    window.scan["source_sampling_records"] = {("unused",): {}}
+    monkeypatch.setattr(fallback_evidence, "supplement", lambda *a: [])
+    monkeypatch.setattr(desktop.QInputDialog, "getItem", lambda *args: ("全部获准成员", True))
+    approvals = []
+    def approve(*args):
+        approvals.append(args)
+        return desktop.QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(desktop.QMessageBox, "question", approve)
+    window.review_full_fallback(missing)
+    assert len(approvals) == len(sent) == 1
     audit = json.loads(sent[0].with_suffix(".approval.json").read_text(encoding="utf8"))
-    assert audit["authorization"] == "automatic_numeric_rejection"
+    assert audit["authorization"] == "manual_confirmation"
     candidate = next(row for row in window.recommendation_rows if row["task"] == "C1:fusion")
     assert candidate["independent_required"] and candidate["execution_release"]["status"] == "pending"
-    assert candidate["previous_recommendation_review"]["execution_release"]["status"] == "failed"
+    assert candidate["previous_recommendation_review"]["execution_release"]["status"] == "pending"
 
 
 def test_desktop_hides_fusion_recipe_until_final_confirmation(window, monkeypatch):
@@ -149,33 +168,50 @@ def test_desktop_hides_fusion_recipe_until_final_confirmation(window, monkeypatc
 
 
 def test_wrf_station_gap_waits_on_step_two_and_shows_reason(window, monkeypatch):
-    from ecodata.desktop import selected_processing
-
+    from ecodata.desktop import wrf_station_gap
     window.set_decision_model("wrf")
-    window.scan = {"research_tasks": {"wrf": [{"tool": "wrf_station_gap"}]}}
+    entry = {"tool": "wrf_station_gap"}
+    window.scan = {"research_tasks": {"wrf": [entry]}}
     window.update_original_background()
-    assert window.search_button.text() == "开始小样本推荐"
     monkeypatch.setattr(desktop, "assert_current", lambda scan: None)
     work = []
-
-    def run(scan, tasks, folder, progress, **options):
-        assert options["api_key"] == "test-not-a-real-key"
+    def prepare(scan, task, folder, progress, **options):
         assert window.tabs.currentIndex() == 1
+        assert options["api_key"] == "test-not-a-real-key"
         progress("第 1 轮 · 发送给 DeepSeek 24 条训练配对小样本")
         assert "24 条" in window.wrf_nomination_view.toPlainText()
-        return dict(manifest={"task_scope": "wrf_station_gap"},
-                    research_records=[dict(tool="wrf_station_gap", status="BLOCKED",
-                                           task="task-1", label="WRF 多站同时段气温补缺",
-                                           reason="模拟：站点表缺字段 elevation_m")])
-
-    monkeypatch.setattr(selected_processing, "run", run)
+        return dict(options=[], reason="站点表缺字段 elevation_m")
+    monkeypatch.setattr(wrf_station_gap, "prepare", prepare)
     monkeypatch.setattr(window, "work", lambda job, finish: work.append((job, finish)))
+    window.search_button.click()
+    assert "输入声明" in window.recommendation_status.text()
+    assert not work and not window.recommendation_review_busy
+    entry["request"] = {"variable": "temperature"}
     window.search_button.click()
     assert len(work) == 1 and window.wrf_nomination_running
     job, finish = work.pop()
     finish(job(window.show_progress))
     assert window.tabs.currentIndex() == 1
-    assert "未完成小样本推荐" in window.recommendation_status.text()
+    assert "未完成" in window.recommendation_status.text()
     assert "elevation_m" in window.wrf_nomination_view.toPlainText()
+    assert window.search_button.isEnabled() and not window.wrf_nomination_running
     window.search_button.click()
-    assert window.tabs.currentIndex() == 2 and not work
+    assert window.tabs.currentIndex() == 1 and len(work) == 1
+
+def test_available_development_records_never_count_confirmed_or_held_out_values(window, monkeypatch):
+    from ecodata.desktop.sample_values import SAMPLE_SIZE
+    from ecodata.desktop.fallback_evidence import eligible
+    field = dict(name="rain", unit="mm")
+    key = (0, "rain", None, None)
+    window.scan = dict(rows=[dict(name="rain.csv", format="CSV", fields=[field])],
+                       source_sampling_records={key:dict(values=[1]*SAMPLE_SIZE+[None, 2, 3])})
+    pending = dict(task="C1:fusion", steps=["spatial.blend"], execution_fields=[(0,"rain","D1.F1")],
+                   execution_release=dict(status="pending",blockers=[dict(field="D1.F1",reason="insufficient_sample_coverage")]),
+                   local_holdout_review=[dict(status="pending",basis="insufficient_sample_coverage",count=0,checks=[])])
+    window.recommendation_rows = [pending]
+    monkeypatch.setattr(window, "work", lambda *a, **kw: pytest.fail("unexpected transmission"))
+    window.send_next_automatic_fallback()
+    assert pending["available_development_samples"] == 2
+    assert "member_outbound" not in window.scan
+    pending["local_holdout_review"][0]["acceptance_sampling"] = {"inspected": 1}
+    assert not eligible(pending)

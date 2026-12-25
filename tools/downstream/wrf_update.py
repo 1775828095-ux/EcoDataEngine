@@ -78,11 +78,15 @@ def seed(source, prepared, output):
     data = baseline.files(source)
     baseline.read_run(data)
     targets, support = inputs(data, prepared)
+    write_seed(source, targets, support, output, ARMS)
+
+
+def write_seed(source, targets, support, output, arms):
     common = skin.wps_seed(source)
     common["namelist.input"] = update_config(common["namelist.input"])
     output.mkdir(parents=True)
     with tarfile.open(output/"seed.tar", "x", format=tarfile.GNU_FORMAT) as dest:
-        for arm in ARMS:
+        for arm in arms:
             (output/arm).mkdir()
             for name, raw in common.items():
                 if name in baseline.MET:
@@ -119,13 +123,19 @@ def compare_flow(data, met, support):
 def verify(source, prepared, run, weather, out):
     raw = baseline.files(source)
     targets, support = inputs(raw, prepared)
-    evidence = dict(scope="post_metgrid_diagnostic_only", reviewed_fusion=False,
+    verify_targets(raw,targets,support,run,weather,out,ARMS)
+
+
+def verify_targets(raw, targets, support, run, weather, out, arms, *, reviewed=False):
+    evidence = dict(scope="reviewed_SST_delivery" if "platform" in arms else "post_metgrid_diagnostic_only",
+                    reviewed_fusion=reviewed,
                     support=int(support.sum()), cases={}, issues=[])
     all_rows, metrics = [], []
     control = baseline.files(run, "single")
     first = baseline.read_run(control)
-    pairs, _ = baseline.station_pairs(first[-1], weather, "single")
-    for arm in ARMS:
+    observations = baseline.site_observations(weather)
+    pairs, _ = baseline.station_pairs(first[-1], weather, "single", observations=observations)
+    for arm in arms:
         data = baseline.files(run, arm)
         met0, met3, real, t0, t3 = baseline.read_run(data)
         options = baseline.settings(data["namelist.output"])
@@ -159,7 +169,8 @@ def verify(source, prepared, run, weather, out):
                 delta[label][name] = dict(nonzero=int((diff != 0).sum()), max_abs=float(diff.max()))
             if archive.sst_delta(ref, frame, support)["changed_outside"]:
                 evidence["issues"].append(arm + ": SST changed outside support")
-        rows, scores = baseline.station_pairs(t3, weather, baseline.LABEL + "_update_" + arm)
+        rows, scores = baseline.station_pairs(t3, weather, baseline.LABEL + "_update_" + arm,
+                                              observations=observations)
         retro.same_pairs(pairs, rows)
         all_rows.extend(rows)
         metrics.extend(scores)

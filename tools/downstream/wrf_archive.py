@@ -74,11 +74,15 @@ def check_grid(a, b):
 
 
 def oisst_lookup(path, start, frame):
+    return lookup_day(path, start - timedelta(days=1), frame)
+
+
+def lookup_day(path, source_day, frame):
+    """Look up a daily field without relabelling its valid time as the forecast time."""
     with Dataset(path) as ds:
         times = num2date(ds["time"][:], ds["time"].units)
-        previous = start.replace(hour=12) - timedelta(days=1)
-        if len(times) != 1 or times[0].strftime("%Y%m%d%H%M%S") != previous.strftime("%Y%m%d%H%M%S"):
-            raise ValueError("expected previous UTC day OISST")
+        if len(times) != 1 or times[0].strftime("%Y%m%d%H%M%S") != source_day.strftime("%Y%m%d120000"):
+            raise ValueError("unexpected OISST day or centre time")
         if ds["sst"].units != "Celsius" or ds["sst"].dimensions != ("time", "zlev", "lat", "lon"):
             raise ValueError("unexpected OISST units or dimensions")
         lon, lat = ds["lon"][:], ds["lat"][:]

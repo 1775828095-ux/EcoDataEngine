@@ -126,11 +126,18 @@ def read_fields(data, names):
     return frames
 
 
-def station_pairs(t3, weather, label):
+def site_observations(weather):
+    """Snapshot the quality-filtered assessment rows once for all arms."""
+    return {station: wrf.observations(weather/f"GHCNh_{station}_2023.psv", station, START, END)
+            for station in wrf.SITES}
+
+
+def station_pairs(t3, weather, label, *, observations=None):
     pairs = []
+    if observations is None:
+        observations = site_observations(weather)
     for station in wrf.SITES:
-        grouped = wrf.observations(weather/f"GHCNh_{station}_2023.psv", station, START, END)
-        for qc, rows in grouped.items():
+        for qc, rows in observations[station].items():
             obs = wrf.nearest_observation(rows, END)
             if obs is not None:
                 row = wrf.pair(t3, END, obs)

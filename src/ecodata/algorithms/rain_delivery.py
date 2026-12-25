@@ -18,6 +18,12 @@ def assign_policy(policy, features, predictions, strata, mask=None):
     if policy["kind"] == "fixed":
         mapping = policy["strata"]
         keys[mask] = [mapping.get(str(s), policy["default"]) for s in np.asarray(strata)[mask]]
+        if "region_guard" in policy:
+            from .dynamic_regime_selection import _discovery_leaves
+            guard = RegimeNode(**policy["region_guard"])
+            for leaf, scope in _discovery_leaves(guard, features, mask):
+                if leaf.candidate_id == policy["default"]:
+                    keys[scope] = policy["default"]
     elif policy["kind"] != "uniform":
         raise ValueError("Unknown daily delivery policy")
     values = np.full(len(features), np.nan)
@@ -29,7 +35,7 @@ def assign_policy(policy, features, predictions, strata, mask=None):
 
 def freeze_policy(features, predictions, truth, blocks, discovery, validation, base, budget,
                   tree, uniform, regions, original_ids, strata, policy, limit,
-                  margin, win_fraction, jump_limit, *, confirmation=None):
+                  margin, win_fraction, jump_limit, *, confirmation=None, partition=None, recipes=None, probes=None):
     """Only development orders candidates. Validation can veto but never tune a weight."""
     background = predictions[base]
     panel = discovery | validation
@@ -73,10 +79,13 @@ def freeze_policy(features, predictions, truth, blocks, discovery, validation, b
         return dict(phase=name, occurrence_change=wet_delta,
                     safe=bool(risk["safe"] and wet_delta <= 0), risk=risk)
 
-    def consider(option):
+    def consider(option, *, recovery=None):
+
         values, keys = assign_policy(option, features, predictions, strata, panel)
         kind = option["kind"]
         entry = dict(kind=kind, algorithms=sorted(set(keys[panel])), eligible=False)
+        if recovery is not None:
+            entry["recovery"] = recovery
         evidence.append(entry)
         if kind != "uniform" and len(entry["algorithms"]) < 2:
             entry["reason"] = "collapsed"
@@ -144,7 +153,117 @@ def freeze_policy(features, predictions, truth, blocks, discovery, validation, b
             vetoes.append(dict(record, checks=checks))
     if mapping:
         consider(dict(kind="fixed", default=base, strata=mapping))
+    # A failed full-domain or calendar plan must not erase safe subregions.
+    # Recovery is resolved before opening confirmation. Never retry a failed
+    # confirmation, or replace an existing eligible plan on its evidence.
+    recovery = []
+    if not allowed and partition is not None and partition.condition is not None:
+        from .dynamic_regime_selection import evaluate_condition
+        from .group_optimization import Blend, MAX_ROUNDS
+        probes = np.zeros_like(panel) if probes is None else np.asarray(probes, dtype=bool)
+        if probes.shape != panel.shape or (probes & validation).any() or (
+                confirmation is not None and (probes & confirmation).any()):
+            raise ValueError("Daily risk probes must stay on the development panel")
+        full = np.ones(len(features), dtype=bool)
+
+        def map_leaves(node, scope, decision):
+            if node.condition is None:
+                key = decision(node.node_id, scope)
+                return node.model_copy(update=dict(candidate_id=key, reason="local_daily_recovery"))
+            left = evaluate_condition(features, node.condition)
+            return node.model_copy(update=dict(left=map_leaves(node.left, scope & left, decision),
+                                               right=map_leaves(node.right, scope & ~left, decision)))
+
+        if mapping:
+            fixed = dict(kind="fixed", default=base, strata=mapping)
+            vals, ids = assign_policy(fixed, features, predictions, strata, panel | probes)
+            blocked = []
+
+            def guard(name, scope):
+                if not np.any(ids[scope & panel] != base):
+                    return base
+                dev, val = scope & discovery, scope & validation
+                good = (screen(vals, dev, "development")["safe"]
+                        and screen(vals, val, "validation")["safe"]
+                        and (not (scope & probes).any()
+                             or screen(vals, scope & (discovery | probes), "development")["safe"]))
+                # The same calendar rule must have scheduled coverage in this leaf.
+                for label, key in mapping.items():
+                    cells = scope & (strata == label)
+                    if (cells & panel).any() and not covered("fixed_local", name, key, cells):
+                        good = False
+                if not good:
+                    blocked.append(name)
+                return "keep_calendar" if good else base
+
+            guard_tree = map_leaves(partition, full, guard)
+            if blocked:
+                consider(dict(fixed, region_guard=guard_tree.model_dump()),
+                         recovery=dict(kind="calendar_veto_only", rolled_back=blocked))
+
+        def choose(name, scope):
+            dev, val = scope & discovery, scope & validation
+            log = dict(group=name, development=int(dev.sum()), validation=int(val.sum()),
+                       selected=base, evaluated=0, reason="insufficient_support")
+            recovery.append(log)
+            if any(part.sum() < budget.min_leaf_samples
+                   or np.unique(blocks[part]).size < budget.min_independent_units for part in (dev, val)):
+                return base
+            # Select exactly one discovery winner per original region. Include
+            # shrinkage to the background when the unconstrained fit has spikes.
+            x, y = background[dev], truth[dev]
+            prior = float(np.sqrt(np.mean((x-y)**2)))
+            best, score = None, None
+            for key in original_ids:
+                if key == base:
+                    continue
+                diff = predictions[key][dev] - x
+                norm = float(diff @ diff)
+                if not np.isfinite(norm) or norm <= 0:
+                    continue
+                weight = min(1., float(diff @ (y-x)) / norm)
+                if not weight > 0:
+                    continue
+                for attempt in range(MAX_ROUNDS if recipes is not None else 1):
+                    share = weight / (2 ** attempt) if recipes is not None else 1.
+                    values = predictions[key] if share == 1. else Blend(predictions[key], background, share)
+                    log["evaluated"] += 1
+                    if np.sqrt(np.mean((values[dev] - y)**2)) >= prior - 1.e-6:
+                        continue
+                    if not screen(values, dev, "development")["safe"]:
+                        continue
+                    if (scope & probes).any() and not screen(values, scope & (discovery | probes), "development")["safe"]:
+                        continue
+                    rank = _rain_ranking(values[dev], x, y, blocks[dev], limit, policy)
+                    if score is None or rank < score:
+                        best, score = (key, share, values), rank
+            if best is None:
+                log["reason"] = "no_safe_development_gain"
+                return base
+            key, share, values = best
+            log.update(candidate=key, share=share, development_rank=score)
+            if not covered("dynamic_local", name, key, scope):
+                log["reason"] = "missing_confirmation_support"
+                return base
+            if not screen(values, val, "validation")["safe"] or not _improves(
+                    values[val], background[val], truth[val], blocks[val], margin, win_fraction, log):
+                log["reason"] = "local_validation_veto"
+                return base
+            if share < 1.:
+                identifier = f"rain_recovery_{len(recovery)}"
+                if identifier in predictions:
+                    raise ValueError("Daily recovery candidate identifier collision")
+                recipes[identifier] = dict(operation="spatial.blend", parents=[key, base], weight=share)
+                predictions[identifier] = values
+                key = identifier
+            log.update(selected=key, reason="verified_local_gain")
+            return key
+
+        repaired = map_leaves(partition, full, choose)
+        if any(row["selected"] != base for row in recovery):
+            consider(dict(kind="dynamic", tree=repaired.model_dump()), recovery=dict(kind="local_refit"))
+
     selected = min(allowed, key=lambda pair: pair[0])[1] if allowed else None
-    return dict(selected=selected, candidates=evidence, stratum_vetoes=vetoes,
+    return dict(selected=selected, candidates=evidence, stratum_vetoes=vetoes, local_recovery=recovery,
                 confirmation_feature_coverage=coverage, confirmation_labels_used_for_selection=False,
                 selection_basis="development_rank_with_validation_veto")

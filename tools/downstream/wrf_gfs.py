@@ -12,11 +12,11 @@ from time import sleep
 import requests
 
 if __package__:
-    from .wrf_cycle import DAY, START
+    from .wrf_cycle import DAY, START, REVIEW_DAYS
 else:
-    from wrf_cycle import DAY, START
+    from wrf_cycle import DAY, START, REVIEW_DAYS
 
-S3 = "s3.us-east-1.amazonaws.com" if DAY == "20230930" else "s3.amazonaws.com"
+S3 = "s3.us-east-1.amazonaws.com" if DAY in {"20230930", "20231231", *REVIEW_DAYS} else "s3.amazonaws.com"
 SOURCE = f"https://noaa-gfs-bdp-pds.{S3}/gfs.{DAY}/00/atmos/gfs.t00z.pgrb2.0p25.f"
 _worker = local()
 LEVELS = (10, 15, 20, 30, 40, 50, 70, 100, 150, 200, 250, 300, 350, 400, 450, 500,
@@ -51,7 +51,7 @@ def select(index, lead):
     return records
 
 
-def check_message(raw, lead):
+def check_message(raw, lead, *, start=START):
     if (raw[:4] != b"GRIB" or raw[7:8] != b"\x02" or raw[-4:] != b"7777"
             or int.from_bytes(raw[8:16], "big") != len(raw)):
         raise ValueError("GRIB2 signature or length mismatch")
@@ -65,7 +65,7 @@ def check_message(raw, lead):
         pos += size
     if not {1, 3, 4, 5, 6, 7} <= sections.keys() or pos != len(raw)-4:
         raise ValueError("incomplete GRIB2 message")
-    if sections[1][12:19] != START.year.to_bytes(2, "big") + bytes([START.month, START.day, 0, 0, 0]):
+    if sections[1][12:19] != start.year.to_bytes(2, "big") + bytes([start.month, start.day, 0, 0, 0]):
         raise ValueError("wrong GFS run time")
     if sections[3][30:38] != (1440).to_bytes(4, "big") + (721).to_bytes(4, "big"):
         raise ValueError("expected the global quarter-degree grid")

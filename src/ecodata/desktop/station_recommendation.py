@@ -140,7 +140,7 @@ def training_evidence(task, execution, trial):
         fit = trial.training[trial.training.station == station].sort_values('grid_time')
         query = development[development.station == station].sort_values('grid_time')
         if not query.empty and fit.grid_time.max() < query.grid_time.min():
-            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude', 'interval_start', 'interval_end') if axis in query]
+            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude', 'lat', 'lon', 'unit', 'interval_start', 'interval_end') if axis in query]
             context, _ = partition_context(fit, query[columns], execution['quantity'], execution['unit'],
                                           nonnegative=task['graph_protocol'].get('nonnegative'),
                                           temporal_semantics=execution.get('temporal_semantics','instantaneous'))
@@ -232,7 +232,7 @@ class Trial:
             else:return None,'station_graph_outside_locked_partition'
             key=(stage,graph_signature(option['graph']),request['variable'],request['unit'],option.get('time_matching'))
             if key not in self.predictions:
-                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','interval_start','interval_end','temporal_semantics'] if axis in partition]
+                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','lat','lon','unit','interval_start','interval_end','temporal_semantics'] if axis in partition]
                 try:
                     contract = dict(request, recommended_graphs=[option])
                     fit = self.training.loc[self.training.station.isin(partition.station.unique())]

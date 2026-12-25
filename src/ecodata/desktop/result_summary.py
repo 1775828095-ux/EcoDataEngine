@@ -116,6 +116,9 @@ def station_group_delivery(report, station, filename):
 
 def candidate_options(result):
     """List scored candidates with a saved path for deploying the exact graph."""
+    if result.get("mode") == "modflow6":
+        from .modflow6_choices import choices
+        return choices(result)
     from .output_review import search_alignment, searches
     options = []
     for task, search in searches(result).items():

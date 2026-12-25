@@ -288,6 +288,14 @@ def review(population, unit, check, scores, seed, *, excluded=(), scope=None, co
         if n == 1 and not composite and scores[0]["metric_weights"] != {"RMSE": 1.}:
             return None  # Compatibility for callers without a declared paired objective.
         if n in limits:
+            # A date's rainfall peak is measured against the full-panel RMSE.
+            # When the frozen budget already covers the complete sealed panel,
+            # do not lock in success or failure on a changing interim scale.
+            # Invalid outputs and unscored dates still stop immediately above.
+            if (unit == "independent_date" and not excluded and n < available == limits[-1]
+                    and len(scores) == n and all(s.get("rain_date_review")
+                    and s.get("metric_weights") == {"RMSE": 1.} for s in scores)):
+                continue
             decision = _combine(_panels(scores, available, failures))
             if decision["status"] != "pending":
                 break

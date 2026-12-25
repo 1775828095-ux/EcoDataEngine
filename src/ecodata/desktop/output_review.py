@@ -391,7 +391,8 @@ def cards(result, check):
             title = manifest["title"] + (" · 已求解" if result["local"]["native_ready"] else " · 已生成工程并回读")
         if "fusion_fields" in manifest:
             title += " · " + ("融合" if manifest["fusion_fields"] else "单源或分字段组装")
-        return [dict(task="MODFLOW 6", title=title, selected=False,
+        from .modflow6_choices import cards as project_cards
+        return [*project_cards(result), dict(task="MODFLOW 6", title=title, selected=False,
                      performed=True, methods=[], parameters="", metrics={}, proxy=False,
                      format_line="NetCDF → " + result["target_format"], reason=result["local"]["reason"])]
     format_line = " / ".join(check["source_formats"])
@@ -694,7 +695,14 @@ def cards(result, check):
         records = (outcome.get("selected_graph") or {}).get("records", {})
         review = outcome.get("recommendation_review") or {}
         baseline_retained = outcome.get("delivery_status") == "BASELINE_RETAINED"
-        candidate = outcome.get("candidate_product") or outcome.get("product")
+        candidate = outcome.get("candidate_product")
+        if not baseline_retained:
+            candidate = candidate or outcome.get("product")
+        elif not candidate or candidate == outcome.get("product"):
+            # product.nc is the retained baseline, never the missing fusion file.
+            candidate = None
+            status = "默认交付 · 单源背景"
+            reason = "独立验收尚未推荐融合产物，默认交付单源背景 product.nc。"
         best = outcome.get("best") or {}
         all_background = bool(fallback) and fallback["time_count"] == fallback.get("total_time_count")
         if (row.get("tool") == "platform_search" and best.get("source_family") == "MULTISOURCE"
@@ -714,7 +722,10 @@ def cards(result, check):
                 total = fallback.get("total_time_count")
                 coverage = f"共 {total} 个时刻，{total - count} 个采用融合计算。" if total else "具备条件的时刻采用融合计算。"
                 detail += f" {coverage}{count} 个时刻缺同期站点观测，使用原背景，逐时标记。"
-            items.append(dict(task=row["label"], title=plan_name(methods or steps, "MULTISOURCE"), source_type="融合",
+            title = plan_name(methods or steps, "MULTISOURCE")
+            if baseline_retained:
+                title = "融合产物 · " + title
+            items.append(dict(task=row["label"], title=title, source_type="融合",
                               selected=False, performed=True, metrics={}, methods=steps,
                               parameters="", proxy=False, format_line=format_line, reason=detail))
             if baseline_retained:

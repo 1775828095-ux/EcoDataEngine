@@ -30,7 +30,7 @@ $env:NUMEXPR_NUM_THREADS = '1'
 
 完整单源复跑 `portable02` 使用 2.5 GiB 私有工作盘。ungrib 报告完成后，中间文件核验未通过，未运行 metgrid。ungrib 先写入 PFILE，再生成 FILE，清理前两类文件可能同时存在。扩至 4 GiB 后，`portable03` 的两份 FILE 各为 714,349,024 字节，五阶段全部通过。两个参数文件、地理场、两份 met_em、初始场、边界和预报输出与 [cycle02](single.json) 逐字节相同，详见[重跑核对清单](repeated.json)。两次失败都保留原始归档和日志，无法仅凭日志断定唯一失败原因。
 
-指定起报日。可选 20230331、20230630、20230930。每次重跑都新建输出目录。对于已有资料直接使用本地副本。缺失的 GFS 和 OISST 文件可以用 [GFS 脚本](../../../../tools/downstream/wrf_gfs.py)和[海温脚本](../../../../tools/downstream/wrf_oisst.py)获取，站点文件见[资料说明](README.md)。
+指定起报日。原有开发过程可选 20230331、20230630、20230930。20231231 单独用于[起报前海温检验](asof.md)，不要把它混入开发选型。每次重跑都新建输出目录。对于已有资料直接使用本地副本。缺失的 GFS 和 OISST 文件可以用 [GFS 脚本](../../../../tools/downstream/wrf_gfs.py)和[海温脚本](../../../../tools/downstream/wrf_oisst.py)获取，站点文件见[资料说明](README.md)。
 
 ```powershell
 $env:EDE_WRF_DAY = '20230331'
@@ -57,4 +57,4 @@ Invoke-WrfStep tools/downstream/wrf_portable.py update $native "$result/updated"
 Invoke-WrfStep tools/downstream/wrf_update.py verify "$result/single/run.tar" "$result/inputs" "$result/updated/model/run.tar" $weather "$result/updated/metrics"
 ```
 
-单源与回算串行运行。每次先检查本机可用物理及提交内存均至少 3 GiB，结果盘剩余空间至少 6 GiB。程序核对 GFS 两时效的循环、清单、消息数量和散列，回算只读取两个变体的初始、边界和参数文件。每次使用 2 个虚拟 CPU 和 768 MiB 内存。来宾无网卡或主机目录共享，不传入物理设备。工作盘与交换盘均为本次新建的临时文件。退出后保留独立 `run.log` 和 `run.tar`，请检查日志中的 `GUEST_EXIT=0` 和回读脚本的各阶段记录。按[回算限制](retrospective.md)解释结果。
+单源与回算串行运行。每次先检查本机可用物理及提交内存均至少 3 GiB，结果盘剩余空间至少 6 GiB。程序核对 GFS 两时效的循环、清单、消息数量和散列，回算只读取两个变体的初始、边界和参数文件。可选参数 `--wait-resources 480` 在内存不足时最多等待 480 秒，每 5 秒复查。默认不等待，两次内存检查的标准均不变。每次使用 2 个虚拟 CPU 和 768 MiB 内存。来宾无网卡或主机目录共享，不传入物理设备。工作盘与交换盘均为本次新建的临时文件。退出后保留独立 `run.log` 和 `run.tar`，请检查日志中的 `GUEST_EXIT=0` 和回读脚本的各阶段记录。按[回算限制](retrospective.md)解释结果。

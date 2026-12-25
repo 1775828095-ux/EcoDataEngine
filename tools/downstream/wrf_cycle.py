@@ -1,12 +1,20 @@
-"""Frozen UTC cycles for the three WRF development cases."""
+"""Frozen UTC cycles for WRF development and held-out verification."""
 from datetime import datetime, timedelta
 import os
 
-CYCLES = ("20230331", "20230630", "20230930")
+HOLDOUT_DAY = "20231231"
+CYCLES = ("20230331", "20230630", "20230930", HOLDOUT_DAY)
+REVIEW_DAYS = ("20230417","20231017","20231117")
 DAY = os.environ.get("EDE_WRF_DAY", CYCLES[0])
-if DAY not in CYCLES:
+if DAY not in (*CYCLES, *REVIEW_DAYS):
     raise ValueError("unregistered EDE_WRF_DAY")
 START = datetime.strptime(DAY, "%Y%m%d")
 END = START + timedelta(hours=3)
 PREVIOUS = (START - timedelta(days=1)).strftime("%Y%m%d")
-LABEL = "W23" if DAY == CYCLES[0] else "W23_" + DAY[4:]
+
+
+def cycle_label(day):
+    return "W23" if day == CYCLES[0] else "W23_" + day[4:]
+
+
+LABEL = cycle_label(DAY)

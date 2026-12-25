@@ -23,6 +23,7 @@ from .scan import Scanner, assert_current
 from . import service as s
 from . import discovery, output_review, recommendations, request_batches
 from .result_cards import ResultCards
+from .i18n import Language
 from .theme import STYLE, mark, warning_mark
 from .workspace_ui import SideDrawer, card_shadow
 from .live_log import LogTrigger, LiveTimeline
@@ -137,8 +138,9 @@ def render_local_check(record, labels):
 class Window(QMainWindow):
     archive_notice = Signal(str)
 
-    def __init__(self):
+    def __init__(self, *, settings=None):
         super().__init__()
+        self.ui = Language(settings)
         self.setWindowTitle("模拟技术引擎 | 环境数据工作台 · 20261128-wrf-public")
         self.resize(1200,790)
         self.scanner=Scanner()
@@ -203,6 +205,9 @@ class Window(QMainWindow):
         header.addStretch()
         self.drawer=SideDrawer(self)
         self.principles_button=PrinciplesButton(self)
+        self.language_button = self.button(header, "English", self.toggle_language)
+        self.language_button.setObjectName("languageToggle")
+        self.language_button.setMinimumWidth(100)
         header.addWidget(self.principles_button)
         self.technical_toggle=self.button(header,'</>',self.open_technical)
         self.technical_toggle.setToolTip('查看技术记录')
@@ -397,7 +402,7 @@ class Window(QMainWindow):
         self.workflow_status.setTextFormat(Qt.TextFormat.PlainText)
         self.workflow_status.setWordWrap(True)
         evidence_box.addWidget(self.workflow_status)
-        self.workflow_steps=LiveTimeline()
+        self.workflow_steps=LiveTimeline(self.ui)
         self.workflow_steps.setAccessibleName('正在执行的文件检查与处理步骤')
         self.workflow_steps.document().setMaximumBlockCount(12)
         self.workflow_steps.setMaximumHeight(180)
@@ -412,7 +417,7 @@ class Window(QMainWindow):
         overview.addStretch(1)
         self.workflow_stack.addWidget(self.workflow_overview)
 
-        self.workflow_log=LiveTimeline()
+        self.workflow_log=LiveTimeline(self.ui)
         self.drawer.add_page(self.workflow_log)
         self.audit_panel=QWidget()
         auditbox=QVBoxLayout(self.audit_panel)
@@ -606,7 +611,7 @@ class Window(QMainWindow):
         self.execute_button=self.button(row,"确认并执行本地处理",self.execute_now,primary=True)
         self.regime_button=self.button(row,"动态条件分群三方对照",self.run_dynamic_regime_tool)
         rbox.addLayout(row)
-        self.result_cards=ResultCards()
+        self.result_cards=ResultCards(self.ui)
         rbox.addWidget(self.result_cards,1)
         choice=QHBoxLayout()
         self.candidate_label=QLabel('其他已验证方案（可选）')
@@ -658,7 +663,7 @@ class Window(QMainWindow):
         utility_row=QHBoxLayout(utilities)
         utility_row.setContentsMargins(0,3,9,3)
         utility_row.setSpacing(10)
-        self.log_button=LogTrigger()
+        self.log_button=LogTrigger(self.ui)
         self.log_button.clicked.connect(self.open_logs)
         utility_row.addWidget(self.log_button)
         self.statusBar().addPermanentWidget(utilities)
@@ -672,6 +677,31 @@ class Window(QMainWindow):
         cleanup=self.startup_cleanup
         if cleanup['removed'] or cleanup['failures']:
             self.log_event(f"启动清理：回收 {cleanup['released_bytes']} 字节；{len(cleanup['failures'])} 项保留待核验，未动原始输入。")
+
+        self.local_explanation.setProperty("_ui_prose", True)
+        self.apply_language()
+
+    def toggle_language(self):
+        self.ui.toggle()
+        self.apply_language()
+
+    def apply_language(self):
+        # Retain the active job, editable requests, user data and selection IDs.
+        self.language_button.setText("中文" if self.ui.en else "English")
+        switch = "Switch to Chinese" if self.ui.en else "切换到英文"
+        self.language_button.setAccessibleName(switch)
+        self.language_button.setToolTip(switch)
+        self.ui.refresh(self)
+        self.ui.table(self.table)
+        self.ui.table(self.problem_table, issues=True)
+        for combo in (self.mode, self.model, self.target_fmt_input, self.candidate_select, *self.batch_state):
+            self.ui.combo(combo)
+        self.candidate_select.setToolTip(self.candidate_select.currentText())
+        for log in (self.workflow_steps, self.workflow_log):
+            log.retranslate()
+        bar = self.statusBar()
+        if bar.currentMessage():
+            self.ui.status(bar, self.ui.source(bar, "status", bar.currentMessage()))
 
     def button(self,layout,label,fn,*,primary=False):
         b=QPushButton(label)
@@ -698,13 +728,13 @@ class Window(QMainWindow):
         if not message and self.connected_api_key:
             message=self.credential_notice or '密钥已安全记住，下次打开无需重复输入。'
         if self.saved_api_key and not self.connected_api_key:
-            self.api_badge.setText('🔑 已记住 DeepSeek 密钥')
-        self.api_status.setText(message)
+            self.ui.text(self.api_badge, '🔑 已记住 DeepSeek 密钥')
+        self.ui.text(self.api_status, message)
 
     def edit_api_key(self):
         self.api_badge.hide()
         self.api_editor.show()
-        self.api_connect.setText('保存' if self.connected_api_key else '连接')
+        self.ui.text(self.api_connect, '保存' if self.connected_api_key else '连接')
         self.api_cancel.setVisible(bool(self.connected_api_key))
         self.api_key.setFocus()
 
@@ -721,10 +751,10 @@ class Window(QMainWindow):
         draft=self.api_key.text().strip()
         key=draft or self.effective_api_key()
         if not key:
-            self.api_status.setText('请填写 DeepSeek API Key。')
+            self.ui.text(self.api_status, '请填写 DeepSeek API Key。')
             self.api_key.setFocus()
             return
-        self.api_status.setText('正在验证连接…')
+        self.ui.text(self.api_status, '正在验证连接…')
 
         def verify(_):
             try:
@@ -735,8 +765,8 @@ class Window(QMainWindow):
 
         def finish(message):
             if message:
-                self.statusBar().showMessage('DeepSeek 连接未通过')
-                self.api_status.setText(message)
+                self.ui.status(self.statusBar(), 'DeepSeek 连接未通过')
+                self.ui.text(self.api_status, message)
                 self.api_key.setFocus()
                 return
             self.connected_api_key=key
@@ -747,10 +777,10 @@ class Window(QMainWindow):
                 self.credential_notice=''
             except OSError as exc:
                 self.credential_notice=str(exc)+'；本次连接仍可使用。'
-            self.api_badge.setText('🔑 AI 辅助已连接')
+            self.ui.text(self.api_badge, '🔑 AI 辅助已连接')
             self.clear_batch_replies()
             self.cancel_api_edit()
-            self.statusBar().showMessage('DeepSeek 密钥验证成功')
+            self.ui.status(self.statusBar(), 'DeepSeek 密钥验证成功')
 
         self.work(verify,finish)
 
@@ -769,7 +799,7 @@ class Window(QMainWindow):
         details=f"{row['stage']} / {row['target']}\n\n问题：{row['problem']}\n建议处理：{row['action']}"
         if row.get('source_paths'):
             details+='\n\n来源文件：\n'+'\n'.join(row['source_paths'])
-        self.issue_detail.setPlainText(details)
+        self.ui.plain(self.issue_detail, details)
         self.issue_detail.show()
 
     def error(self,exc):
@@ -782,7 +812,7 @@ class Window(QMainWindow):
         self.auto_phase=None
         self.report_milestone('本次操作未完成，请到第二步「处理依据与方案」查看待核实事项。')
         self.log_event('需要处理：'+str(exc),assistant=True)
-        self.statusBar().showMessage("操作未完成")
+        self.ui.status(self.statusBar(), "操作未完成")
         self.recommendation_review_busy=False
         self.refresh_recommendation_action()
 
@@ -815,14 +845,17 @@ class Window(QMainWindow):
             badge_box.setContentsMargins(6,4,6,4)
             badge_box.addWidget(badge)
             self.problem_table.setCellWidget(number,1,badge_cell)
+        if self.ui.en:
+            self.ui.table(self.problem_table, issues=True)
+            self.ui.refresh(self.problem_table)
         count=len(self.current_issues)
         table=self.problem_table
         rows_height=table.verticalHeader().defaultSectionSize()*min(max(count,1),10)
         table.setMaximumHeight(table.horizontalHeader().sizeHint().height()+rows_height+6)
         skipped=sum(row.get('status')=='已自动跳过' for row in self.current_issues)
         pending=count-skipped
-        self.problem_title.setText(f'{pending} 项待核实；{skipped} 项不适用建议已自动跳过，不阻塞其他合法步骤。' if skipped else f'检测到 {count} 项数据或处理条件待核实，可能影响结果。')
-        self.issue_count.setText(f'{pending} 项待核实 · {skipped} 项已跳过 · 点击查看详情' if skipped else f'{count} 项待核实 · 点击任意一行查看详情')
+        self.ui.text(self.problem_title, f'{pending} 项待核实；{skipped} 项不适用建议已自动跳过，不阻塞其他合法步骤。' if skipped else f'检测到 {count} 项数据或处理条件待核实，可能影响结果。')
+        self.ui.text(self.issue_count, f'{pending} 项待核实 · {skipped} 项已跳过 · 点击查看详情' if skipped else f'{count} 项待核实 · 点击任意一行查看详情')
         self.problem_panel.setVisible(bool(count) and self.tabs.currentIndex()!=1)
         if not count and self.drawer.pages.currentWidget() is self.issue_details:
             self.drawer.hide()
@@ -842,7 +875,7 @@ class Window(QMainWindow):
 
     def export_issues(self):
         if not self.current_issues:return
-        path=QFileDialog.getSaveFileName(self,'保存具体问题与缺项清单','模拟技术引擎-问题清单.json','JSON (*.json)')[0]
+        path=QFileDialog.getSaveFileName(self,self.ui.tr('保存具体问题与缺项清单'),self.ui.tr('模拟技术引擎-问题清单.json'),'JSON (*.json)')[0]
         if path:
             target=self.download_destination(path)
             source=self.path.text().strip().strip('"')
@@ -851,14 +884,14 @@ class Window(QMainWindow):
                 if target==original or original.is_dir() and target.is_relative_to(original):
                     raise ValueError('问题清单不能覆盖原始输入或写入本次原始数据目录，请另选保存位置。')
             target.write_text(s.dump(dict(issues=self.current_issues)),encoding='utf8')
-            self.statusBar().showMessage('已保存问题清单')
+            self.ui.status(self.statusBar(), '已保存问题清单')
 
     def work(self,fn,then,*,feedback=None,experiment_model=None):
         if self.thread is not None: return
         self.running_experiment_model = experiment_model
         for widget in self.busy_controls:
             widget.setEnabled(False)
-        self.statusBar().showMessage("正在处理…")
+        self.ui.status(self.statusBar(), "正在处理…")
         self.log_button.set_state('busy')
         self.thread=QThread()
         self.job=Job(fn,with_feedback=feedback is not None)
@@ -893,9 +926,9 @@ class Window(QMainWindow):
             self.recommendation_review_busy=False
             if self.wrf_nomination_running:
                 self.wrf_nomination_running=False
-                self.recommendation_status.setText('小样本推荐流程未完成。')
-                self.wrf_nomination_view.appendPlainText(str(error))
-                self.search_button.setText('重新开始小样本推荐')
+                self.ui.text(self.recommendation_status, '小样本推荐流程未完成。')
+                self.ui.append_progress(self.wrf_nomination_view, str(error))
+                self.ui.text(self.search_button, '重新开始小样本推荐')
                 self.search_button.setEnabled(True)
             if self.decision_model == "modflow6" and self.modflow_prepared:
                 self.tabs.setCurrentIndex(1)
@@ -905,7 +938,7 @@ class Window(QMainWindow):
                     reason='尚未生成通过核验的转换产品，请查看具体缺项。' if self.conversion_only.isChecked() else '本次没有可用评分。请到第二步「处理依据与方案」查看失败原因。')])
             self.error(error)
         else:
-            self.statusBar().showMessage("操作完成")
+            self.ui.status(self.statusBar(), "操作完成")
             self.safe(lambda:self.callback(value))
         self.sync_log_state()
 
@@ -918,7 +951,7 @@ class Window(QMainWindow):
         self.reset_target()
         self.table.setRowCount(0)
         self.detail.clear()
-        self.local_explanation.setPlainText("点击「开始自动处理」后，DS按需检查数据，平台展示判断依据。")
+        self.ui.plain(self.local_explanation, "点击「开始自动处理」后，DS按需检查数据，平台展示判断依据。")
         self.decision_json.clear()
         self.candidates={}
         self.gated={}
@@ -938,18 +971,18 @@ class Window(QMainWindow):
         self.recommendation_rows=[]
         self.recommendation_review_busy=False
         self.set_batch_view(self.recommend_batch_index,[])
-        self.recommend_json.setPlaceholderText('终审通过后显示最终推荐。')
+        self.ui.hint(self.recommend_json, '终审通过后显示最终推荐。')
         self.clear_recommendation_cards()
         self.wrf_nomination_running=False
         self.wrf_starting_options=None
         self.wrf_nomination_view.clear()
         self.wrf_nomination_view.hide()
-        self.search_button.setText('继续处理')
-        self.recommendation_status.setText("点击首页「开始自动处理」后，此处自动显示处理方案及理由。")
+        self.ui.text(self.search_button, '继续处理')
+        self.ui.text(self.recommendation_status, "点击首页「开始自动处理」后，此处自动显示处理方案及理由。")
         self.ai_advice_button.setEnabled(False)
         self.search_button.setEnabled(False)
         self.engineering_continuation=False
-        self.execute_button.setText("确认并执行本地处理")
+        self.ui.text(self.execute_button, "确认并执行本地处理")
         if self.run_temp is not None:
             self.run_temp.cleanup()
             self.run_temp=None
@@ -974,11 +1007,11 @@ class Window(QMainWindow):
         return self.profiles.get(self.model.currentData())
 
     def browse_file(self):
-        path=QFileDialog.getOpenFileName(self,"选择数据或工程压缩包")[0]
+        path=QFileDialog.getOpenFileName(self,self.ui.tr("选择数据或工程压缩包"))[0]
         if path:self.path.setText(path)
 
     def browse_folder(self):
-        path=QFileDialog.getExistingDirectory(self,"选择数据与工程所在文件夹")
+        path=QFileDialog.getExistingDirectory(self,self.ui.tr("选择数据与工程所在文件夹"))
         if path:self.path.setText(path)
 
     def reset_presentation(self,*_):
@@ -986,7 +1019,7 @@ class Window(QMainWindow):
         self.workflow_steps.clear()
         self.workflow_steps.hide()
         self.workflow_log.clear()
-        self.log_button.setToolTip('打开实时推演日志')
+        self.ui.tip(self.log_button, '打开实时推演日志')
         self.sync_log_state()
         self.workflow_stack.setCurrentWidget(self.empty_state)
 
@@ -1008,26 +1041,26 @@ class Window(QMainWindow):
 
     def record_step(self,step,detail):
         summary=f'{step} · {detail}'
-        self.log_button.setToolTip(summary)
+        self.ui.tip(self.log_button, summary)
         self.log_event(summary,algorithm=step in {'处理方案','本地处理'})
 
     def report_milestone(self,message):
         self.workflow_stack.setCurrentWidget(self.workflow_overview)
-        self.workflow_status.setText(message)
-        self.log_button.setToolTip(message)
+        self.ui.text(self.workflow_status, message)
+        self.ui.tip(self.log_button, message)
         self.log_event(message)
 
     def show_progress(self,message):
         if self.auto_run and self.tabs.currentIndex()==0 and '已等待' not in message:
-            self.workflow_status.setText(message[:300])
+            self.ui.text(self.workflow_status, message[:300])
         self.log_event(message,assistant=any(term in message for term in ('DeepSeek','DS','AI','次尝试')),
             algorithm=any(term in message for term in ('RMSE','候选','寻优','算法','spatial.','融合')))
         if self.wrf_nomination_running:
-            self.wrf_nomination_view.appendPlainText(message)
+            self.ui.append_progress(self.wrf_nomination_view, message)
         if self.tabs.currentIndex()==2:
             self.result_cards.append_progress(message)
         if '次尝试' in message:
-            self.detail.appendPlainText(message)
+            self.ui.append_progress(self.detail, message)
 
     def start_workflow(self):
         if self.thread is not None:return
@@ -1085,7 +1118,7 @@ class Window(QMainWindow):
             if self.component_confirmation_ready() or self.original_background_ready():
                 self.search_button.setEnabled(True)
                 self.tabs.setCurrentIndex(1)
-                self.recommendation_status.setText('已识别可继续核验的工程或组件；不适用建议已跳过，实际操作仍逐项检查最低必要条件，尚未标记融合或转换通过。')
+                self.ui.text(self.recommendation_status, '已识别可继续核验的工程或组件；不适用建议已跳过，实际操作仍逐项检查最低必要条件，尚未标记融合或转换通过。')
                 self.report_milestone('已识别组件转换方案，请确认后继续。')
                 return
             inspection = inspection_checks(self.scan or {}, self.decision_model, reply)
@@ -1155,7 +1188,7 @@ class Window(QMainWindow):
         layout.addWidget(selector)
         feedback=page()
         feedback.setMaximumHeight(145)
-        feedback.setPlaceholderText("本批回复会在这里自动显示。")
+        self.ui.hint(feedback, "本批回复会在这里自动显示。")
         self.batch_response[selector]=(feedback,{})
         editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         layout.addWidget(editor,1)
@@ -1179,6 +1212,7 @@ class Window(QMainWindow):
         selector.blockSignals(True)
         selector.clear()
         selector.addItems([title for title,_ in entries])
+        self.ui.combo(selector)
         selector.setEnabled(bool(entries))
         selector.blockSignals(False)
         self.render_batch(selector,selector.currentIndex())
@@ -1355,7 +1389,7 @@ class Window(QMainWindow):
                              f"时间间隔{word('time_spacing')}，时间覆盖：{word('time_coverage')}。")
         elif self.decision_json.toPlainText().strip():
             lines.append("当前 JSON 格式有误，请修正后发送。")
-        self.send_explanation.setPlainText("\n\n".join(lines))
+        self.ui.plain(self.send_explanation, "\n\n".join(lines))
 
     def show_local_explanation(self, reply=None, checked=()):
         labels={"fusion":"融合","align_time":"统一时间分辨率","align_space":"统一空间分辨率",
@@ -1455,14 +1489,14 @@ class Window(QMainWindow):
                              "unavailable":"未取得有效复核"}[review["verdict"]]
                     result.append(f"{local['candidate']} · DeepSeek 复核：{verdict}。{review['reason']}")
             lines=result+lines
-        self.local_explanation.setPlainText("\n\n".join(lines))
+        self.ui.plain(self.local_explanation, "\n\n".join(lines))
 
     def choose_decision_model(self):
         menu=QMenu(self)
         for model_id,name in discovery.MODELS.items():
             if model_id not in self.profiles and model_id!='data_only':
                 continue
-            action=menu.addAction(name)
+            action=menu.addAction(self.ui.tr(name))
             action.setEnabled(not(self.conversion_only.isChecked() and model_id=='data_only'))
             action.setCheckable(True)
             action.setChecked(model_id==self.decision_model)
@@ -1484,12 +1518,12 @@ class Window(QMainWindow):
         self.target_time_row.setVisible(show_constraints)
         self.target_fmt_row.setVisible(show_constraints)
         grid_hint = '可选，例如 0.1,0.1；填写后作为硬性输出要求' if model_id == 'data_only' else f'可选，留空按 {discovery.MODELS[model_id]} 默认剖面；填写可覆盖中间对齐网格（度）'
-        self.target_grid_input.setPlaceholderText(grid_hint)
+        self.ui.hint(self.target_grid_input, grid_hint)
         if self.target_time_input.lineEdit() is not None:
             time_hint = ('可选；留空按数据类型自动推荐，例如 1h、6h、1D、1ME' if model_id == 'data_only'
                          else f'可选，留空按 {discovery.MODELS[model_id]} 默认/数据推荐，例如 1h、6h、1D')
-            self.target_time_input.lineEdit().setPlaceholderText(time_hint)
-        self.model_button.setText(f"目标模型 · {discovery.MODELS[model_id]}")
+            self.ui.hint(self.target_time_input.lineEdit(), time_hint)
+        self.ui.text(self.model_button, f"目标模型 · {discovery.MODELS[model_id]}")
         self.model.setCurrentIndex(self.model.findData(model_id))
         if self.scan is not None:
             scan=self.scan
@@ -1507,7 +1541,7 @@ class Window(QMainWindow):
         self.reset_presentation()
         if checked and self.decision_model=='data_only':
             self.decision_model=None
-            self.model_button.setText('选择转换目标模型')
+            self.ui.text(self.model_button, '选择转换目标模型')
         show_constraints = (not checked) and bool(self.decision_model)
         self.target_grid_row.setVisible(show_constraints)
         self.target_time_row.setVisible(show_constraints)
@@ -1518,7 +1552,8 @@ class Window(QMainWindow):
         self.scan, self.scan_metrics, self.modflow_prepared = value
         self.clear_recommendation_cards()
         for text in self.modflow_prepared[-1]:
-            label = QLabel(text)
+            label = QLabel()
+            self.ui.text(label, text)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             self.recommend_cards.addWidget(label)
@@ -1531,9 +1566,10 @@ class Window(QMainWindow):
         self.modflow_solve=QCheckBox("同时运行本机 MODFLOW 6，导出" + "、".join(outputs) + "和对应收支")
         if not installed_solver():
             self.modflow_solve.setEnabled(False)
-            self.modflow_solve.setText("仅导出输入。可设置 ECODATA_MF6_EXE 为本机求解器绝对路径后重启。")
+            self.ui.text(self.modflow_solve, "仅导出输入。可设置 ECODATA_MF6_EXE 为本机求解器绝对路径后重启。")
         self.recommend_cards.addWidget(self.modflow_solve)
-        self.recommendation_status.setText("MODFLOW 6 · 请核对输入与边界，点击「继续处理」生成模型输入。")
+        self.ui.refresh(self.modflow_solve)
+        self.ui.text(self.recommendation_status, "MODFLOW 6 · 请核对输入与边界，点击「继续处理」生成模型输入。")
         self.search_button.setEnabled(True)
         self.tabs.setCurrentIndex(1)
 
@@ -1549,8 +1585,9 @@ class Window(QMainWindow):
                      '不推荐融合算法、不运行变异搜索；缺少关键科学信息时列明原因，不补造完整工程。']:
             label=QLabel(text);label.setWordWrap(True);layout.addWidget(label)
         self.recommend_cards.addWidget(card)
-        self.recommendation_status.setText('仅转换 · 点击继续后，由公共组件写出器检查最低必要数据并转换；不运行融合、评分或变异搜索。')
-        self.local_explanation.setPlainText('可由输入确认的名称、日期等沿用既有自动补齐机制。单位、时间基准、坐标及必要目标资源不足时，明确给出缺项。组件输出不代表完整工程已可运行。')
+        self.ui.refresh(card)
+        self.ui.text(self.recommendation_status, '仅转换 · 点击继续后，由公共组件写出器检查最低必要数据并转换；不运行融合、评分或变异搜索。')
+        self.ui.plain(self.local_explanation, '可由输入确认的名称、日期等沿用既有自动补齐机制。单位、时间基准、坐标及必要目标资源不足时，明确给出缺项。组件输出不代表完整工程已可运行。')
         self.search_button.setEnabled(True)
         self.tabs.setCurrentIndex(1)
         self.report_milestone('仅转换输入已登记，请确认后继续。')
@@ -1572,7 +1609,7 @@ class Window(QMainWindow):
     def scan_now(self):
         path=self.path.text().strip().strip('"')
         if not path:
-            path=QFileDialog.getOpenFileName(self,"选择数据文件或压缩包（文件夹可直接输入或拖入）")[0]
+            path=QFileDialog.getOpenFileName(self,self.ui.tr("选择数据文件或压缩包（文件夹可直接输入或拖入）"))[0]
             if not path:
                 return
             self.path.setText(path)
@@ -1658,15 +1695,15 @@ class Window(QMainWindow):
 
     def update_original_background(self):
         if self.wrf_gap_only():
-            self.recommendation_status.setText('已识别 WRF 站点补缺。将用训练小样本请 DeepSeek 提名，并在本地评分。')
-            self.search_button.setText('开始小样本推荐')
+            self.ui.text(self.recommendation_status, '已识别 WRF 站点补缺。将用训练小样本请 DeepSeek 提名，并在本地评分。')
+            self.ui.text(self.search_button, '开始小样本推荐')
             self.search_button.setEnabled(True)
         elif self.original_background_ready():
             note = ('已识别组件转换候选；确认继续后核验最低必要数据。' if self.component_confirmation_ready()
                     else '已识别工程任务；查看方案与检查依据后确认继续。')
             if self.decision_model == 'wrf':
                 note += ' 当前未匹配到本站点补缺入口所需的 WRF 同时段网格与站点表。'
-            self.recommendation_status.setText(note)
+            self.ui.text(self.recommendation_status, note)
             self.search_button.setEnabled(True)
 
     def send_decision(self):
@@ -1752,7 +1789,7 @@ class Window(QMainWindow):
         def finish(value):
             reply,checked,gated,candidates,rows,full_scan=value
             if 'algorithm_recommendation' not in reply:
-                self.recommend_json.setPlaceholderText('本轮没有通过本地核验、可进入算法推荐的任务。可到第二步查看待核实事项。')
+                self.ui.hint(self.recommend_json, '本轮没有通过本地核验、可进入算法推荐的任务。可到第二步查看待核实事项。')
             self.scan=full_scan
             self.fill_page()
             self.candidates=candidates
@@ -1782,7 +1819,7 @@ class Window(QMainWindow):
             self.ai_advice_button.setEnabled(bool(rows))
             self.update_original_background()
             self.tabs.setCurrentIndex(1 if rows or self.original_background_ready() or reply.get('failures') else 0)
-            self.log_event(self.local_explanation.toPlainText())
+            self.log_event(self.ui.source(self.local_explanation, "plain", self.local_explanation.toPlainText()))
             if self.auto_run:
                 self.continue_automatically(reply,checked)
             else:
@@ -1837,26 +1874,26 @@ class Window(QMainWindow):
         note=f'线上识别未完成。{online_issue.rstrip("。")}。\n' if online_issue else ''
         self.recommendation_cards_view.setVisible(not busy and bool(available))
         self.recommendation_details_button.setVisible(bool(hidden or self.current_issues))
-        self.recommendation_details_button.setText(f'查看检查详情（{hidden}项未采用或待核验）' if hidden else '查看具体检查问题')
+        self.ui.text(self.recommendation_details_button, f'查看检查详情（{hidden}项未采用或待核验）' if hidden else '查看具体检查问题')
         self.recommendation_details_button.setEnabled(not busy)
         for row,check in zip(self.recommendation_rows,self.recommendation_checks):
             if check is not None:
                 check.setEnabled(not busy and selectable(row) and not row.get('advisory_only'))
         if busy:
-            self.recommendation_status.setText('正在自动完成方案检查和必要的补充推荐，请稍候。完成后会显示可以继续的方案。')
-            self.search_button.setText('正在检查，请稍候…')
+            self.ui.text(self.recommendation_status, '正在自动完成方案检查和必要的补充推荐，请稍候。完成后会显示可以继续的方案。')
+            self.ui.text(self.search_button, '正在检查，请稍候…')
             self.search_button.setEnabled(False)
         elif (hint:=self.graph_selection_hint()):
-            self.recommendation_status.setText(hint)
-            self.search_button.setText('请选择相同对齐方法的起点')
+            self.ui.text(self.recommendation_status, hint)
+            self.ui.text(self.search_button, '请选择相同对齐方法的起点')
             self.search_button.setEnabled(False)
         elif available:
-            self.recommendation_status.setText(note+f'自动检查已结束，{len(available)}个方案可以继续。请核对处理依据后继续，实际效果仍由本地执行和复核决定。')
-            self.search_button.setText('继续处理')
+            self.ui.text(self.recommendation_status, note+f'自动检查已结束，{len(available)}个方案可以继续。请核对处理依据后继续，实际效果仍由本地执行和复核决定。')
+            self.ui.text(self.search_button, '继续处理')
             self.search_button.setEnabled(True)
         elif self.original_background_ready():
-            self.recommendation_status.setText(note+'数据方案暂未通过检查，但已识别独立工程或组件入口，可以继续核验工程；不代表融合已通过。')
-            self.search_button.setText('继续工程核验')
+            self.ui.text(self.recommendation_status, note+'数据方案暂未通过检查，但已识别独立工程或组件入口，可以继续核验工程；不代表融合已通过。')
+            self.ui.text(self.search_button, '继续工程核验')
             self.search_button.setEnabled(True)
         else:
             from .release_gate import explanation
@@ -1864,8 +1901,8 @@ class Window(QMainWindow):
                 for row in self.recommendation_rows if row.get('execution_release',{}).get('blockers')))
             reasons=list(dict.fromkeys(([online_issue] if online_issue else [])+
                 [row['problem'].removeprefix('待放行 · ') for row in self.current_issues]+reasons))
-            self.recommendation_status.setText('暂不能继续：'+('；'.join(reasons[:3]) or '没有通过契约与评价条件检查的处理方案。请查看检查详情。'))
-            self.search_button.setText('暂不能继续')
+            self.ui.text(self.recommendation_status, '暂不能继续：'+('；'.join(reasons[:3]) or '没有通过契约与评价条件检查的处理方案。请查看检查详情。'))
+            self.ui.text(self.search_button, '暂不能继续')
             self.search_button.setEnabled(False)
         if self.tabs.currentIndex()==1:
             self.problem_panel.hide()
@@ -1959,15 +1996,9 @@ class Window(QMainWindow):
                     retry.clicked.connect(lambda checked=False, item=row: self.safe(lambda: self.retry_final_recipe(item)))
                     layout.addWidget(retry)
                 if eligible(row) and self.scan and approved_fields(self.scan, row):
-                    if row["execution_release"]["status"] == "failed":
-                        label = QLabel("抽检未通过，平台将自动发送全量扰动副本。" if not self.mock.isChecked()
-                                       else "抽检未通过，模拟模式下仅保留回退状态。")
-                        label.setWordWrap(True)
-                        layout.addWidget(label)
-                    else:
-                        button = QPushButton("补充样本或审核全量副本")
-                        button.clicked.connect(lambda checked=False, item=row: self.safe(lambda: self.review_full_fallback(item)))
-                        layout.addWidget(button)
+                    button = QPushButton(self.ui.tr("补充样本或审核全量副本"))
+                    button.clicked.connect(lambda checked=False, item=row: self.safe(lambda: self.review_full_fallback(item)))
+                    layout.addWidget(button)
                 if not row.get("station_two_stage") and (row.get("independent_required") or (row.get("requires_final_confirmation") and any(
                         item.get("basis") in {"no_shared_holdout_days", "no_disjoint_partition"}
                         for item in row.get("local_holdout_review", ())))):
@@ -2007,7 +2038,7 @@ class Window(QMainWindow):
             explanation=QPlainTextEdit()
             explanation.setReadOnly(True)
             members = row.get("execution_release", {}).get("members", ())
-            explanation.setPlainText(recommendations.explanation_text(row)
+            self.ui.plain(explanation, recommendations.explanation_text(row)
                 + ("\n\n此前方案检查（保留记录，不代表当前已通过）\n"
                    + recommendations.explanation_text(row["previous_recommendation_review"])
                    if row.get("previous_recommendation_review") else "")
@@ -2021,6 +2052,7 @@ class Window(QMainWindow):
             layout.addWidget(toggle)
             layout.addWidget(explanation)
         (self.recommendation_detail_cards if details else self.recommend_cards).addWidget(card)
+        self.ui.refresh(card)
 
     def render_recommendations(self, reply):
         from .release_gate import selectable as allowed
@@ -2070,23 +2102,26 @@ class Window(QMainWindow):
         self.work(request, finish)
 
     def send_next_automatic_fallback(self):
-        from .fallback_evidence import approved_fields, eligible
-
+        """Resume local exploration and flag unused development support, without uploading holdouts."""
+        from .fallback_evidence import approved_fields, available_supplement, eligible
         if self.thread is not None:
             return False
-        if not self.scan or not self.effective_api_key() or self.mock.isChecked():
-            self.recommendation_review_busy=False
-            self.refresh_recommendation_action()
-            return False
-        for row in self.recommendation_rows:
-            if (row.get("execution_release", {}).get("status") == "failed" and not row.get("automatic_fallback_started")
-                    and eligible(row) and approved_fields(self.scan, row)):
-                row["automatic_fallback_started"] = True
-                self.recommendation_review_busy=True
-                self.refresh_recommendation_action()
-                self.show_progress("抽检未通过，正在生成全量扰动副本并自动提交 DeepSeek。")
-                self.review_full_fallback(row, automatic=True)
-                return True
+        rows = list(self.recommendation_rows)
+        if self.scan:
+            # Numerical revisions already ran via retry_bayesian_reviews. Keep a
+            # rejected graph rejected; an eligible alternative is search-only.
+            recommendations.continue_rejected_search(rows, self.gated)
+            if len(rows) != len(self.recommendation_rows):
+                self.render_recommendations(dict(recommendations=rows))
+            for row in rows:
+                if not eligible(row) or "available_development_samples" in row:
+                    continue
+                fields = approved_fields(self.scan, row)
+                count = available_supplement(self.scan, fields)
+                if count:
+                    row["available_development_samples"] = count
+                    self.show_progress(self.ui.tr("已找到未使用的开发样本，可在检查详情中确认补样。")
+                                       + f" {row['task']} · {count}")
         self.recommendation_review_busy=False
         self.refresh_recommendation_action()
         return False
@@ -2108,7 +2143,7 @@ class Window(QMainWindow):
             raise ValueError("发送补充证据需要已连接的 DeepSeek API")
         members = {scan["rows"][index]["name"]: index for index, _ in fields}
         if not automatic and len(members) > 1 and any("!/" in name for name in members):
-            name, ok = QInputDialog.getItem(self, "选择需要补样的 ZIP 成员", "授权范围",
+            name, ok = QInputDialog.getItem(self, self.ui.tr("选择需要补样的 ZIP 成员"), self.ui.tr("授权范围"),
                                           ["全部获准成员", *members], 0, False)
             if not ok:
                 return
@@ -2120,17 +2155,17 @@ class Window(QMainWindow):
         if automatic or scan.get("source_sampling_records"):
             tables = {}
         if tables:
-            name, ok = QInputDialog.getItem(self, "定向补样", "选择站点或工作表所在文件",
+            name, ok = QInputDialog.getItem(self, self.ui.tr("定向补样"), self.ui.tr("选择站点或工作表所在文件"),
                                           ["按当前覆盖范围补样", *tables], 0, False)
             if not ok:
                 return
             if name in tables:
                 index = tables[name]
                 choices = ["站点", "工作表"] if scan["rows"][index]["format"] == "Excel" else ["站点"]
-                mode, ok = QInputDialog.getItem(self, "定向补样", "分组方式", choices, 0, False)
+                mode, ok = self.ui.choice(self, "定向补样", "分组方式", choices, 0, False)
                 if not ok:
                     return
-                group, ok = QInputDialog.getText(self, "定向补样", f"输入{mode}名称，只用来在本地定位")
+                group, ok = QInputDialog.getText(self, self.ui.tr("定向补样"), self.ui.tr(f"输入{mode}名称，只用来在本地定位"))
                 if not ok or not group.strip():
                     return
                 targets[index] = ("station" if mode == "站点" else "sheet", group.strip())
@@ -2142,7 +2177,7 @@ class Window(QMainWindow):
             if classifications:
                 options = {f"{scan['rows'][index]['name']} · {field['name']}": (index, field)
                            for index, field in classifications}
-                selected, ok = QInputDialog.getItem(self, "分类波段授权", "原样保留的分类波段",
+                selected, ok = QInputDialog.getItem(self, self.ui.tr("分类波段授权"), self.ui.tr("原样保留的分类波段"),
                     ["仅连续数值", *options], 0, False)
                 if not ok:
                     return
@@ -2154,7 +2189,8 @@ class Window(QMainWindow):
             if self.scan is not scan:
                 raise ValueError("当前任务已变化")
             entries = fallback.build(scan, [*fields, *selected_classification], archive, log,
-                                     include_native=not automatic)
+                                     include_native=not automatic and any(
+                                         scan["rows"][index]["format"] == "GeoTIFF" for index, _ in fields))
             return entries, fallback.digest_file(archive)
 
         def confirm(value):
@@ -2185,11 +2221,11 @@ class Window(QMainWindow):
                 usage['used_requests']+=budget['reserved_requests']
                 self.show_progress(f"正在向 DeepSeek 自动发送 {count:,} 条扰动记录，共 {batches:,} 个分片。")
             else:
-                answer = QMessageBox.question(self, "审核全量扰动证据",
-                    f"准备向 api.deepseek.com 分批发送 {count:,} 条获准数值记录，约 {size:,} 字节，{batches:,} 个数据分片。"
+                answer = QMessageBox.question(self, self.ui.tr("审核全量扰动证据"),
+                    self.ui.tr(f"准备向 api.deepseek.com 分批发送 {count:,} 条获准数值记录，约 {size:,} 字节，{batches:,} 个数据分片。"
                     "若分片意见分散，将追加一次候选汇总请求。\n\n"
                     f"{scope}\n\n副本保留必要的网格或时间区间信息，省略站点编号和非选定字段。"
-                    "随机扰动不提供正式的隐私保证。全量范围需重新取得独立回检证据。\n\n是否批准发送这个副本？",
+                    "随机扰动不提供正式的隐私保证。全量范围需重新取得独立回检证据。\n\n是否批准发送这个副本？"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if answer != QMessageBox.StandardButton.Yes:
                     archive.unlink(missing_ok=True)
@@ -2198,10 +2234,10 @@ class Window(QMainWindow):
             native_approved = False
             if native_parts and not automatic:
                 native_bytes = sum(part["bytes"] for part in native_parts)
-                native_answer = QMessageBox.question(self, "附加原生 GeoTIFF 审核",
-                    f"是否另外上传 {len(native_parts)} 个原生 GeoTIFF 文件或图块，共 {native_bytes:,} 字节？\n"
+                native_answer = QMessageBox.question(self, self.ui.tr("附加原生 GeoTIFF 审核"),
+                    self.ui.tr(f"是否另外上传 {len(native_parts)} 个原生 GeoTIFF 文件或图块，共 {native_bytes:,} 字节？\n"
                     "文件保留坐标系、位置、掩码及已获准的分类值。DeepSeek 将它们作为视觉资料解析，"
-                    "可能按页计费。数值判断仍用前面已审核的 CSV。选择否将只发送 CSV。",
+                    "可能按页计费。数值判断仍用前面已审核的 CSV。选择否将只发送 CSV。"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 native_approved = native_answer == QMessageBox.StandardButton.Yes
 
@@ -2275,8 +2311,8 @@ class Window(QMainWindow):
             if not supplemental:
                 build_copy()
                 return
-            answer = QMessageBox.question(self, "先补充小样本",
-                "已找到仍在推荐范围内、未发送的少量记录。先向 DeepSeek 发送这些扰动样本再判断？",
+            answer = QMessageBox.question(self, self.ui.tr("先补充小样本"),
+                self.ui.tr("已找到仍在推荐范围内、未发送的少量记录。先向 DeepSeek 发送这些扰动样本再判断？"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -2319,9 +2355,9 @@ class Window(QMainWindow):
         key = self.effective_api_key()
         if not key:
             raise ValueError("请先在连接设置配置密钥，再运行合成数据自检")
-        if QMessageBox.question(self, "DeepSeek 联机自检",
-                "是否向 DeepSeek 上传一张程序生成的 GeoTIFF，并发送两行合成 CSV 进行自检？"
-                "不会读取当前项目文件。该调用可能产生少量 API 费用。",
+        if QMessageBox.question(self, self.ui.tr("DeepSeek 联机自检"),
+                self.ui.tr("是否向 DeepSeek 上传一张程序生成的 GeoTIFF，并发送两行合成 CSV 进行自检？"
+                "不会读取当前项目文件。该调用可能产生少量 API 费用。"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -2343,14 +2379,14 @@ class Window(QMainWindow):
                    for index, fid, field in fields(scan, recommendation) if fid in covered}
         if not entries:
             raise ValueError("没有已核验的降水率字段")
-        entry, ok = QInputDialog.getItem(self, "导出降水累计", "字段", list(entries), 0, False)
+        entry, ok = QInputDialog.getItem(self, self.ui.tr("导出降水累计"), self.ui.tr("字段"), list(entries), 0, False)
         if not ok:
             return
         periods = ["保留原始时间区间", "仅导出证据完整的 UTC 日累计"]
-        period, ok = QInputDialog.getItem(self, "导出时间口径", "目标", periods, 0, False)
+        period, ok = self.ui.choice(self, "导出时间口径", "目标", periods, 0, False)
         if not ok:
             return
-        name, _ = QFileDialog.getSaveFileName(self, "保存降水产品", "precipitation-amount.nc", "NetCDF (*.nc)")
+        name, _ = QFileDialog.getSaveFileName(self, self.ui.tr("保存降水产品"), "precipitation-amount.nc", "NetCDF (*.nc)")
         if not name:
             return
         destination = Path(name).resolve()
@@ -2384,12 +2420,12 @@ class Window(QMainWindow):
             paths = []
             for index, fid, field in ordered_fields(scan, candidate, task):
                 label = f"{scan['rows'][index]['name']} · {field['name']}"
-                name, _ = QFileDialog.getOpenFileName(self, f"为 {label} 选择未外发的独立数据")
+                name, _ = QFileDialog.getOpenFileName(self, self.ui.tr(f"为 {label} 选择未外发的独立数据"))
                 if not name:
                     return
                 paths.append(name)
-            answer = QMessageBox.question(self, "确认独立观测",
-                "这两份新文件仅用于本地复验。验收通过后，仅发送方案编号和验收统计供 DeepSeek 确认。继续？",
+            answer = QMessageBox.question(self, self.ui.tr("确认独立观测"),
+                self.ui.tr("这两份新文件仅用于本地复验。验收通过后，仅发送方案编号和验收统计供 DeepSeek 确认。继续？"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -2416,14 +2452,14 @@ class Window(QMainWindow):
 
             self.work(validate_pair, reviewed_pair)
             return
-        entry, accepted = QInputDialog.getItem(self, "独立复验", "选择要复验的字段", list(entries), 0, False)
+        entry, accepted = QInputDialog.getItem(self, self.ui.tr("独立复验"), self.ui.tr("选择要复验的字段"), list(entries), 0, False)
         if not accepted:
             return
-        path, _ = QFileDialog.getOpenFileName(self, "选择未用于推荐或外发的独立数据")
+        path, _ = QFileDialog.getOpenFileName(self, self.ui.tr("选择未用于推荐或外发的独立数据"))
         if not path:
             return
-        answer = QMessageBox.question(self, "确认独立数据来源",
-            "确认这份资料的观测记录没有用于之前的推荐、调参或全量外发。该文件只用于本地复验。",
+        answer = QMessageBox.question(self, self.ui.tr("确认独立数据来源"),
+            self.ui.tr("确认这份资料的观测记录没有用于之前的推荐、调参或全量外发。该文件只用于本地复验。"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -2444,7 +2480,7 @@ class Window(QMainWindow):
                    if option["id"] != previous["id"]}
         if not options:
             raise ValueError("当前任务没有其他已登记的候选方案")
-        name, accepted = QInputDialog.getItem(self, "调整候选", "从已登记方案选择", list(options), 0, False)
+        name, accepted = QInputDialog.getItem(self, self.ui.tr("调整候选"), self.ui.tr("从已登记方案选择"), list(options), 0, False)
         if not accepted:
             return
         choice = options[name]
@@ -2474,17 +2510,17 @@ class Window(QMainWindow):
         documents = list(dict.fromkeys(name for name, _ in scan.get("engineering_docs", ())))
         if not documents:
             raise ValueError("目前没有可复查的工程说明")
-        name, ok = QInputDialog.getItem(self, "复查工程说明", "选择原始文件", documents, 0, False)
+        name, ok = QInputDialog.getItem(self, self.ui.tr("复查工程说明"), self.ui.tr("选择原始文件"), documents, 0, False)
         if not ok:
             return
         actions = ["复查相关章节或页面", "提取观测表到本地 CSV"]
         if PurePosixPath(name).suffix.lower() == ".pdf":
             actions.append("查看 PDF 原页并确认原文")
-        action, ok = QInputDialog.getItem(self, "读取范围", "操作", actions, 0, False)
+        action, ok = self.ui.choice(self, "读取范围", "操作", actions, 0, False)
         if not ok:
             return
-        section, ok = QInputDialog.getInt(self, "读取范围",
-            "PDF 页码、Word 表格号或段落批次、文本分页，从 1 开始", 1, 1, 10000)
+        section, ok = QInputDialog.getInt(self, self.ui.tr("读取范围"),
+            self.ui.tr("PDF 页码、Word 表格号或段落批次、文本分页，从 1 开始"), 1, 1, 10000)
         if not ok:
             return
         root = Path(scan["path"])
@@ -2537,7 +2573,7 @@ class Window(QMainWindow):
         from .native_dependencies import verify_runtime_manifest
 
         scan, model = self.scan, self.decision_model
-        filename, _ = QFileDialog.getOpenFileName(self, "选择实际运行记录生成的依赖清单", "", "JSON (*.json)")
+        filename, _ = QFileDialog.getOpenFileName(self, self.ui.tr("选择实际运行记录生成的依赖清单"), "", "JSON (*.json)")
         if not filename:
             return
 
@@ -2570,13 +2606,14 @@ class Window(QMainWindow):
         scroller.setWidget(image)
         layout.addWidget(scroller, 1)
         text = QPlainTextEdit()
-        text.setPlaceholderText("逐字填写原页中已核对的单位、时区、变量说明或引用")
+        self.ui.hint(text, "逐字填写原页中已核对的单位、时区、变量说明或引用")
         text.setMaximumHeight(95)
         layout.addWidget(text)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
+        self.ui.refresh(dialog)
         if not dialog.exec() or not text.toPlainText().strip():
             return
         if self.scan is not scan:
@@ -2613,7 +2650,7 @@ class Window(QMainWindow):
 
     def save_document_observations(self, scan, table):
         import csv
-        location, _ = QFileDialog.getSaveFileName(self, "保存复查用观测表", "观测表.csv", "CSV (*.csv)")
+        location, _ = QFileDialog.getSaveFileName(self, self.ui.tr("保存复查用观测表"), self.ui.tr("观测表.csv"), "CSV (*.csv)")
         if not location:
             return
         destination, source = Path(location).resolve(), Path(scan["path"]).resolve()
@@ -2622,8 +2659,8 @@ class Window(QMainWindow):
         with destination.open("w", encoding="utf-8-sig", newline="") as stream:
             csv.writer(stream).writerows(table)
         self.show_progress("已保存观测表 · 可转入 CSV 核验")
-        proceed = QMessageBox.question(self, "转入表格核验",
-            "已经保存原表日期、表头、单位和数值。确认表格结构后，是否用 CSV 流程开始核验这份观测表？",
+        proceed = QMessageBox.question(self, self.ui.tr("转入表格核验"),
+            self.ui.tr("已经保存原表日期、表头、单位和数值。确认表格结构后，是否用 CSV 流程开始核验这份观测表？"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if proceed == QMessageBox.StandardButton.Yes:
             self.path.setText(str(destination))
@@ -2638,7 +2675,7 @@ class Window(QMainWindow):
             raise ValueError("请先在仅数据处理模式下扫描原网格。")
         if self.result:
             raise ValueError("请先保存当前结果。")
-        path=QFileDialog.getOpenFileName(self,"选择已冻结的分块执行记录","","JSON (*.json)")[0]
+        path=QFileDialog.getOpenFileName(self,self.ui.tr("选择已冻结的分块执行记录"),"","JSON (*.json)")[0]
         if not path:return
         receipt=json.loads(Path(path).read_text(encoding="utf8"))
         scan=self.scan
@@ -2706,7 +2743,7 @@ class Window(QMainWindow):
         if engineering:self.require_engineering_checks()
         self.selected_recommendations=selected
         self.engineering_continuation=bool(engineering)
-        self.execute_button.setText("继续原版工程核验与处理" if self.engineering_continuation else "确认并执行本地处理")
+        self.ui.text(self.execute_button, "继续原版工程核验与处理" if self.engineering_continuation else "确认并执行本地处理")
         task_ids={row["task"] for row in selected}
         local_task=(self.prepared or {}).get("decision_candidate")
         if not engineering and len(task_ids)==1:
@@ -2751,10 +2788,10 @@ class Window(QMainWindow):
             role.currentTextChanged.connect(lambda r,j=j:self.selection_changed(self.table.item(j,0)))
             self.table.setCellWidget(j,3,role)
         self.table.blockSignals(False)
-        self.page_label.setText(f"{self.page_number+1} / {max(1,(len(self.display)+119)//120)} 页 · {len(self.display)} 个数据成员")
+        self.ui.text(self.page_label, f"{self.page_number+1} / {max(1,(len(self.display)+119)//120)} 页 · {len(self.display)} 个数据成员")
         if self.scan.get('on_demand') and self.scan.get('shallow'):
             count=len(self.scan.get('file_cards', ()))
-            self.page_label.setText(f"已采集 {count} 个文件的结构信息，等待 DeepSeek 判断类型")
+            self.ui.text(self.page_label, f"已采集 {count} 个文件的结构信息，等待 DeepSeek 判断类型")
 
     def paginate(self,delta):
         if self.scan and 0<=self.page_number+delta<max(1,(len(self.display)+119)//120):
@@ -2855,7 +2892,7 @@ class Window(QMainWindow):
         def finish(reply):
             if approved.stage in {"plan", "algorithm"}:
                 self.plan_reply=reply
-                self.alg.setPlaceholderText("确认后填写（可留空）：" + "，".join(reply["algorithms"]))
+                self.ui.hint(self.alg, "确认后填写（可留空）：" + "，".join(reply["algorithms"]))
             elif approved.stage=="review": self.review_reply=reply
             self.advice.setPlainText(s.dump(reply))
             if reply.get("field_workflows"):
@@ -2959,16 +2996,30 @@ class Window(QMainWindow):
         from .wrf_station_gap import prepare
         assert_current(self.scan)
         self.tabs.setCurrentIndex(1)
-        self.wrf_nomination_running=False
+        task=self.scan['research_tasks'][self.decision_model][0].get('request')
+        if not isinstance(task,dict):
+            self.ui.text(self.recommendation_status, 'WRF 站点任务缺少输入声明，请重新检查数据。')
+            self.search_button.setEnabled(True)
+            return
+        self.wrf_nomination_running=True
+        self.wrf_starting_options=None
+        self.wrf_nomination_view.clear()
+        self.wrf_nomination_view.show()
         self.recommendation_review_busy=True
         self.search_button.setEnabled(False)
-        self.recommendation_status.setText('公共平台正在核验数据、隔离留出站点，并评分搜索起点…')
-        task=self.scan['research_tasks'][self.decision_model][0]['request']
+        self.ui.text(self.recommendation_status, '公共平台正在核验数据、隔离留出站点，并评分搜索起点…')
         # The workspace owner cleans this preparation with the rest of the task.
         import uuid
         folder=Path(self.task.name)/('wrf-options-'+uuid.uuid4().hex)
         def finish(value):
             self.recommendation_review_busy=False
+            self.wrf_nomination_running=False
+            if not value.get('options'):
+                self.ui.text(self.recommendation_status, '小样本推荐流程未完成。')
+                self.ui.append_progress(self.wrf_nomination_view, str(value.get('reason') or self.ui.tr('未获得可评分的搜索起点。')))
+                self.ui.text(self.search_button, '重新开始小样本推荐')
+                self.search_button.setEnabled(True)
+                return
             self.wrf_starting_options=value
             self.wrf_nomination_view.hide()
             rows=[]
@@ -2981,8 +3032,8 @@ class Window(QMainWindow):
                     name=recommendations.recipe_name(steps),description=option['origin']+' · 已通过开发队列真实执行',
                     execution_release=dict(status='released',members=[]),recommendation_origin='public_prepared_graph',starting_proposal=True))
             self.render_recommendations(dict(recommendations=rows))
-            self.search_button.setText('以所选起点开始平台变异搜索')
-            self.recommendation_status.setText(f'公共平台已评分 {len(rows)} 个起点；请选择后继续。最终留出站点未用于推荐和选型。')
+            self.ui.text(self.search_button, '以所选起点开始平台变异搜索')
+            self.ui.text(self.recommendation_status, f'公共平台已评分 {len(rows)} 个起点；请选择后继续。最终留出站点未用于推荐和选型。')
         key=self.effective_api_key();mock=self.mock.isChecked();scan=self.scan
         self.work(lambda log:prepare(scan,task,folder,log,api_key=key,mock=mock),finish)
 
@@ -3072,13 +3123,15 @@ class Window(QMainWindow):
         if self.wrf_gap_only() and not tasks:
             self.wrf_nomination_running=True
             self.recommendation_cards_view.hide()
-            self.wrf_nomination_view.setPlainText('正在本地配对 WRF 网格和站点观测，划分训练、开发和最终留出。')
+            self.wrf_nomination_view.clear()
+            self.wrf_nomination_view.setProperty("_ui_prose", False)
+            self.ui.append_progress(self.wrf_nomination_view, '正在本地配对 WRF 网格和站点观测，划分训练、开发和最终留出。')
             self.wrf_nomination_view.show()
             self.tabs.setCurrentIndex(1)
-            self.search_button.setText('正在分析小样本…')
+            self.ui.text(self.search_button, '正在分析小样本…')
             self.search_button.setEnabled(False)
             mode = '模拟模式，未调用真实 DeepSeek。' if mock else '将调用 DeepSeek 分析训练小样本。' if key else '未配置 DeepSeek 密钥，本次只能核对本地单源。'
-            self.recommendation_status.setText(mode)
+            self.ui.text(self.recommendation_status, mode)
             self.report_milestone(mode)
             self.result_cards.reset('等待 DeepSeek 提名和本地评分…',processing=True)
         else:
@@ -3232,7 +3285,7 @@ class Window(QMainWindow):
                 return self.run_dynamic_regime_on_arrays(X_obs, predictions, y_true, block_ids, variable=variable, progress=log)
         else:
             path, _ = QFileDialog.getOpenFileName(
-                self, "选择包含可算特征、候选预测列与真值列的评估表", "", "Tabular (*.csv *.parquet)"
+                self, self.ui.tr("选择包含可算特征、候选预测列与真值列的评估表"), "", "Tabular (*.csv *.parquet)"
             )
             if not path:
                 return
@@ -3241,14 +3294,14 @@ class Window(QMainWindow):
             if len(frame) < 20 or len(frame.columns) < 4:
                 raise ValueError("评估表至少需要观测特征、真值列、分块列及至少两列候选预测值")
             cols = list(frame.columns)
-            y_col, ok = QInputDialog.getItem(self, "动态条件分群", "选择真值列（y_true）", cols, 0, False)
+            y_col, ok = QInputDialog.getItem(self, self.ui.tr("动态条件分群"), self.ui.tr("选择真值列（y_true）"), cols, 0, False)
             if not ok:
                 return
-            b_col, ok = QInputDialog.getItem(self, "动态条件分群", "选择独立分块列（block_id）", cols, min(1, len(cols)-1), False)
+            b_col, ok = QInputDialog.getItem(self, self.ui.tr("动态条件分群"), self.ui.tr("选择独立分块列（block_id）"), cols, min(1, len(cols)-1), False)
             if not ok:
                 return
             pred_text, ok = QInputDialog.getText(
-                self, "动态条件分群", "输入至少两列候选算法预测列名（逗号分隔）"
+                self, self.ui.tr("动态条件分群"), self.ui.tr("输入至少两列候选算法预测列名（逗号分隔）")
             )
             if not ok or not pred_text.strip():
                 return
@@ -3312,7 +3365,7 @@ class Window(QMainWindow):
                                                     result=result)
         self.result_cards.render(items,check,summaries=summaries)
         self.set_candidate_options(result)
-        self.export_button.setText('下载结果与检查记录')
+        self.ui.text(self.export_button, '下载结果与检查记录')
         self.export_button.setEnabled(True)
         if result.get("mode") == "modflow6":
             self.result_cards.update_check(check, notice=result["local"]["reason"])
@@ -3321,9 +3374,9 @@ class Window(QMainWindow):
         if self.wrf_nomination_running:
             self.wrf_nomination_running=False
             title, details = output_review.station_gap_nomination(result)
-            self.recommendation_status.setText(title)
-            self.wrf_nomination_view.setPlainText(details)
-            self.search_button.setText('查看评分与输出' if check.get('task_scope') == 'wrf_station_gap' else '重新开始小样本推荐')
+            self.ui.text(self.recommendation_status, title)
+            self.ui.plain(self.wrf_nomination_view, details)
+            self.ui.text(self.search_button, '查看评分与输出' if check.get('task_scope') == 'wrf_station_gap' else '重新开始小样本推荐')
             self.search_button.setEnabled(True)
         if check.get('task_scope') == 'wrf_station_gap':
             self.review_reply = None
@@ -3379,6 +3432,7 @@ class Window(QMainWindow):
             self.candidate_select.addItem(title + selected, row)
             self.candidate_select.setItemData(self.candidate_select.count() - 1, f"{phase} · {title}{selected}",
                                               Qt.ItemDataRole.ToolTipRole)
+        self.ui.combo(self.candidate_select)
         if rows:
             self.candidate_select.setCurrentIndex(next((i for i, row in enumerate(rows) if row["selected"]), 0))
         available=self.candidate_select.count()>0
@@ -3394,9 +3448,11 @@ class Window(QMainWindow):
         if not row:return
         reference=('格点代理，不能代表独立实测精度' if row['reference_basis'] in {'PRIMARY_GRID_RECONSTRUCTION_PROXY','REDUCED_SCALE_PRODUCT_RECONSTRUCTION','COARSE_PRODUCT_RECONSTRUCTION_ONLY'}
                    else '按已声明的验证参考；独立性以验收记录为准')
+        if row["phase"] == "modflow6":
+            reference = f"{row['field']} · {row['unit']} · " + reference + "。另存工程不改变默认交付"
         parameters=json.dumps(row['parameters'],ensure_ascii=False)
         self.candidate_select.setToolTip(self.candidate_select.currentText())
-        self.candidate_note.setText(f"{row['title']} · {row['source_type']} · MAE {row['metrics']['MAE']:.4g} · "
+        self.ui.text(self.candidate_note, f"{row['title']} · {row['source_type']} · MAE {row['metrics']['MAE']:.4g} · "
             f"样本 {row['metrics']['count']}\n{reference}。" + (f" 参数 {parameters}。" if row["parameters"] else ""))
 
     def export_candidate_now(self):
@@ -3404,7 +3460,9 @@ class Window(QMainWindow):
         row=self.candidate_select.currentData()
         if not row or not self.result:raise ValueError('请先完成搜索并选择已评价的候选')
         assert_current(self.scan)
-        path=QFileDialog.getSaveFileName(self,'导出所选方案的数据产品','EcoData-selected-product.zip','ZIP (*.zip)')[0]
+        project = row["phase"] == "modflow6"
+        filename = "MODFLOW6-selected-project.zip" if project else "EcoData-selected-product.zip"
+        path=QFileDialog.getSaveFileName(self,self.ui.tr('导出所选方案的数据产品'),filename,'ZIP (*.zip)')[0]
         if not path:return
         if not path.lower().endswith('.zip'):path+='.zip'
         destination=self.download_destination(path)
@@ -3418,9 +3476,13 @@ class Window(QMainWindow):
             notice='本输入上的产品数值与默认方案相同。' if same else '所选产品与默认方案存在数值差异，不代表精度更高。'
             current=self.candidate_select.currentData()
             if current == row:
-                self.candidate_note.setText(self.candidate_note.text()+'\n'+notice)
-            self.statusBar().showMessage(f'已导出 {row["title"]} · {path.name}')
-        def perform(_):
+                self.ui.text(self.candidate_note, self.ui.source(self.candidate_note, 'text', self.candidate_note.text())+'\n'+notice)
+            self.ui.status(self.statusBar(), f'已导出 {row["title"]} · {path.name}')
+        scan, result = self.scan, self.result
+        def perform(log):
+            if project:
+                from .modflow6_choices import export
+                return export(scan, result, row["key"], destination, log)
             if row.get("product"):
                 return export_station_candidate(row, destination)
             return export_evaluated_candidate(row['search_folder'], row['key'], destination)
@@ -3431,7 +3493,7 @@ class Window(QMainWindow):
         self.check_config()
         if not self.result: raise ValueError("请先完成本地检查")
         assert_current(self.scan)
-        path=QFileDialog.getSaveFileName(self,"下载处理结果","模拟技术引擎-结果.zip","ZIP (*.zip)")[0]
+        path=QFileDialog.getSaveFileName(self,self.ui.tr("下载处理结果"),self.ui.tr("模拟技术引擎-结果.zip"),"ZIP (*.zip)")[0]
         if not path: return
         if not path.lower().endswith(".zip"): path+=".zip"
         dst=self.download_destination(path)
@@ -3450,7 +3512,7 @@ class Window(QMainWindow):
         destination=Path(destination).resolve(strict=True)
         task=Path(self.task.name).resolve()
         if destination.is_relative_to(task):
-            self.statusBar().showMessage('结果保存在工作目录内，已保留副本；请另存到个人目录后再清理。')
+            self.ui.status(self.statusBar(), '结果保存在工作目录内，已保留副本；请另存到个人目录后再清理。')
             return
         self.result=self.prepared=self.approved=self.plan_reply=self.review_reply=None
         self.scan=self.scanner.cached=None
@@ -3470,7 +3532,7 @@ class Window(QMainWindow):
         self.search_button.setEnabled(False)
         self.set_candidate_options(None)
         self.export_button.setEnabled(False)
-        self.export_button.setText('结果已保存')
+        self.ui.text(self.export_button, '结果已保存')
         gc.collect()
         failures=[]
         for directory in (self.run_temp,self.task):
@@ -3482,12 +3544,12 @@ class Window(QMainWindow):
         self.last_cleanup=dict(status='PARTIAL' if failures else 'COMPLETED',failures=failures,
                                saved_result=str(destination),working_directory=str(task))
         self.log_event('工作副本清理：'+('部分文件仍占用，下次启动重试；'+'；'.join(failures) if failures else '已完成；原始输入和已保存结果保留。'))
-        self.statusBar().showMessage('结果已保存：'+str(destination)+('；部分临时文件待下次启动清理' if failures else '；工作副本已清理'))
+        self.ui.status(self.statusBar(), '结果已保存：'+str(destination)+('；部分临时文件待下次启动清理' if failures else '；工作副本已清理'))
 
     def closeEvent(self,event):
         if self.thread is not None:
             event.ignore()
-            self.statusBar().showMessage("当前操作完成后可关闭窗口")
+            self.ui.status(self.statusBar(), "当前操作完成后可关闭窗口")
         else:
             for directory in (self.run_temp,self.task):
                 if directory is not None:
@@ -3501,7 +3563,8 @@ def main():
     parser.add_argument("path",nargs="?")
     args=parser.parse_args()
     app=QApplication(sys.argv[:1])
-    window=Window()
+    from PySide6.QtCore import QSettings
+    window=Window(settings=QSettings("EcoDataEngine", "Desktop"))
     window.show()
     if args.path:
         window.path.setText(args.path)

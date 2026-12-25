@@ -15,11 +15,11 @@ import numpy as np
 if __package__:
     from . import wrf_archive as archive
     from . import wrf_baseline as baseline
-    from .wrf_cycle import DAY, PREVIOUS, LABEL
+    from .wrf_cycle import DAY, PREVIOUS, LABEL, HOLDOUT_DAY, REVIEW_DAYS
 else:
     import wrf_archive as archive
     import wrf_baseline as baseline
-    from wrf_cycle import DAY, PREVIOUS, LABEL
+    from wrf_cycle import DAY, PREVIOUS, LABEL, HOLDOUT_DAY, REVIEW_DAYS
 
 CONTROLS = ("namelist.input", "wrfbdy_d01")
 DAYS = (PREVIOUS, DAY)
@@ -63,7 +63,7 @@ def grid_evidence(initial, source):
                     common_timestamps=len(np.intersect1d(primary.time.values, aux.time.values)))
 
 
-def audit_update(initial, updated):
+def audit_update(initial, updated, *, require_change=True):
     with Dataset("original", memory=initial) as a, Dataset("changed", memory=updated) as b:
         if (set(a.variables) != set(b.variables) or set(a.ncattrs()) != set(b.ncattrs())
                 or any(not np.array_equal(a.getncattr(k), b.getncattr(k)) for k in a.ncattrs())):
@@ -85,7 +85,7 @@ def audit_update(initial, updated):
         if not np.isfinite(before).all() or not np.isfinite(after).all():
             raise ValueError("invalid sea temperature")
         changed = after != before
-        if np.any(changed & ~allowed) or not changed.any():
+        if np.any(changed & ~allowed) or require_change != bool(changed.any()):
             raise ValueError("missing update or change outside the ice-free ocean")
         return before, after, changed, dict(land=int(land.sum()), lake=int(lake.sum()), ice=int((ice > 0).sum()),
                                            eligible=int(allowed.sum()), changed=int(changed.sum()),
@@ -93,6 +93,8 @@ def audit_update(initial, updated):
 
 
 def prepare(source, previous, daily, folder):
+    if DAY in (HOLDOUT_DAY, *REVIEW_DAYS):
+        raise ValueError("held-out cycle cannot use retrospective OISST, use wrf_asof.py")
     os.environ["ECODATA_DS_MAX_CALLS"] = "0"
     from ecodata.algorithms.spatial_fusion_task import blend_fields
 

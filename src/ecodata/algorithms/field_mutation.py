@@ -289,7 +289,13 @@ class GraphMutation:
         plugin=self.registry.get(spec.id)
         if hasattr(plugin,'parameter_proposals'): return plugin.parameter_proposals(local,self.rng)
         if 'parameter_domains' in spec.input_contract:
-            return parameter_variants(spec,[self.states[p] for p in parents],self.context.variable)
+            variants=parameter_variants(spec,[self.states[p] for p in parents],self.context.variable)
+            # A raw source has no upstream step to replay. Do not spend the
+            # first round-robin slot on an impossible replay-only variant.
+            # Explicit graph parameters are still checked by compile_prefix.
+            if len(parents)==1 and self.records[parents[0]]['operation']=='source':
+                return (p for p in variants if p.get('replay_training_prefix') is not True)
+            return variants
         return [{}]
 
     def matching(self, key, actual=None, *, allow_probe=True):

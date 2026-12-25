@@ -131,7 +131,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         if options:
             raise ValueError(trial_unavailable)
     else:
-        columns = ["station", "grid_time", "background"] + [c for c in ("latitude", "longitude") if c in rows]
+        columns = ["station", "grid_time", "background"] + [c for c in ("latitude", "longitude", "lat", "lon", "unit") if c in rows]
         if semantics != "instantaneous":
             columns.extend(["interval_start", "interval_end"])
             if "temporal_semantics" in rows:

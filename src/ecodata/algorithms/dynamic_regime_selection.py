@@ -1212,6 +1212,7 @@ def run_dynamic_regime_workflow(
     independent_groups: bool = False,
     local_peak_limit: float | None = None,
     rain_local_search: dict[str, float] | None = None,
+    rain_allocation_state=None,
     graph_trials=None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
@@ -1238,6 +1239,9 @@ def run_dynamic_regime_workflow(
     base = baseline_id or candidate_order[0]
     budget = resolve_scale_budget(n, blocks, scale_tier=scale_tier)
     splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
+    if rain_allocation_state is not None:
+        from .rain_regimes import balance_daily_split
+        splits = balance_daily_split(rain_allocation_state, X_obs[obs_cols], blocks, splits, budget, seed)
     conf_fp = splits["confirmation_fingerprint"]
     if ledger is not None and not allow_adjustment_reuse:
         ledger.assert_unexposed(conf_fp)
@@ -1366,6 +1370,8 @@ def run_dynamic_regime_workflow(
             from .group_optimization import development_uniform_review
             regions = [(leaf.node_id, mask) for leaf, mask in
                        _discovery_leaves(fitted_tree, X_obs, disc_mask | probes | val_mask)]
+            # Keep the original observable partition for a local fallback after pruning.
+            delivery_partition = fitted_tree
             uniform_candidate, uniform_review = development_uniform_review(
                 predictions, candidate_order, y_arr, blocks, disc_mask, val_mask,
                 probes & ~disc_mask, regions, base, budget, local_peak_limit, rain_local_search,
@@ -1526,7 +1532,8 @@ def run_dynamic_regime_workflow(
             X_obs, predictions, np.where(conf_mask, np.nan, y_arr), blocks, disc_mask, val_mask, base, budget,
             pruned_tree, uniform_candidate, regions, candidate_order, strata, rain_local_search,
             local_peak_limit, min_relative_gain, min_block_win_fraction, max_boundary_jump_ratio,
-            confirmation=conf_mask)
+            confirmation=conf_mask, partition=delivery_partition, recipes=local["recipes"],
+            probes=probes & ~disc_mask)
     fixed_conf_pred = np.full(n, np.nan, dtype=float)
     for idx in np.flatnonzero(conf_mask):
         cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
@@ -1596,6 +1603,7 @@ def run_dynamic_regime_workflow(
         "proposer_origin": proposer_origin,
         "budget": budget.model_dump(),
         "split_blocks": splits["block_counts"],
+        **({"rain_allocation": splits["rain_allocation"]} if "rain_allocation" in splits else {}),
         "discovery_fit_rows": int(disc_mask.sum()),
         "initial_partition": dict(origin=proposer_origin, split=raw_tree.condition is not None,
                                   reason=raw_tree.reason, feature=raw_tree.condition.feature if raw_tree.condition else None),

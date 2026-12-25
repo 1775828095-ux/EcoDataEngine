@@ -136,3 +136,52 @@ def test_daily_two_leaf_product_contains_both_winners(tmp_path):
     assert report["deployed_candidate_counts"] == {"idw": 90, "original_background": 90}
     with xr.open_dataset(product) as ds:
         np.testing.assert_array_equal(ds.precipitation, observed[60:])
+
+
+def test_single_panel_peak_threshold_must_not_depend_on_inspection_order():
+    from random import Random
+    from ecodata.desktop.sampling_risk import BAYESIAN_CHECKPOINT as size
+
+    b = np.ones(size*2)
+    c = np.full(len(b), .2)
+    order = Random(13).sample(range(len(b)), len(b))
+    c[order[0]] = 1.5
+    b[order[size:]] = 8.
+    for seed in (13, 42, 1024):
+        result = daily(b, c, seed=seed)
+        assert result["census"] and result["status"] == "checked"
+        assert result["risk"]["hard_blocks"] == 0
+        assert result["inspected"] == len(b)
+    # A true hard violation in the last date cannot be hidden by early success.
+    c[order[-1]] = 12.
+    blocked = daily(b, c, seed=13)
+    assert blocked["status"] == "failed" and blocked["risk"]["hard_blocks"] == 1
+
+
+def test_rain_preflight_uses_unscored_dates_only():
+    from types import SimpleNamespace
+    from ecodata.algorithms.rain_regimes import balance_daily_split
+
+    dates = np.arange(180)
+    split = dict(discovery=dates<80, honest_validation=(dates >= 80) & (dates < 150),
+                 confirmation=dates >= 150)
+    strong = (dates<47) | ((dates >= 80) & (dates < 103))
+    features = pd.DataFrame(dict(rain_probability=.8, rain_intensity=np.where(strong, 8., 2.),
+                                 rain_disagreement=0.))
+    budget = SimpleNamespace(min_leaf_samples=24, min_independent_units=3)
+    state = dict(strong_cut=5., disagreement_scale=1.)
+    result = balance_daily_split(state, features, dates, split, budget, 12)
+    assert result["rain_allocation"]["exchanges"] == [
+        dict(group="rain_strong", destination="validation", exchanged_dates=1)]
+    assert np.count_nonzero(result["discovery"] & strong) == 46
+    assert np.count_nonzero(result["honest_validation"] & strong) == 24
+    for name in split:
+        assert result[name].sum() == split[name].sum()
+    np.testing.assert_array_equal(result["confirmation"], split["confirmation"])
+    assert not np.any(result["discovery"] & result["honest_validation"])
+    features.loc[split["confirmation"], "rain_intensity"] = 99.
+    retry = balance_daily_split(state, features, dates, split, budget, 12)
+    np.testing.assert_array_equal(result["discovery"], retry["discovery"])
+    assert balance_daily_split(state, features, dates//2, split, budget, 12) is split
+    features.loc[:40,"rain_intensity"] = 1.
+    assert balance_daily_split(state, features, dates, split, budget, 12) is split

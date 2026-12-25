@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 
 if __package__:
     from .wrf_cycle import DAY
@@ -165,7 +166,8 @@ cd /case
 tar -cf /dev/vdd single fixed replacement
 """
 
-STEPS = {"single": ("wrf_d01.sh", SINGLE), "retro": ("wrf_retro.sh", RETRO),
+REVIEW = UPDATE.replace("single fixed replacement", "single fixed platform")
+STEPS = {"review": ("wrf_skin.sh", REVIEW), "single": ("wrf_d01.sh", SINGLE), "retro": ("wrf_retro.sh", RETRO),
          "update": ("wrf_skin.sh", UPDATE)}
 
 FINISH = """
@@ -178,13 +180,14 @@ exit "$rc"
 
 
 def seed(destination, source, mode):
-    if mode == "update":
+    if mode in ("review","update"):
+        third = "platform" if mode=="review" else "replacement"
         stamp = f"{DAY[:4]}-{DAY[4:6]}-{DAY[6:]}"
         names = {"geo_em.d01.nc", "namelist.input", "namelist.wps", "exits.txt"}
         names.update(f"met_em.d01.{stamp}_{hour}:00:00.nc" for hour in ("00", "03"))
         names.update(f"{exe}.{ext}" for exe in ("geogrid", "ungrib", "metgrid")
                      for ext in ("log", "console"))
-        allowed = {f"{arm}/{name}" for name in names for arm in ("single", "fixed", "replacement")}
+        allowed = {f"{arm}/{name}" for name in names for arm in ("single", "fixed", third)}
         with tarfile.open(source/"seed.tar", "r:") as src, tarfile.open(
                 destination, "x", format=tarfile.GNU_FORMAT) as dest:
             for item in src:
@@ -216,7 +219,7 @@ def seed(destination, source, mode):
                     tar.add(path, arcname=arm+"/"+name, recursive=False)
 
 
-def ensure_memory():
+def available_memory():
     class Status(ctypes.Structure):
         _fields_ = [("length", ctypes.c_ulong), ("usage", ctypes.c_ulong),
                     ("bytes", ctypes.c_ulonglong * 7)]
@@ -227,8 +230,15 @@ def ensure_memory():
         raise RuntimeError("memory check unavailable")
     physical, commit = (state.bytes[i] // 2**20 for i in (1, 3))
     print(f"Available physical {physical} MiB, commit {commit} MiB", flush=True)
-    if min(physical, commit) < 3072:
-        raise RuntimeError("insufficient resources for the guest")
+    return min(physical, commit)
+
+
+def ensure_memory(deadline=None):
+    while available_memory() < 3072:
+        wait = deadline - time.monotonic() if deadline is not None else 0
+        if wait <= 0:
+            raise RuntimeError("insufficient resources for the guest")
+        time.sleep(min(wait, 5))
 
 
 def disk(name, kind="raw", readonly=False):
@@ -237,13 +247,14 @@ def disk(name, kind="raw", readonly=False):
     return ["-drive", f"if=virtio,file={name},format={kind}" + (",readonly=on" if readonly else "")]
 
 
-def launch(root, mode, source, output):
+def launch(root, mode, source, output, *, wait_resources=0):
     packages = verify(root)
     if mode == "check":
         return
     if os.name != "nt":
         raise RuntimeError("requires x86-64 Windows with WHPX")
-    ensure_memory()
+    deadline = time.monotonic() + wait_resources
+    ensure_memory(deadline)
     output.mkdir(parents=True, exist_ok=False)
     if shutil.disk_usage(output).free < 6 * 1024**3:
         raise RuntimeError("less than 6 GiB free on output volume")
@@ -262,7 +273,7 @@ def launch(root, mode, source, output):
             target.write(b"\0" * (-target.tell() % 4))
             target.write(overlay(entries))
         with data.open("xb") as target:
-            target.truncate((96 if mode == "update" else 80) * 1024**2)
+            target.truncate((96 if mode in ("review","update") else 80) * 1024**2)
         # During ungrib, PFILE and FILE pairs coexist before the PFILE cleanup.
         scratch = "4096M" if mode == "single" else "768M"
         for name, size in [("scratch.qcow2", scratch), ("swap.qcow2", "1024M")]:
@@ -275,7 +286,7 @@ def launch(root, mode, source, output):
                 "console=ttyS0 rdinit=/wrf-init panic=1 nokaslr quiet",
                 *disk("scratch.qcow2", "qcow2"), *disk(root/"work.qcow2", "qcow2", True),
                 *disk("inputs.tar", readonly=True), *disk(data), *disk("swap.qcow2", "qcow2")]
-        ensure_memory()
+        ensure_memory(deadline)
         with log.open("x", encoding="utf8") as out:
             print("EDE_WRF_DAY", DAY, "mode", mode, "script SHA256", digest(script), file=out, flush=True)
             subprocess.run(args, cwd=private, check=True, timeout=850, stdin=subprocess.DEVNULL,
@@ -291,9 +302,13 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--wait-resources", type=int, default=0,
+                        help="wait up to this many seconds for existing memory checks (default 0)")
     options = parser.parse_args()
+    if options.wait_resources < 0:
+        parser.error("resource wait must be nonnegative")
     if options.mode != "check" and (options.source is None or options.output is None):
         parser.error("runs need source and fresh output paths")
     launch(options.root.resolve(strict=True), options.mode,
            options.source.resolve(strict=True) if options.source else None,
-           options.output.resolve() if options.output else None)
+           options.output.resolve() if options.output else None, wait_resources=options.wait_resources)

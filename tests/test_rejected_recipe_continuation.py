@@ -132,7 +132,7 @@ def test_no_reference_isolation_cannot_promote_even_a_better_candidate(tmp_path)
         assert not {"lat","lon"}.intersection(product.coords)
 
 
-def test_ready_continuation_does_not_skip_supplementary_recommendation(monkeypatch):
+def test_ready_continuation_stays_search_only_and_never_sends_holdout(monkeypatch):
     from PySide6.QtWidgets import QApplication
     from ecodata.desktop.__main__ import Window
     app=QApplication.instance() or QApplication([])
@@ -147,8 +147,8 @@ def test_ready_continuation_does_not_skip_supplementary_recommendation(monkeypat
     window.mock.setChecked(False)
     window.send_next_automatic_fallback()
     window.send_next_automatic_fallback()
-    assert calls==[(rows[0],dict(automatic=True))]
-    assert rows[0]["automatic_fallback_started"]
+    assert not calls and len(rows) == 2
+    assert not rows[0].get("automatic_fallback_started")
     assert selectable(rows[1]) and not allowed(rows[0])
     window.batch_timer.stop();window.close();app.processEvents()
 

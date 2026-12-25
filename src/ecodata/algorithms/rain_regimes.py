@@ -230,6 +230,54 @@ def auxiliary_deltas(state, bg, secondary):
             WET_ONLY: candidates[WET_ONLY]-a}
 
 
+def balance_daily_split(state, features, blocks, split, budget, seed):
+    """Allocate whole days before exposing any scores. Never touch the sealed panel.
+
+    Only a training-derived feature partition is allowed. Swap surplus dates
+    between unscored pools, preserving both sample sizes. A leaf with too few
+    dates in total remains unsupported; it cannot finance another leaf.
+    """
+    from .dynamic_regime_selection import _discovery_leaves
+    discovery = split["discovery"].copy()
+    validation = split["honest_validation"].copy()
+    panel = discovery | validation
+    if np.unique(np.asarray(blocks)[panel]).size != panel.sum():
+        return split
+    minimum = max(budget.min_leaf_samples, budget.min_independent_units)
+    tree = propose(state, features, panel, min_leaf_samples=2 * minimum)
+    if tree is None:
+        return split
+    groups = [(node.node_id, mask) for node, mask in _discovery_leaves(tree, features, panel)]
+    rng = np.random.default_rng(int(seed))
+    log = []
+    for label, group in groups:
+        for src, dst, destination in ((discovery, validation, "validation"),
+                                      (validation, discovery, "discovery")):
+            need = minimum - int((dst & group).sum())
+            if need <= 0 or int((src & group).sum()) < minimum + need:
+                continue
+            # Exchange whole dates with groups that retain the required support.
+            donors = []
+            for other, subset in groups:
+                if label == other:
+                    continue
+                rows = np.flatnonzero(dst & subset)
+                if len(rows) > minimum:
+                    donors.extend(rng.permutation(rows)[:len(rows)-minimum])
+            if len(donors) < need:
+                continue
+            move = rng.choice(np.flatnonzero(src & group), size=need, replace=False)
+            back = rng.choice(donors, size=need, replace=False)
+            src[move], dst[move] = False, True
+            src[back], dst[back] = True, False
+            log.append(dict(group=label, destination=destination, exchanged_dates=need))
+    if not log:
+        return split
+    return dict(split, discovery=discovery, honest_validation=validation,
+                rain_allocation=dict(exchanges=log, minimum=minimum, used_outcomes=False,
+                                     confirmation_unchanged=True))
+
+
 def propose(state, features, mask, *, min_leaf_samples=6):
     """Offer a depth-two partition, leaving candidate ranking to discovery.
 

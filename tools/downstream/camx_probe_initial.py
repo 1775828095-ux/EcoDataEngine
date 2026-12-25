@@ -75,6 +75,7 @@ def probe(run):
     audit = {"control_sha256": digest(control), "number_of_inputs": len(inputs),
              "chemistry": chemistry(Path(inputs["Chemistry_Parameters"]["path"]).parent),
              "completeness": report["completeness"], "candidate_created": False,
+             "initial_ozone": report["initial_ozone"],
              "registered_exe_exists": camx_runner.EXE.is_file(),
              "registered_pin_matches_native_run": camx_runner.PIN == receipt["sha256"]}
     with Dataset(original) as ds:

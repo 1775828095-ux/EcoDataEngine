@@ -1208,8 +1208,19 @@ def retry_bayesian_reviews(scan, approved, plan, rows, gated, *, mock, api_key, 
             candidate.update(final_verified_recommendation=True,
                              final_recommendation_origin=candidate["recommendation_origin"])
         rows[index] = candidate
-    if any(task.get('graph_protocol') for task in tasks.values()):
-        continue_rejected_search(rows,gated,after_revision=True)
+    # Review can replace a previously refused graph. Rebuild only its provisional
+    # search admissions, never the independent station or prepared-search rows.
+    revised = {row["task"] for row in rows if row.get("bayesian_revision_status")}
+    if revised:
+        rows[:] = [row for row in rows if not (
+            row["task"] in revised and row.get("id") == "legal_candidate_search"
+            and row.get("recommendation_origin") == "platform_search_continuation"
+            and not row.get("supplementary_evidence_exposed"))]
+        for task_id in revised:
+            execution = gated.get(tuple(task_id.split(":", 1)), {})
+            if execution.get("search_after_rejection", {}).get("protocol") == "rejected-recipe-search-v1":
+                execution.pop("search_after_rejection")
+    continue_rejected_search(rows, gated, after_revision=True)
     return receipts
 
 
@@ -1819,6 +1830,13 @@ def recommend_regime_plan(
     import numpy as np
     blocks = np.asarray(block_ids)
     splits = split_honest_blocks(blocks, seed=seed, confirmation_mask=confirmation_mask)
+    allocation_state = None
+    if (task_id == "paired_fusion" and refine_groups and rain_local_search is not None
+            and rain_state is not None and budget.max_depth >= 2 and initial_classification is None
+            and not api_key and not mock and on_request is None and confirmation_mask is not None):
+        from ecodata.algorithms.rain_regimes import balance_daily_split
+        allocation_state = rain_state
+        splits = balance_daily_split(allocation_state, X_obs[obs_cols], blocks, splits, budget, seed)
     discover = splits["discovery"]
     from ecodata.algorithms.group_racing import WindowPrediction
     reserve = None
@@ -2026,6 +2044,7 @@ def recommend_regime_plan(
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
         discovery_probes=np.setdiff1d(profile, sample),
         rain_local_search=rain_local_search,
+        rain_allocation_state=allocation_state,
         graph_trials=graph_trials,
     )
     if graph_trials is not None:

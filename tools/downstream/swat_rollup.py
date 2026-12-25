@@ -10,6 +10,7 @@ import numpy as np
 from swat_comparison import collect, monthly_chart
 from swat_expand import check_frozen, request_id, targets
 from swat_impact import exposure
+from swat_effects import joint_effects, write_diagnostics
 from swat_native import digest
 from swat_plot import ARMS, INK, MUTED, hydrographs, load_cases, plot_deltas
 from swat_weather import COHORTS
@@ -184,6 +185,7 @@ def audit(output, n=30):
                                   rtol=0,atol=1.e-9)
     pd.testing.assert_frame_equal(comparison_with_single(case_table(tables)),read("vs_single"),
                                   check_dtype=False,rtol=0,atol=1.e-9)
+    joint_effects(tables["metrics"], tables["exposure"], comparisons)
     return comparisons
 
 
@@ -255,6 +257,7 @@ def build(work, pilot, output, *, incomplete=False, plot=True):
         columns=["better","tie","worse"],fill_value=0)
     breakdown.to_csv(output/"by_exposure.csv",lineterminator="\n")
     audit(output,n)
+    write_diagnostics(output,output,work)
     print("HUC8", n, "eligible", routed.eligible.sum(), "runs",len(table["runs"]))
     print(totals.to_string(),breakdown.to_string(),sep="\n")
     if plot:
@@ -279,9 +282,14 @@ if __name__ == "__main__":
     parser.add_argument("--out",type=Path,required=True)
     parser.add_argument("--incomplete",action="store_true",help="Explicit partial checkpoint")
     parser.add_argument("--tables-only",action="store_true")
+    parser.add_argument("--diagnostics",type=Path,help="Write paired reports from --audit. Add --work for high flows.")
     args = parser.parse_args()
+    if args.diagnostics and not args.audit:
+        parser.error("--diagnostics requires --audit")
     if args.audit:
         records = audit(args.out)
+        if args.diagnostics:
+            write_diagnostics(args.out,args.diagnostics,args.work)
         print(pd.crosstab([records.control,records.rain_class],records.rmse_class))
     elif args.work is None:
         parser.error("--work is required when rebuilding summaries")
