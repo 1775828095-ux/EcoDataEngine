@@ -123,9 +123,13 @@ def run(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--frames", type=int, default=SHAPE[0])
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--size", type=int, choices=BLOCKS, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.frames < 1:
+        parser.error("Expected a positive number of frames")
+    SHAPE = (args.frames, *SHAPE[1:])
     if args.worker and args.size:
         deploy(args.worker, args.size)
     elif args.output:

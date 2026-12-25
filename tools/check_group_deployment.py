@@ -86,7 +86,7 @@ def learn_grid_rule():
     return report
 
 
-def stream(work, count, learned=False):
+def stream(work, count, learned=False, block_frames=4):
     paths = []
     plane = np.indices((512,512)).sum(0).astype("f4")
     plane[:,::61] += 50.
@@ -115,7 +115,7 @@ def stream(work, count, learned=False):
                      confirmation_rows=report["three_way_confirmation"]["equal_sample_count"])
     graph = dict(_graph(0,False),regime=rule,environment=dict(variable="PM10",unit="ug/m3"),
                  branches={"a":_graph(0,False),"blend":_graph(0,False,.75)})
-    r = stream_frozen_graph(paths,"pm",graph,work/"result.nc",block_frames=4)
+    r = stream_frozen_graph(paths,"pm",graph,work/"result.nc",block_frames=block_frames)
     # Independent full-frame finite differences, no calls to the router.
     jumps = np.abs(np.diff(plane,axis=1))>20
     affected = np.pad(jumps,((0,0),(0,1))) | np.pad(jumps,((0,0),(1,0)))
@@ -138,7 +138,8 @@ def stream(work, count, learned=False):
     mem = psutil.Process().memory_info()
     return dict(frames=count, oracle="exact_routing_2ulp" if learned else "exact",
                 max_absolute_difference=max_error, peak_working_set_bytes=getattr(mem,"peak_wset",None),
-                learning=audit, input_file_bytes=r["input_file_bytes"],
+                learning=audit, blocks=r["blocks"], block_frames=r["block_frames"],
+                output_file_bytes=r["output_file_bytes"], input_file_bytes=r["input_file_bytes"],
                 **{k:r[k] for k in ("assignment_counts","values_read_back","sha256_numeric","wall_seconds")})
 
 
@@ -146,11 +147,12 @@ if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--frames",type=int)
+    parser.add_argument("--block-frames",type=int,default=4)
     parser.add_argument("--learn",action="store_true")
     args = parser.parse_args()
     if args.frames:
         with TemporaryDirectory() as folder:
-            report = stream(Path(folder),args.frames,args.learn)
+            report = stream(Path(folder),args.frames,args.learn,args.block_frames)
     else:
         report = dict(routes=routes(),mechanism=[stress(s) for s in (False,True)])
     print(report)

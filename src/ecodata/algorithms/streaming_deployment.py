@@ -5,6 +5,8 @@ does not certify temporal, spatial-neighbourhood or learned operations as separa
 """
 from pathlib import Path
 from time import perf_counter
+import os
+from tempfile import TemporaryDirectory
 import hashlib
 import json
 
@@ -22,12 +24,40 @@ TIME_SEPARABLE = frozenset({
 })
 
 
+def _gradient_partition(tree, frames):
+    """Evaluate a single spatial split without building unused per-pixel features."""
+    import pandas as pd
+    from .dynamic_regime_selection import evaluate_condition
+
+    if (not tree.condition or tree.condition.feature != "spatial_gradient"
+            or any(node is None or node.condition is not None for node in (tree.left, tree.right))
+            or frames[0].ndim not in (2, 3) or frames[0].shape != frames[1].shape):
+        return None
+    # Each edge is shared by its two endpoints. Do not cross time boundaries.
+    # A cell with either input missing will be masked out by the caller.
+    gradient = np.zeros(frames[0].shape, dtype=float)
+    for frame in frames:
+        values = np.asarray(frame, dtype=float)
+        for axis in (-1, -2):
+            lines = np.swapaxes(values, axis, -1)
+            dest = np.swapaxes(gradient, axis, -1)
+            with np.errstate(invalid="ignore"):
+                jump = np.abs(np.diff(lines, axis=-1))
+            jump[~(np.isfinite(lines[..., :-1]) & np.isfinite(lines[..., 1:]))] = 0
+            np.maximum(dest[..., :-1], jump, out=dest[..., :-1])
+            np.maximum(dest[..., 1:], jump, out=dest[..., 1:])
+    features = pd.DataFrame({"spatial_gradient": gradient.ravel()}, copy=False)
+    return evaluate_condition(features, tree.condition)
+
+
 def predict_frozen(context, registry, graph, *, counts=None, extra=None):
     """Run the same pointwise decision on a selection panel or a full native slab."""
     variable = context.variable
     dims = context.sources[0].dataset[variable].dims
     def run(g):
-        result, _ = Executor(context,registry).execute(g['records'],g['key'])
+        executor = Executor(context, registry)
+        executor.engine.single_use = True
+        result, _ = executor.execute(g['records'], g['key'])
         return np.asarray(result[variable].transpose(*dims))
     if 'regime' not in graph:
         return run(graph)
@@ -42,12 +72,27 @@ def predict_frozen(context, registry, graph, *, counts=None, extra=None):
     from .spatial_fusion_task import blend_fields
     if valid.any():
         # Bound feature-frame memory independently of the NetCDF slab size.
-        indices = np.flatnonzero(valid)
-        cache = {}
+        cache = {key: out.copy() for key, spec in graph["branches"].items()
+                 if spec["key"] == graph["key"] and spec["records"] == graph["records"]}
         def branch(key):
             if key not in cache:
                 cache[key] = run(graph["branches"][key])
             return cache[key]
+        if (not recipes and extra is None and graph.get("environment")
+                and set(graph["environment"]) == {"variable", "unit"}):
+            frames = [s.dataset[variable].values for s in context.sources]
+            left = _gradient_partition(tree, frames)
+            if left is not None:
+                for node, selected in ((tree.left, left), (tree.right, ~left)):
+                    use = valid & selected
+                    n = int(np.count_nonzero(use))
+                    if n:
+                        key = node.candidate_id
+                        np.copyto(out, branch(key), where=use.reshape(out.shape), casting="unsafe")
+                        if counts is not None:
+                            counts[key] = counts.get(key, 0) + n
+                return out
+        indices = np.flatnonzero(valid)
         for start in range(0,len(indices),65536):
             ix = indices[start:start+65536]
             features = extra(ix) if extra else {}
@@ -126,15 +171,50 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
             raise ValueError("Invalid frozen group combination")
     counts = {}
     output = Path(output)
-    if output.exists():
-        raise ValueError('Output already exists')
+    evidence = output.with_suffix('.receipt.json')
+    if output.exists() or evidence.exists():
+        raise ValueError('Output or receipt already exists')
     output.parent.mkdir(parents=True, exist_ok=True)
+    # A cancel or a failed readback must not leave a product at its final path.
+    with TemporaryDirectory(dir=output.parent, prefix=".frozen-") as folder:
+        staged = Path(folder) / "data.nc"
+        receipt = _write_blocks(tuple(paths), variable, graph, staged, block_frames,
+                                model_constraints, registry, progress, counts)
+        receipt["output"] = str(output)
+        record = Path(folder) / "receipt.json"
+        record.write_text(json.dumps(receipt, indent=2), encoding="utf8")
+        # No overwrite, even if another process finishes the same target first.
+        _publish(staged, output)
+        try:
+            _publish(record, evidence)
+        except BaseException:
+            output.unlink(missing_ok=True)
+            raise
+        return receipt
+
+
+def _publish(staged, target):
+    if os.name == "nt":  # Windows rename fails if target already exists.
+        staged.rename(target)
+    else:
+        os.link(staged, target)
+
+
+def _axis_metadata(coord):
+    units = str(getattr(coord, "units", "")).strip()
+    calendar = str(getattr(coord, "calendar", "standard")).strip().lower()
+    return units, "standard" if calendar == "gregorian" else calendar
+
+
+def _write_blocks(paths, variable, graph, output, block_frames, model_constraints,
+                  registry, progress, counts):
     inputs = []
     start = perf_counter()
     total = finite = blocks = 0
     digest = hashlib.sha256()
     try:
-        inputs = [netCDF4.Dataset(str(p)) for p in paths]
+        for path in paths:
+            inputs.append(netCDF4.Dataset(str(path)))
         for ds in inputs:
             ds.set_auto_maskandscale(True)
         ref = inputs[0]
@@ -147,11 +227,17 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
         dims, shape = arr.dimensions, arr.shape
         if not dims or dims[0] != 'time' or any(d not in ref.variables for d in dims):
             raise ValueError('Explicit leading time and named dimension coordinates required')
+        if graph.get("regime") and graph.get("environment") and len(dims) != 3:
+            raise ValueError("Environmental routing requires time and two spatial dimensions")
         for ds in inputs:
             other = ds.variables[variable]
             if other.dimensions != dims or other.shape != shape:
                 raise ValueError('Sources must already have equal dimensions and shapes')
             for d in dims:
+                if d not in ds.variables or ds.variables[d].dimensions != (d,):
+                    raise ValueError("Missing or ambiguous coordinate " + d)
+                if _axis_metadata(ref.variables[d]) != _axis_metadata(ds.variables[d]):
+                    raise ValueError("Conflicting coordinate units or calendar for " + d)
                 axis = ds.variables[d][:]
                 if np.ma.is_masked(axis) or not np.array_equal(ref.variables[d][:], axis):
                     raise ValueError('Sources must already have identical coordinate arrays')
@@ -215,7 +301,6 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
             values_read_back=total,finite_values=finite,sha256_numeric=digest.hexdigest(),
             wall_seconds=perf_counter()-start,input_file_bytes=sum(Path(p).stat().st_size for p in paths),
             output_file_bytes=output.stat().st_size,output=str(output))
-        output.with_suffix('.receipt.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
         return receipt
     finally:
         for ds in inputs:
