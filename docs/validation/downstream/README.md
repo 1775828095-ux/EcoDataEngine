@@ -1,6 +1,32 @@
 # 下游实测验证 · 流量、近地层气象和臭氧
 
-## 新一轮复核
+## 本轮补充核验
+
+[论文观点与证据缺口](../environment_review/论文证据清单.md) · [界面登记与求解日志](inspection/README.md) · [复现工具](../../../tools/downstream/)
+
+| 模型 | 比较单位 | 平台实际交付相对单源 | 解释与限制 |
+|---|---|---|---|
+| [SWAT+](swat/calendar/README.md) | 30 个不同流域，2014 年有 26 个可评分，2019 年有 30 个 | 日流量 RMSE 在 2014 年有 8 个改善、14 个持平、4 个退化，在 2019 年有 11 个改善、17 个持平、2 个退化 | [2014 洪峰](swat/calendar/2014/peaks.csv)与[2019 洪峰](swat/calendar/2019/peaks.csv)显示全年误差下降的 19 个流域年中，11 个洪峰误差增加。[2020 年迁移](swat/calendar/2020/transfer.csv)仅核验降水 |
+| [WRF](wrf/trial_extra.md) | 本轮 5 个新起报中有 3 个完成，2 个未通过海温版本预检。[旧 3 例](wrf/trial.md)单列 | 6 个已评分过程均保留 GFS，近地气温和风速持平 | 新例对固定各半，气温 2 个改善、1 个退化，风速 1 个改善、2 个退化。试用候选已实际送入模型，见[分层结果](wrf/trial_combined_summary.csv) |
+| [CAMx](camx/restart_experiment.md) | 2016 年同一过程的下一小时，237 个留出站 | 默认回退，O₃ RMSE 同原场 13.29187 ppb，比固定各半高 0.90649 ppb | [四种输入与默认值](camx/restart_metrics.csv)中，试用候选为 12.10345 ppb，75 站绝对误差增加。只在离线脚本完成，得州 2019 未运行 |
+
+## 修复范围与版本
+
+基线为本机工作树 `e8c8695`，含队友 `main@624a36f`。以下为本地协作分支的分项提交。原生工程、模型安装、完整日志和原始资料留在本机。新一轮复算目录为 `D:/Codex/EcoDataEngine-7/outputs/collab-followup`。没有修改论文、线上推荐额度、评分或风险门槛。
+
+| 提交 | 问题和处理 | 验证依据 |
+|---|---|---|
+| `565e0a4` | SWAT+ 无有效雨量参照曾被当作持平。区分缺参照，回验冻结归档 | 55 项定向测试。280 条方案记录对应 253 次不同原生求解，降水回读最大差 0 mm。没有重复启动已成功的运行 |
+| `1e91fa2` | CAMx 首时初值单位与时间对应未确认。另开有收支证据的重启研究 | 78 项测试。四种不同输入、两小时连续积分均完成，默认复用相同的原场。详见[数值告警与限制](camx/restart_experiment.md) |
+| `23cd29f` | 分组合并可能恢复被否决的父方案。修正相同替代结果合并和嵌套回退 | [原版与修复版的 PM10 对照](../environment_review/air_transfer.md)，复核前后通过全部配对统计检查 |
+| `84cd806` | 分块中断后遗留半成品，旧回执可能被覆盖，时间标签可能误配 | [36 GiB 核验](../environment_review/grid_transfer.md)及移动场三种块长对照，见[故障测试](../../../tests/test_frozen_publication.py) |
+| `fe2e91e` | WRF 已冻结海温候选未执行，无法比较未采用的输入 | 69 项测试。新增 18 对 REAL、WRF 求解，按过程计数，见[逐例记录](wrf/trial_extra.md) |
+
+分组、分块和数值图执行回归共 128 项通过、1 项未通过。`tests/test_numerical_dag.py::test_existing_pool_not_expanded` 依赖历史文件 `output/capability_final_acceptance/frozen_generic_pool.json`。本机和队友主分支均缺该清单，上游验收记录也缺失，没有用当前算法注册表反推历史的 34 项。GOLEM 0.5.0 在隔离目录运行，图端口绑定测试已过。xarray 加载可选的 pseudonetcdf 时出现警告，已用可用的 NetCDF 后端回读数据。
+
+下文按时间保留早期记录。各批次有重合，不能把不同年份的同一流域或同一起报的不同方案累加为独立案例。
+
+## 前期复核
 
 - [SWAT+ 跨年核验](swat/calendar/README.md)覆盖同一批 30 个流域。2019 年获准增强的分区由 35 个增加到 45 个，32 个实际使用了当日第二源。2014 年单独检验留出时段，2020 年只做冻结规则迁移。各年份的降水验证和原生流量验证分别列出。
 - [WRF 平台海温复核约定](wrf/platform_protocol.md)列出独立的开发、确认和下游评价时段。[历史决策](wrf/platform_review.json)记录了海温权重选择和最终回退依据。
