@@ -94,7 +94,7 @@ def check_plan(completed, final):
         require(len(completed) == len(expected) == plan.TARGET, "Incomplete W23 expansion")
 
 
-def audit(folder, *, final=False, coverage=None):
+def audit(folder, *, final=False, coverage=None, changes=None):
     days, results = set(), defaultdict(list)
     for batch in ("trial", "trial_extra", "expand"):
         runs = json.loads((folder / f"{batch}_runs.json").read_text(encoding="utf8"))
@@ -114,6 +114,12 @@ def audit(folder, *, final=False, coverage=None):
                 coverage.append(dict(cycle=day, role=info["role"], native_complete=1, adopted=int(info["adopted"]),
                                      complete_six=int(len(matched) == len(SITES)), passed=len(matched),
                                      missing="|".join(sorted(set(SITES)-matched)), buoys=info["buoy_count"]))
+            if changes is not None:
+                differences = {}
+                for u in ("K", "C", "m_s"):
+                    a, b = (table[arm]["rmse_"+u] for arm in ("trial", "single"))
+                    differences["delta_"+u] = Decimal(a)-Decimal(b) if a and b else ""
+                changes.append(dict(cycle=day, role=info["role"], **differences))
             for arm in ("platform", "trial"):
                 for ref in ("single", "fixed"):
                     for metric in ("rmse_C","rmse_m_s","rmse_K"):
@@ -133,12 +139,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--folder", type=Path, default=FOLDER)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--changes", type=Path, help="Write paired trial-minus-GFS deltas by cycle")
     parser.add_argument("--coverage", type=Path, required=True)
     parser.add_argument("--final", action="store_true", help="Require the exact 24 predeclared cycles plus six earlier ones")
     options = parser.parse_args()
-    coverage = []
-    rows = list(audit(options.folder, final=options.final, coverage=coverage))
-    for dest, data in ((options.output, rows), (options.coverage, coverage)):
+    coverage, changes = [], []
+    rows = list(audit(options.folder, final=options.final, coverage=coverage, changes=changes))
+    for dest, data in ((options.output, rows), (options.coverage, coverage), (options.changes, changes)):
+        if dest is None:
+            continue
         with dest.open("w", encoding="utf8", newline="") as out:
             writer = csv.DictWriter(out, fieldnames=data[0], lineterminator="\n")
             writer.writeheader()

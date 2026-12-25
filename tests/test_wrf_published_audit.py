@@ -7,10 +7,13 @@ from tools.downstream import wrf_published_audit as audit
 
 
 def test_all_published_scores_and_site_coverage_can_be_recomputed():
-    coverage = []
-    results = list(audit.audit(audit.FOLDER, coverage=coverage))
+    coverage, changes = [], []
+    results = list(audit.audit(audit.FOLDER, final=True, coverage=coverage, changes=changes))
     assert len(results) == 24
-    assert 9 <= len(coverage) <= 30
+    assert len(coverage) == len(changes) == 30
+    assert sum(r["role"] == "new_weather_process" for r in changes) == 27
+    assert sum(r["complete_six"] for r in coverage) == 30
+    assert sum(r["passed"] for r in coverage) == 180
     assert all(item["passed"] + len(list(filter(None,item["missing"].split("|")))) == 6 for item in coverage)
     for item in results:
         assert item["scored"] + item["missing"] == sum(c["role"] == item["role"] for c in coverage)
