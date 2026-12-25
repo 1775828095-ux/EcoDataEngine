@@ -1,6 +1,16 @@
 # 下游实测验证 · 流量、近地层气象和臭氧
 
-## 本轮补充核验
+## 追加验证
+
+| 记录 | 可以核实的内容 |
+|---|---|
+| [SWAT+ 六站 2015 年](swat/calendar/2015/README.md) | 30 次新增原生求解，1,843 有效站日。交付相对单源 2 改善、4 退化，相对固定 3 改善、3 退化。工程校准期数据，只作诊断，不加入独立样本。[132 个工程](swat/calendar/2020/forcing.md)均缺 2020 年有效沉降记录 |
+| [WRF 新天气过程](wrf/expand.md) | 先取 3 例，加原 6 例共 9 例。新增 3 例默认保留 GFS。可用[独立核查脚本](../../../tools/downstream/wrf_published_audit.py)逐站重算，核对[有效站数](wrf/paired_coverage.csv)及[相对两种对照的差值](wrf/paired_effects.csv) |
+| [CAMx 48 小时基线与峰值](camx/reference48.md) | 138 个完整留站，6,624 个站时，日峰值 MAE 10.3059 ppb。12 km 格点不合规，未评分。双网格官方结果只说明基线误差，不说明本地订正收益 |
+| [PM10 跨年复核](../environment_review/air_2025/README.md) | 与本系列前两批无重合的 48 站。常规交付未变，差值特征试验仅 1 个目标站通过，剔除该站后总体收益消失 |
+| [大网格中断续算](../environment_review/grid_transfer.md) | 恢复 99 块、发现 1 块损坏并补算，全部 135,334,401 个值与独立进程从头执行相同 |
+
+## 前一阶段核验
 
 [论文观点与证据缺口](../environment_review/论文证据清单.md) · [界面登记与求解日志](inspection/README.md) · [复现工具](../../../tools/downstream/)
 

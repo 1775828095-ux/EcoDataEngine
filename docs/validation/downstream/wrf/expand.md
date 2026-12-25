@@ -49,3 +49,16 @@
 - **网络与缓存。** 首例用原 [GFS 脚本](../../../../tools/downstream/wrf_gfs.py)按 342 条报文和两份索引下载。新[下载器](../../../../tools/downstream/wrf_expand_fetch.py)只合并相邻且同属清单的报文范围，单块最大 7,000,000 字节，3 个线程，每请求最多尝试 3 次。逐报文检查循环、时效、区域网格、长度与散列。工作根 `requests.jsonl` 在请求前累计扣账，跨重启对该下载器累计限制为 4,800 次、9 GiB 预留量。先期海温筛查与原首例下载单独核算，未纳入此账本。首批后两例预取的索引和数据块已包括在该账本，累计预留 292 次、544,975,100 字节。
 - **新环境。** 准备 [WRF 便携环境](portable.md) 和原六站、NDBC 2023 归档后，新建资料根 `$fresh`。将 Python 缓存、TEMP、TMP 和 TMPDIR 指向该盘，使用 `& $python -B tools/downstream/wrf_expansion.py $fresh "$fresh/recheck.json"` 重取原候选海温。该命令不覆盖仓库来源记录。对通过预检的日期要求原始散列匹配，缺失或版本变更即停止。再运行 `& ./tools/downstream/wrf_expand.ps1 -Root $fresh -Until 3`。其他本机路径可用 `-Weather`、`-Buoys` 和 `-Python` 指定。正式评分仍以仓库中冻结的时间筛查记录为准。旧资料不可取得时应另立版本。
 - **结果复核。** [汇总脚本](../../../../tools/downstream/wrf_expand_report.py)逐条验证六站配对、浮标来源、求解证据和日期顺序。测试入口为 `tests/test_downstream_wrf_expansion.py`。逐对 CSV 足以复算给定观测上的 RMSE，原生求解与输入传递另查本机归档。
+
+
+## 从仓库复核四路数据
+
+[完整性与采用状态](paired_coverage.csv)逐起报列出原生完成、六站是否齐全、缺站编号和浮标数。[分角色汇总](paired_effects.csv)区分旧三例配对诊断和新天气过程，按过程等权。首批 9 个天气过程的 54 个通过码站时均为四路共用，不能将 216 条配对计算为 216 个独立站时。
+
+从仓库根目录运行以下命令。脚本逐一核对原生退出记录、海温版本先于起报、气象站和浮标的匹配时限、站点清单、距离、四路共同观测、回退后气象站估计及浮标海温是否与原始方案一致，并复算每路 RMSE。缺站沿用原口径单列，保持已有评分。此命令只读已发布表格。原生大文件的字节核对仍需本机归档。
+
+```powershell
+python -B tools/downstream/wrf_published_audit.py --output "$Work/effects.csv" --coverage "$Work/coverage.csv"
+```
+
+阶段快照允许第三批只完成在先确定的连续一部分。结项时需追加 `--final`，此时必须是筛查合格序列的前 24 个日期，并与前两批合计恰好 30 个不重复过程。
