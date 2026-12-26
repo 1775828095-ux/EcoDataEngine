@@ -52,6 +52,39 @@ def _local_risk(candidate, baseline, truth, blocks, limit, *, rain_local_search=
                 severe_blocks=violations, rmse=float(overall), baseline_rmse=float(ref))
 
 
+def _peak_bounded_share(base, alternate, truth, blocks, limit, population_rmse):
+    """Fit the alternate share on discovery only, under the existing block guard.
+
+    With residual e and shift d, each block imposes A*t² + 2*B*t <= C.
+    The source t=0 is feasible. Intersect the upper roots with the
+    unconstrained least-squares optimum. No validation or probe rows here.
+    """
+    e = np.asarray(base, float) - truth
+    d = np.asarray(alternate, float) - base
+    if not (np.isfinite(d).all() and np.isfinite(e).all() and e.size):
+        return 0.
+    _, idx = np.unique(blocks, return_inverse=True)
+    counts = np.bincount(idx)
+    a = np.bincount(idx, weights=d*d)
+    b = np.bincount(idx, weights=e*d)
+    if a.sum() <= 0 or b.sum() >= 0:
+        return 0.
+    sq = np.bincount(idx, weights=e*e)
+    errors = np.sqrt(sq / counts)
+    ceiling = errors + limit * np.maximum(errors, min(population_rmse, np.sqrt(sq.sum()/len(e))))
+    slack = np.maximum(0., counts * ceiling**2 - sq)
+    moving = a > 0
+    a, b, slack = a[moving], b[moving], slack[moving]
+    root = np.sqrt(b*b + a*slack)
+    # Rationalize the positive-b branch to avoid subtracting nearly equal roots.
+    caps = (root - b) / a
+    positive = b > 0
+    caps[positive] = slack[positive] / (root[positive] + b[positive])
+    # Stay inside the feasible interval; the normal risk check runs again
+    # after blending (including any independent veto probes).
+    return float(min(1., -b.sum()/a.sum(), caps.min() * (1. - 1.e-10)))
+
+
 def _improves(candidate, previous, ref, blocks, margin, win_fraction, log):
     old_sq = (previous-ref)**2
     new_sq = (candidate-ref)**2
@@ -177,7 +210,7 @@ def optimize(tree, features, preds, truth, blocks, discovery, validation, base, 
 
 def _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin,
               win_fraction, *, peak_limit, substitute, allow_rollback,
-              rain_local_search=None, discovery_probes=None, graph_trials=None):
+              rain_local_search=None, discovery_probes=None, graph_trials=None, bounded_pollutant=False):
     """Private switches isolate repair actions in offline comparisons only."""
     from .dynamic_regime_selection import evaluate_condition, _best_candidate_on_mask, _policy_predictions
     original = list(preds)
@@ -199,6 +232,12 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
         if probes.shape != discovery.shape or (probes & validation).any():
             raise ValueError("Risk probes must stay inside discovery blocks")
         probes = probes & ~discovery
+
+    # The population guard can be tighter than one noisy group's guard.
+    # Both scales must come exclusively from the original discovery panel.
+    pollutant = bounded_pollutant and not rain and "pollutant_level" in features and peak_limit is not None
+    population_rmse = (float(np.sqrt(np.mean((preds[base][discovery] - truth[discovery])**2)))
+                       if pollutant and discovery.any() else None)
 
     def risk_on(values, mask):
         return _local_risk(values, preds[base][mask], truth[mask], blocks[mask], peak_limit,
@@ -360,11 +399,20 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 if norm <= 0 or not np.isfinite(norm):
                     continue
                 w = float((truth[train]-b)@diff/norm)
+                constrained = repair and anchor == base and population_rmse is not None
+                raw = w
+                if constrained:
+                    # The unconstrained optimum may be the unsafe endpoint.
+                    # Search a smaller feasible change before giving up the leaf.
+                    w = 1. - _peak_bounded_share(
+                        a, b, truth[train], blocks[train], peak_limit, population_rmse)
                 if not 0 < w < 1:
                     continue
                 err = float(np.sqrt(np.mean((blend_fields(a,b,w)-truth[train])**2)))
                 spec = dict(operation="spatial.blend",parents=[anchor,other],weight=w)
                 entry["rounds"].append(dict(**spec,rmse=err))
+                if constrained and abs(raw - w) > 1.e-8:
+                    entry["rounds"][-1].update(peak_constrained=True, unconstrained_weight=raw)
                 if err < incumbent*(1-margin):
                     if repair:
                         screened = (blend_fields(preds[anchor][screen], preds[other][screen], w)

@@ -31,13 +31,14 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def read_texas(archive: Path):
+def read_texas(archive: Path, *, year=2019):
     """Read just the Texas rows into memory.  Refuse partial or ambiguous archives."""
+    member = f"hourly_44201_{year}.csv"
     chunks, total = [], 0
     with ZipFile(archive) as z:
-        if z.namelist() != [ARCHIVE + ".csv"]:
-            raise ValueError("Expected the single original EPA 2019 hourly O3 CSV")
-        with z.open(ARCHIVE + ".csv") as stream:
+        if z.namelist() != [member]:
+            raise ValueError(f"Expected the single original EPA {year} hourly O3 CSV")
+        with z.open(member) as stream:
             for block in pd.read_csv(stream, usecols=COLUMNS, dtype=str, keep_default_na=False,
                                      chunksize=100_000, encoding="latin1"):
                 total += len(block)
@@ -49,7 +50,7 @@ def read_texas(archive: Path):
     return pd.concat(chunks, ignore_index=True), total
 
 
-def clean(frame):
+def clean(frame, *, year=2019):
     """Conservative, predeclared POC and QC filter. Never average colocated records."""
     valid = (
         frame["State Code"].eq("48") & frame["County Code"].str.fullmatch(r"\d{3}") &
@@ -69,7 +70,7 @@ def clean(frame):
         "o3_ppb": pd.to_numeric(d["Sample Measurement"], errors="coerce") * 1000,
     })
     finite = np.isfinite(out["o3_ppb"]) & out.latitude.between(25, 37) & out.longitude.between(-107, -93)
-    out = out.loc[finite & (out.start_utc.dt.minute == 0) & (out.start_utc.dt.year == 2019)].copy()
+    out = out.loc[finite & (out.start_utc.dt.minute == 0) & (out.start_utc.dt.year == year)].copy()
     out["end_utc"] = out.start_utc + ONE_HOUR
     out = out.drop_duplicates(KEY, keep=False)
     meta = out[["site", "latitude", "longitude", "datum"]].drop_duplicates()
