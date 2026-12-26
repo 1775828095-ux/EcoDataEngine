@@ -22,9 +22,9 @@ BEGIN = aqs.START + aqs.HOUR
 CHEM = "CB6r5 + PM (CF3,SOAP3_COMPLX,EQSAM)"
 
 
-def read_hour(path, sites, continuous):
+def read_hour(path, sites, continuous, *, extended=False):
     with xr.open_dataset(path, decode_times=False) as ds:
-        start, count = (0, 2) if continuous else (1, 1)
+        start, count = (0, 2) if continuous else (1, 12 if extended else 1)
         expected = dict(GDNAM="CAMx v7.40", FILEDESC="AVERAGE", CAMx_NAME="AVERAGE",
                         CHEMISTRY=CHEM, ITZON=0, GRID_ID=1, SDATE=2016162, STIME=start*10000,
                         TSTEP=10000, NSTEPS=count)
@@ -63,7 +63,7 @@ def locked_review(work):
     return decision
 
 
-def verify_arm(folder, arm, decision, sites, receipt):
+def verify_arm(folder, arm, decision, sites, receipt, *, extended=False):
     record = json.loads((folder / "run.json").read_bytes())
     continuous = arm == "continuous"
     if (record["arm"] != arm or not record["completed"] or record["exit_code"] != 0
@@ -72,6 +72,9 @@ def verify_arm(folder, arm, decision, sites, receipt):
             or digest(folder / native.DAY / "CAMx.in") != record["control_sha256"]
             or digest(folder / native.DAY / "stdout.log") != record["stdout_sha256"]):
         raise ValueError("Missing or changed native execution " + arm)
+    if extended and (continuous or record.get("window_sha256") != native.WINDOW_SHA
+                     or record.get("end_utc") != 13):
+        raise ValueError("Wrong extended window")
     expected = {key: item["sha256"] for key, item in receipt["days"][0]["inputs"].items()}
     if not continuous:
         expected.pop("Initial_Conditions")
@@ -91,15 +94,19 @@ def verify_arm(folder, arm, decision, sites, receipt):
     if ("END SIMULATION" not in log or "16/06/10 02:00:00" not in log or
             (not continuous and "Master grid Restart file" not in log)):
         raise ValueError("Missing native completion evidence")
-    budget, = [line.split() for line in paths["mass"].read_text(encoding="ascii").splitlines()
-               if line.split()[:4] == ["O3", "1", "16/06/10", "02:00:00"]]
+    budgets = [line.split() for line in paths["mass"].read_text(encoding="ascii").splitlines()
+               if line.split()[:3] == ["O3", "1", "16/06/10"]]
+    if extended:
+        if "16/06/10 13:00:00" not in log or [r[3] for r in budgets] != [f"{i:02d}:00:00" for i in range(2, 14)]:
+            raise ValueError("Incomplete hourly ozone mass ledger")
+    budget, = [r for r in budgets if r[3] == "02:00:00"]
     if not continuous and f"{record['restart_mol']:.4E}" != budget[4]:
         raise ValueError("Native starting mass differs from the submitted field")
-    data, grid = read_hour(paths["avrg.grd01.nc"], sites, continuous)
+    data, grid = read_hour(paths["avrg.grd01.nc"], sites, continuous, extended=extended)
     info = {k: record[k] for k in ("exit_code", "started_utc", "finished_utc", "files", "stdout_sha256",
                                   "control_sha256", "min_free_ram_and_commit_mib")}
     info.update(receipt_sha256=digest(folder / "run.json"), initial_native_mol=budget[4],
-                final_native_mol=budget[5], min_ppb=float(data[-1].min()), max_ppb=float(data[-1].max()))
+                final_native_mol=budgets[-1][5], min_ppb=float(data[-1].min()), max_ppb=float(data[-1].max()))
     return data, grid, info
 
 

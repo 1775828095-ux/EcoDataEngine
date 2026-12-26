@@ -88,7 +88,14 @@ def build_control(root, folder, restart):
     return text, files
 
 
-def solve(root, out, arm):
+WINDOW_SHA = "701feabd4f00f4d95f11703e888eacdce359e63ebab0e58c1aea4f10535b08fa"
+
+
+def solve(root, out, arm, *, extended=False):
+    if extended:
+        plan = PLAN.parents[1] / "followup/camx_window.md"
+        if arm not in ARMS[:4] or hashlib.sha256(plan.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != WINDOW_SHA:
+            raise ValueError("Changed window or unexpected arm")
     root, out = root.resolve(), out.resolve()
     run, receipt = source(root)
     exe = root / "src.v7.40" / public.EXE
@@ -128,6 +135,12 @@ def solve(root, out, arm):
             _, mass, _, _ = native_state(root, restart)
             report.update(restart_mol=mass, restart_sha256=expected)
         control, report["inputs"] = build_control(root, folder, restart)
+        end = 13 if extended else 2
+        if extended:
+            if control.count("2016,06,10,0200,") != 1:
+                raise ValueError("Unexpected restart end time")
+            control = control.replace("2016,06,10,0200,", "2016,06,10,1300,")
+            report.update(window_sha256=WINDOW_SHA, end_utc=end)
         cfg = folder / "CAMx.in"
         cfg.write_text(control, encoding="ascii", newline="\n")
         report["control_sha256"] = digest(cfg)
@@ -139,7 +152,7 @@ def solve(root, out, arm):
             time.sleep(5)
         public.execute(exe, folder, env, report, True)
         log = (out / "outputs" / (PREFIX + "out")).read_text(encoding="ascii", errors="replace")
-        if ("END SIMULATION" not in log or "Date/time: 16/06/10 02:00:00" not in log
+        if ("END SIMULATION" not in log or f"Date/time: 16/06/10 {end:02d}:00:00" not in log
                 or "CB6R5" not in log or "Diagnostic Initialization Test Complete" in log
                 or any(item["path"] not in log for item in report["inputs"].values())):
             raise ValueError("Incomplete execution or missing input in native log")
@@ -162,5 +175,6 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("work", type=Path)
     cli.add_argument("arm", choices=(*ARMS, "continuous"))
+    cli.add_argument("--extended", action="store_true", help="Run the frozen 01–13 UTC window")
     args = cli.parse_args()
-    solve(args.root, args.work / args.arm, args.arm)
+    solve(args.root, args.work / args.arm, args.arm, extended=args.extended)
