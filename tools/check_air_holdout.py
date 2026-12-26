@@ -147,7 +147,11 @@ def evaluate(frame, *, difference=False):
         excess = np.abs(observed[-60:] - uniform[-60:]) - err
         severe = excess > .2 * np.maximum(err, np.sqrt(np.mean(err**2)))
         assert int(severe.sum()) == future(uniform)["severe"]
-        return dict(high_days=int(high.sum()), high_severe=int((high & severe).sum()),
+        return dict(pruning="|".join(item["reason"] for item in report["pruned_log"]),
+                    local_actions="|".join(item["reason"] for item in local["groups"]),
+                    frozen=report["frozen_tree"].get("candidate_id"),
+                    veto_count=len(report["freeze_review"].get("local_vetoes", [])),
+                    high_days=int(high.sum()), high_severe=int((high & severe).sum()),
                     fit_rows=int(report["discovery_fit_rows"]),
                     initial_feature=report["initial_partition"]["feature"],
                     change_gate=report.get("group_delivery_status", "not_released"),

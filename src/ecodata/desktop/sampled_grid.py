@@ -18,6 +18,7 @@ from ecodata.core.schemas import EcoDataBundle
 from ecodata.evaluation import blocked_confirmation as confirmation
 from ecodata.spatial.regridding import reconstruction_grid_input
 from . import recipe_trials
+from .grid_resume import checkpoint_root
 from .scan import local_member
 from .windowed_grid_recipe import BLOCK, held_grid
 
@@ -293,8 +294,10 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     deployed = chosen if gate['recommended'] else 'primary_grid'
     status = 'BASELINE_RETAINED' if deployed == 'primary_grid' else 'PROXY_CONFIRMED'
     output = folder/'grid.nc'
+    cache = checkpoint_root(ref, frames, output)
     receipt = stream_frozen_graph(paths,variable,graphs[deployed],output,block_frames=frames,
-        model_constraints=constraints,registry=registry,progress=progress)
+        model_constraints=constraints, registry=registry if cache is None else None,
+        checkpoint_dir=cache, progress=progress)
     report = dict(task=task_id,status=status,deployed=deployed,selected=chosen,accuracy_established=False,
                   assignment_counts=receipt.get('assignment_counts',{}),
                   confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'])

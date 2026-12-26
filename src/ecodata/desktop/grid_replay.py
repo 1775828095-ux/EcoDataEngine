@@ -6,6 +6,7 @@ from pathlib import Path
 import netCDF4
 
 from ecodata.algorithms.streaming_deployment import stream_frozen_graph
+from .grid_resume import checkpoint_root
 from .scan import assert_current, local_member
 
 
@@ -45,9 +46,11 @@ def replay(scan, receipt, folder, progress):
                 raise ValueError("当前冻结复验不支持打包变量、额外映射或区间坐标。")
         output = Path(folder) / "reproduced.nc"
         progress("正在按冻结图分块执行并全量回读，不重新选优。")
+        output.parent.mkdir(exist_ok=True, parents=True)
+        cache = checkpoint_root(ref[name], receipt["block_frames"], output)
         report = stream_frozen_graph(files, name, graph, output, block_frames=receipt["block_frames"],
             model_constraints={"nonnegative": records[graph["key"]]["operation"]=="constraint.series_nonnegative"},
-            progress=progress)
+            progress=progress, checkpoint_dir=cache)
     assert_current(scan)
     for key in ("sha256_numeric", "values_written", "values_read_back", "finite_values", "shape"):
         if report[key] != receipt[key]:

@@ -92,9 +92,20 @@ def propose(features, predictions, truth, blocks, baseline, minimum, min_blocks)
     """On discovery rows only, propose a split if the best algorithms differ."""
     losses = {k:np.square(np.asarray(v, dtype=float) - truth) for k,v in predictions.items()}
     best = min(losses, key=lambda k:losses[k].mean())
-    if best == baseline:
-        return None
-    hint = find_slice(features, np.maximum(losses[best]-losses[baseline], 0.), minimum)
+    # When the source wins overall, look for *opportunity* rather than
+    # subtracting the source's error from itself. Pointwise winners can
+    # only propose a cut. A single deployable specialist must support it.
+    source_wins = best == baseline
+    if source_wins:
+        if len(losses) < 2:
+            return None
+        minimum_loss = losses[baseline].copy()
+        for values in losses.values():
+            np.minimum(minimum_loss, values, out=minimum_loss)
+        excess = losses[baseline] - minimum_loss
+    else:
+        excess = np.maximum(losses[best]-losses[baseline], 0.)
+    hint = find_slice(features, excess, minimum)
     if not hint or hint["threshold"] is None:
         return None
     left = np.asarray(features[hint["feature"]]) <= hint["threshold"]
@@ -103,6 +114,19 @@ def propose(features, predictions, truth, blocks, baseline, minimum, min_blocks)
     pair = [min(losses, key=lambda k:losses[k][m].mean()) for m in (left, ~left)]
     if pair[0] == pair[1]:
         return None
+    if source_wins:
+        # Reject one-off gains before displacing the existing tree proposer.
+        # Use only discovery blocks. No validation or final scores enter here.
+        for mask, key in zip((left, ~left), pair):
+            if key == baseline:
+                continue
+            units = np.unique(blocks[mask])
+            if len(units) < 2:
+                return None
+            for part in np.array_split(units, 2):
+                panel = mask & np.isin(blocks, part)
+                if not losses[key][panel].mean() < losses[baseline][panel].mean():
+                    return None
     return dict(node_id="slice", condition=dict(feature=hint["feature"], op="<=", threshold=hint["threshold"]),
                 left=dict(node_id="low",candidate_id=pair[0]), right=dict(node_id="high",candidate_id=pair[1]))
 

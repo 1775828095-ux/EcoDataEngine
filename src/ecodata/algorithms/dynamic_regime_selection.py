@@ -1169,9 +1169,14 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
                 probes, base, budget, peak_limit, rain_local_search,
                 pruning.get("min_relative_gain", .01), pruning.get("min_block_win_fraction", .5))
             audit.update(fallback=fallback, uniform_search=review)
+        if rain_local_search is None and tree.reason == "verified_safe_substitute":
+            # Identical repaired children were compressed into one predictor.
+            # Recheck that predictor on the pooled panels, not the former parent.
+            review = check(tree.candidate_id, all_rows)
+            audit["substitute_review"] = review
+            fallback = tree.candidate_id if safe(review) else base
         selected = base if protected else fallback
-        if rain_local_search is not None:
-            audit["fallback"] = selected
+        audit["fallback"] = selected
         audit.update(collapsed_from=tree.candidate_id, selected=selected,
                      reason="local_veto" if protected else
                             "uniform_risk" if rain_local_search is not None and selected == base else
@@ -1467,7 +1472,7 @@ def run_dynamic_regime_workflow(
                          len(np.unique(blocks[subset])) >= budget.min_independent_units)
             selected = leaf.candidate_id
             checks = []
-            if added_mask.any() and (rain_local_search is None or (subset & added_mask).any()):
+            if (subset & added_mask).any():
                 for panel in (initial_mask, added_mask):
                     use = subset & panel
                     checks.append(_best_candidate_on_mask(
@@ -1486,12 +1491,10 @@ def run_dynamic_regime_workflow(
             stability.append(dict(leaf=leaf.node_id, rows=int(subset.sum()), winners=checks, stable=bool(stable)))
         if not all(item["stable"] for item in stability):
             # Supplied node labels need not be unique. Match by traversal order.
-            unstable = {item["leaf"] for item in stability if not item["stable"]}
             checks_by_leaf = iter(stability)
             def fallback(node):
                 if node.condition is None:
-                    stable = (next(checks_by_leaf)["stable"] if rain_local_search is not None
-                              else node.node_id not in unstable)
+                    stable = next(checks_by_leaf)["stable"]
                     if stable:
                         return node
                     pruned_log.append(dict(node_id=node.node_id,reason="insufficient_or_unstable_discovery"))
