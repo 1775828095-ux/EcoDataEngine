@@ -5,7 +5,14 @@ import numpy as np
 import pandas as pd
 
 
+def is_pm25(variable):
+    normalized = str(variable).casefold().translate(str.maketrans("₂₅", "25"))
+    return "".join(ch for ch in normalized if ch.isalnum()) in {"pm25", "pm2p5"}
+
+
 def family(variable):
+    if is_pm25(variable):
+        return "pollution"
     name = re.sub(r"[^a-z0-9一-鿿]", "", str(variable).lower())
     if any(s in name for s in ("precip", "rainfall", "降水", "降雨")) or name in {
             "pr", "prcp", "rain", "rainc", "rainnc", "tp"}:

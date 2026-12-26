@@ -2021,6 +2021,7 @@ def recommend_regime_plan(
             budget, ask, seed=seed, baseline=base)
 
     from .paired_risk import PEAK_LIMIT
+    from ecodata.algorithms.environment_features import is_pm25
     report = run_dynamic_regime_workflow(
         X_obs[obs_cols],
         predictions,
@@ -2043,6 +2044,7 @@ def recommend_regime_plan(
         discovery_sample=sampled_fit, adaptive_sampling=refine_groups, seed=seed,
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
+        protect_station_groups=task_id == "paired_fusion" and is_pm25(variable),
         discovery_probes=np.setdiff1d(profile, sample),
         rain_local_search=rain_local_search,
         rain_allocation_state=allocation_state,

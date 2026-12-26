@@ -200,17 +200,19 @@ def rain_uniform_candidate(preds, keys, truth, blocks, discovery, validation, pr
 
 
 def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction,
-             *, peak_limit=None, rain_local_search=None, discovery_probes=None, graph_trials=None):
+             *, peak_limit=None, rain_local_search=None, discovery_probes=None, graph_trials=None,
+             protect_station_groups=False):
     """Production always uses the complete repair, followed by the release checks."""
     return _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget,
                      margin, win_fraction, peak_limit=peak_limit, substitute=True, allow_rollback=True,
                      rain_local_search=rain_local_search, discovery_probes=discovery_probes,
-                     graph_trials=graph_trials)
+                     graph_trials=graph_trials, protect_station_groups=protect_station_groups)
 
 
 def _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin,
               win_fraction, *, peak_limit, substitute, allow_rollback,
-              rain_local_search=None, discovery_probes=None, graph_trials=None, bounded_pollutant=False):
+              rain_local_search=None, discovery_probes=None, graph_trials=None, bounded_pollutant=False,
+              protect_station_groups=False):
     """Private switches isolate repair actions in offline comparisons only."""
     from .dynamic_regime_selection import evaluate_condition, _best_candidate_on_mask, _policy_predictions
     original = list(preds)
@@ -222,6 +224,8 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
     trial_keys = {}
     trial_logs = {}
     rain = rain_local_search is not None
+    station_guard = (protect_station_groups and allow_rollback and not rain
+                     and "pollutant_level" in features and peak_limit is not None)
     probes = np.zeros_like(discovery)
     if rain and peak_limit is None:
         raise ValueError("Rain group review requires a peak limit")
@@ -335,7 +339,7 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
         if repair and not substitute:
             return no_substitute("substitution_disabled_for_ablation")
         if not supported(train) or not supported(val):
-            if repair:
+            if repair or station_guard:
                 return no_substitute("insufficient_group_support")
             return keep_global("insufficient_group_support")
         # Substitute the best complete graph for this group before fitting a blend.
@@ -497,7 +501,7 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
             else:
                 comparison["veto"] = "aggregate_risk" if not risk["safe"] else "insufficient_validation_gain"
                 comparison["attempted_groups"] = [trials[i] for i in sorted(at_risk)]
-                if rain and allow_rollback:
+                if (rain or station_guard) and allow_rollback:
                     # A rejected replacement must not revive a risky parent when
                     # siblings share its ID. Only withdraw the affected branches.
                     # No graph is re-ranked or fitted on validation here.
@@ -511,6 +515,15 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                     if repair:
                         comparison["decision"] = "local_veto"
                         chosen = fallback
+                if not repair and station_guard:
+                    # The local veto failed its pooled test too. Do not reintroduce
+                    # the unsafe graph. There is no further search on validation.
+                    for entry in trials:
+                        entry.update(selected=base, reason="local_baseline_fallback")
+                    chosen = tree.model_copy(update=dict(condition=None, left=None, right=None,
+                                                         candidate_id=base, reason="local_baseline_fallback"))
+                    comparison["decision"] = "baseline_after_veto"
+                    repair = True
                 if not repair:
                     trials = prior
     selected = {entry["selected"] for entry in trials}
