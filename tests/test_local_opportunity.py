@@ -70,3 +70,61 @@ def test_supplement_and_duplicate_label_do_not_reject_the_stable_sibling(monkeyp
     assert [r["stable"] for r in result["discovery_stability"]] == [True, False]
     assert sum(r["reason"] == "insufficient_or_unstable_discovery"
                for r in result["pruned_log"]) == 1
+
+
+def test_duplicate_display_names_cannot_hide_a_boundary_jump():
+    from ecodata.algorithms import dynamic_regime_selection as dr
+
+    x = pd.DataFrame({"signal": np.arange(40, dtype=float)})
+    mask = np.ones(len(x), dtype=bool)
+    source = np.zeros(len(x))
+    tree = dr.RegimeNode(node_id="test", candidate_id="source",
+        condition=dict(feature="signal", op="<", threshold=20.),
+        left=dict(node_id="duplicate", candidate_id="source"),
+        right=dict(node_id="duplicate", candidate_id="peak"))
+    values = {"source": source, "peak": source + 10}
+    y = np.where(x.signal < 20, 0., 10.)
+    blocks = np.arange(len(x))
+    result, log = dr.prune_honest_tree(tree, x, values, y, blocks, mask,
+        budget=dr.resolve_scale_budget(len(x), blocks))
+    assert result.condition is None and result.candidate_id == "source"
+    assert log[-1]["reason"] == "excessive_boundary_jump"
+    assert log[-1]["details"]["straddling_pairs"] > 0
+    # Public labels are still available to the classification UI.
+    assert set(dr.assign_tree_candidates(tree, x)[1]) == {"duplicate"}
+
+
+def test_nonrain_probe_veto_triggers_replacement_without_fitting_on_probe():
+    from ecodata.algorithms import dynamic_regime_selection as dr
+    from ecodata.algorithms.group_optimization import optimize
+
+    days = np.arange(100)
+    x = pd.DataFrame({"band": days % 2})
+    root = dr.RegimeNode(node_id="root", candidate_id="source",
+        condition=dict(feature="band", op="<", threshold=1.),
+        left=dict(node_id="a", candidate_id="source"),
+        right=dict(node_id="b", candidate_id="source"))
+    even = days % 2 == 0
+    source = np.full(len(days), 10.)
+    p = dict(source=source, local=np.where(even, np.where(days < 40, 1., 8.), 20.),
+             stable=np.where(even, 20., 1.), backup=np.where(even, 5., 20.))
+    p["local"][80] = 30.
+    result, report = optimize(root, x, p, np.zeros(len(days)), days, days < 40, (days >= 40) & (days < 80),
+        "source", dr.resolve_scale_budget(len(days), days), .01, .5, peak_limit=.2, discovery_probes=days == 80)
+    assert report["local_repair"]
+    assert report["groups"][0]["discovery"] == 20
+    assert result.left.candidate_id == "backup"
+    assert result.right.candidate_id == "stable"
+
+
+def test_extra_probe_rows_cannot_supply_missing_fit_support():
+    from ecodata.algorithms import dynamic_regime_selection as dr
+
+    days = np.arange(80)
+    x = pd.DataFrame({"signal": days})
+    p = {"source": np.ones(len(days)), "local": np.zeros(len(days))}
+    tree = dr.RegimeNode(node_id="all", candidate_id="local")
+    result, report = dr._guard_frozen_groups(tree, x, p, p["local"], days, days < 1, days >= 40,
+        (days >= 1) & (days < 40), "source", "local", .2, dr.resolve_scale_budget(len(days), days), {})
+    assert result.candidate_id == "source"
+    assert report["uniform_review"]["development"]["reason"] == "insufficient_support"

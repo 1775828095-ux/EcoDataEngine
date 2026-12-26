@@ -8,28 +8,31 @@ import pandas as pd
 from check_air_transfer import digest, evaluate_arm, prepare, paired_risk, dr, go
 
 
-def run(files, dest):
+def run(files, dest, *, extra=False):
     excluded = []
     dest.mkdir(parents=True)
     results = []
     detail = []
     manifest = {"source": {}, "modules": {m.__name__: digest(Path(m.__file__)) for m in (paired_risk, dr, go)}}
-    for year, source in zip((2023, 2024, 2025, 2022), files, strict=True):
+    years = (2023, 2024, 2025, 2022) + ((2021, 2020, 2019) if extra else ())
+    for year, source in zip(years, files, strict=True):
         ids = []
-        frames, info = prepare(source, year=year, exclude=excluded, identities=ids)
+        frames, info = prepare(source, year=year, exclude=excluded, identities=ids, allow_empty=year < 2022)
         for i in (0, 1):
             keys = {p[i] for p in ids}
             if len(keys) != len(ids) or keys.intersection(p[i] for p in excluded):
                 raise ValueError("Reused site or coordinates")
-        if len(ids) != len(frames)*3 or (year != 2022 and len(frames) != 16):
+        if len(ids) != len(frames)*3 or (year > 2022 and len(frames) != 16):
             raise ValueError("Earlier panel changed or missing stations")
         excluded.extend(ids)
         manifest["source"][year] = dict(info, sha256=digest(source))
-        if year == 2023:
+        if not frames or year == 2023 or (extra and year >= 2022):
             continue
         # Same externally held 60 dates for every arm at this station.
-        for mode, arm in [("auto", "combined"), ("tree", "combined"),
-                          ("auto", "balanced"), ("auto", "random")]:
+        plans = [("auto", "combined"), ("tree", "combined"), ("auto", "balanced"), ("auto", "random")]
+        if extra:
+            plans.extend(("auto", key) for key in ("neither", "replacement", "rollback"))
+        for mode, arm in plans:
             report, rows = evaluate_arm(frames, mode, arm)
             key = dict(year=year, mode=mode, arm=arm)
             print(key, report["products"], report["candidate"], flush=True)
@@ -43,6 +46,7 @@ def run(files, dest):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("files", nargs=4, type=Path, help="EPA 81102 zips, order 2023 2024 2025 2022")
+    cli.add_argument("files", nargs="+", type=Path, help="EPA 81102 zips, order 2023 2024 2025 2022 [2021 2020 2019]")
+    cli.add_argument("--extra", action="store_true", help="Only evaluate the three additional years")
     cli.add_argument("--dest", required=True, type=Path)
     run(**vars(cli.parse_args()))

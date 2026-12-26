@@ -190,13 +190,15 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
     trial_logs = {}
     rain = rain_local_search is not None
     probes = np.zeros_like(discovery)
-    if rain:
-        if peak_limit is None:
-            raise ValueError("Rain group review requires a peak limit")
-        if discovery_probes is not None:
-            probes = np.asarray(discovery_probes, dtype=bool)
-            if probes.shape != discovery.shape or (probes & validation).any():
-                raise ValueError("Risk probes must stay inside discovery blocks")
+    if rain and peak_limit is None:
+        raise ValueError("Rain group review requires a peak limit")
+    if discovery_probes is not None:
+        # Anchors are additional safety observations for every variable.
+        # They never count as fitting support or validation samples.
+        probes = np.asarray(discovery_probes, dtype=bool)
+        if probes.shape != discovery.shape or (probes & validation).any():
+            raise ValueError("Risk probes must stay inside discovery blocks")
+        probes = probes & ~discovery
 
     def risk_on(values, mask):
         return _local_risk(values, preds[base][mask], truth[mask], blocks[mask], peak_limit,

@@ -14,7 +14,7 @@ from replay_environment_review import score
 from summarize_environment_review import pooled
 
 
-def prepare(source, *, year=2023, exclude=(), identities=None):
+def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False):
     raw = pd.read_csv(source, low_memory=False, keep_default_na=False)
     data = raw[(raw["Parameter Code"] == 81102) & raw["Sample Duration"].eq("24-HR BLK AVG")
                & raw.Datum.eq("WGS84") & raw["Pollutant Standard"].eq("PM10 24-hour 2006")
@@ -72,6 +72,9 @@ def prepare(source, *, year=2023, exclude=(), identities=None):
         indexed.append((sequence[state], state, frame, radius))
         sequence[state] += 1
     selected = sorted(indexed, key=lambda item: item[:2])[:16]
+    if not selected and allow_empty and exclude:
+        return [], dict(raw=len(raw), filtered=len(data), eligible_sites=len(picks), targets=0,
+                        states=0, donors=0, max_radius_km=None, paired_days=0)
     assert selected and (exclude or len(selected) == 16) and len(used) == 3 * len(groups)
     if identities is not None:
         identities.extend(item for _, _, f, _ in selected for item in f.attrs["sites"])

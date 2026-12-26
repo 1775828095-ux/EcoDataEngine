@@ -298,25 +298,26 @@ def assign_tree_candidates(
     X_obs: pd.DataFrame,
     *,
     mask: np.ndarray | None = None,
+    use_leaf_paths: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return per-row assigned (candidate_id, leaf_id) under a frozen tree."""
+    """Return candidates and display labels or unique routes for continuity checks."""
     n = len(X_obs)
     active = np.ones(n, dtype=bool) if mask is None else np.asarray(mask, dtype=bool)
     cands = np.empty(n, dtype=object)
     leaves = np.empty(n, dtype=object)
 
-    def walk(node: RegimeNode, sub_mask: np.ndarray) -> None:
+    def walk(node: RegimeNode, sub_mask: np.ndarray, path: str) -> None:
         if not np.any(sub_mask):
             return
         if node.condition is None:
             cands[sub_mask] = node.candidate_id
-            leaves[sub_mask] = node.node_id
+            leaves[sub_mask] = path if use_leaf_paths else node.node_id
             return
         go_left = evaluate_condition(X_obs, node.condition)
-        walk(node.left, sub_mask & go_left)
-        walk(node.right, sub_mask & (~go_left))
+        walk(node.left, sub_mask & go_left, path + "L")
+        walk(node.right, sub_mask & (~go_left), path + "R")
 
-    walk(tree, active)
+    walk(tree, active, "root")
     return cands, leaves
 
 
@@ -630,7 +631,8 @@ def _policy_predictions(
     predictions: dict[str, np.ndarray],
     mask: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    cands, leaves = assign_tree_candidates(tree, X_obs, mask=mask)
+    # Different branches can have the same user-supplied display name.
+    cands, leaves = assign_tree_candidates(tree, X_obs, mask=mask, use_leaf_paths=True)
     out = np.full(len(X_obs), np.nan, dtype=float)
     for cid in set(cands[mask]):
         if cid is not None and cid in predictions:
@@ -1113,7 +1115,7 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
         for phase, panel in (("development", discovery | probes), ("validation", validation)):
             mask = panel & scope
             # Supplemental probes can veto a policy but never supply missing fit support.
-            support = mask & ~probes if rain_local_search is not None else mask
+            support = mask & ~probes
             if (support.sum() < budget.min_leaf_samples or
                     np.unique(blocks[support]).size < budget.min_independent_units):
                 evidence[phase] = dict(safe=False, reason="insufficient_support")
