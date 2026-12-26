@@ -57,7 +57,7 @@ def cohorts(previous, current, intermediate=None):
                         source_sha256=digest(current), identity_overlap=0, coordinate_overlap=0)
 
 
-def evaluate_arm(frames, mode, arm):
+def evaluate_arm(frames, mode, arm, *, trace=None):
     actions, sample_sizes = Counter(), []
     substitute, rollback = ARMS.get(arm, (True, True))
     implementation = go.optimize if substitute and rollback else partial(
@@ -93,7 +93,7 @@ def evaluate_arm(frames, mode, arm):
         patches.enter_context(patch.object(dr, "development_panel", panel))
         if mode == "tree":
             patches.enter_context(patch.object(paired_risk, "propose", lambda *a, **kw: None))
-        rows = [evaluate(frame, difference=arm == "contrast") for frame in frames]
+        rows = [evaluate(frame, difference=arm == "contrast", trace=trace) for frame in frames]
     if mode == "tree":
         assert all(row["origin"] == "local_observable_tree" for row in rows)
     assert len(sample_sizes) == len(rows)

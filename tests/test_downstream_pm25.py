@@ -48,3 +48,25 @@ def test_new_annual_panels_keep_rejected_groups_out_of_products():
     assert set(approved.arm) == {"balanced","random"}
     assert approved[["year","site"]].drop_duplicates().values.tolist() == [[2024,5]]
     assert approved.default_rule_severe.eq(2).all()
+
+def test_routes_distinguish_parent_labels_from_actual_methods():
+    from tools.downstream.pm25_routes import verify
+
+    ref = audit.load(ROOT / "post-root.csv")
+    routes = pd.read_csv(ROOT / "routes.csv")
+    verify(routes, ref)
+    new = routes[(routes.year < 2024) & (routes["mode"] == "auto") & (routes.arm == "combined")]
+    assert new.days.sum() == 32 * 60 and not new.released.any()
+    assert new.changed.sum() == 242 and new.severe.sum() == 15
+    selected = new[(new.year == 2023) & (new.site == 4)]
+    assert selected.split.all()
+    assert selected.set_index("method").days.to_dict() == {
+        "original_background": 8, "bias.prior_series_ratio": 52,
+    }
+    assert selected.severe.sum() == 14
+    with pytest.raises(ValueError, match="identifiers"):
+        verify(pd.concat([routes, routes.iloc[:1]]), ref)
+    with pytest.raises(ValueError, match="delivery"):
+        verify(routes.assign(released=True), ref)
+    with pytest.raises(ValueError, match="counts"):
+        verify(routes.assign(changed=61), ref)

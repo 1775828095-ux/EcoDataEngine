@@ -101,7 +101,7 @@ def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False
         paired_days=sum(len(f) for _, _, f, _ in selected))
 
 
-def evaluate(frame, *, difference=False):
+def evaluate(frame, *, difference=False, trace=None):
     from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy
     from ecodata.algorithms.group_optimization import materialize
     from ecodata.algorithms.paired_station_search import correction_coefficients
@@ -143,7 +143,7 @@ def evaluate(frame, *, difference=False):
             features["abs_diff"] = np.abs(preds["idw"] - bg)
             assert report["pollutant_candidate_contrast"]["feature"] == "abs_diff"
         assert "pollutant_level" in features
-        candidate, _ = apply_frozen_policy(report["frozen_tree"], features, preds)
+        candidate, assignments = apply_frozen_policy(report["frozen_tree"], features, preds)
         trial = report.get("trial_artifact")
         deployed = bg[:-60]
         if trial or product:
@@ -174,6 +174,9 @@ def evaluate(frame, *, difference=False):
                             audit_reason=audit.get("reason", ""),
                             audit_count=audit.get("inspected", 0),
                             root_gain=bool(report["freeze_review"].get("verified_root")))
+        if trace is not None:
+            # Post-selection diagnostics only. Never pass the future observations to the optimiser.
+            trace(frame.iloc[-60:], candidate[-60:], assignments[-60:], report["frozen_tree"], bool(product))
         return dict(**evidence, pruning="|".join(item["reason"] for item in report["pruned_log"]),
                     local_actions="|".join(item["reason"] for item in local["groups"]),
                     frozen=report["frozen_tree"].get("candidate_id"),
