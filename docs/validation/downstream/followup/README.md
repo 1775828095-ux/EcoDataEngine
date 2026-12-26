@@ -86,3 +86,16 @@ python tools/downstream/swat_policy_repeat.py OLD/independent NEW14 2014 repeat_
 python tools/downstream/swat_calendar.py ARCHIVE NEW19 2019 --hucs 07140103 --workers 1
 python tools/downstream/swat_calendar.py ARCHIVE NEW14 2014 --hucs 07140103 --workers 1
 ```
+
+## SWAT+ 哪些分区的结论依赖单日
+
+对 2019 年获准的 45 个分区和 2020 年冻结重放，逐一核对方案、气象来源、参考站与实际五组日值。45 个分区共用 35 个参考站。这里的单位是分区，跨年使用相同规则，没有新增流域。每个有观测的改值日都计算交付与单源的平方误差差。分区全年改善时，另算去掉贡献最大一天的全年 RMSE 差。全年退化时，另算去掉损失最大一天的差。该诊断不参与原来任何评分、交付或重选。
+
+| 年度和范围 | 可评价 | 交付优于单源 | 去掉最大收益日后不再改善 | 交付劣于单源 | 去掉最大损失日后不再退化 | 优于固定各半 | 优于统一方案 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2019 年全部获准分区 | 42 | 37 | 4 | 5 | 1 | 13 | 14 |
+| 其中采用动态分组 | 32 | 28 | 2 | 4 | 1 | 10 | 12 |
+| 2020 年全部冻结分区 | 40 | 31 | 3 | 8 | 6 | 18 | 18 |
+| 其中采用动态分组 | 31 | 25 | 3 | 5 | 4 | 13 | 15 |
+
+2020 年有一个有参考分区保持原值。该年 3,282 个改值分区日中 2,249 个有同期参考，未给其余日期填造真值。2019 年和 2020 年动态分组的改善数都是相对单源计算，优于固定方法和统一方案的分区更少。此结论限于已获准分区的降水，不能推断流量改善。另见[年度和方法汇总](edit_impact.csv)与[逐区影响日期及各方案误差](edit_zones.csv)。without_best 和 without_worst 为排除对应单日后交付减单源的降水 RMSE，单位 mm。用原工程目录 DATA 和含 replay、holdout、inputs 的归档 ARCHIVE，设置 PYTHONPATH 含 src、tools/downstream，运行 `python tools/downstream/swat_edit_sensitivity.py DATA ARCHIVE NEW_OUTPUT`。
