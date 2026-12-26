@@ -1,0 +1,7 @@
+panel,stage,no_initial,sites,no_split,one_active,global,fixed,risk,dynamic_product,dynamic_trial,other
+known,before,0,104,43,18,34,2,6,1,0,0
+known,after,0,104,59,2,25,3,14,0,1,0
+reserve,before,0,22,10,5,5,0,2,0,0,0
+reserve,after,0,22,15,0,5,0,2,0,0,0
+repeat,before,0,1,1,0,0,0,0,0,0,0
+repeat,after,0,1,0,0,1,0,0,0,0,0

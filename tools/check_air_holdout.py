@@ -130,23 +130,46 @@ def evaluate(frame, *, difference=False, trace=None):
                        reference_basis="EPA_local_date_24h_mean_holdout",
                        recommendation_isolation=dict(status="RESERVED"),
                        regime_candidates=[dict(correction=RATIO, proposed_groups=[], steps=["ratio"])])
+        if variable == "PM25":
+            # Only the retrospective study driver opts into the experimental rule.
+            import os
+            study = os.environ.get("ECODATA_PM25_STUDY_POLICY", "repeatable")
+            if study != "stable":
+                request["pm25_local_policy"] = study
         if difference:
             request["pollutant_candidate_contrast"] = True
         report, product = paired.evaluate(front, station, request, root, api_key=None)
         bg = frame.background.to_numpy()
         ratio = correction_coefficients(train)[1]
         preds = {"original_background": bg, "idw": frame.idw.to_numpy(), RATIO: bg * ratio}
+        raw_predictors = dict(preds)
         local = report["group_optimization"]
         if report.get("pm25_state"):
             from ecodata.algorithms.pm25_local import extend
             extend(report["pm25_state"], preds)
         materialize(preds, local["recipes"], local["recipes"])
         features = paired.observable_features(frame, pd.DatetimeIndex(frame.grid_time), bg, variable, unit)
+        if report.get("pm25_state"):
+            from ecodata.algorithms.pm25_local import add_features
+            add_features(report["pm25_state"], features, preds)
         if difference:
             features["abs_diff"] = np.abs(preds["idw"] - bg)
             assert report["pollutant_candidate_contrast"]["feature"] == "abs_diff"
         assert "pollutant_level" in features
         candidate, assignments = apply_frozen_policy(report["frozen_tree"], features, preds)
+        if (report.get("pm25_state") or {}).get("calibration_version") == 2:
+            # Also exercise the public replay path with only source values
+            # and a sorted JSON round trip. No held-out measurements are passed.
+            import json
+            frozen = {k: report[k] for k in ("pm25_state", "frozen_tree",
+                      "pollutant_candidate_contrast") if k in report}
+            frozen["group_optimization"] = {"recipes": local["recipes"]}
+            clock = pd.DatetimeIndex(frame.grid_time)
+            inputs = features.drop(columns=["pm25_source_delta", "abs_diff"], errors="ignore")
+            replay, routes = paired.apply_delivery_policy(
+                json.loads(json.dumps(frozen, sort_keys=True)), inputs, raw_predictors, clock)
+            np.testing.assert_array_equal(replay, candidate)
+            np.testing.assert_array_equal(routes, assignments)
         trial = report.get("trial_artifact")
         deployed = bg[:-60]
         if trial or product:

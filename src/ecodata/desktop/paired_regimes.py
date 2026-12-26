@@ -35,12 +35,102 @@ def extend_rain_predictions(state, features, predictions):
     predictions.update(extra)
 
 
+def _pm_replay_inputs(report, features, predictions, clock):
+    """Rebuild from raw predictors without mutating the caller's replay panel."""
+    from ecodata.algorithms import pm25_local
+    from ecodata.algorithms.group_optimization import materialize
+
+    state = report["pm25_state"]
+    parents = state["parents"]
+    expected = {pm25_local.PREFIX + key for key in parents}
+    present = {key for key in predictions if key.startswith(pm25_local.PREFIX)}
+    if present and present != expected:
+        raise ValueError("Incomplete or unexpected protected PM2.5 predictions")
+    base = pm25_local.BASE
+    recipes = report.get("group_optimization", {}).get("recipes", {})
+    if expected & recipes.keys() or set([base, *parents]) & recipes.keys():
+        raise ValueError("Ambiguous PM2.5 blend identifier")
+    raw = {key: value for key, value in predictions.items() if key not in present and key not in recipes}
+    if len(clock) != len(features) or not {base, *parents}.issubset(raw):
+        raise ValueError("Missing or misaligned PM2.5 replay inputs")
+    if np.shape(raw[base]) != (len(features),) or (
+            "background" in features and not np.array_equal(features["background"], raw[base])):
+        raise ValueError("Misaligned PM2.5 background")
+    restored = features.copy(deep=False)
+    try:
+        pm25_local.extend(state, raw)
+        pm25_local.add_features(state, restored, raw)
+        contrast = report.get("pollutant_candidate_contrast")
+        if contrast:
+            restored["abs_diff"] = np.abs(np.asarray(raw[contrast["candidate"]], float) - raw[base])
+    except KeyError as exc:
+        raise ValueError("Missing PM2.5 prediction or calibration field") from exc
+    for name in ("pm25_source_delta", "abs_diff"):
+        if name in features and not np.array_equal(restored[name], features[name]):
+            raise ValueError(f"Inconsistent PM2.5 replay feature: {name}")
+    # JSON key order is not the dependency order of nested blends.
+    pending = set(recipes)
+    while pending:
+        ready = [k for k in pending if set(recipes[k]["parents"]).issubset(raw)]
+        if not ready:
+            raise ValueError("Unresolved PM2.5 blend parents")
+        materialize(raw, recipes, ready)
+        pending.difference_update(ready)
+    for key in present | (recipes.keys() & predictions.keys()):
+        if not np.array_equal(raw[key], predictions[key]):
+            raise ValueError(f"Inconsistent PM2.5 replay prediction: {key}")
+    return restored, raw
+
+
 def apply_delivery_policy(report, features, predictions, clock):
     """Replay the rule chosen before confirmation, including calendar fallback."""
     if report.get("delivery_policy"):
         from ecodata.algorithms.rain_delivery import assign_policy
         return assign_policy(report["delivery_policy"], features, predictions, clock.quarter)
+    if report.get("pm25_state"):
+        features, predictions = _pm_replay_inputs(report, features, predictions, clock)
     return apply_frozen_policy(report["frozen_tree"], features, predictions)
+
+
+def _frozen_pm_role(directory, candidate, cid, protocol):
+    """Inspect the pre-confirmation candidate, never a fallback delivery graph."""
+    import json
+    from pathlib import Path
+    from ecodata.algorithms.pm25_local import frozen_role
+    search = directory / "search"
+    if protocol.get("observation_update") or Path(candidate) != search / "product.nc":
+        return None
+    try:
+        freeze = json.loads((search / "selection_freeze.json").read_text(encoding="utf8"))
+        return frozen_role(cid, freeze)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _paired_idw_support(rows, clock, background, estimate):
+    """Require a frozen same-date two-donor series, not just a graph name."""
+    try:
+        sites = rows.attrs["sites"]
+        if (len(sites) != 3 or len({str(site) for site, _ in sites}) != 3
+                or len({tuple(point) for _, point in sites}) != 3):
+            return False
+        colocated = rows.set_index("grid_time").loc[clock]
+        if (not np.array_equal(colocated.idw, estimate)
+                or not np.array_equal(colocated.background, background)):
+            return False
+        # The nearer donor is the raw comparator. Check the second donor's
+        # contribution by distance and disagreement without reading target labels.
+        lat, lon = np.deg2rad(np.asarray([point for _, point in sites], float)).T
+        h = (np.sin((lat[1:] - lat[0])/2)**2 + np.cos(lat[0]) * np.cos(lat[1:])
+             * np.sin((lon[1:] - lon[0])/2)**2)
+        if not np.all((h > 0) & (h <= 1)):
+            return False
+        squared = np.arcsin(np.sqrt(h))**2
+        return np.allclose(np.abs(estimate - background),
+                           colocated.disagreement.to_numpy(float) * squared[0] / squared.sum(),
+                           rtol=1.e-8, atol=1.e-10)
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return False
 
 
 def evaluate(frame, station, request, directory, *, api_key, progress=None, history=None):
@@ -119,11 +209,20 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     from ecodata.algorithms.environment_features import is_pm25
     from ecodata.algorithms import pm25_local
     pm_state = None
+    pm_roles = {}
     if (is_pm25(variable) and "pollutant_level" in features and cid != pm25_local.BASE
             and cid in predictions and np.isfinite([bg,pred]).all() and np.min([bg,pred]) >= 0
             and training_days.size and not training_days.hasnans
             and training_days.max() < clock[eligible].normalize().min()):
-        pm_state = pm25_local.fit(training.background, training.observed, training_days)
+        # Cross-season review did not establish a deployment benefit.
+        # Studies opt in before fitting. Do not choose a version from final scores.
+        policy = request.get("pm25_local_policy", "stable")
+        pm_state = pm25_local.fit(training.background, training.observed, training_days, policy=policy)
+        if pm_state is not None and policy != "stable":
+            pm_roles[cid] = ("idw" if cid == "idw" else
+                             _frozen_pm_role(directory, candidate, cid, protocol))
+            if RATIO in predictions and cid != RATIO:
+                pm_roles[RATIO] = RATIO
     candidate_graphs, graph_support = {}, {}
     from ecodata.algorithms.paired_station_search import infer_nonnegative, predict_partition, station_training_minimum
     from ecodata.algorithms.registered_graph import graph_signature
@@ -181,8 +280,12 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
             graph_support[key] = dict(training_pairs=len(fit), added_pairs=len(added),
                                       routes=series.attrs.get("execution_routes", []))
+            if pm_state is not None and pm_state.get("calibration_version") == 2:
+                pm_roles[key] = pm25_local.registered_role(key, graph, graph_support[key]["routes"])
             if guarded_key is not None:
-                bounded = pm25_local.apply(pm_state, bg, values)
+                if pm_roles.get(key) == RATIO and key not in pm_state["historical_ratios"]:
+                    pm_state["historical_ratios"].append(key)
+                bounded = pm25_local.guarded(pm_state, key, predictions)
                 predictions[guarded_key] = bounded
                 if key not in pm_state["parents"]:
                     pm_state["parents"].append(key)
@@ -235,7 +338,18 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             # Raw comparators remain unchanged, including the fixed strata.
             controls = scored
             pm_state["parents"] = [key for key in scored if key != pm25_local.BASE]
+            if pm_state.get("calibration_version") == 2:
+                # Any aligned frozen estimate may define a routing feature. Only a
+                # known contemporaneous source can corroborate a historical change.
+                pm_state["historical_ratios"] = [key for key in pm_state["parents"] if pm_roles.get(key) == RATIO]
+                for key in pm_state["parents"]:
+                    if pm_roles.get(key) == "idw" and _paired_idw_support(rows, clock, bg, predictions[key]):
+                        pm_state["live"] = key
+                        break
+                if pm_state.get("live") != cid:
+                    pm_state["contrast_source"] = cid
             pm25_local.extend(pm_state, predictions)
+            pm25_local.add_features(pm_state, features, predictions)
             if trials is not None:
                 trials.result_prefix = pm25_local.PREFIX
 

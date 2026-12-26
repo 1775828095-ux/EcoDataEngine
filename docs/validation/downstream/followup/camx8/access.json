@@ -1,0 +1,61 @@
+[
+  {
+    "name": "page",
+    "url": "https://www.tceq.texas.gov/airquality/airmod/data/tx2019/tx2019",
+    "utc": "2026-12-26T17:03:04.842057+00:00",
+    "status": 200,
+    "complete": true,
+    "sha256": "0908336d492693c273bf942cd40f76a1bb0c146dbb90ed371d55ba461b1a349e",
+    "bytes": 175537,
+    "path_in_text": true
+  },
+  {
+    "name": "official",
+    "url": "https://amdaftp.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/",
+    "utc": "2026-12-26T17:03:04.843313+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  },
+  {
+    "name": "alternate",
+    "url": "https://amdaftp1.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/",
+    "utc": "2026-12-26T17:03:06.330947+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  },
+  {
+    "name": "camx_code",
+    "url": "https://amdaftp.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/camx_code/",
+    "utc": "2026-12-26T17:03:06.410710+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  },
+  {
+    "name": "met",
+    "url": "https://amdaftp.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/input/met/",
+    "utc": "2026-12-26T17:03:07.929320+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  },
+  {
+    "name": "ei_bc19",
+    "url": "https://amdaftp.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/input/ei/bc19/",
+    "utc": "2026-12-26T17:03:07.929648+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  },
+  {
+    "name": "icbctc",
+    "url": "https://amdaftp.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/input/icbctc/",
+    "utc": "2026-12-26T17:03:09.445405+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  },
+  {
+    "name": "other",
+    "url": "https://amdaftp.tceq.texas.gov/TXO3/camx/dfw_hgb_fy26_s08/input/other/",
+    "utc": "2026-12-26T17:03:09.473089+00:00",
+    "error_type": "SSLError",
+    "stage": "TLS"
+  }
+]

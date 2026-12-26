@@ -1840,6 +1840,15 @@ def recommend_regime_plan(
         allocation_state = rain_state
         splits = balance_daily_split(allocation_state, X_obs[obs_cols], blocks, splits, budget, seed)
     discover = splits["discovery"]
+    from ecodata.algorithms.environment_features import is_pm25
+    pm_panel = (station_controls is not None and task_id == "paired_fusion" and refine_groups
+                and is_pm25(variable) and "pm25_source_delta" in obs_cols
+                and initial_classification is None and not respect_explicit_leaves)
+    if pm_panel and "month" in obs_cols:
+        # A single seasonal traversal supplies no repeated calendar regimes.
+        months = X_obs.loc[discover, "month"]
+        if months.nunique() < 12:
+            obs_cols.remove("month")
     from ecodata.algorithms.group_racing import WindowPrediction
     reserve = None
     station_panel = task_id == "paired_fusion" and not any(
@@ -1887,6 +1896,15 @@ def recommend_regime_plan(
     ds_reason = ""
     repair_attempted = False
 
+    def _repeatable_split():
+        # Keep the exact same discovery rows for offline and failed online
+        # partitioning. Never use the final block to rescue a proposal.
+        from ecodata.algorithms.pm25_local import propose_split
+        split = propose_split(X_obs[obs_cols].iloc[sample],
+                              {k: np.asarray(v)[sample] for k, v in predictions.items()},
+                              np.asarray(y_true)[sample], blocks[sample], budget)
+        return RegimeNode(**split) if split is not None else None
+
     def _parse_reply(reply):
         if not isinstance(reply, dict):
             raise ValueError("DeepSeek 动态分区返回格式错误")
@@ -1926,6 +1944,10 @@ def recommend_regime_plan(
                 rain_state, X_obs[obs_cols], panel, min_leaf_samples=budget.min_leaf_samples)
             if proposed_tree is not None:
                 rule_origin = "rain_occurrence_intensity"
+        if pm_panel and proposed_tree is None:
+            proposed_tree = _repeatable_split()
+            if proposed_tree is not None:
+                rule_origin = "repeatable_pm25_split"
         if review_unit is not None and proposed_tree is None:
             from .paired_risk import propose
             split = propose(X_obs[obs_cols].iloc[sample],
@@ -2021,8 +2043,14 @@ def recommend_regime_plan(
             proposed_tree, X_obs[obs_cols], predictions, np.asarray(y_true), blocks, sampled_fit,
             budget, ask, seed=seed, baseline=base)
 
+    if pm_panel and proposed_tree is None and rule_origin == "sklearn_fallback":
+        # A failed request leaves no proposed split. Do not re-enter the
+        # remote refinement loop or override valid remote/explicit decisions.
+        proposed_tree = _repeatable_split()
+        if proposed_tree is not None:
+            rule_origin = "repeatable_pm25_split_after_request_failure"
+
     from .paired_risk import PEAK_LIMIT
-    from ecodata.algorithms.environment_features import is_pm25
     report = run_dynamic_regime_workflow(
         X_obs[obs_cols],
         predictions,

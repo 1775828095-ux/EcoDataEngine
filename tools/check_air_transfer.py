@@ -93,6 +93,9 @@ def evaluate_arm(frames, mode, arm, *, trace=None):
         patches.enter_context(patch.object(dr, "development_panel", panel))
         if mode == "tree":
             patches.enter_context(patch.object(paired_risk, "propose", lambda *a, **kw: None))
+            # The explicit tree control must bypass both optional proposal paths.
+            from ecodata.algorithms import pm25_local
+            patches.enter_context(patch.object(pm25_local, "propose_split", lambda *a, **kw: None))
         rows = [evaluate(frame, difference=arm == "contrast", trace=trace) for frame in frames]
     if mode == "tree":
         assert all(row["origin"] == "local_observable_tree" for row in rows)
