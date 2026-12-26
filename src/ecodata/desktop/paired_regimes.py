@@ -215,6 +215,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         candidate_descriptions={k:descriptions[k] for k in predictions},
         initial_classification=request.get("initial_classification"),
         rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
+        allow_verified_root=(not (station.get("post_mutation_acceptance") or {}).get("recommended")
+                             and (not station.get("product") or station.get("delivery_status") == "BASELINE_RETAINED")),
         sampling_absolute_tolerance=request.get("sampling_absolute_tolerance"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     if rain_state is not None:

@@ -1179,6 +1179,20 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
             fallback = tree.candidate_id if safe(review) else base
         selected = base if protected else fallback
         audit["fallback"] = selected
+        if rain_local_search is None and selected != base:
+            # Only a genuine root can be considered. Its pooled risk checks
+            # already passed above. Extra veto probes are not gain evidence.
+            from .group_optimization import _improves
+            panels = {}
+            for name, mask in (("development", discovery), ("validation", validation)):
+                detail = {}
+                detail["passed"] = _improves(
+                    preds[selected][mask], preds[base][mask], truth[mask], blocks[mask],
+                    pruning.get("min_relative_gain", .01), pruning.get("min_block_win_fraction", .5), detail)
+                panels[name] = detail
+            audit["uniform_gain"] = panels
+            if all(item["passed"] for item in panels.values()):
+                audit["verified_root"] = selected
         audit.update(collapsed_from=tree.candidate_id, selected=selected,
                      reason="local_veto" if protected else
                             "uniform_risk" if rain_local_search is not None and selected == base else

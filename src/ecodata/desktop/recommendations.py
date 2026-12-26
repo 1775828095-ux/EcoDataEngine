@@ -1805,6 +1805,7 @@ def recommend_regime_plan(
     rain_local_search=None,
     rain_state=None,
     graph_trials=None,
+    allow_verified_root=False,
     sampling_absolute_tolerance=None,
     seed=20261205,
 ):
@@ -2052,7 +2053,11 @@ def recommend_regime_plan(
         report.update(group_recommendation_calls=graph_trials.calls, development_feedback=feedback)
     # A verified root leaf was frozen on development and validation. A losing
     # multi-leaf policy cannot switch to a different model after confirmation.
-    uniform = (rain_local_search is not None and report["verdict"] == "PRUNED_TO_GLOBAL"
+    paired_root = (allow_verified_root and task_id == "paired_fusion" and refine_groups
+                   and not respect_explicit_leaves and rain_local_search is None and review_unit is not None)
+    if paired_root:
+        report["frozen_uniform_candidate"] = report["freeze_review"].get("verified_root")
+    uniform = ((rain_local_search is not None or paired_root) and report["verdict"] == "PRUNED_TO_GLOBAL"
                and report.get("frozen_uniform_candidate") not in (None, base)
                and report["frozen_tree"]["candidate_id"] == report["frozen_uniform_candidate"]
                and report["frozen_tree"].get("condition") is None)

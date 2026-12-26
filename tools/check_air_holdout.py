@@ -14,13 +14,28 @@ from replay_environment_review import score
 from summarize_environment_review import pooled
 
 
-def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False):
-    raw = pd.read_csv(source, low_memory=False, keep_default_na=False)
-    data = raw[(raw["Parameter Code"] == 81102) & raw["Sample Duration"].eq("24-HR BLK AVG")
-               & raw.Datum.eq("WGS84") & raw["Pollutant Standard"].eq("PM10 24-hour 2006")
-               & raw["Units of Measure"].eq("Micrograms/cubic meter (25 C)")
-               & raw["Event Type"].isin(["None", "Included"])
-               & raw["Observation Percent"].eq(100) & raw["Arithmetic Mean"].ge(0)].copy()
+def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False, variable="PM10"):
+    if variable == "PM10":
+        code, standard, unit = 81102, "PM10 24-hour 2006", "Micrograms/cubic meter (25 C)"
+    elif variable == "PM25":
+        code, standard, unit = 88101, "PM25 24-hour 2012", "Micrograms/cubic meter (LC)"
+    else:
+        raise ValueError("Unsupported particulate matter variable")
+    cols = ["Parameter Code", "Sample Duration", "Datum", "Pollutant Standard", "Units of Measure",
+            "Event Type", "Observation Percent", "Arithmetic Mean", "Date Local", "State Code",
+            "County Code", "Site Num", "POC", "Latitude", "Longitude", "Method Name"]
+    rows, selected = 0, []
+    with pd.read_csv(source, low_memory=False, keep_default_na=False, usecols=cols,
+                     chunksize=50000) as reader:
+        for raw in reader:
+            rows += len(raw)
+            selected.append(raw[(raw["Parameter Code"] == code) & raw["Sample Duration"].eq("24-HR BLK AVG")
+                           & raw.Datum.eq("WGS84") & raw["Pollutant Standard"].eq(standard)
+                           & raw["Units of Measure"].eq(unit)
+                           & raw["Event Type"].isin(["None", "Included"])
+                           & raw["Observation Percent"].eq(100) & raw["Arithmetic Mean"].ge(0)].copy())
+    data = pd.concat(selected, ignore_index=True)
+    del selected
     data["date"] = pd.to_datetime(data["Date Local"])
     assert data.date.dt.year.eq(year).all()
     data["site"] = data["State Code"] * 10**7 + data["County Code"] * 10000 + data["Site Num"]
@@ -63,6 +78,7 @@ def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False
                                   disagreement=np.abs(panel.iloc[:, 1].to_numpy()-panel.iloc[:, 2].to_numpy())))
         frame.attrs["sites"] = [(int(i), (float(free.at[i, "Latitude"]), float(free.at[i, "Longitude"])))
                                 for i in panel.columns]
+        frame.attrs["pollutant"] = variable
         groups.append((frame, row["State Code"], float(closest.max())))
         used.update(panel.columns)
     # Take a single group per state before taking a second one.
@@ -73,13 +89,13 @@ def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False
         sequence[state] += 1
     selected = sorted(indexed, key=lambda item: item[:2])[:16]
     if not selected and allow_empty and exclude:
-        return [], dict(raw=len(raw), filtered=len(data), eligible_sites=len(picks), targets=0,
+        return [], dict(raw=rows, filtered=len(data), eligible_sites=len(picks), targets=0,
                         states=0, donors=0, max_radius_km=None, paired_days=0)
     assert selected and (exclude or len(selected) == 16) and len(used) == 3 * len(groups)
     if identities is not None:
         identities.extend(item for _, _, f, _ in selected for item in f.attrs["sites"])
     return [f for _, _, f, _ in selected], dict(
-        raw=len(raw), filtered=len(data), eligible_sites=len(picks), targets=len(selected),
+        raw=rows, filtered=len(data), eligible_sites=len(picks), targets=len(selected),
         states=len({s for _, s, _, _ in selected}), donors=len(selected) * 2,
         max_radius_km=round(max(r for _, _, _, r in selected), 3),
         paired_days=sum(len(f) for _, _, f, _ in selected))
@@ -92,7 +108,7 @@ def evaluate(frame, *, difference=False):
     from ecodata.desktop.station_recommendation import RATIO
     from ecodata.desktop import paired_regimes as paired
 
-    variable, unit = "PM10", "ug/m3"
+    variable, unit = frame.attrs.get("pollutant", "PM10"), "ug/m3"
     train = frame.iloc[:60]
     front = frame.iloc[:-60]
     held = front.iloc[-60:]
@@ -150,7 +166,15 @@ def evaluate(frame, *, difference=False):
         excess = np.abs(observed[-60:] - uniform[-60:]) - err
         severe = excess > .2 * np.maximum(err, np.sqrt(np.mean(err**2)))
         assert int(severe.sum()) == future(uniform)["severe"]
-        return dict(pruning="|".join(item["reason"] for item in report["pruned_log"]),
+        evidence = {}
+        if variable == "PM25":
+            audit = report.get("batch_review", {})
+            root_choice = report.get("frozen_uniform_candidate")
+            evidence.update(root_sent=root_choice or "", audit_status=audit.get("status", ""),
+                            audit_reason=audit.get("reason", ""),
+                            audit_count=audit.get("inspected", 0),
+                            root_gain=bool(report["freeze_review"].get("verified_root")))
+        return dict(**evidence, pruning="|".join(item["reason"] for item in report["pruned_log"]),
                     local_actions="|".join(item["reason"] for item in local["groups"]),
                     frozen=report["frozen_tree"].get("candidate_id"),
                     veto_count=len(report["freeze_review"].get("local_vetoes", [])),

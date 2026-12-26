@@ -109,7 +109,8 @@ def station_group_delivery(report, station, filename):
     if any(s.startswith("bias.prior_series_") or s.startswith("bias.xsdba_") for s in steps):
         family = "MULTISOURCE"
     return dict(default_file=filename, status="GROUP_POLICY_ACCEPTED",
-                kind=report.get("delivery_policy", {}).get("kind", "dynamic"),
+                kind=report.get("delivery_policy", {}).get(
+                      "kind", "uniform" if report.get("verdict") == "UNIFORM_VALIDATED" else "dynamic"),
                 metrics=report["confirmation_metrics"], steps=list(dict.fromkeys(steps)), family=family,
                 counts=counts, basis=report["reference_basis"])
 
