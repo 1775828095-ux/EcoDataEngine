@@ -126,3 +126,34 @@ def test_upper_sample_cannot_be_claimed_as_calmet():
             damaged[23*surface.RECORD+11]=ord("2")
             with pytest.raises(ValueError,match="Wrong ARL"):
                 captex_sample.sample(damaged,blob[:inputs.INDEX],blob[10*surface.RECORD:14*surface.RECORD])
+
+def test_awrf_spatial_coverage_and_staggered_map_factors():
+    from tools.downstream import captex_geometry as geo
+
+    assert geo.cell_margin(43.5, -77.58) == pytest.approx(107.5)
+    assert geo.cell_margin(25.0, -77.58) < 0
+    with pytest.raises(ValueError, match="coordinate"):
+        geo.cell_margin(float("nan"), 0)
+    with (FOLDER / "captex_geometry.csv").open(encoding="utf8") as stream:
+        results = list(csv.DictReader(stream))
+    assert [int(r["release"]) for r in results] == list(inputs.RELEASES)
+    assert sum(int(r["inside_windows"]) for r in results) == 2133
+    for r in results:
+        assert r["inside_sites"] == r["receivers"]
+        assert min(float(r[k]) for k in ("source_margin_cells", "min_receiver_margin_cells")) > 50
+        for key in ("MSFT", "MSFU", "MSFV"):
+            assert 0 <= float(r[key + "_max_abs"]) <= 1e-5
+    if "CAPTEX_LOCAL" in os.environ:
+        folder = Path(os.environ["CAPTEX_LOCAL"])
+        repeated = geo.audit(folder, FOLDER)
+        for reference, actual in zip(results, repeated, strict=True):
+            for key, value in actual.items():
+                assert float(reference[key]) == pytest.approx(float(value), abs=1e-9)
+        damaged = bytearray((folder / "sample1.dat").read_bytes())
+        damaged[87:94] = b"12.0000"
+        with pytest.raises(ValueError, match="projection"):
+            geo.check_maps(damaged)
+        damaged = bytearray((folder / "sample1.dat").read_bytes())
+        damaged[3*surface.RECORD + 36:3*surface.RECORD + 50] = b" 0.2000000E+01"
+        with pytest.raises(ValueError, match="map factors"):
+            geo.check_maps(damaged)

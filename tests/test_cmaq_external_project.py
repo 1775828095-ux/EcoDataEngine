@@ -47,3 +47,28 @@ def test_actual_original_vertical_header_difference_is_never_silently_accepted()
 def test_declared_active_point_stream_cannot_be_missing():
     m=real_manifest();inputs=dict(m['inputs']);del inputs['STK_EMIS_001']
     with pytest.raises(ValueError,match='活动模块的必需输入缺失'):physical_input_contract(m['environment'],inputs,True)
+
+
+def test_preflight_without_local_cmaq_launcher(monkeypatch, tmp_path):
+    from ecodata.interface import cmaq_runner as runner
+    monkeypatch.setattr(runner, 'CASE', tmp_path)
+    manifest = dict(schema='ecodata.cmaq.local-project.v1', engine_sha256=runner.PIN,
+                    mechanism='cb6r5_ae7_aq_m3dry')
+    for env in (None, {'LD_PRELOAD': 'bad'}, {'bad key': '1'}):
+        with pytest.raises(ValueError, match='非模型配置'):
+            inspect_manifest(dict(manifest, environment=env))
+    for value in ('000500\r', '$NSTEPS'):
+        with pytest.raises(ValueError, match='已解析'):
+            inspect_manifest(dict(manifest, environment={'CTM_RUNLEN': value}))
+    with pytest.raises(ValueError, match='run.csh'):
+        inspect_manifest(dict(manifest, environment={'CTM_RUNLEN': '000500'}))
+    launcher = tmp_path / 'native_platform_01/run.csh'
+    launcher.parent.mkdir()
+    launcher.write_text('setenv CTM_RUNLEN 000500\n', encoding='utf8')
+    with pytest.raises(ValueError, match='非模型配置'):
+        inspect_manifest(dict(manifest, environment={'UNKNOWN': '000500'}))
+
+
+def test_output_names_are_limited_to_allowed_model_keys():
+    contract = launcher_contract('setenv PATH $OUTDIR/bin\nsetenv S_CGRID $OUTDIR/out.nc')
+    assert contract == {'keys': ['S_CGRID'], 'output_keys': ['S_CGRID']}
