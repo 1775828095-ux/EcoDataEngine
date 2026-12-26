@@ -2,7 +2,16 @@
 
 ## 追加验证
 
-[第二轮复核与逐站明细](followup/README.md)包含局部候选前后对照、流量与洪峰差异、气象新站检验及大文件读取。
+[第二轮复核与逐站明细](followup/README.md)汇总实际交付与候选的差异。[论文证据清单](../environment_review/论文证据清单.md)列出可采用的表述和样本限制。[复现记录](followup/reproduction.md)列出修复版本和测试范围。
+
+| 新增核查 | 结果 |
+|---|---|
+| [SWAT+ 两年重放](followup/README.md)与[逐区敏感性](followup/edit_impact.csv) | 两年共 4,237,650 个日值与原记录一致。2020 年 40 个有实测的冻结分区中，31 个降水误差下降，8 个上升，1 个持平。未把降水误差当成流量误差 |
+| [WRF 换站复核](followup/wrf_transfer.csv) | 27 个新过程里，试用气温在两批站同时改善 7 例，风速 6 例。平台仍交付 GFS |
+| [CAMx 原生复跑与逐小时配对](followup/window/README.md) | 同一过程 4 次重启，后续 11 小时试用臭氧误差下降、峰时误差上升。默认保持原场 |
+| [PM₂.₅ 逐站对照](followup/pm25/README.md) | 新站 32 个，2 个统一方案从漏审改为完整复核，均未获准。保留其余对照的改善和退化 |
+| [MODFLOW 6](followup/groundwater/README.md) · [CALPUFF 前置数据](followup/captex.md) · [CMAQ 读入](followup/reproduction.md) | 分别完成一个真实基线、六次释放的时空覆盖核查、输入及读写验证。尚无这些实际工程的独立融合精度结论 |
+| [桌面大网格](followup/desktop_replay.md) | 原始文件逆序、缓存损坏、摘要错误及下载回读测试。有效结果与独立计算逐值一致，错误记录不发布 |
 
 | 记录 | 可以核实的内容 |
 |---|---|
