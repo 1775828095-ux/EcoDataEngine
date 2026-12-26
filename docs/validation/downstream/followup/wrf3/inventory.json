@@ -1,0 +1,442 @@
+[
+  {
+    "key": "41001",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41001/41001h2024.nc",
+      "range": null,
+      "sha256": "9adc6c86407fe0e2e49fdb18c2d4c406594534f3dec4b5c03735e3c6a98900c3",
+      "server_last_modified": "2024-09-20T06:00:00+00:00",
+      "bytes": 1280940
+    }
+  },
+  {
+    "key": "41002",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41002/41002h2024.nc",
+      "range": null,
+      "sha256": "2ee78a1c7aad0d6502e57bcbf570fb7d9314ef5963d56ba392c2b0a08c884d94",
+      "server_last_modified": "2024-12-30T19:50:00+00:00",
+      "bytes": 2945936
+    }
+  },
+  {
+    "key": "41004",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41004/41004h2024.nc",
+      "range": null,
+      "sha256": "4330eab0ee611ea89f77dd6607845797488983ce1754dea39c493f927de0eeda",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955228
+    }
+  },
+  {
+    "key": "41008",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41008/41008h2024.nc",
+      "range": null,
+      "sha256": "3cab490029bb947b0b2cb63f87e08324226eca6724a0c4db258d25ee21e1d8b5",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955284
+    }
+  },
+  {
+    "key": "41009",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41009/41009h2024.nc",
+      "range": null,
+      "sha256": "76d6af91609080e8350a1643c48321aced6c9a3c2c704c2e8aee0dea86ebeb66",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2954780
+    }
+  },
+  {
+    "key": "41010",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41010/41010h2024.nc",
+      "range": null,
+      "sha256": "03b0addddc6b92608f18122291d85b0338fb20ac0106f38cbf0db0bfb1f7f5a5",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 1973608
+    }
+  },
+  {
+    "key": "41012",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41012/41012h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41012/41012h2024.nc"
+  },
+  {
+    "key": "41013",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41013/41013h2024.nc",
+      "range": null,
+      "sha256": "b7cb4fe7b540e5eecf7d8c2b0c4c9ca1964adf851acd0076b44183a72bee7346",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955432
+    }
+  },
+  {
+    "key": "41025",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41025/41025h2024.nc",
+      "range": null,
+      "sha256": "189fbc1e18bfcd279701f13f7ada2ca9c8804f65360c3f53802147e4b4b7c3a7",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955372
+    }
+  },
+  {
+    "key": "41046",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41046/41046h2024.nc",
+      "range": null,
+      "sha256": "b20ebf96a7a8648c28cb630ce1df5543a811650b7a8519f1f2b391af7a900b40",
+      "server_last_modified": "2024-08-12T21:50:00+00:00",
+      "bytes": 1817712
+    }
+  },
+  {
+    "key": "41047",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41047/41047h2024.nc",
+      "range": null,
+      "sha256": "842158aad8e0b401eac347525191a19aea8bc57d57353cd0a378c44b23bda71a",
+      "server_last_modified": "2024-10-11T09:50:00+00:00",
+      "bytes": 2297452
+    }
+  },
+  {
+    "key": "41048",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41048/41048h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41048/41048h2024.nc"
+  },
+  {
+    "key": "41064",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41064/41064h2024.nc",
+      "range": null,
+      "sha256": "ec83d072ef68f1a5ca21303ccbb4bd4e55a2a800ae21c7ae497fcff88b9cc064",
+      "server_last_modified": "2024-12-31T23:08:00+00:00",
+      "bytes": 406932
+    }
+  },
+  {
+    "key": "41065",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41065/41065h2024.nc",
+      "range": null,
+      "sha256": "45f4f37591d1a7a41e6f541ffb9ba6d568b0e00f0108ac636238906a879ad82b",
+      "server_last_modified": "2024-12-12T01:50:00+00:00",
+      "bytes": 396356
+    }
+  },
+  {
+    "key": "41067",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41067/41067h2024.nc",
+      "range": null,
+      "sha256": "fee8f4202f948cfff9f80f965e828dcc0adfecc63d4de95d0cf0d363a5eb1669",
+      "server_last_modified": "2024-12-31T23:55:00+00:00",
+      "bytes": 2989576
+    }
+  },
+  {
+    "key": "41068",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41068/41068h2024.nc",
+      "range": null,
+      "sha256": "9b429450df86730261b2c768068447ac843d5f6d9e45fd4d5906021792b82d6c",
+      "server_last_modified": "2024-12-31T23:08:00+00:00",
+      "bytes": 33408
+    }
+  },
+  {
+    "key": "41070",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41070/41070h2024.nc",
+      "range": null,
+      "sha256": "c392bc8af77169fd6c5ccfc4b5c1d40667364ee4612d221b95d6e9055417f468",
+      "server_last_modified": "2024-12-31T23:05:00+00:00",
+      "bytes": 463668
+    }
+  },
+  {
+    "key": "41076",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41076/41076h2024.nc",
+      "range": null,
+      "sha256": "a40df036534b5b4f8625b082974eda8b289dfd51af883738ed8e9a4210b9aa54",
+      "server_last_modified": "2024-12-31T23:10:00+00:00",
+      "bytes": 469580
+    }
+  },
+  {
+    "key": "41080",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41080/41080h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41080/41080h2024.nc"
+  },
+  {
+    "key": "41081",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41081/41081h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41081/41081h2024.nc"
+  },
+  {
+    "key": "41083",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41083/41083h2024.nc",
+      "range": null,
+      "sha256": "68b7849fc1a30dc2a4b71e1c23419764f99cfb7d1a4646dd3c65bf6b5d04ed7f",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 1983016
+    }
+  },
+  {
+    "key": "41086",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41086/41086h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41086/41086h2024.nc"
+  },
+  {
+    "key": "41088",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41088/41088h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41088/41088h2024.nc"
+  },
+  {
+    "key": "41089",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41089/41089h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/41089/41089h2024.nc"
+  },
+  {
+    "key": "42003",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42003/42003h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42003/42003h2024.nc"
+  },
+  {
+    "key": "42036",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42036/42036h2024.nc",
+      "range": null,
+      "sha256": "9601bc59bcf7c685cdfe19563887b445218568229ee7563a649ba5bbd3e36332",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955056
+    }
+  },
+  {
+    "key": "42039",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42039/42039h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42039/42039h2024.nc"
+  },
+  {
+    "key": "42098",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42098/42098h2024.nc",
+      "range": null,
+      "sha256": "f13b90053efabbf0f744c04fd423343e9159d5ff5cd17be31bb45c18a2b2e238",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 893412
+    }
+  },
+  {
+    "key": "42099",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/42099/42099h2024.nc",
+      "range": null,
+      "sha256": "284b0a10c25291e50d814ab8cc553c770b5d000bd265f4c2c29bd4243307ebea",
+      "server_last_modified": "2024-12-31T23:30:00+00:00",
+      "bytes": 736444
+    }
+  },
+  {
+    "key": "44008",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44008/44008h2024.nc",
+      "range": null,
+      "sha256": "745411ddebb70441bc32bf3b5d5e6f1e11d649a956c5dbc69be8cdf05f089f71",
+      "server_last_modified": "2024-10-18T09:30:00+00:00",
+      "bytes": 2353840
+    }
+  },
+  {
+    "key": "44009",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44009/44009h2024.nc",
+      "range": null,
+      "sha256": "ddb7657d1a4c3bd0d4995b0e7e2439ae293c26b2d9fde2eb98d1810fd73b89fc",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955396
+    }
+  },
+  {
+    "key": "44014",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44014/44014h2024.nc",
+      "range": null,
+      "sha256": "14a24f34ac97d1de1e83ec54415f6182387cef8629afaa5b151f323282c25964",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2955400
+    }
+  },
+  {
+    "key": "44017",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44017/44017h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44017/44017h2024.nc"
+  },
+  {
+    "key": "44025",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44025/44025h2024.nc",
+      "range": null,
+      "sha256": "53dfc261836b0ced80176f01aff5cc2cd512bee677905b72a0d8645ea32e8586",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2077480
+    }
+  },
+  {
+    "key": "44065",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44065/44065h2024.nc",
+      "range": null,
+      "sha256": "0abadb0cbfa89dcc25ef0c440c71f056267e889965355f6e2b7afc70284c2e40",
+      "server_last_modified": "2024-12-31T23:50:00+00:00",
+      "bytes": 2321208
+    }
+  },
+  {
+    "key": "44066",
+    "status": "NOT_AVAILABLE",
+    "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44066/44066h2024.nc",
+    "reason": "404 Client Error: 404 for url: https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44066/44066h2024.nc"
+  },
+  {
+    "key": "44089",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44089/44089h2024.nc",
+      "range": null,
+      "sha256": "f664262d20fc1fb20e77c93ab2a8f067bac084e8f57efb85bca19595f5aeb847",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 965640
+    }
+  },
+  {
+    "key": "44091",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44091/44091h2024.nc",
+      "range": null,
+      "sha256": "180d19a88487476229fd121e09cae408c1f6ca7f4d06db556485b7fca5d057ed",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 971796
+    }
+  },
+  {
+    "key": "44097",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44097/44097h2024.nc",
+      "range": null,
+      "sha256": "da09fa1a0f1168c27f016930fda97edf35e11c9eacd51d4f266421e5647246da",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 972136
+    }
+  },
+  {
+    "key": "44099",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44099/44099h2024.nc",
+      "range": null,
+      "sha256": "163a17746e7276ce7ed638b0bb3a9eff9a1fa77ccf60f6f609008861a5d84f4c",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 964572
+    }
+  },
+  {
+    "key": "44100",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44100/44100h2024.nc",
+      "range": null,
+      "sha256": "ff368395f35bf2d064b1dbc8a7997a2e3bb5e6f22a1c485ee53bd7f1d043ab15",
+      "server_last_modified": "2024-12-31T23:30:00+00:00",
+      "bytes": 969336
+    }
+  },
+  {
+    "key": "44095",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44095/44095h2024.nc",
+      "range": null,
+      "sha256": "a6fdc25d1ba0e704a3ef2acbd21b0df1cefe997f4e363ae873260c72cda20f0e",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 966592
+    }
+  },
+  {
+    "key": "44056",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44056/44056h2024.nc",
+      "range": null,
+      "sha256": "dea8976c06bf78388313b7be875fb4249de80939489c4723eaa16fbe469379ba",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 973804
+    }
+  },
+  {
+    "key": "44086",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44086/44086h2024.nc",
+      "range": null,
+      "sha256": "11148a58317803a9a0c929b68c18ba3b7b354e433df4282fc0d775558de7edce",
+      "server_last_modified": "2024-12-31T23:56:00+00:00",
+      "bytes": 974876
+    }
+  },
+  {
+    "key": "44088",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://dods.ndbc.noaa.gov/thredds/fileServer/data/stdmet/44088/44088h2024.nc",
+      "range": null,
+      "sha256": "34fa94dda56d6bf76285c12c71c1d6d1ea3e45be3bbabc43e3279fc59a597f53",
+      "server_last_modified": "2024-12-31T23:30:00+00:00",
+      "bytes": 968676
+    }
+  }
+]

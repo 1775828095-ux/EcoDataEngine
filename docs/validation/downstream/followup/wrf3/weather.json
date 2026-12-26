@@ -1,0 +1,134 @@
+[
+  {
+    "key": "USW00003822",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00003822_2024.psv",
+      "range": null,
+      "sha256": "e59bc403028fdee9d72e8d767af930c45002cb0070ec2a68d974b592fc9bcef8",
+      "server_last_modified": "2026-07-11T16:04:04+00:00",
+      "bytes": 12703652
+    }
+  },
+  {
+    "key": "USW00013737",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013737_2024.psv",
+      "range": null,
+      "sha256": "ce43a2515e9648a7136d99d65931b699c3829f24220c7280ddf6f5c5c656db4c",
+      "server_last_modified": "2026-07-11T16:09:33+00:00",
+      "bytes": 12651396
+    }
+  },
+  {
+    "key": "USW00013748",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013748_2024.psv",
+      "range": null,
+      "sha256": "13516a20b61ff982a9b84030dadf6befba1f5291b9868cca6b6ad96e566aa642",
+      "server_last_modified": "2026-07-11T16:09:20+00:00",
+      "bytes": 13117295
+    }
+  },
+  {
+    "key": "USW00013880",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013880_2024.psv",
+      "range": null,
+      "sha256": "8a359778109372017a0bfd29ae9fe8778f4c61ff5d1fb72b6904deb3a6cbf212",
+      "server_last_modified": "2026-07-11T16:09:59+00:00",
+      "bytes": 12081832
+    }
+  },
+  {
+    "key": "USW00013889",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013889_2024.psv",
+      "range": null,
+      "sha256": "b77708c666ce7fbf285996bc73dbfe43352cffa938b510eb8c0449e8e9e1ccf8",
+      "server_last_modified": "2026-07-11T16:10:03+00:00",
+      "bytes": 12598199
+    }
+  },
+  {
+    "key": "USW00013894",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013894_2024.psv",
+      "range": null,
+      "sha256": "710369c7e00e266692ebc2a47168703cc3e1cc34f6a74505086c8db9e117a9d4",
+      "server_last_modified": "2026-07-11T16:10:06+00:00",
+      "bytes": 13084353
+    }
+  },
+  {
+    "key": "USW00013881",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013881_2024.psv",
+      "range": null,
+      "sha256": "26347d5cef97e4db4f45694c9dec0fae8e1315f4fbde3fe7bf283dab9e8d38f7",
+      "server_last_modified": "2026-07-11T16:09:58+00:00",
+      "bytes": 12816163
+    }
+  },
+  {
+    "key": "USW00013722",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013722_2024.psv",
+      "range": null,
+      "sha256": "0aa1e11d0e84bf206d2c696b88be7bba5c7df6e703424060bbc1cdde3364304a",
+      "server_last_modified": "2026-07-11T16:09:22+00:00",
+      "bytes": 12157673
+    }
+  },
+  {
+    "key": "USW00013883",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013883_2024.psv",
+      "range": null,
+      "sha256": "6ed4e4f5d7e70568adbe3b3c80d65f02e933e7986d71b7e6aa4edcdee60cfd14",
+      "server_last_modified": "2026-07-11T16:10:00+00:00",
+      "bytes": 12196268
+    }
+  },
+  {
+    "key": "USW00013740",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013740_2024.psv",
+      "range": null,
+      "sha256": "e416abaef64f48bc79e38049021f2662505f459281e5be93c549397b09017ae1",
+      "server_last_modified": "2026-07-11T16:08:56+00:00",
+      "bytes": 12436591
+    }
+  },
+  {
+    "key": "USW00013874",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00013874_2024.psv",
+      "range": null,
+      "sha256": "cedd13e2ca8bd18257d82c096452003912b17975048fb42b132c8f64b8b7c535",
+      "server_last_modified": "2026-07-11T16:09:55+00:00",
+      "bytes": 12730265
+    }
+  },
+  {
+    "key": "USW00003813",
+    "status": "AVAILABLE",
+    "source": {
+      "url": "https://noaa-ghcnh-pds.s3.us-east-1.amazonaws.com/hourly/access/by-year/2024/psv/GHCNh_USW00003813_2024.psv",
+      "range": null,
+      "sha256": "56d4fb35e305f7310ffec879cd8e943bd1f94c73fe3e7b2f564ec8e9091aec2c",
+      "server_last_modified": "2026-07-11T16:04:00+00:00",
+      "bytes": 12498756
+    }
+  }
+]

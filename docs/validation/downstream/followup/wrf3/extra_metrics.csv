@@ -1,0 +1,13 @@
+cycle,role,arm,case,qc,stations,paired,planned,unpaired,rmse_C,rmse_m_s
+20240117,new_weather_process,single,20240117,passed,6,6,6,0,1.79812,2.22409
+20240117,new_weather_process,fixed,20240117,passed,6,6,6,0,1.79712,2.22254
+20240117,new_weather_process,platform,20240117,passed,6,6,6,0,1.79812,2.22409
+20240117,new_weather_process,trial,20240117,passed,6,6,6,0,1.79708,2.2227
+20240417,new_weather_process,single,20240417,passed,6,6,6,0,2.82443,1.50567
+20240417,new_weather_process,fixed,20240417,passed,6,6,6,0,2.82436,1.50572
+20240417,new_weather_process,platform,20240417,passed,6,6,6,0,2.82443,1.50567
+20240417,new_weather_process,trial,20240417,passed,6,6,6,0,2.82429,1.50573
+20240717,new_weather_process,single,20240717,passed,6,6,6,0,1.90517,1.51229
+20240717,new_weather_process,fixed,20240717,passed,6,6,6,0,1.90361,1.50852
+20240717,new_weather_process,platform,20240717,passed,6,6,6,0,1.90517,1.51229
+20240717,new_weather_process,trial,20240717,passed,6,6,6,0,1.90516,1.51226
