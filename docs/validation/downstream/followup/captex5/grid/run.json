@@ -1,0 +1,41 @@
+{
+  "status": "SINGLE_COLUMN_DIAGNOSTIC_ONLY",
+  "solver": "CALPUFF 5.8.5",
+  "input_type": "grid",
+  "met_mode": "ISC, horizontally uniform, nominal near-surface wind",
+  "start_utc": "1983-09-18T17:00:00Z",
+  "end_exclusive_utc": "1983-09-19T06:00:00Z",
+  "hours": 13,
+  "emitted_puffs": [
+    2,
+    2,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "release_mass_kg": 208.0,
+  "receptor_count": 62,
+  "station_hours": 806,
+  "windows": 110,
+  "measured_positive": 22,
+  "model_positive": 8,
+  "joint_positive": 6,
+  "rmse_pg_m3": 8091.2434,
+  "mae_pg_m3": 1854.8007,
+  "source_obs_sha256": "d55fabe53cb2c7ace5a652be5bd4cad326f80f1aa3497a0c6c25f5e230d4c13f",
+  "sha256": {
+    "CPUF.INP": "3c61e231d0471810182679e0a07a95e07513ea05379738deb3758de6c98a5f8f",
+    "ISCMET.DAT": "b3a741aeaa3deb11b66bce02eb9168e4148d29082719a0368abf6b3dd7765e40",
+    "CPUF.CON": "debe2e1290300aac90d1b081e6e90a22ad79141e78db237aa3ddd85939315696",
+    "CPUF.LST": "18bfd3d3578da6b159a474e2d0fdc3900e82606829d115b102bd743d4fa6101f",
+    "calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac"
+  }
+}

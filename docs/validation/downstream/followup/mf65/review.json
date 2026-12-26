@@ -1,0 +1,115 @@
+{
+  "field": "hydraulic_conductivity",
+  "unit": "m/day",
+  "supplements": [],
+  "pairs_before": 715,
+  "pairs_after": 715,
+  "original_gaps": 0,
+  "basis": "masked_primary_recovery",
+  "default": "single",
+  "candidates": [
+    {
+      "origin": "registry",
+      "graph": {
+        "nodes": [
+          {
+            "id": "combine",
+            "algorithm": "fusion.series_missing_fallback",
+            "parents": [
+              "source:0",
+              "source:1"
+            ],
+            "parameters": {
+              "primary_index": 0
+            }
+          }
+        ],
+        "output": "combine"
+      },
+      "status": "PASS",
+      "scores": {
+        "rmse": 0.10488620000000018,
+        "mae": 0.1048862000000001,
+        "points": 103,
+        "block_rmse": 0.10488620000000015,
+        "sufficient": true
+      },
+      "resolved": {
+        "nodes": [
+          {
+            "id": "combine",
+            "algorithm": "fusion.series_missing_fallback",
+            "parents": [
+              "source:0",
+              "source:1"
+            ],
+            "parameters": {
+              "primary_index": 0
+            }
+          }
+        ],
+        "output": "combine"
+      },
+      "route": "direct"
+    }
+  ],
+  "provider": "offline",
+  "selection_count": 103,
+  "confirmation_count": 102,
+  "overlap": 0,
+  "confirmation_sha256": "726670ca0fcde41faf885cfdd420062ee742b68be3950f840aa53dd378faf42d",
+  "primary_baseline": {
+    "rmse": 0.0,
+    "mae": 0.0,
+    "points": 103,
+    "block_rmse": 0.0,
+    "sufficient": true
+  },
+  "comparison_source": "primary",
+  "baseline": {
+    "rmse": 0.0,
+    "mae": 0.0,
+    "points": 103,
+    "block_rmse": 0.0,
+    "sufficient": true
+  },
+  "selected_graph": {
+    "nodes": [
+      {
+        "id": "combine",
+        "algorithm": "fusion.series_missing_fallback",
+        "parents": [
+          "source:0",
+          "source:1"
+        ],
+        "parameters": {
+          "primary_index": 0
+        }
+      }
+    ],
+    "output": "combine"
+  },
+  "selected_origin": "registry",
+  "confirmation": {
+    "rmse": 0.10488620000000018,
+    "mae": 0.1048862000000001,
+    "points": 102,
+    "block_rmse": 0.10488620000000015,
+    "sufficient": false
+  },
+  "confirmation_baseline": {
+    "rmse": 0.0,
+    "mae": 0.0,
+    "points": 102,
+    "block_rmse": 0.0,
+    "sufficient": false
+  },
+  "review": {
+    "version": "blocked_confirmation_v2_aggregate_risk",
+    "recommended": false,
+    "status": "NO_STABLE_SELECTION_GAIN",
+    "decision": "KEEP_BASELINE",
+    "confirmation_used_for_search": false,
+    "confirmation_retries": 0
+  }
+}

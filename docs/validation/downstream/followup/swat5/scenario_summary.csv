@@ -1,0 +1,5 @@
+field,unit,zones,constant_mean,epa_mean,mean_absolute_difference,observed_count
+nh4_wet,mg-N/L,1161,0.033847545,0.430102846,0.396255301,0
+no3_wet,mg-N/L,1161,0.02127907,0.164621593,0.143342523,0
+nh4_dry,kg-N/ha/y,1161,2.407906977,0.178434048,2.229472929,0
+no3_dry,kg-N/ha/y,1161,3.188149871,0.171231693,3.016918177,0
