@@ -26,10 +26,16 @@ def replay(scan, receipt, folder, progress):
             by_id = {getattr(ds, "source_id", None): path for ds, path in zip(datasets, files)}
             if set(by_id) != set(sources):
                 raise ValueError("多源复验要求文件 source_id 与冻结图的输入端口一一对应。")
+            by_source = {ds.source_id: ds for ds in datasets}
             files = [by_id[f"source{i}"] for i in range(len(files))]
+            datasets = [by_source[f"source{i}"] for i in range(len(files))]
         ref = datasets[0]
-        names = [name for name, var in ref.variables.items() if list(var.shape) == receipt["shape"]
-                 and var.dimensions and var.dimensions[0] == "time"]
+        # Legacy receipts only carry shape. Never infer from directory order.
+        names = [name for name in ref.variables
+                 if ("variable" not in receipt or name == receipt["variable"])
+                 and all(name in ds.variables and list(ds[name].shape) == receipt["shape"]
+                         and ds[name].dimensions and ds[name].dimensions[0] == "time"
+                         for ds in datasets)]
         if len(names) != 1:
             raise ValueError("无法唯一绑定已冻结的时空变量。")
         name = names[0]
@@ -48,13 +54,16 @@ def replay(scan, receipt, folder, progress):
         progress("正在按冻结图分块执行并全量回读，不重新选优。")
         output.parent.mkdir(exist_ok=True, parents=True)
         cache = checkpoint_root(ref[name], receipt["block_frames"], output)
+
+        def verify(report):
+            assert_current(scan)
+            for key in ("sha256_numeric", "values_written", "values_read_back", "finite_values", "shape"):
+                if report[key] != receipt[key]:
+                    raise ValueError("复验与冻结记录不一致，禁止交付："+key)
+
         report = stream_frozen_graph(files, name, graph, output, block_frames=receipt["block_frames"],
             model_constraints={"nonnegative": records[graph["key"]]["operation"]=="constraint.series_nonnegative"},
-            progress=progress, checkpoint_dir=cache)
-    assert_current(scan)
-    for key in ("sha256_numeric", "values_written", "values_read_back", "finite_values", "shape"):
-        if report[key] != receipt[key]:
-            raise ValueError("复验与冻结记录不一致，禁止交付："+key)
+            progress=progress, checkpoint_dir=cache, verify_before_publish=verify)
     report.update(output=output.name, variable=name, replay_verified=True)
     return dict(mode="grid_replay", source_formats=["NetCDF"], target_format="NetCDF",
         files=[("replay.json",json.dumps(report,indent=2).encode())], grid_product=output,

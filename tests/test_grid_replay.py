@@ -47,6 +47,8 @@ def test_replay_reversed_inventory_and_verified_export(tmp_path):
         assert z.read('reproduced.nc')==result['grid_product'].read_bytes()
     with pytest.raises(ValueError,match='sha256_numeric'):
         replay(scan,dict(receipt,sha256_numeric='bad'),tmp_path/'bad',lambda _: None)
+    assert not (tmp_path/'bad/reproduced.nc').exists()
+    assert not (tmp_path/'bad/reproduced.receipt.json').exists()
     with pytest.raises(ValueError,match='separability'):
         g=graph()
         g['records']['p']['operation']='temporal.raster_linear'
@@ -92,3 +94,31 @@ def test_desktop_replay_resumes_only_verified_slabs(tmp_path, monkeypatch):
     assert report["checkpoints"]["reused"] == 1
     assert report["sha256_numeric"] == receipt["sha256_numeric"]
     assert not list(tmp_path.rglob("*.slab"))
+
+def test_replay_binds_the_recorded_variable_even_with_equal_shapes(tmp_path):
+    folder = tmp_path/"sources"
+    folder.mkdir()
+    files = []
+    for i in range(2):
+        values = np.full((4,2,2), 1.+i)
+        attrs = dict(units="mm",physical_variable="precipitation_amount",
+                     spatial_semantics="grid_estimate", temporal_semantics="instantaneous")
+        var = (("time","lat","lon"),values,attrs)
+        data = {"rain":var}
+        if i==1:
+            data["extra"] = var
+        path = folder/f"{i}.nc"
+        xr.Dataset(data, coords=dict(time=range(4),lat=range(2),lon=range(2)),
+                   attrs=dict(source_id=f"source{i}",crs="EPSG:4326")).to_netcdf(path)
+        files.append(path)
+    receipt = stream_frozen_graph(files,"rain",graph(),tmp_path/"original.nc",
+                                  model_constraints={"nonnegative":True})
+    scan = dict(path=folder,signature=tuple(inventory(folder)),rows=[
+        dict(format="NetCDF",ref=(p,"",None,None),bytes=p.stat().st_size) for p in reversed(files)])
+    result = replay(scan,receipt,tmp_path/"recovered",lambda _: None)
+    assert result["original_report"][0]["variable"] == receipt["variable"] == "rain"
+    with pytest.raises(ValueError):
+        replay(scan,dict(receipt,variable="extra"),tmp_path/"missing",lambda _: None)
+    legacy = receipt.copy()
+    legacy.pop("variable")
+    assert replay(scan,legacy,tmp_path/"legacy",lambda _: None)["processing_completed"]

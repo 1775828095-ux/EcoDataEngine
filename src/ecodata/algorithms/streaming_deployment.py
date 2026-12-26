@@ -153,13 +153,14 @@ def _field(var, left, right):
 
 def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
                         model_constraints=None, registry=None, progress=None,
-                        checkpoint_dir=None):
+                        checkpoint_dir=None, verify_before_publish=None):
     """Execute an aligned, frozen pointwise graph and verify every output slab.
 
     The input arrays remain on disk. Only a bounded time slab is materialised.
     Unknown operations fail closed; chunking must never change an algorithm.
     Pass a private checkpoint_dir to retain verified slabs across interruptions.
     Restart with the same arguments. Final output is always rebuilt and read back.
+    A replay verifier may raise before either final path is published.
     """
     if type(block_frames) is not int or block_frames < 1:
         raise ValueError('Positive block_frames required')
@@ -193,6 +194,9 @@ def stream_frozen_graph(paths, variable, graph, output, *, block_frames=4,
         if cache is not None:
             receipt["checkpoints"] = cache.finish()
         receipt["output"] = str(output)
+        receipt["variable"] = variable
+        if verify_before_publish is not None:
+            verify_before_publish(receipt)
         record = Path(folder) / "receipt.json"
         record.write_text(json.dumps(receipt, indent=2), encoding="utf8")
         # No overwrite, even if another process finishes the same target first.
