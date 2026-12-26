@@ -116,6 +116,14 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             predictions[correction] = vals
             descriptions[correction] = dict(groups=option["proposed_groups"],steps=option["steps"])
     options = [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]
+    from ecodata.algorithms.environment_features import is_pm25
+    from ecodata.algorithms import pm25_local
+    pm_state = None
+    if (is_pm25(variable) and "pollutant_level" in features and cid != pm25_local.BASE
+            and cid in predictions and np.isfinite([bg,pred]).all() and np.min([bg,pred]) >= 0
+            and training_days.size and not training_days.hasnans
+            and training_days.max() < clock[eligible].normalize().min()):
+        pm_state = pm25_local.fit(training.background, training.observed, training_days)
     candidate_graphs, graph_support = {}, {}
     from ecodata.algorithms.paired_station_search import infer_nonnegative, predict_partition, station_training_minimum
     from ecodata.algorithms.registered_graph import graph_signature
@@ -147,6 +155,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         keys = pd.MultiIndex.from_frame(query[["station", "grid_time"]])
         seeds = list(station_seeds(positive))
         def execute(key, graph):
+            guarded_key = None
+            if pm_state is not None and "parents" in pm_state:
+                guarded_key, key = key, key.removeprefix(pm25_local.PREFIX)
+                if guarded_key != pm25_local.PREFIX + graph_signature(graph):
+                    raise ValueError("PM2.5 graph identity mismatch")
             option = dict(graph=graph, time_matching=request.get("time_matching"))
             fit = fit_graph_history(SimpleNamespace(fitting_history=history or {}), training,
                                     dict(request, recommended_graphs=[option], recommended_recipes=[]),
@@ -168,6 +181,12 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
             graph_support[key] = dict(training_pairs=len(fit), added_pairs=len(added),
                                       routes=series.attrs.get("execution_routes", []))
+            if guarded_key is not None:
+                bounded = pm25_local.apply(pm_state, bg, values)
+                predictions[guarded_key] = bounded
+                if key not in pm_state["parents"]:
+                    pm_state["parents"].append(key)
+                return bounded[eligible], dict(graph_support[key], postprocess=pm25_local.METHOD, source=key)
             return values[eligible], graph_support[key]
 
         for option in options:
@@ -208,17 +227,44 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     if len(predictions) < 2 and trials is None:
         raise ValueError("No distinct complete frozen candidates on this cohort")
     scored = {k: v[eligible] for k, v in predictions.items()}
+    controls = None
+    if pm_state is not None:
+        if any(np.any(v < 0) or not np.isfinite(v).all() for v in predictions.values()):
+            pm_state = None
+        else:
+            # Raw comparators remain unchanged, including the fixed strata.
+            controls = scored
+            pm_state["parents"] = [key for key in scored if key != pm25_local.BASE]
+            pm25_local.extend(pm_state, predictions)
+            if trials is not None:
+                trials.result_prefix = pm25_local.PREFIX
+
+                def include_controls(extra):
+                    # Global discovery retries only. Leaf trials stay local.
+                    for guarded_key in extra:
+                        source = guarded_key.removeprefix(pm25_local.PREFIX)
+                        controls[source] = predictions[source][eligible]
+
+                trials.include_controls = include_controls
+            scored = {pm25_local.BASE: bg[eligible]}
+            for key in pm_state["parents"]:
+                guarded = pm25_local.PREFIX + key
+                descriptions[guarded] = ["PM2.5 稳健局部订正", descriptions[key]]
+                scored[guarded] = predictions[guarded][eligible]
     report = recommend_regime_plan(
         features.loc[eligible].reset_index(drop=True), scored, obs[eligible], days[eligible],
         confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
-        candidate_descriptions={k:descriptions[k] for k in predictions},
+        candidate_descriptions={k:descriptions[k] for k in scored},
+        station_controls=controls,
         initial_classification=request.get("initial_classification"),
         rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
         allow_verified_root=(not (station.get("post_mutation_acceptance") or {}).get("recommended")
                              and (not station.get("product") or station.get("delivery_status") == "BASELINE_RETAINED")),
         sampling_absolute_tolerance=request.get("sampling_absolute_tolerance"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
+    if pm_state is not None:
+        report["pm25_state"] = pm_state
     if rain_state is not None:
         report["rain_regime_state"] = rain_state
     if contrast:

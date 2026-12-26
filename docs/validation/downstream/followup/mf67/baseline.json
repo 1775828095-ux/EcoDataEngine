@@ -1,0 +1,65 @@
+{
+  "case": "0601_0602_0603_0604",
+  "doi": "10.5066/P91LFFN1",
+  "source": "https://www.sciencebase.gov/catalog/item/631405c5d34e36012efa3190",
+  "solver_sha256": "1a77461fe94bdacbb6c02f1b1fb85f5508c192fd6b39bfdd21c0d557e5423e55",
+  "archives": {
+    "models.06.zip": "1891d3a29f28b6dacc7803d1e767bdc0cd87641b589bdd75b6e66b1db229b0cc",
+    "outputs.06.zip": "20ce1d1da330bfc33fdc1022bdc281130583cc117528f19c930cd95044ec08b6",
+    "Data_Subdomain.zip": "21b81935f52a177d879c44efecdb61e1c099ff03badfb06ae1fefcf48bb7f1ba",
+    "PEST_Subdomain.zip": "a307154ad8dcc3c9983a9823c974a35ca4469e0b994a7bdd34903375473f2681"
+  },
+  "published_solver": "6.0.4",
+  "command": [
+    "mf6.exe"
+  ],
+  "inputs": {
+    "mfsim.nam": "d39c0d56276e5ba923021e43e71598a5439cb325784c31a9f28e501300dd5faa",
+    "usgs.model.reference": "09c1d08d452a380b6db9ee3d4d271d6757083c7a302126b156f1d6f273923b1d",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.bottoms": "eabc9257069c7310676dd83075db28821053cb0814fe119184c980167170e7b6",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.dis": "43044406bc24323759c0c46e27c44694bef19399668fcf7dd6f192b7f1bc88fd",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.drn": "9207c8ae827a8a9edd379621e367fae4b373e8f5e6368130c3a0a9e4b606facc",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.ghb.ghb-nlcd": "a7c296df3c91d4f6195063155b220edd845a84c28c2aba5986fe38249eede7bd",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.ic": "c1a37df96facb1c676c59b3a27e146ed0c2efb126e994c2c56f8f237b9fdd32f",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.idomain": "7f7a4536717093c06e64148bed032e5ce32344ddca043ba808a28aa81c7114a2",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.ims": "238fbe3fabbcec001f933b4ebc98b812f6b3023da536703b33d476285d762f63",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.nam": "9e394236932f10f706e40f8b06389ddc62fbadc813847dc638d752864eaad1e3",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.npf": "99b146f1e2ea6b541c926eeb78bd94b060c5191bddccf0d1c2c91d2a054c0631",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.oc": "0f771ea41089c2e9b040dcda66dad18bb24e5fed4744ae4851b869a484f5f4fd",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.rch": "19796a8d1087cc7e06367b96344a10d2da0df2171ca07d66aa2413995b5c8760",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.startheads": "bd6f2a0a641ca8acd327af54fe29c0db28fb0ab4ab252eacde4bb5c56bc467fe",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.tdis": "2878e4f6b1032b2d20aa5cb6346ab4fbd81eb9436877a1f455e226b531a3cf47",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250.top": "13ccff899accedf7cc6508cd125aae2ff14be68e408944490be9bced32c6cce9",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250_1.hk": "184a4fb2cfbcdf153b0340b01578369025f164863633f6a3bfcfd8708b88c0e9",
+    "0601_0602_0603_0604_MF6_SS_Unconfined_250_1.rch": "0b4ccb85a3723cd3b9ef8b410f78b07e6b8960eae5c3276ad7fdcffe842ec945"
+  },
+  "observed_accuracy_assessed": false,
+  "fusion": false,
+  "exit": 0,
+  "normal": true,
+  "stdout_sha256": "33d1ce88068336242eb65ba2874aa20387a736cbacc6ccc345f27a3d9972d806",
+  "executed_version": "6.8.2",
+  "discrepancy_percent": [
+    -0.0,
+    -0.0
+  ],
+  "listing_sha256": "d26bed7d69599c498818af18a99eb3fffeff2c5ce62d0d12283e6b4b66580f2b",
+  "head_sha256": "5a7e34d2d0876338fd8ae5f0bbebe5471b3e1fcc983694d09d9c941a81a2eb4b",
+  "published_head_sha256": "1d34a170fec6543d9829ad2757ba1f6d4943e541d3d73a59ae9d9172db711791",
+  "budget_sha256": "46249f3fb64809261b5a45a5d1d43d4c5075a5d6326d9c59040069bf0e4c7563",
+  "against_published_simulation": {
+    "active": 1695168,
+    "cells": 4156196,
+    "bias_m": -1.5085824009098215e-07,
+    "rmse_m": 1.9763151769614506e-06,
+    "max_abs_m": 0.0001862067423417102
+  },
+  "wells": {
+    "supplied": 332,
+    "positive_calibration_weight": 122,
+    "other_supplied": 210,
+    "other_cells": 30,
+    "isolated_other_wells": 0,
+    "verified_independent": 0
+  }
+}

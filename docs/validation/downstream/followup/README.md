@@ -2,6 +2,10 @@
 
 本轮保留原评分、复核阈值与留出规则。用 `python tools/downstream/verify_followup.py` 从入库明细重算三份汇总。原始工程、气象档案和二进制输出留在 D 盘。未改论文。
 
+## 第七轮更新
+
+[PM₂.₅ 局部订正与下游模型输入](round7.md)　对照 104 站和 1 个新增站。补充 CALPUFF 跨释放验证、SWAT+ 沉降转换、CAMx 工程预检、CMAQ 重启时标检查和 MODFLOW 6 井试验核对。
+
 ## 第六轮更新
 
 [分组回退与跨模型复跑](round6.md)　修复 PM₂.₅ 的剪枝和局部回退，核对 104 站的实际交付。新增 CALMET 与 CALPUFF 三维联算、得州臭氧跨站对照、SWAT+ 沉降复核及 MODFLOW 6 水力试验筛查。

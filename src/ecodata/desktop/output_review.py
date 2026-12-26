@@ -37,14 +37,15 @@ PUBLIC_AXES = {
 def plan_name(steps, family=None):
     from .recommendations import ALGORITHM_NAMES
 
-    rain_names = {"rain.occurrence_gated_blend": "降水干湿判别融合",
+    local_names = {"rain.occurrence_gated_blend": "降水干湿判别融合",
+                  "pm25.robust": "PM2.5 稳健局部订正",
                   "rain.disagreement_shrinkage": "降水分歧收缩融合",
                   "rain.common_wet_shrinkage": "共同湿日降水融合"}
     single_names = {
         "spatial.residual_idw": "残差反距离权重校正",
         "spatial.blend": "同源估计加权组合",
     } if family == "SINGLE_SOURCE" else {}
-    return " + ".join(rain_names.get(step) or single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
+    return " + ".join(local_names.get(step) or single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
                       for step in steps)
 
 

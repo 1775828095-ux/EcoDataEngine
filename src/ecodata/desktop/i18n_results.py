@@ -212,6 +212,7 @@ PHRASES: dict[str, str] = {
     "备用源逐缺口补位": "Fill gaps from backup source",
     "历史实测线性偏差订正": "Linear bias correction using historical observations",
     "历史实测比例订正": "Ratio correction using historical observations",
+    "PM2.5 稳健局部订正": "Robust local PM2.5 adjustment",
     "历史实测分月比例订正": "Monthly ratio correction using historical observations",
     "先验均值/比例校准": "Prior mean or ratio scaling",
     "经验分位数映射 (EQM)": "Empirical quantile mapping (EQM)",

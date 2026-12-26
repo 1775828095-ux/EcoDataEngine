@@ -1248,6 +1248,7 @@ def run_dynamic_regime_workflow(
     discovery_probes=None,
     independent_groups: bool = False,
     local_peak_limit: float | None = None,
+    station_controls=None,
     protect_station_groups: bool = False,
     rain_local_search: dict[str, float] | None = None,
     rain_allocation_state=None,
@@ -1470,10 +1471,19 @@ def run_dynamic_regime_workflow(
     )
 
     # 1. Policy: Global Best (frozen on discovery + honest_validation).
-    global_best_id, _ = _best_candidate_on_mask(
+    local_uniform, _ = _best_candidate_on_mask(
         predictions, y_arr, disc_mask | val_mask, candidate_order, baseline_id=base
     )
-    global_conf_pred = predictions[global_best_id]
+    controls, control_order, global_best_id = predictions, candidate_order, local_uniform
+    if station_controls is not None:
+        if (not protect_station_groups or base not in station_controls
+                or not np.array_equal(station_controls[base], predictions[base])
+                or any(np.shape(p) != (n,) or not np.isfinite(p).all() for p in station_controls.values())):
+            raise ValueError("Invalid station control panel")
+        controls, control_order = station_controls, list(station_controls)
+        global_best_id, _ = _best_candidate_on_mask(
+            controls, y_arr, disc_mask | val_mask, control_order, baseline_id=base)
+    global_conf_pred = controls[global_best_id]
 
     # 2. Policy: Fixed Spatiotemporal Stratum (frozen on discovery + honest_validation).
     strata = (
@@ -1483,12 +1493,12 @@ def run_dynamic_regime_workflow(
     )
     fixed_policy = fit_fixed_stratum_policy(
         strata,
-        predictions,
+        controls,
         y_arr,
         disc_mask,
         val_mask,
         blocks,
-        candidate_order,
+        control_order,
         budget=budget,
         baseline_id=base,
     )
@@ -1541,7 +1551,7 @@ def run_dynamic_regime_workflow(
                     pruned_log.append(dict(node_id=node.node_id,reason="insufficient_or_unstable_discovery"))
                     if rollback_base is not None:
                         return RegimeNode(node_id=node.node_id,candidate_id=rollback_base,reason="local_baseline_fallback")
-                    return RegimeNode(node_id=node.node_id,candidate_id=global_best_id,
+                    return RegimeNode(node_id=node.node_id,candidate_id=local_uniform,
                                       reason="insufficient_or_unstable_discovery")
                 return node.model_copy(update=dict(left=fallback(node.left),right=fallback(node.right)))
             pruned_tree = fallback(pruned_tree)
@@ -1560,7 +1570,7 @@ def run_dynamic_regime_workflow(
                        prune_on_boundary_jump=prune_on_boundary_jump)
         pruned_tree, freeze_review = _guard_frozen_groups(
             pruned_tree, X_obs, predictions, y_arr, blocks, disc_mask, val_mask,
-            probes & ~disc_mask, base, global_best_id, local_peak_limit, budget, pruning,
+            probes & ~disc_mask, base, local_uniform, local_peak_limit, budget, pruning,
             rain_local_search=rain_local_search, candidate_order=candidate_order,
             protect_station_groups=protect_station_groups)
         pruned_log.extend(freeze_review.get("repruned", []))
@@ -1580,7 +1590,7 @@ def run_dynamic_regime_workflow(
     fixed_conf_pred = np.full(n, np.nan, dtype=float)
     for idx in np.flatnonzero(conf_mask):
         cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
-        fixed_conf_pred[idx] = predictions[cid][idx]
+        fixed_conf_pred[idx] = controls[cid][idx]
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 

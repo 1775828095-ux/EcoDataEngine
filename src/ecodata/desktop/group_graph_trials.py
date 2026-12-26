@@ -89,6 +89,8 @@ class GraphTrials:
                  api_key=None, progress=None, context=None, provider=None, continuation=None):
         self.protocol = dict(variable=variable,unit=unit,source_count=count,resources=list(resources))
         self.execute = execute
+        self.result_prefix = ""
+        self.include_controls = None
         self.seeds = list(seeds)
         self.positive = positive
         self.key, self.progress, self.provider = api_key, progress, provider
@@ -153,7 +155,7 @@ class GraphTrials:
             item = dict(origin=origin)
             try:
                 graph = validate_graph_option(dict(graph=raw),self.protocol)["graph"]
-                key = graph_signature(graph)
+                key = self.result_prefix + graph_signature(graph)
                 if key in used:
                     return
                 used.add(key)
@@ -267,6 +269,8 @@ def development_feedback(features, predictions, truth, base, sample, budget, tri
                     return dict(entry,action="local_search",affected_side=direction,condition=dict(
                         feature=str(panel.columns[j]),op="<=",threshold=cut))
     extra = trials(entry, features, mask, np.where(mask, truth, np.nan), list(predictions), budget)
+    if getattr(trials, "include_controls", None) is not None:
+        trials.include_controls(extra)
     predictions.update(extra)
     if len(predictions)<2:
         raise ValueError("No complete alternative on the fixed development panel")

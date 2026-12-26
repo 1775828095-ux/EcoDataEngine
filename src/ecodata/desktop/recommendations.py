@@ -1806,6 +1806,7 @@ def recommend_regime_plan(
     rain_state=None,
     graph_trials=None,
     allow_verified_root=False,
+    station_controls=None,
     sampling_absolute_tolerance=None,
     seed=20261205,
 ):
@@ -2045,6 +2046,7 @@ def recommend_regime_plan(
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
         protect_station_groups=task_id == "paired_fusion" and is_pm25(variable),
+        station_controls=station_controls,
         discovery_probes=np.setdiff1d(profile, sample),
         rain_local_search=rain_local_search,
         rain_allocation_state=allocation_state,

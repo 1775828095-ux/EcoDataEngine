@@ -137,6 +137,9 @@ def evaluate(frame, *, difference=False, trace=None):
         ratio = correction_coefficients(train)[1]
         preds = {"original_background": bg, "idw": frame.idw.to_numpy(), RATIO: bg * ratio}
         local = report["group_optimization"]
+        if report.get("pm25_state"):
+            from ecodata.algorithms.pm25_local import extend
+            extend(report["pm25_state"], preds)
         materialize(preds, local["recipes"], local["recipes"])
         features = paired.observable_features(frame, pd.DatetimeIndex(frame.grid_time), bg, variable, unit)
         if difference:

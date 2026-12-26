@@ -74,21 +74,28 @@ def station_method(best, *, paired=False):
 def station_group_delivery(report, station, filename):
     """Only describe algorithms contributing to the approved file, not the initial graph."""
     from ecodata.algorithms.rain_regimes import GATED, SHRUNK, WET_ONLY
+    from ecodata.algorithms import pm25_local
     steps = []
     recipes = report.get("group_optimization", {}).get("recipes", {})
     graphs = report.get("candidate_graphs", {})
     counts = report["deployed_candidate_counts"]
     source_key = report["candidate_graph_key"]
-    _, family = station_method(station["best"], paired=True)
+    _, source_family = station_method(station["best"], paired=True)
+    family = None
 
     def visit(key):
         nonlocal family
         if key == "original_background":
             return
+        if key == source_key and family is None:
+            family = source_family
         if key in recipes:
             for parent in recipes[key]["parents"]:
                 visit(parent)
             steps.append("spatial.blend")
+        elif key.startswith(pm25_local.PREFIX):
+            visit(key[len(pm25_local.PREFIX):])
+            steps.append(pm25_local.METHOD)
         elif key in (GATED, SHRUNK, WET_ONLY):
             visit(source_key)
             steps.append(key)
@@ -102,8 +109,6 @@ def station_group_delivery(report, station, filename):
         else:
             steps.append(key)
 
-    if source_key not in counts:
-        family = None
     for key in counts:
         visit(key)
     if any(s.startswith("bias.prior_series_") or s.startswith("bias.xsdba_") for s in steps):
