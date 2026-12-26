@@ -1,0 +1,7 @@
+name,url,bytes,sha256,offset
+SHA256SUMS,https://ndownloader.figshare.com/files/71767114,3904,4ad5e5b3c0b28553c0933e6bf5d8cda5c7ae4874c2127f5edf462bcfa6f4eb08,0
+catalog.tsv,https://ndownloader.figshare.com/files/71767105,815869,654d117ca220f403122897207fe06edf38b047660fd653864d8fea3c2977c2eb,0
+MANIFEST_unrouted.sha256,https://ndownloader.figshare.com/files/71767237,47697984,e7c9573d935df43fc8c1442bc03eb2167ecea9817b465694da47585ba1e73e70,0
+MANIFEST_routed_addon.sha256,https://ndownloader.figshare.com/files/71767108,608625,de2f6e1aea80fb1b4f582c55b5b51c1233b4348d54c25aac8acf69c931fc0e07,0
+README.md,https://ndownloader.figshare.com/files/71767111,6248,8ac2b699dbc7f778ad57977f967070a99a4e2a1dd85c8c41831ad82de380ed63,0
+07140103_unrouted.tar.xz,https://ndownloader.figshare.com/files/71767345,1447076,137f31551c963f3ca3dedf4a77f835d9948791f60df7b1e8d2ff9893bef01358,390747136

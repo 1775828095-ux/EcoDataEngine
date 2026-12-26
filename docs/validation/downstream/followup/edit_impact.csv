@@ -1,0 +1,9 @@
+year,group,zones,gauges,covered,edits,scored_edits,improved,worse,improvement_lost_without_best,worsening_lost_without_worst,lower_than_fixed,lower_than_uniform
+2019,all_approved,45,35,42,4269,3277,37,5,4,1,13,14
+2019,DYNAMIC_VALIDATED,35,28,32,3151,2332,28,4,2,1,10,12
+2019,FIXED_VALIDATED,5,4,5,419,332,4,1,0,0,1,1
+2019,UNIFORM_VALIDATED,5,5,5,699,613,5,0,2,0,2,1
+2020,all_approved,45,35,40,3282,2249,31,8,3,6,18,18
+2020,DYNAMIC_VALIDATED,35,28,31,2424,1647,25,5,3,4,13,15
+2020,FIXED_VALIDATED,5,4,5,363,309,4,1,0,1,2,1
+2020,UNIFORM_VALIDATED,5,5,4,495,293,2,2,0,1,3,2

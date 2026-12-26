@@ -1,0 +1,80 @@
+{
+  "doi": "10.5066/P9L2XNXU",
+  "source_url": "https://www.sciencebase.gov/catalog/file/get/621e430fd34ee0c6b389a817?name=",
+  "md5": {
+    "LMG_HydrogeologicTestDataset_Dec2021.txt": "4437ad6b6602f231d3bd3ba58e332acd",
+    "Readme.txt": "26d0e041e28ca58f2ca008855943bca3"
+  },
+  "rows": 691,
+  "point_ids": 691,
+  "active": [
+    {
+      "row0": 1563,
+      "col0": 917,
+      "pt_no": "532",
+      "site_id": "-9999",
+      "aqfr_cd": "331TCMB",
+      "horz_cond": "-9999",
+      "trans": "-9999",
+      "opn_top": "33",
+      "opn_btm": "290"
+    },
+    {
+      "row0": 1514,
+      "col0": 1068,
+      "pt_no": "536",
+      "site_id": "-9999",
+      "aqfr_cd": "324PSVL",
+      "horz_cond": "-9999",
+      "trans": "-9999",
+      "opn_top": "43",
+      "opn_btm": "307"
+    },
+    {
+      "row0": 1314,
+      "col0": 1059,
+      "pt_no": "542",
+      "site_id": "-9999",
+      "aqfr_cd": "331MNGL",
+      "horz_cond": "-9999",
+      "trans": "-9999",
+      "opn_top": "91",
+      "opn_btm": "160"
+    },
+    {
+      "row0": 1316,
+      "col0": 1058,
+      "pt_no": "543",
+      "site_id": "-9999",
+      "aqfr_cd": "367OVCB",
+      "horz_cond": "-9999",
+      "trans": "-9999",
+      "opn_top": "68",
+      "opn_btm": "163"
+    },
+    {
+      "row0": 1325,
+      "col0": 1108,
+      "pt_no": "544",
+      "site_id": "-9999",
+      "aqfr_cd": "324PSVL",
+      "horz_cond": "-9999",
+      "trans": "-9999",
+      "opn_top": "15",
+      "opn_btm": "62"
+    },
+    {
+      "row0": 1370,
+      "col0": 953,
+      "pt_no": "545",
+      "site_id": "-9999",
+      "aqfr_cd": "331BNGR",
+      "horz_cond": "-9999",
+      "trans": "-9999",
+      "opn_top": "83.5",
+      "opn_btm": "163"
+    }
+  ],
+  "direct_k_count": 0,
+  "regolith_count": 0
+}

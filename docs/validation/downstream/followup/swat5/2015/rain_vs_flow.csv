@@ -1,0 +1,4 @@
+huc,site,changed_rain_days,upstream_changes,upstream_aux_amount_days,upstream_reference_days,upstream_changed_zones,upstream_changed_zones_missing_proxy,delta_upstream_proxy_rmse_mm,changed_flow_days,delta_rmse,result,delta_abs_peak,delta_abs_lag
+07020003,05300000,338,338,155,10544,4,0,-0.005981223029575489,359,-0.09635425923890217,better,-0.5531134259259147,0
+07130002,05554500,317,87,0,5824,1,0,0.00032435818141030026,362,-0.01483010970443388,better,0.14023148148146447,0
+07130006,05573540,464,464,378,8814,4,0,-0.00800786411691723,363,0.040130545255181005,worse,0.5202083333333576,0

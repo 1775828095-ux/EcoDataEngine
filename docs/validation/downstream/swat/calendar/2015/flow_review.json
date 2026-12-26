@@ -1,0 +1,47 @@
+{
+  "year": 2015,
+  "enrolled": 6,
+  "verified": 6,
+  "paired_days": 1843,
+  "status": {
+    "verified": 6
+  },
+  "controls": {
+    "single": {
+      "better": 2,
+      "tie": 0,
+      "worse": 4,
+      "min_delta_rmse_m3s": -0.051464940081878296,
+      "max_delta_rmse_m3s": 0.07316113924691514,
+      "rmse_better_but_peak_worse": 1
+    },
+    "fixed": {
+      "better": 3,
+      "tie": 0,
+      "worse": 3,
+      "min_delta_rmse_m3s": -0.3649760381814042,
+      "max_delta_rmse_m3s": 2.234301856575483,
+      "rmse_better_but_peak_worse": 0
+    },
+    "uniform": {
+      "better": 3,
+      "tie": 0,
+      "worse": 3,
+      "min_delta_rmse_m3s": -0.6408121001008311,
+      "max_delta_rmse_m3s": 3.6879854327886186,
+      "rmse_better_but_peak_worse": 0
+    },
+    "candidate": {
+      "better": 1,
+      "tie": 0,
+      "worse": 5,
+      "min_delta_rmse_m3s": -0.4669824827592137,
+      "max_delta_rmse_m3s": 0.9774667301817761,
+      "rmse_better_but_peak_worse": 0
+    }
+  },
+  "native_rechecked_arms": 30,
+  "previous_control_arms": 0,
+  "unique_native_runs": 30,
+  "unique_current_runs": 30
+}

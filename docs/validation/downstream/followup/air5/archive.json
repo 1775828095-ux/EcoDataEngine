@@ -1,0 +1,208 @@
+{
+  "original_zip": {
+    "2018": "870f107861858a64e4b9d329304eb4f0ab5659e6bb08132385d57839d7ed6b9d",
+    "2019": "04b98a2622acc718bd41d9d2d3830d23e0d4d765d252d80dc759088dc4e8c44e"
+  },
+  "official_archive_only": true,
+  "native_runs": 0,
+  "sources": [
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/js/amda_runLog.json",
+      "sha256": "3c0fe29a326de2bf8e96b65391c358043eb497a6a5c0759f7b22b176c7500fae"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/js/siteByArea.2019.txs_4km.json",
+      "sha256": "fe52b969f7a8fb6bcbf028acdc691d9481fe4817ea6db673fab816fb8136f4ba"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/obs/aq.data.cams.tx.201905.1h.json",
+      "sha256": "d50ce183b9445415d9a81d4a04b847d2a0589a06d722f05530375932adc586d5"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/obs/aq.data.cams.tx.201907.1h.json",
+      "sha256": "f5ec161b19ad150e28721a2113130eeb3f8464d936ed0398d05026ecf9728156"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/obs/aq.data.cams.tx.201909.1h.json",
+      "sha256": "f0758c94f8e0891d3b2e05cce0c5fc3c7497cd3b5ff7fdca5180ad89e6143f70"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2018/01/AQS_Hourly_CMAQv532_12US1_2018.csv",
+      "etag": "\"455c5094ea888209edda75f451566641\"",
+      "size": 976638997,
+      "records": 5156,
+      "ranges": 81,
+      "bytes": 10489856,
+      "checked_ranges_sha256": "ed2d34cfe64d6179d5566345f46409664cdb7d399b45a19bb6835758dc91c37f",
+      "sha256": "8eafeeba01f8aa8868cef13d3eed79352d4775ecf9a946061760caf5b926bb04"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2018/04/AQS_Hourly_CMAQv532_12US1_2018.csv",
+      "etag": "\"8649f2d8b53319b52dc41f7fa54ad231\"",
+      "size": 1057248624,
+      "records": 6469,
+      "ranges": 87,
+      "bytes": 11276288,
+      "checked_ranges_sha256": "82ca1bc4824185ba7cc427aea5e939b4123ec32e5e6227a340eb3d0564477a19",
+      "sha256": "61c1b2c26f5913c6c17543e1f1bb8e60d3c8a8d4a23a3c5655cc4cabf7199eb9"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2018/07/AQS_Hourly_CMAQv532_12US1_2018.csv",
+      "etag": "\"ca22133b6f1f5b09372b0ba127d03258\"",
+      "size": 1091745873,
+      "records": 6681,
+      "ranges": 83,
+      "bytes": 10752000,
+      "checked_ranges_sha256": "40706abb792da24e7ea2ad25982522af402eecdbeb4747adb3ae513f57884ac7",
+      "sha256": "8e929b1921562b551e287e17b8bd2907832e60120abfd147ffd947224b4bd873"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2018/10/AQS_Hourly_CMAQv532_12US1_2018.csv",
+      "etag": "\"92be5ed988b6dff1a0ff1051f2c21031\"",
+      "size": 1056113779,
+      "records": 6682,
+      "ranges": 88,
+      "bytes": 11407360,
+      "checked_ranges_sha256": "b7e897adad1ee3214a1a1ffb50fe434abf51b7dae4233a00e3e6d76863aba327",
+      "sha256": "fc26a9381ea7502dc789ad7d72ff50352f27edf3e75f78ee175245ae1ff17d40"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2019/05/AQS_Hourly_CMAQv532_12US1_2019.csv",
+      "etag": "\"eb858f6bf97ad79a86555be91b2ddda0\"",
+      "size": 1088888036,
+      "records": 6088,
+      "ranges": 84,
+      "bytes": 10883072,
+      "checked_ranges_sha256": "3cc3df8e1389cf53ec71dc637ba348ae3b92a2356ab3a2c01eeb500419aeb90c",
+      "sha256": "bedb206035f843b333bbb7cbf9ff276c520f72d84aa9b6f3296cfe71584c22df"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.FRIC.json",
+      "sha256": "adf7deb4f9825bd90efa7ff299b367e77d8850305f2ec2f40baba178bc65a389"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.KARN.json",
+      "sha256": "9c34a8fe06c4086bf4a48a1b0db36464aeb1b0a5621e5df5df9ab7b1f53bc847"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.PAWC.json",
+      "sha256": "672862b5490555095109fee222b793e05e11deec501984ef9379b76de4028d03"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.S43S.json",
+      "sha256": "afe9f5974b456eb96c39fe421a573a6e20c87d95e0871f832f33dd4c8a201369"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.NLHS.json",
+      "sha256": "665c1cea8ffe643b53c2f64d57daaf0b03723cb5afa029effaecb9dd21bfba8f"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.KAUF.json",
+      "sha256": "15e9156a028e5116df0781af734f7eb76b7b08f71059e50924207765138ae079"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.WAMA.json",
+      "sha256": "d7a578924837960e724523ce94c993cc93204d6762536eaaed282e5e48c0b0c1"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.CCTO.json",
+      "sha256": "01f191d5e1f339e8208a4d50af6541301129d960d884713b34e8eefa0d322c3d"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19may.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.LAR1.json",
+      "sha256": "78bf5b85f0d251d5816cf028fb551e1431fbe964550ac8c6a3f20ab802c23348"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2019/07/AQS_Hourly_CMAQv532_12US1_2019.csv",
+      "etag": "\"0abad084337ff9b8147c17ca65a158e6\"",
+      "size": 1092818584,
+      "records": 6599,
+      "ranges": 89,
+      "bytes": 11538432,
+      "checked_ranges_sha256": "87017dd419f3f57c7597c80417e431bc482ccd2aa469bb745a2c5e9be2f5c018",
+      "sha256": "ceb944fa4967eb8b243c26abf6a2718ddbc76865978a0abae2e58b31554757a3"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.FRIC.json",
+      "sha256": "27fba5088b80c32fc7f0c0f319268e55b865025ae4f49cce580dd3025dcbc692"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.KARN.json",
+      "sha256": "c45b70804d0b036ae24cf6dab17c90fcff4520a50ac5427b2d336028690c7ff8"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.PAWC.json",
+      "sha256": "c5b9e1a8ff0b5cc5c53a244d70f4822b2732766556c44155c3e4309a878ca93c"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.S43S.json",
+      "sha256": "6a3709224059a76aa4b95be759d740cc21806c2d5164b0ce49392548c180b38d"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.NLHS.json",
+      "sha256": "bed80f0aca0b7d626cca517460283f1e28f1d8bca1e58f65e2b2980456f87f5d"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.KAUF.json",
+      "sha256": "cdac3febbd47ca538e1e1bac2672eb92f68d60444d22794b6f890bee19470c6c"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.WAMA.json",
+      "sha256": "02919162a0e32cbe478f2371b7f497bf91c2638f13d89c9694fbc22c7017b628"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.CCTO.json",
+      "sha256": "e068b699c1ced1137275fde36c88fed6b95b6366ca37e42ff45a632f9a2df0b7"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19jul.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.LAR1.json",
+      "sha256": "44d4dda17e9991d1f3b30020d9e6abe32e401254437ee779831094d1c8d62e7e"
+    },
+    {
+      "url": "https://cmas-equates.s3.amazonaws.com/equates-site-compare/2019/09/AQS_Hourly_CMAQv532_12US1_2019.csv",
+      "etag": "\"af66e216db8add9a3a6ee043361d3876\"",
+      "size": 1059284817,
+      "records": 6467,
+      "ranges": 82,
+      "bytes": 10620928,
+      "checked_ranges_sha256": "b99982b81fc01c940df7848316352952c44c4862139c0b9c3d9f842d16ed18a4",
+      "sha256": "7fbd602ded98e534947bc290f0ed098de72938a95e0d5d56ab1d04a72a087056"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.FRIC.json",
+      "sha256": "cc5a7c4e9815a9e7cbef7be518f2384a8f5ab25b791a7fe305e7bf80da10aadd"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.KARN.json",
+      "sha256": "1bc532992eea6969021d162c1cd3a8528587a47f3a9a3d58b2aff202e334ec6d"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.PAWC.json",
+      "sha256": "6841d7ac1992ef60e175000f28562c6a9e902534857f696e0b09d1a7de592c59"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.S43S.json",
+      "sha256": "7d3a741fd3ea5aad4b1550085760fb3626051842315220ad677a2c60a0d8275c"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.NLHS.json",
+      "sha256": "b06025c76636010a2d74d0ab239cf19a4ad0395712bb4983b3e730993b938ce7"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.KAUF.json",
+      "sha256": "617a57f34b14755e4b78adf05ed986d9d882f07d90325439659056c508480dd5"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.WAMA.json",
+      "sha256": "b40f5ed7e8788b8d74378cf9187ee48a29a21231fcba3506114b2da2fc6f5c7c"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.CCTO.json",
+      "sha256": "e854fa5b6b4796614d65ff9a6d9a40f31ebb14854c68136ac0f71a02fb05e525"
+    },
+    {
+      "url": "https://www.tceq.texas.gov/assets/public/implementation/air/am/modeling/txo3/mpe/data/bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30/Time_Series/cams/ts.camx720_cb6r5.txo3.bc19_19sep.v2d_v2b.2019_wrf415_noah_ysu_lyr45t30.txs_4km.1h.cams.LAR1.json",
+      "sha256": "48d75a8142708fd8d2bbda319bec793e2fa0035e58a677be75194396091c3ae2"
+    }
+  ]
+}

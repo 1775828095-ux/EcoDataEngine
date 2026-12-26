@@ -1,0 +1,42 @@
+{
+  "year": 2015,
+  "historical_diagnostic": true,
+  "refitted": false,
+  "ghcn_sha256": "97aee17e2d0008bc93f3b36a959c3f5298db8430fda2032cefe3782e164b1bce",
+  "source_year": 2014,
+  "zone_sha256": "7ab7088e93de24a9431e18c2c0eb86d74959381c6b93e452ea86f104131e2f16",
+  "prior_policy_sha256": {
+    "07140103": "3c8f73d6dbf3df9806421c874005d38bc036f67fb1a4c2d86eaec0c45a4db304",
+    "07030004": "a85344fb43f5476c93af68d440558ff302f6e07065f4008a5daa5ef8f48ce4ad",
+    "07110005": "0f06e0440948e62142e533a2c0d71f5aec081b9764533adbcba1359f75baf1f9",
+    "07020006": "155b3c970a526d867c02d3782d8d2a29d9599d8f6b076cab45f0f918159fbc64",
+    "07020008": "67a294d3e7dd080692f070e81b7d1b378574d236cd46f7e2ba3df7b9a0812641",
+    "07020010": "553536df0901bceac6f8d5575db9fbd9682d530ea10d1dfcc523d9136d1b9aba"
+  },
+  "policy_sha256": {
+    "07140103": "8d3cb5d7add54c7ab723958a25c5ee9fa7924d674b468fc0f61264fe77195f95",
+    "07030004": "cb124cebeda88740df3f507e3cf6fe9ef16d72418fc1db3aa2f21cb14e489716",
+    "07110005": "0a080751d38756a1dde0d7cfcdccae0014b9e44cb6659545e77bc3486576cba2",
+    "07020006": "c6e30954e00111d4642b8dfa06254d4272c77175ee2ec14ab6cb5dfd665dbf9f",
+    "07020008": "4c3c0685fa9d8018ce1048acaf042f8cc5cc5e3a86f24dd1cabba36d5052633b",
+    "07020010": "90ac5cd9952f8869a6902bf3aedd03591282ba0040520c063aa5b9f6bd5310bb"
+  },
+  "verified": 6,
+  "upstream_days": 25638,
+  "upstream_changes": 1301,
+  "upstream_scored_changes": 774,
+  "upstream_scored_edits_rmse_mm": {
+    "single": 7.8055460204308345,
+    "fixed": 6.355151589141103,
+    "uniform": 7.3021708636017015,
+    "candidate": 7.693072882650058,
+    "delivered": 7.67849527964013
+  },
+  "upstream_proxy_rmse_mm": {
+    "single": 4.034421842554524,
+    "fixed": 3.8178116432182407,
+    "uniform": 4.071935444298032,
+    "candidate": 4.017108653086736,
+    "delivered": 4.027054620674173
+  }
+}

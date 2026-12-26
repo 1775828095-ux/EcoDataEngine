@@ -1,0 +1,2 @@
+year,site,verdict,product,trial,assessment,freeze,audit,split,active,control,review_global,review_fixed,review_dynamic,review_boundary,cvar,rows,scale,upper,applied,candidate_rmse,candidate_severe,default_rule_rmse,default_rule_severe,base_rmse,idw_rmse,key
+2012,1,PRUNED_TO_GLOBAL,False,False,not_released,local_veto,,False,1,bias.prior_series_ratio,8.012649849983665,2.0602764538485308,1.9637549066350752,False,,,,,0,4.288900402978212,0,4.288900402978212,0,4.288900402978212,3.0294313700065287,661e83006e1a745ec3c7fc4da4c3b2e0fa7107c2f6cf117e04c63a95678bf480

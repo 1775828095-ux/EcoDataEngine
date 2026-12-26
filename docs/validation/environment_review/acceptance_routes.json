@@ -1,0 +1,165 @@
+{
+  "controls": {
+    "modest_losses": {
+      "generic": {
+        "rule": "finite_population_uniform_prior",
+        "status": "failed",
+        "inspected": 20,
+        "failed": 4,
+        "posterior": 0.0,
+        "diagnostic": false,
+        "risk": {},
+        "pooled": {}
+      },
+      "census": {
+        "rule": "finite_population_uniform_prior",
+        "status": "failed",
+        "inspected": 20,
+        "failed": 4,
+        "posterior": 0.0,
+        "diagnostic": false,
+        "risk": {},
+        "pooled": {}
+      },
+      "paired": {
+        "rule": "paired_gain_tail_v1",
+        "status": "checked",
+        "inspected": 20,
+        "failed": 4,
+        "posterior": 0.0,
+        "diagnostic": true,
+        "risk": {
+          "metric": "RMSE",
+          "peak_unbounded": false,
+          "mean_paired_gain": 0.4780198019801982,
+          "gain_supported": true,
+          "evidence_cap": 20.0,
+          "alpha": 0.05,
+          "tail_mass": 0.1,
+          "baseline_cvar": 1.9999999999999996,
+          "candidate_cvar": 1.0199999999999998,
+          "stable_gain": 0.4715997915581033,
+          "excess_cvar": 0.010846522890932816,
+          "tail_ok": true,
+          "peak_limit": 0.2,
+          "peak_excess": 0.010846522890932818,
+          "peak_ok": true,
+          "tail_supported": true,
+          "panel": "overall"
+        },
+        "pooled": {
+          "overall": {
+            "baseline": 1.8439088914585775,
+            "candidate": 0.638811396266535,
+            "numerical": 1.1806777714516353e-08
+          }
+        }
+      }
+    },
+    "severe_spike": {
+      "generic": {
+        "rule": "finite_population_uniform_prior",
+        "status": "checked",
+        "inspected": 19,
+        "failed": 0,
+        "posterior": 0.9523809523809523,
+        "diagnostic": false,
+        "risk": {},
+        "pooled": {
+          "overall": {
+            "baseline": 1.877848713148555,
+            "candidate": 0.5,
+            "numerical": 1.1847717968141864e-08
+          }
+        }
+      },
+      "census": {
+        "rule": "finite_population_uniform_prior",
+        "status": "failed",
+        "inspected": 20,
+        "failed": 1,
+        "posterior": 0.0,
+        "diagnostic": false,
+        "risk": {},
+        "pooled": {}
+      },
+      "paired": {
+        "rule": "paired_gain_tail_v1",
+        "status": "failed",
+        "inspected": 20,
+        "failed": 1,
+        "posterior": 0.0,
+        "diagnostic": true,
+        "risk": {
+          "metric": "RMSE",
+          "peak_unbounded": false,
+          "mean_paired_gain": 0.521666666666667,
+          "gain_supported": true,
+          "evidence_cap": 20.0,
+          "alpha": 0.05,
+          "tail_mass": 0.1,
+          "baseline_cvar": 1.9999999999999996,
+          "candidate_cvar": 0.9499999999999992,
+          "stable_gain": 0.517543859649123,
+          "excess_cvar": 0.1084652289093279,
+          "tail_ok": true,
+          "peak_limit": 0.2,
+          "peak_excess": 0.2169304578186561,
+          "peak_ok": false,
+          "tail_supported": true,
+          "panel": "overall"
+        },
+        "pooled": {}
+      }
+    }
+  },
+  "matched_paired_routes": [
+    "independent_date",
+    "withheld_time_and_spatial_block",
+    "withheld_utc_day",
+    "withheld_station"
+  ],
+  "rain": {
+    "days": 2880,
+    "generic_to_paired": {
+      "failed_to_failed": 47,
+      "checked_to_failed": 1
+    },
+    "generic_inspected": {
+      "60": 47,
+      "59": 1
+    },
+    "census_to_paired": {
+      "failed_to_failed": 47,
+      "checked_to_failed": 1
+    },
+    "failed_checks_nonexclusive": {
+      "gain_supported": 40,
+      "tail_ok": 48,
+      "peak_ok": 45
+    }
+  },
+  "pm10": {
+    "days": 960,
+    "generic_to_paired": {
+      "failed_to_failed": 13,
+      "failed_to_checked": 1,
+      "checked_to_checked": 2
+    },
+    "generic_inspected": {
+      "60": 14,
+      "52": 1,
+      "59": 1
+    },
+    "census_to_paired": {
+      "failed_to_failed": 13,
+      "failed_to_checked": 2,
+      "checked_to_checked": 1
+    },
+    "failed_checks_nonexclusive": {
+      "gain_supported": 8,
+      "tail_ok": 13,
+      "peak_ok": 8
+    }
+  }
+}

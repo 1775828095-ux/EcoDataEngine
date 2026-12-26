@@ -1,0 +1,232 @@
+{
+  "urls": {
+    "ts.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/time-series-metadata/items?f=json&limit=5000&parameter_code=72019&bbox=-88.94,33.65,-81.22,37.87",
+    "metadata.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/monitoring-locations/items?f=json&limit=100&id=USGS-360543084343101,USGS-342718087285601,USGS-345403085160001,USGS-351428085003600,USGS-350034086422800,USGS-352315082484401,USGS-351808082374302,USGS-353922083345600",
+    "tn.html": "https://www.usgs.gov/apps/ngwmn/provider/USGS/site/351428085003600/",
+    "03pp01.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items?f=json&limit=20000&monitoring_location_id=USGS-345403085160001&parameter_code=72019&datetime=1985-01-01/2015-12-31",
+    "ngw.html": "https://www.usgs.gov/apps/ngwmn/provider/USGS/site/345403085160001/",
+    "noaa.json": "https://geodesy.noaa.gov/api/ncat/llh?lat=34.9011944444&lon=-85.2662222222&orthoHt=225.552&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+    "360543084343101.mean.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items?f=json&limit=20000&monitoring_location_id=USGS-360543084343101&parameter_code=72019&datetime=1985-01-01/2015-12-31&statistic_id=00003",
+    "342718087285601.mean.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items?f=json&limit=20000&monitoring_location_id=USGS-342718087285601&parameter_code=72019&datetime=1985-01-01/2015-12-31&statistic_id=00003",
+    "351428085003600.mean.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items?f=json&limit=20000&monitoring_location_id=USGS-351428085003600&parameter_code=72019&datetime=1985-01-01/2015-12-31&statistic_id=00003",
+    "350034086422800.mean.json": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items?f=json&limit=20000&monitoring_location_id=USGS-350034086422800&parameter_code=72019&datetime=1985-01-01/2015-12-31&statistic_id=00003"
+  },
+  "sha256": {
+    "ts.json": "b95dcc31e0ca12adf219f9d28398d5de14b03e036366672ae19482da008add95",
+    "metadata.json": "54550b716f9a3f4d705b8ef80dc40b63b892f167868c7edf948e2bd268935360",
+    "tn.html": "43081feb9c38c11428d4cfd2d5c2134b3f3b76f57d11d19f9be18972cbde06d6",
+    "03pp01.json": "679818ef5f2a74af197a1ffa1749c539678df7a42f838b2ca24f57f57ff24331",
+    "ngw.html": "f2fb8061f04f4efe9de23618d700422b257b710ff504e677796e90e1c66c8523",
+    "noaa.json": "c34765d4078d6d63ffb4c0e1a4b30038a8264376a3b8d0b7cb2329653ef9ef7f",
+    "360543084343101.mean.json": "3d33a2f50ed1eb2346c5a61e3b41c5e187bcb440a46f09226934a0652e2ab340",
+    "342718087285601.mean.json": "52e711d4ef297e2ac3f436be60a6f093d636a757c8f1e2cedc162669e8fe4edf",
+    "351428085003600.mean.json": "6c087df8adc637988c79c991224a793ba2b1b4835284160b7d86cfbcf6852098",
+    "350034086422800.mean.json": "214f5d1419f0e9685d197bee864021ee276772378ab91a91ddab71055e6de8e6"
+  },
+  "series": 508,
+  "daily_series": 147,
+  "outside_or_inactive": {
+    "360521085432600": [
+      698,
+      1080
+    ],
+    "334207084254801": [
+      1705,
+      1669
+    ],
+    "342125084083301": [
+      1401,
+      1737
+    ],
+    "335517084164001": [
+      1601,
+      1713
+    ]
+  },
+  "active": {
+    "360543084343101": {
+      "row0": 648,
+      "col0": 1487,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -84.5752166701854,
+          36.0953537707533
+        ]
+      },
+      "reasons": [
+        "not_unconfined",
+        "incomplete_months"
+      ],
+      "name": "MG:F-005",
+      "aquifer": "320PSLV",
+      "type": "C",
+      "datum": "NAVD88",
+      "days": 4528,
+      "months": 154
+    },
+    "345403085160001": {
+      "row0": 1208,
+      "col0": 1303,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -85.2662222222222,
+          34.9011944444444
+        ]
+      },
+      "reasons": [
+        "incomplete_months",
+        "screen_outside_layer"
+      ],
+      "name": "03PP01",
+      "aquifer": "364CKMG",
+      "type": "U",
+      "datum": "NGVD29",
+      "days": 10860,
+      "months": 363,
+      "screen": {
+        "interval_ft": [
+          11.0,
+          72.0
+        ],
+        "land_m": 225.539,
+        "low_m": 203.59339999999997,
+        "high_m": 222.18619999999999,
+        "altitude_accuracy_m": 6.096,
+        "top": 221.687607,
+        "bottoms": 195.687607
+      }
+    },
+    "351428085003600": {
+      "row0": 1046,
+      "col0": 1377,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -85.00993465701688,
+          35.241581547865394
+        ]
+      },
+      "reasons": [
+        "screen_outside_layer"
+      ],
+      "name": "Hm:O-015",
+      "aquifer": "367KNOX",
+      "type": "U",
+      "datum": "NAVD88",
+      "days": 11107,
+      "months": 372,
+      "screen": {
+        "interval_ft": [
+          50.0,
+          262.0
+        ],
+        "land_m": 226.72243200000003,
+        "low_m": 146.86483200000004,
+        "high_m": 211.48243200000002,
+        "altitude_accuracy_m": 0.048768000000000006,
+        "top": 230.597748,
+        "bottoms": 204.597748
+      }
+    },
+    "342718087285601": {
+      "row0": 1488,
+      "col0": 521,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -87.48223270859161,
+          34.45512665603409
+        ]
+      },
+      "reasons": [
+        "not_unconfined",
+        "incomplete_months"
+      ],
+      "name": "Well LAW 3 342718087285601 Lawrence Cnty AL",
+      "aquifer": "331BNGR",
+      "type": "C",
+      "datum": "NAVD88",
+      "days": 3340,
+      "months": 113
+    },
+    "350034086422800": {
+      "row0": 1215,
+      "col0": 779,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -86.70726459640723,
+          35.00917027243014
+        ]
+      },
+      "reasons": [
+        "not_unconfined",
+        "incomplete_months"
+      ],
+      "name": "LI:G-001",
+      "aquifer": "337FRPN",
+      "type": "C",
+      "datum": "NAVD88",
+      "days": 6194,
+      "months": 218
+    },
+    "352315082484401": {
+      "row0": 881,
+      "col0": 2155,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -82.81222222222222,
+          35.38777777777778
+        ]
+      },
+      "reasons": [
+        "calibration"
+      ],
+      "name": "HW-047 NC-40 CHAMPION WELL NR CRUSO REGOLITH",
+      "aquifer": "100RGLT",
+      "type": "U",
+      "datum": "NAVD88"
+    },
+    "351808082374302": {
+      "row0": 909,
+      "col0": 2226,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -82.6283333333333,
+          35.3027777777778
+        ]
+      },
+      "reasons": [],
+      "name": "TR-065 NC-144 AT BLANTYRE, NC REGOLITH",
+      "aquifer": "100RGLT",
+      "type": "U",
+      "datum": "NAVD88",
+      "days": 11218,
+      "months": 372
+    },
+    "353922083345600": {
+      "row0": 799,
+      "col0": 1865,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -83.582110684479,
+          35.6562026437203
+        ]
+      },
+      "reasons": [
+        "calibration"
+      ],
+      "name": "Sv:E-002",
+      "aquifer": "400GSMK",
+      "type": "U",
+      "datum": "NAVD88"
+    }
+  },
+  "new_eligible_wells": 0,
+  "previous_site": "351808082374302"
+}

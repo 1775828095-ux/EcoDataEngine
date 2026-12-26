@@ -93,7 +93,8 @@ class NodeAdapter:
 
 
 class NumericalDAGExecutor:
-    def __init__(self, adapters, *, version="1"):
+    def __init__(self, adapters, *, version="1", single_use=False):
+        self.single_use = single_use
         self.adapters = dict(adapters)
         self.version = version
         self.cache = {}
@@ -157,15 +158,19 @@ class NumericalDAGExecutor:
                     adapter.inputs[name].validate(artifact)
                     inputs[name] = artifact
                     edges.append({"from": f"{parent}.{output}", "to": f"{node.id}.{name}",
-                                  "kind": artifact.kind, "fingerprint": artifact.fingerprint(), "status": "PASS"})
+                                  "kind": artifact.kind, "fingerprint": None if self.single_use else artifact.fingerprint(),
+                                  "status": "PASS"})
                 # Source values, training data and state content are part of the key.
                 source = (external or {}).get(node.parameters.get("source"))
-                key = sha256(pickle.dumps((self.version, node.operation, adapter.version, node.parameters,
+                # Frozen slabs have a fresh executor, no reusable node cache, and a
+                # separate complete numerical receipt. Never consult or populate
+                # the cache when intermediate fingerprints aren't requested.
+                key = None if self.single_use else sha256(pickle.dumps((self.version, node.operation, adapter.version, node.parameters,
                     sorted((k, a.fingerprint()) for k, a in inputs.items()),
                     source.fingerprint() if source is not None else None), protocol=5)).hexdigest()
                 phase = "execution"
                 started = perf_counter()
-                hit = key in self.cache
+                hit = not self.single_use and key in self.cache
                 if hit:
                     outputs = deepcopy(self.cache[key])
                 else:
@@ -175,12 +180,13 @@ class NumericalDAGExecutor:
                         raise DAGError(f"{node.id}: incorrect output ports")
                     for name, artifact in outputs.items():
                         adapter.outputs[name].validate(artifact)
-                    self.cache[key] = deepcopy(outputs)
+                    if not self.single_use:
+                        self.cache[key] = deepcopy(outputs)
                 values[node.id] = outputs
                 trace.append({"node": node.id, "operation": node.operation, "parameters": node.parameters,
                     "cache_key": key, "cache_hit": hit, "seconds": perf_counter()-started,
                     "edges": edges, "outputs": {k: {"kind": a.kind, "metadata": a.metadata,
-                    "fingerprint": a.fingerprint()} for k, a in outputs.items()}, "status": "PASS"})
+                    "fingerprint": None if self.single_use else a.fingerprint()} for k, a in outputs.items()}, "status": "PASS"})
             return {"outputs": values[sink], "intermediates": values, "trace": trace}
         except Exception as exc:
             supplied = getattr(exc, "details", None) or {}

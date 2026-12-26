@@ -1,0 +1,89 @@
+{
+  "shape": [
+    37,
+    257,
+    257
+  ],
+  "origin": "local_observable_tree",
+  "tree": {
+    "node_id": "sk_split_0",
+    "condition": {
+      "feature": "spatial_gradient",
+      "op": "<=",
+      "threshold": 25.0
+    },
+    "left": {
+      "node_id": "sk_leaf_1",
+      "condition": null,
+      "left": null,
+      "right": null,
+      "candidate_id": "a",
+      "reason": "no_local_gain"
+    },
+    "right": {
+      "node_id": "sk_leaf_2",
+      "condition": null,
+      "left": null,
+      "right": null,
+      "candidate_id": "blend",
+      "reason": "local_gain_verified"
+    },
+    "candidate_id": "a",
+    "reason": "sklearn_gain_split(spatial_gradient<=25)"
+  },
+  "decision": "DYNAMIC_VALIDATED",
+  "runs": [
+    {
+      "blocks": 37,
+      "block_frames": 1,
+      "wall_seconds": 7.314045000006445,
+      "values_read_back": 2443813,
+      "sha256_numeric": "643b8bc1edf03ed9edfa74857c8c71e8bf651a719091ae32b5970ac19674580a",
+      "input_file_bytes": 39128550,
+      "assignment_counts": {
+        "missing_input_fallback": 48388,
+        "blend": 167266,
+        "a": 2228159
+      },
+      "peak_working_set_bytes": 354119680,
+      "max_absolute_error": 5.684341886080802e-14,
+      "missing_primary": 24195,
+      "missing_support": 24193
+    },
+    {
+      "blocks": 10,
+      "block_frames": 4,
+      "wall_seconds": 5.027571800019359,
+      "values_read_back": 2443813,
+      "sha256_numeric": "643b8bc1edf03ed9edfa74857c8c71e8bf651a719091ae32b5970ac19674580a",
+      "input_file_bytes": 39128550,
+      "assignment_counts": {
+        "missing_input_fallback": 48388,
+        "blend": 167266,
+        "a": 2228159
+      },
+      "peak_working_set_bytes": 424607744,
+      "max_absolute_error": 5.684341886080802e-14,
+      "missing_primary": 24195,
+      "missing_support": 24193
+    },
+    {
+      "blocks": 3,
+      "block_frames": 13,
+      "wall_seconds": 4.754630999988876,
+      "values_read_back": 2443813,
+      "sha256_numeric": "643b8bc1edf03ed9edfa74857c8c71e8bf651a719091ae32b5970ac19674580a",
+      "input_file_bytes": 39128550,
+      "assignment_counts": {
+        "missing_input_fallback": 48388,
+        "a": 2228159,
+        "blend": 167266
+      },
+      "peak_working_set_bytes": 598507520,
+      "max_absolute_error": 5.684341886080802e-14,
+      "missing_primary": 24195,
+      "missing_support": 24193
+    }
+  ],
+  "exact_across_sizes": true
+}

@@ -1,0 +1,32 @@
+{
+  "scope": "skin_physics_diagnostic_only",
+  "old": {
+    "SST_UPDATE": 0,
+    "SST_SKIN": 0
+  },
+  "new": {
+    "SST_UPDATE": 0,
+    "SST_SKIN": 1
+  },
+  "shared_wps_sha256": {
+    "geo_em.d01.nc": "dfba3caa3e0ca0a62fd680eb943e41e689323e6c83b1678ca374b524945bc593",
+    "geogrid.console": "9bd62b7ee59dcdd859ee7ad022086834e6da5a09dad338c30102dbe7e16ba424",
+    "geogrid.log": "51f05d5a9eaa49766426b722420b64f807720acb8896f1ec118db20088209138",
+    "met_em.d01.2023-03-31_00:00:00.nc": "09fddef3c02c49b086e46cded05f9330e1e1e3c49a8c0716132644d6f3643918",
+    "met_em.d01.2023-03-31_03:00:00.nc": "8d595236f99db0f6f704d1e5e6d43a068b7d1106da56f24b75168a2cf055256f",
+    "metgrid.console": "ee0f5203dcf0c5c160b7d0eaa334186f996fb1862a74462c8e8455e17c2cb719",
+    "metgrid.log": "3d96bd56f299d0582217cd101bdc802ce1c8285c03654b1ce504dd2890dc3012",
+    "namelist.wps": "f2f96c8f10f3f02665d46c4d62d0f511e558e48c3bb7024f6e706b4d86354090",
+    "ungrib.console": "ea7840d1b692e509a71eae5d32bcbf345722974abb45553f71f5e41db306c095",
+    "ungrib.log": "669048785e816d9f310f567b7f332c61bbd8cfd3435311caf102699508d422e3"
+  },
+  "real_changed_variables": [],
+  "boundary_changed_variables": [],
+  "end_max_abs": {
+    "SST": 0.0,
+    "TSK": 0.717926025390625,
+    "T2": 0.50836181640625,
+    "U10": 0.4422469139099121,
+    "V10": 0.5069959163665771
+  }
+}

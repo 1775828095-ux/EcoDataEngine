@@ -1,0 +1,118 @@
+{
+  "manifest": {
+    "raw": 179968,
+    "filtered": 104080,
+    "eligible_sites": 186,
+    "targets": 16,
+    "states": 11,
+    "donors": 32,
+    "max_radius_km": 98.019,
+    "paired_days": 5126,
+    "sha256": "1a4a374b6cc80c899c4d4e1cbb2b6c1d8fdd7b67206118e821c449265990b42d"
+  },
+  "auto": {
+    "origins": {
+      "local_observable_tree": 9,
+      "sliceline_discovery": 7
+    },
+    "decisions": {
+      "PRUNED_TO_GLOBAL": 13,
+      "KEEP_GLOBAL_DEFAULT": 3
+    },
+    "repairs": 3,
+    "trial_files": 0,
+    "products": 0,
+    "base": {
+      "records": 960,
+      "rmse": 18.709178,
+      "severe": 0,
+      "changed": 0
+    },
+    "idw": {
+      "records": 960,
+      "rmse": 13.43481,
+      "severe": 35,
+      "changed": 909
+    },
+    "uniform": {
+      "records": 960,
+      "rmse": 10.331428,
+      "severe": 60,
+      "changed": 815
+    },
+    "candidate": {
+      "records": 960,
+      "rmse": 18.677228,
+      "severe": 0,
+      "changed": 87
+    },
+    "confirmation": {
+      "records": 960,
+      "rmse": 19.572009,
+      "severe": 0,
+      "changed": 0
+    },
+    "default_rule": {
+      "records": 960,
+      "rmse": 18.709178,
+      "severe": 0,
+      "changed": 0
+    },
+    "high_disagreement": {
+      "days": 350,
+      "uniform_severe": 41
+    }
+  },
+  "tree": {
+    "origins": {
+      "local_observable_tree": 16
+    },
+    "decisions": {
+      "PRUNED_TO_GLOBAL": 15,
+      "KEEP_GLOBAL_DEFAULT": 1
+    },
+    "repairs": 2,
+    "trial_files": 0,
+    "products": 0,
+    "base": {
+      "records": 960,
+      "rmse": 18.709178,
+      "severe": 0,
+      "changed": 0
+    },
+    "idw": {
+      "records": 960,
+      "rmse": 13.43481,
+      "severe": 35,
+      "changed": 909
+    },
+    "uniform": {
+      "records": 960,
+      "rmse": 10.331428,
+      "severe": 60,
+      "changed": 815
+    },
+    "candidate": {
+      "records": 960,
+      "rmse": 18.70093,
+      "severe": 0,
+      "changed": 61
+    },
+    "confirmation": {
+      "records": 960,
+      "rmse": 19.572009,
+      "severe": 0,
+      "changed": 0
+    },
+    "default_rule": {
+      "records": 960,
+      "rmse": 18.709178,
+      "severe": 0,
+      "changed": 0
+    },
+    "high_disagreement": {
+      "days": 350,
+      "uniform_severe": 41
+    }
+  }
+}

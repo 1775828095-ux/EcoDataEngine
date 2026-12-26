@@ -1,0 +1,38 @@
+{
+  "source": "https://doi.org/10.5683/SP2/DLGXYO",
+  "file_id": 72026,
+  "archive_md5": "0282ddc6f873a98a66d26894ed8ad7ee",
+  "field": "Permeability_permafrost",
+  "log10_m2": [
+    -16.5,
+    -15.2,
+    -14.1,
+    -14.0,
+    -13.0,
+    -12.5,
+    -11.8,
+    -10.9
+  ],
+  "formula_m_day": "10**log10_m2 * 999.97 * 9.8 / 0.001 * 86400",
+  "model": "0601_0602_0603_0604_MF6_SS_Unconfined_250",
+  "source_features": 1394912,
+  "intersect_bbox": 22824,
+  "invalid_projected": 42,
+  "active": 1695168,
+  "suspect_envelope": 1012664,
+  "uncovered_elsewhere": 0,
+  "multiple_elsewhere": 0,
+  "unique": 682504,
+  "original_m_day": {
+    "min": 0.057713425,
+    "median": 0.58503357,
+    "max": 851.0869
+  },
+  "auxiliary_m_day": {
+    "min": 2.6774834135055585e-05,
+    "median": 0.006725528349495134,
+    "max": 10.6592628222815
+  },
+  "aquifer_match_confirmed": false,
+  "model_overwritten": false
+}

@@ -1,0 +1,179 @@
+{
+  "dataset": "https://doi.org/10.25739/e2fw-fe79",
+  "readme": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/ReadMe.txt",
+  "readme_sha256": "3963cb54f1786bb294a2342408e28e6039cada71762f9fce573d9114c713fda6",
+  "maps": [
+    {
+      "url": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/250m/thickness_shallow_aquifers_250.map.zip",
+      "sha256": "a7ca998b0ecc9e904587b900355a4b22f26fd8f3d3cd0841df3f69f86dde8b95",
+      "bytes": 282924602,
+      "grid": {
+        "rows": 18852,
+        "cols": 36760,
+        "spacing_m": 250,
+        "west": -4821344.649,
+        "north": 3154454.57,
+        "crs": null,
+        "valid": 176456142,
+        "positive": 176456142,
+        "minimum": 19.939395904541016,
+        "maximum": 239.08816528320312
+      },
+      "quantity": "thickness",
+      "readme_units": "m",
+      "extent": "shallow",
+      "exclusions": [
+        "thickness_is_not_conductivity",
+        "crs_not_embedded",
+        "shallow_interval_unverified"
+      ]
+    },
+    {
+      "url": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/250m/total_thickness_aquifers_250.map.zip",
+      "sha256": "90708776dcce1f35bf7fc9bfc48c847c5feabd020fa908dd6f61ce828b5b2174",
+      "bytes": 415077801,
+      "grid": {
+        "rows": 18852,
+        "cols": 36760,
+        "spacing_m": 250,
+        "west": -4821344.649,
+        "north": 3154454.57,
+        "crs": null,
+        "valid": 191621587,
+        "positive": 191621587,
+        "minimum": 14.142135620117188,
+        "maximum": 717.0758056640625
+      },
+      "quantity": "thickness",
+      "readme_units": "m",
+      "extent": "total",
+      "exclusions": [
+        "thickness_is_not_conductivity",
+        "crs_not_embedded",
+        "total_aquifer"
+      ]
+    },
+    {
+      "url": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/1km/thickness_shallow_aquifers_1.map.zip",
+      "sha256": "dd07c2be231acb8cefb25917c4086c97b696fcfb516c2f857e5742e9d2924c54",
+      "bytes": 23440735,
+      "grid": {
+        "rows": 4713,
+        "cols": 9190,
+        "spacing_m": 1000,
+        "west": -4821344.648929786,
+        "north": 3154454.569825829,
+        "crs": null,
+        "valid": 9446417,
+        "positive": 9446417,
+        "minimum": 7.028687953948975,
+        "maximum": 238.41192626953125
+      },
+      "quantity": "thickness",
+      "readme_units": "m",
+      "extent": "shallow",
+      "exclusions": [
+        "thickness_is_not_conductivity",
+        "coarser_than_target",
+        "crs_not_embedded",
+        "shallow_interval_unverified"
+      ]
+    },
+    {
+      "url": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/1km/total_thickness_aquifers_1.map.zip",
+      "sha256": "8e2969166c8217a88f2c6dea7cae74f2f22334ac2fb69c017e0ea3360e2160f7",
+      "bytes": 29082999,
+      "grid": {
+        "rows": 4713,
+        "cols": 9190,
+        "spacing_m": 1000,
+        "west": -4821344.648929786,
+        "north": 3154454.569825829,
+        "crs": null,
+        "valid": 10182773,
+        "positive": 10182773,
+        "minimum": 7.028687953948975,
+        "maximum": 716.5882568359375
+      },
+      "quantity": "thickness",
+      "readme_units": "m",
+      "extent": "total",
+      "exclusions": [
+        "thickness_is_not_conductivity",
+        "coarser_than_target",
+        "crs_not_embedded",
+        "total_aquifer"
+      ]
+    },
+    {
+      "url": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/1km/deGraaf2020_transmissivity_totalaquifer.map.zip",
+      "sha256": "e6a5db8508544dffea8dfc0774dca9b00bbff0ccd189bbd4dc9b805ddc87b530",
+      "bytes": 29012045,
+      "grid": {
+        "rows": 4713,
+        "cols": 9190,
+        "spacing_m": 1000,
+        "west": -4821344.648929786,
+        "north": 3154454.569825829,
+        "crs": null,
+        "valid": 9905850,
+        "positive": 9905850,
+        "minimum": 19.202375411987305,
+        "maximum": 14152.0
+      },
+      "quantity": "transmissivity",
+      "readme_units": "m/d",
+      "extent": "total",
+      "exclusions": [
+        "transmissivity_is_not_conductivity",
+        "readme_unit_conflict",
+        "coarser_than_target",
+        "crs_not_embedded",
+        "total_aquifer"
+      ]
+    },
+    {
+      "url": "https://data.cyverse.org/dav-anon/iplant/projects/commons_repo/curated/deGraaf_hyper-resolution_parameterizition/1km/GLHYMPS_transmissivity_totalaquifer.map.zip",
+      "sha256": "15a98e8ee91e5d1fcf9c2f1c4cd0e3b9ade75d3006cb515b36aa42d3703b37ff",
+      "bytes": 32318462,
+      "grid": {
+        "rows": 4713,
+        "cols": 9190,
+        "spacing_m": 1000,
+        "west": -4821344.648929786,
+        "north": 3154454.569825829,
+        "crs": null,
+        "valid": 9905850,
+        "positive": 9905850,
+        "minimum": 1.9341781865023222e-07,
+        "maximum": 4475.2548828125
+      },
+      "quantity": "transmissivity",
+      "readme_units": "m/d",
+      "extent": "total",
+      "exclusions": [
+        "transmissivity_is_not_conductivity",
+        "readme_unit_conflict",
+        "coarser_than_target",
+        "crs_not_embedded",
+        "total_aquifer"
+      ]
+    }
+  ],
+  "target": {
+    "crs": "+datum=WGS84 +lat_0=23 +lat_1=29.5 +lat_2=45.5 +lon_0=-96 +no_defs +proj=aea +units=m +x_0=0 +y_0=0",
+    "spacing_m": 250,
+    "quantity": "effective_horizontal_conductivity",
+    "unit": "m/d",
+    "site": "USGS-351808082374302",
+    "aquifer": "100RGLT",
+    "datum": "NAVD88",
+    "top_m": 651.862488,
+    "bottom_m": 630.862488,
+    "simulated_head_m": 644.3152895667824,
+    "observed_head_m": 645.2135330019611,
+    "rmse_m": 0.8982434351786424
+  },
+  "verified_auxiliary_fields": 0,
+  "fusion_comparisons": 0
+}

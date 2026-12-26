@@ -1,0 +1,828 @@
+{
+  "neither": {
+    "origins": {
+      "sliceline_discovery": 16,
+      "local_observable_tree": 32
+    },
+    "actions": {},
+    "verdicts": {
+      "PRUNED_TO_GLOBAL": 46,
+      "KEEP_GLOBAL_DEFAULT": 2
+    },
+    "repaired": 0,
+    "trials": 0,
+    "products": 0,
+    "Q1": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.122893,
+        "severe": 38,
+        "changed": 282
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.149768,
+        "severe": 39,
+        "changed": 263
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.379594,
+        "severe": 1,
+        "changed": 7
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 3.672662,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q2": {
+      "uniform": {
+        "records": 720,
+        "rmse": 3.647675,
+        "severe": 50,
+        "changed": 348
+      },
+      "before": {
+        "records": 720,
+        "rmse": 3.774268,
+        "severe": 65,
+        "changed": 356
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 6.411781,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q3": {
+      "uniform": {
+        "records": 720,
+        "rmse": 5.072527,
+        "severe": 30,
+        "changed": 238
+      },
+      "before": {
+        "records": 720,
+        "rmse": 4.948183,
+        "severe": 38,
+        "changed": 269
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 6.008004,
+        "severe": 2,
+        "changed": 31
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.713378,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q4": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.864202,
+        "severe": 34,
+        "changed": 239
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.881164,
+        "severe": 32,
+        "changed": 231
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.168256,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "all": {
+      "uniform": {
+        "records": 2880,
+        "rmse": 3.596748,
+        "severe": 152,
+        "changed": 1107
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 3.593474,
+        "severe": 174,
+        "changed": 1119
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 4.056569,
+        "severe": 3,
+        "changed": 38
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.852568,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  },
+  "replacement": {
+    "origins": {
+      "sliceline_discovery": 16,
+      "local_observable_tree": 32
+    },
+    "actions": {
+      "retained_for_ablation": 6,
+      "verified_safe_substitute": 1
+    },
+    "verdicts": {
+      "PRUNED_TO_GLOBAL": 46,
+      "KEEP_GLOBAL_DEFAULT": 2
+    },
+    "repaired": 3,
+    "trials": 0,
+    "products": 0,
+    "Q1": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.122893,
+        "severe": 38,
+        "changed": 282
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.149768,
+        "severe": 39,
+        "changed": 263
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.379594,
+        "severe": 1,
+        "changed": 7
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 3.672662,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q2": {
+      "uniform": {
+        "records": 720,
+        "rmse": 3.647675,
+        "severe": 50,
+        "changed": 348
+      },
+      "before": {
+        "records": 720,
+        "rmse": 3.774268,
+        "severe": 65,
+        "changed": 356
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 6.411781,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q3": {
+      "uniform": {
+        "records": 720,
+        "rmse": 5.072527,
+        "severe": 30,
+        "changed": 238
+      },
+      "before": {
+        "records": 720,
+        "rmse": 4.948183,
+        "severe": 38,
+        "changed": 269
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 6.008004,
+        "severe": 2,
+        "changed": 31
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.713378,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q4": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.864202,
+        "severe": 34,
+        "changed": 239
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.881164,
+        "severe": 32,
+        "changed": 231
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.168256,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "all": {
+      "uniform": {
+        "records": 2880,
+        "rmse": 3.596748,
+        "severe": 152,
+        "changed": 1107
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 3.593474,
+        "severe": 174,
+        "changed": 1119
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 4.056569,
+        "severe": 3,
+        "changed": 38
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.852568,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  },
+  "rollback": {
+    "origins": {
+      "sliceline_discovery": 16,
+      "local_observable_tree": 32
+    },
+    "actions": {
+      "local_baseline_fallback": 31
+    },
+    "verdicts": {
+      "PRUNED_TO_GLOBAL": 45,
+      "KEEP_GLOBAL_DEFAULT": 2,
+      "GROUP_AUDIT_FAILED": 1
+    },
+    "repaired": 13,
+    "trials": 0,
+    "products": 0,
+    "Q1": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.122893,
+        "severe": 38,
+        "changed": 282
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.169578,
+        "severe": 25,
+        "changed": 200
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.379594,
+        "severe": 1,
+        "changed": 7
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 3.672662,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q2": {
+      "uniform": {
+        "records": 720,
+        "rmse": 3.647675,
+        "severe": 50,
+        "changed": 348
+      },
+      "before": {
+        "records": 720,
+        "rmse": 3.705361,
+        "severe": 32,
+        "changed": 225
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 6.411781,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q3": {
+      "uniform": {
+        "records": 720,
+        "rmse": 5.072527,
+        "severe": 30,
+        "changed": 238
+      },
+      "before": {
+        "records": 720,
+        "rmse": 5.110288,
+        "severe": 30,
+        "changed": 218
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 6.008004,
+        "severe": 2,
+        "changed": 31
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.713378,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q4": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.864202,
+        "severe": 34,
+        "changed": 239
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.880942,
+        "severe": 32,
+        "changed": 184
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.947394,
+        "severe": 0,
+        "changed": 7
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.168256,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "all": {
+      "uniform": {
+        "records": 2880,
+        "rmse": 3.596748,
+        "severe": 152,
+        "changed": 1107
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 3.634957,
+        "severe": 119,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 4.051865,
+        "severe": 3,
+        "changed": 45
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.852568,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  },
+  "combined": {
+    "origins": {
+      "sliceline_discovery": 16,
+      "local_observable_tree": 32
+    },
+    "actions": {
+      "local_baseline_fallback": 30,
+      "verified_safe_substitute": 4
+    },
+    "verdicts": {
+      "PRUNED_TO_GLOBAL": 45,
+      "KEEP_GLOBAL_DEFAULT": 2,
+      "GROUP_AUDIT_FAILED": 1
+    },
+    "repaired": 14,
+    "trials": 0,
+    "products": 0,
+    "Q1": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.122893,
+        "severe": 38,
+        "changed": 282
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.169578,
+        "severe": 25,
+        "changed": 200
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.379594,
+        "severe": 1,
+        "changed": 7
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 3.672662,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.379434,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q2": {
+      "uniform": {
+        "records": 720,
+        "rmse": 3.647675,
+        "severe": 50,
+        "changed": 348
+      },
+      "before": {
+        "records": 720,
+        "rmse": 3.705361,
+        "severe": 32,
+        "changed": 225
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 6.411781,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 3.901887,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q3": {
+      "uniform": {
+        "records": 720,
+        "rmse": 5.072527,
+        "severe": 30,
+        "changed": 238
+      },
+      "before": {
+        "records": 720,
+        "rmse": 5.558813,
+        "severe": 25,
+        "changed": 197
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 6.008004,
+        "severe": 2,
+        "changed": 31
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.713378,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 6.099603,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "Q4": {
+      "uniform": {
+        "records": 720,
+        "rmse": 2.864202,
+        "severe": 34,
+        "changed": 239
+      },
+      "before": {
+        "records": 720,
+        "rmse": 2.880942,
+        "severe": 32,
+        "changed": 184
+      },
+      "candidate": {
+        "records": 720,
+        "rmse": 2.947394,
+        "severe": 0,
+        "changed": 7
+      },
+      "baseline": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 720,
+        "rmse": 4.168256,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 720,
+        "rmse": 2.973167,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "all": {
+      "uniform": {
+        "records": 2880,
+        "rmse": 3.596748,
+        "severe": 152,
+        "changed": 1107
+      },
+      "before": {
+        "records": 2880,
+        "rmse": 3.795952,
+        "severe": 114,
+        "changed": 806
+      },
+      "candidate": {
+        "records": 2880,
+        "rmse": 4.051865,
+        "severe": 3,
+        "changed": 45
+      },
+      "baseline": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      },
+      "delivered": {
+        "records": 2880,
+        "rmse": 4.852568,
+        "severe": 0,
+        "changed": 0
+      },
+      "future": {
+        "records": 2880,
+        "rmse": 4.090578,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  }
+}

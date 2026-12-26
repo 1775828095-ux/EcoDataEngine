@@ -1,0 +1,114 @@
+{
+  "plan_sha256": "15b5922e23c00b7133c9b176751901f20fad31722923ddc546f2a1ad333e0e9d",
+  "prior_pairs_sha256": "35df7d59e7f38e629ed537345940046bf7e2a06ccf9a4d7abfd76b02fb15fdf3",
+  "held_metadata_sha256": "205b0bccaaffc37cd2fc6b8b201e33e130cf66f5df9d3023ed5d30b61242ae8d",
+  "source_sha256": "241515ed36c0b61381dd7b5086c319f1e43928adfe7e515fed5579d88e835b44",
+  "coverage": {
+    "frozen": 237,
+    "changed": 0,
+    "complete": 138,
+    "incomplete_unchanged": 99,
+    "eligible_hours": 11126
+  },
+  "common": null,
+  "grid_checks": {
+    "CAMx.v7.40.36.12.20160610.avrg.grd01.nc": {
+      "conflicts": 0,
+      "cells": 14378,
+      "max_x_m": 2.5126464983914047,
+      "max_y_m": 2.7668060892028734,
+      "aux_x": [
+        -2538.0,
+        -2502.0,
+        -2466.0
+      ],
+      "aux_y": [
+        -1854.0,
+        -1818.0,
+        -1782.0
+      ]
+    },
+    "CAMx.v7.40.36.12.20160610.avrg.grd02.nc": {
+      "conflicts": 14992,
+      "cells": 22050,
+      "max_x_m": 12.536586405243725,
+      "max_y_m": 24.589307403774,
+      "aux_x": [
+        -2502.0,
+        -2466.0,
+        -2430.0
+      ],
+      "aux_y": [
+        -1818.0,
+        -1782.0,
+        -1746.0
+      ]
+    },
+    "CAMx.v7.40.36.12.20160611.avrg.grd01.nc": {
+      "conflicts": 0,
+      "cells": 14378,
+      "max_x_m": 2.5126464983914047,
+      "max_y_m": 2.7668060892028734,
+      "aux_x": [
+        -2538.0,
+        -2502.0,
+        -2466.0
+      ],
+      "aux_y": [
+        -1854.0,
+        -1818.0,
+        -1782.0
+      ]
+    },
+    "CAMx.v7.40.36.12.20160611.avrg.grd02.nc": {
+      "conflicts": 14992,
+      "cells": 22050,
+      "max_x_m": 12.536586405243725,
+      "max_y_m": 24.589307403774,
+      "aux_x": [
+        486.0,
+        498.0,
+        510.0
+      ],
+      "aux_y": [
+        -954.0,
+        -942.0,
+        -930.0
+      ]
+    }
+  },
+  "grids": {
+    "1": {
+      "GRID_ID": 1.0,
+      "NCOLS": 158.0,
+      "NROWS": 91.0,
+      "NLAYS": 1.0,
+      "P_ALP": 33.0,
+      "P_BET": 45.0,
+      "P_GAM": -97.0,
+      "XCENT": -97.0,
+      "YCENT": 40.0,
+      "XORIG": -2556000.0,
+      "YORIG": -1872000.0,
+      "XCELL": 36000.0,
+      "YCELL": 36000.0,
+      "ITZON": 0.0
+    }
+  },
+  "files": {
+    "CAMx.v7.40.36.12.20160610.out": "a7ce773c682c8eb23bf29c1eefa8bdd7a613cde57f8639179fdaf3b0365df0c6",
+    "CAMx.v7.40.36.12.20160610.avrg.grd01.nc": "e2aa03c971d6a9f996d05bc8c6f2601ed0d344f78ed0d5b9c8d91ea298e6b139",
+    "CAMx.v7.40.36.12.20160610.avrg.grd02.nc": "7e1a2c7ac174f13755663c213405361f586c63f8f232f5390ec839ccd684151b",
+    "CAMx.v7.40.36.12.20160611.out": "1f39d599c5c5bbd43c37f9861c5457de71d827b17aa0057459d67b4a514df48a",
+    "CAMx.v7.40.36.12.20160611.avrg.grd01.nc": "f080bb8c42c46674552d87403831bb840113f55d3ecef878b8b64537f9a0b90b",
+    "CAMx.v7.40.36.12.20160611.avrg.grd02.nc": "e1e95f402c4646e9b9343173bbddc4c7d2060ba17d16eb47b89504ca9edf4cfd"
+  },
+  "products": {
+    "pairs48.csv": "42bf790016f75f2847e227d5712b2f0384116c816c30e5a5dd5e3001f227d17a",
+    "peaks48.csv": "990e4d7fa571f3a56f0dd6ddbfeeefd5ad5a4678beb7db04cd2b68d3da32010e",
+    "reference48_metrics.csv": "e7d63504473f639d760bef2a6f19b0d9e93bc7f17beeb9f8d2dd802d5f348f5e",
+    "restart_losses.csv": "21143f82835d000282a425841117342119431624993d28d8b00ed7e647f3e4bb"
+  },
+  "local_solver_runs": 0,
+  "new_episodes": 0
+}

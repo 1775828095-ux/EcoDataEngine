@@ -1,0 +1,41 @@
+{
+  "coverage": {
+    "short": 30,
+    "constant_duration": 32
+  },
+  "states": {
+    "observed": {
+      "excluded": 30,
+      "unique": 9,
+      "zero": 22,
+      "tied": 1
+    },
+    "grid": {
+      "excluded": 30,
+      "zero": 28,
+      "unique": 4
+    },
+    "blend": {
+      "excluded": 30,
+      "zero": 28,
+      "unique": 4
+    },
+    "reviewed": {
+      "excluded": 30,
+      "zero": 28,
+      "unique": 4
+    }
+  },
+  "common_stations": [
+    "314",
+    "316",
+    "318"
+  ],
+  "unrestricted_interior_stations": [],
+  "mean_window_offset_h": {
+    "grid": 6.0,
+    "blend": 6.0,
+    "reviewed": 6.0
+  },
+  "scope": "13-hour truncated run; offset compares window centers only"
+}

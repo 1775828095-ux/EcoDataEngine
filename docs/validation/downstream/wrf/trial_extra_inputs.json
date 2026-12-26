@@ -1,0 +1,70 @@
+{
+  "protocol_sha256": "b3b75d3aa1352730651c650f6d7e1ac21bd0260d3d1b4ee72c54f2cbbc125872",
+  "review_sha256": "d8d61e6370b0d928080ec36f9862802d119e83cad5cb13057f023cf351e80790",
+  "cases": {
+    "20230601": {
+      "origin": {
+        "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230516.nc",
+        "sha256": "68da110519e97487eb88e274de7d3f393a75ab0e35379bf81abbe1c7a0183f86",
+        "server_last_modified": "2023-06-03T00:18:22+00:00",
+        "bytes": 1507548
+      },
+      "status": "FAILED_OISST_VINTAGE",
+      "GFS": []
+    },
+    "20230901": {
+      "origin": {
+        "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202308/oisst-avhrr-v02r01.20230816.nc",
+        "sha256": "00c9600f4ba5794576ed2789b3086bcb23afbdd02d5683bc1de1205dd433ae3a",
+        "server_last_modified": "2023-08-31T15:18:31+00:00",
+        "bytes": 1522330
+      },
+      "status": "INPUTS_VERIFIED",
+      "GFS": [
+        {
+          "records_checked": 171,
+          "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230901/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+          "lead_hours": 0,
+          "index_sha256": "afe4ce983379f41f368b00049dc57a29d01f39a6fc4ea3ab7b9327d2a32bd9e9",
+          "selected_bytes": 123897206,
+          "selected_sha256": "0679f0da6a643a2ff54457bd8e4e8495fa267a313dd8bb06bea790f4d86fd7e6"
+        },
+        {
+          "records_checked": 171,
+          "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230901/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+          "lead_hours": 3,
+          "index_sha256": "5515e667ae8f34c2b7d313c9920541c6d493cce6ff4cec2a918182e4042d0b90",
+          "selected_bytes": 124640953,
+          "selected_sha256": "7de0b207e1eae2cf480123ea352c14f763bf8b8cec760a61c1c88a215ab3b3b4"
+        }
+      ]
+    },
+    "20231201": {
+      "origin": {
+        "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202311/oisst-avhrr-v02r01.20231115.nc",
+        "sha256": "cd3d5341c76a1b420731e2f6165d0e0dcc0274a349f3598544a497d8c9f3b22c",
+        "server_last_modified": "2023-11-30T16:17:28+00:00",
+        "bytes": 1505694
+      },
+      "status": "INPUTS_VERIFIED",
+      "GFS": [
+        {
+          "records_checked": 171,
+          "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20231201/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+          "lead_hours": 0,
+          "index_sha256": "3e1dd82ff720259c74f51b39a1f3559c0a3c60a9b01d54f3e2e57b15ab160f95",
+          "selected_bytes": 133576133,
+          "selected_sha256": "78390b7842628a87a0c81cca0bb65a00279564ebab0a2e94df54ffcf65af7ad4"
+        },
+        {
+          "records_checked": 171,
+          "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20231201/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+          "lead_hours": 3,
+          "index_sha256": "bbdf5141a10ec79b5b91d4480fe11c0b25d0e30066c4d3e4c84b0a934289ff5a",
+          "selected_bytes": 133382877,
+          "selected_sha256": "b5d153babefd0f895410c5444be922c38869840d091a4cc9e1c8f89e59bdd742"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "scope": "retrospective_writeback_only",
+  "reviewed_fusion": false,
+  "days": {
+    "20230330": {
+      "status": "ENGINEERING_BOUND",
+      "start": "2023-03-30 00:00:00",
+      "end": "2023-03-30 23:59:59",
+      "task": "NO_VALID_OVERLAP",
+      "cells": 0,
+      "accuracy_gain": "NOT_EVALUATED",
+      "oisst_sha256": "cb668e6a9a4669d4cdddf01c835cb2230391af6966644bf187889882c2b91183",
+      "grid_protocol": {
+        "eligible": false,
+        "accuracy_established": false,
+        "missing_evidence": [
+          "Reviewed native cell means unavailable; no invented degradation operator"
+        ],
+        "common_timestamps": 0
+      }
+    },
+    "20230331": {
+      "status": "PROJECT_UPDATED",
+      "start": "2023-03-31 00:00:00",
+      "end": "2023-03-31 23:59:59",
+      "task": "PROCESSED",
+      "cells": 2186,
+      "accuracy_gain": "NOT_EVALUATED",
+      "oisst_sha256": "6d377393627ea439bb4567f9c01aa5f9dfe6f38fecca3919db8c2904207cdfaa",
+      "grid_protocol": {
+        "eligible": false,
+        "accuracy_established": false,
+        "missing_evidence": [
+          "Reviewed native cell means unavailable; no invented degradation operator"
+        ],
+        "common_timestamps": 0
+      }
+    }
+  },
+  "mask": {
+    "land": 1349,
+    "lake": 3,
+    "ice": 0,
+    "eligible": 2248,
+    "changed": 2186,
+    "max_abs_K": 7.03594970703125
+  },
+  "fixed": {
+    "land": 1349,
+    "lake": 3,
+    "ice": 0,
+    "eligible": 2248,
+    "changed": 2186,
+    "max_abs_K": 3.517974853515625,
+    "sha256": "cb1212e220ac32ab46c3043dc9931a268c4d3f0010adc2da6332678b83716859"
+  },
+  "replacement": {
+    "land": 1349,
+    "lake": 3,
+    "ice": 0,
+    "eligible": 2248,
+    "changed": 2186,
+    "max_abs_K": 7.03594970703125,
+    "sha256": "c30ae3d3bd12c59aa7c13d76581de0ab4968f6bbedd5c3341c287d943e81ebc7"
+  },
+  "initial_sha256": "d2043fae8abd110ec82798711503eb421587fad7c88143a98a6cb0250a6fae44"
+}

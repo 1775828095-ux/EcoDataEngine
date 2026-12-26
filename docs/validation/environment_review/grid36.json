@@ -1,0 +1,50 @@
+{
+  "frames": 9216,
+  "oracle": "exact_routing_2ulp",
+  "max_absolute_difference": 9.094947017729282e-13,
+  "peak_working_set_bytes": 2217644032,
+  "learning": {
+    "tree": {
+      "node_id": "sk_split_0",
+      "condition": {
+        "feature": "spatial_gradient",
+        "op": "<=",
+        "threshold": 25.0
+      },
+      "left": {
+        "node_id": "sk_leaf_1",
+        "condition": null,
+        "left": null,
+        "right": null,
+        "candidate_id": "a",
+        "reason": "no_local_gain"
+      },
+      "right": {
+        "node_id": "sk_leaf_2",
+        "condition": null,
+        "left": null,
+        "right": null,
+        "candidate_id": "blend",
+        "reason": "local_gain_verified"
+      },
+      "candidate_id": "a",
+      "reason": "sklearn_gain_split(spatial_gradient<=25)"
+    },
+    "method": "local_observable_tree",
+    "decision": "DYNAMIC_VALIDATED",
+    "selection_rows": 64,
+    "confirmation_rows": 400
+  },
+  "blocks": 2304,
+  "block_frames": 4,
+  "output_file_bytes": 19327533091,
+  "input_file_bytes": 38654802758,
+  "assignment_counts": {
+    "missing_input_fallback": 0,
+    "a": 2293235712,
+    "blend": 122683392
+  },
+  "values_read_back": 2415919104,
+  "sha256_numeric": "ac67c558767e3c51415914eb8401691ceffb9b5b418d17b7dadb8039ae8a078d",
+  "wall_seconds": 829.1736222
+}

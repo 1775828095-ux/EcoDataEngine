@@ -6,7 +6,8 @@ Jinja2==3.1.6
 MarkupSafe==3.0.3
 MetPy==1.7.1
 Pint==0.26.1
-PseudoNetCDF==3.4.1
+# Original snapshot used 3.4.1. Align the reader with the verified Python 3.13 environment.
+PseudoNetCDF==3.5.0
 PyKrige==1.7.3
 PyWavelets==1.10.0
 PyYAML==6.0.3

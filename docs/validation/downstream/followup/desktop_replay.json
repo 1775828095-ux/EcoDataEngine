@@ -1,0 +1,96 @@
+{
+  "synthetic": true,
+  "original_numeric": "73d41d0e6d551614dc4eeeb92657fc090b385b99a04981fe2317f5678c408b08",
+  "receipt": {
+    "status": "PASS",
+    "assignment_counts": {},
+    "selection_performed": false,
+    "reference_used": false,
+    "audited_operations": [
+      "constraint.series_nonnegative",
+      "fusion.primary_weighted_mean",
+      "fusion.series_missing_fallback"
+    ],
+    "graph": {
+      "key": "p",
+      "records": {
+        "s0": {
+          "operation": "source",
+          "parents": [],
+          "parameters": {
+            "source": "source0"
+          }
+        },
+        "s1": {
+          "operation": "source",
+          "parents": [],
+          "parameters": {
+            "source": "source1"
+          }
+        },
+        "f": {
+          "operation": "fusion.series_missing_fallback",
+          "parents": [
+            "s0",
+            "s1"
+          ],
+          "parameters": {
+            "primary_index": 0
+          }
+        },
+        "p": {
+          "operation": "constraint.series_nonnegative",
+          "parents": [
+            "f"
+          ],
+          "parameters": {}
+        }
+      }
+    },
+    "shape": [
+      1024,
+      512,
+      512
+    ],
+    "block_frames": 8,
+    "blocks": 128,
+    "values_written": 268435456,
+    "values_read_back": 268435456,
+    "finite_values": 268435456,
+    "sha256_numeric": "73d41d0e6d551614dc4eeeb92657fc090b385b99a04981fe2317f5678c408b08",
+    "wall_seconds": 10.228773199996795,
+    "input_file_bytes": 2147557206,
+    "output_file_bytes": 1073778702,
+    "output": "reproduced.nc",
+    "checkpoints": {
+      "task_sha256": "9258f3ecbdce8c9077026a91e0676251eda0f9ae7fdfd6292622e8c42f2cba75",
+      "input_sha256": [
+        "8f0b032812f9297e8780668d39e1435d935f4c616e81b274ea7244cdc02a981a",
+        "3562beacb9f0ddfcbb55791777fdb6494542fa8d15b900992f4ecb59d90d15e2"
+      ],
+      "reused": 128,
+      "recomputed": 0,
+      "damaged": 0
+    },
+    "variable": "rain",
+    "replay_verified": true
+  },
+  "seconds": {
+    "inputs": 14.103,
+    "original": 21.958,
+    "interrupted": 27.273,
+    "rejected_changed_digest": 30.899,
+    "recovered": 26.663,
+    "exported": 13.583,
+    "oracle": 16.957
+  },
+  "input_payload_each": 1073741824,
+  "missing_primary": 20648882,
+  "uniquely_checked": 268435456,
+  "exported_sha256": "717457fd1da863af3c37518de3854dbcb4bf273d322eba5c18e12f7b214901fd",
+  "bad_receipt_published": false,
+  "interrupted_after": 100,
+  "corrupted_slabs": 1,
+  "remaining_slabs": 0,
+  "peak_working_set_bytes": 823349248
+}

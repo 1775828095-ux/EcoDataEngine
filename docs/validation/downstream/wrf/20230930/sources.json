@@ -1,0 +1,24 @@
+{
+  "gfs.t00z.pgrb2.0p25.f000.json": {
+    "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230930/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+    "lead_hours": 0,
+    "index_sha256": "403788c0b346c8ad7e8bae9b4e6fd5758cfe006cce0b2d518effe27571d9e6e6",
+    "selected_bytes": 128141792,
+    "selected_sha256": "7a70ad311b26d28dc02676c5ccb1f7f6448b21bd49c351791af7a2c99c0d722a",
+    "records": 171
+  },
+  "gfs.t00z.pgrb2.0p25.f003.json": {
+    "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230930/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+    "lead_hours": 3,
+    "index_sha256": "90edbf4e2bd1b9c67f39345e4c1027e1ee0759eeec2aceb9e5ba6e2655e7e5a2",
+    "selected_bytes": 128283445,
+    "selected_sha256": "22e0d5fd3e0179115cdc8dac9001fd5be962248b7099f5fd4e370942330e6ef2",
+    "records": 171
+  },
+  "single/run.tar": "0e91e529f7b8051338270a8712734a84ed432ee21c609b42bfb87145ab297e0e",
+  "retro/run.tar": "9104fd0f0d190a8cc8b4decb83e688bae73183fb93eea8c699fe512cad2a4ad6",
+  "single/run.log": "ec285baaf0dc873a04db3120229e30e16580a979b77fef402fa2cb662005a3bc",
+  "retro/run.log": "6621b56c0bef5861af82aaabf90618d19ae95dd650da345f44eef435c6d1b3ac",
+  "updated/model/run.tar": "5ff5afc98da04580f692e28d9951877a8a357192e808f9ab1d2bf1bb846498d2",
+  "updated/model/run.log": "c1a316ebc2c3359bfd8a206043f1a29599c32617e6f113d14c5c0e5f119b221b"
+}

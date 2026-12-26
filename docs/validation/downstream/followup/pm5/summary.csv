@@ -1,0 +1,15 @@
+batch,method,stations,days,rmse,severe,better,worse,tied,delivered
+prior,single,64,3840,3.473276700993842,0,0,0,64,
+prior,idw,64,3840,3.410685739555553,563,46,18,0,
+prior,capped,64,3840,3.4512948205432794,257,53,11,0,
+prior,previous_candidate,64,3840,3.4539863401773903,31,9,1,54,
+prior,new_candidate,64,3840,3.4418046219510523,29,17,0,47,
+prior,previous_delivery,64,3840,3.473276700993842,0,0,0,64,0
+prior,new_delivery,64,3840,3.473276700993842,0,0,0,64,0
+extension,single,31,1860,4.095630375417563,0,0,0,31,
+extension,idw,31,1860,3.706888392669797,237,22,9,0,
+extension,capped,31,1860,3.8526351561267065,103,23,8,0,
+extension,previous_candidate,31,1860,4.094707298832279,1,1,0,30,
+extension,new_candidate,31,1860,4.092298344204888,3,3,1,27,
+extension,previous_delivery,31,1860,4.095630375417563,0,0,0,31,0
+extension,new_delivery,31,1860,4.095630375417563,0,0,0,31,0

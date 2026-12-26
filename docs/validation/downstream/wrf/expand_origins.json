@@ -1,0 +1,489 @@
+{
+  "20230103": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202212/oisst-avhrr-v02r01.20221218.nc",
+    "sha256": "16ce72e75027f99138df9640abe54cbc97ed4ea7ee58595cc4f018810d90e310",
+    "bytes": 1544099,
+    "server_last_modified": "2023-01-02T16:16:40+00:00",
+    "dates": {
+      "time_coverage_start": "2022-12-18T00:00:00+00:00",
+      "time_coverage_end": "2022-12-18T23:59:59+00:00",
+      "date_created": "2023-01-02T09:13:00+00:00",
+      "date_modified": "2023-01-02T09:13:00+00:00"
+    }
+  },
+  "20230407": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202303/oisst-avhrr-v02r01.20230322.nc",
+    "sha256": "eac413394eb3912835ced19a62a82b0012ce27d44bcd141ed7bfec732555e3e6",
+    "bytes": 1510169,
+    "server_last_modified": "2023-04-06T15:18:51+00:00",
+    "dates": {
+      "time_coverage_start": "2023-03-22T00:00:00+00:00",
+      "time_coverage_end": "2023-03-22T23:59:59+00:00",
+      "date_created": "2023-04-06T09:14:00+00:00",
+      "date_modified": "2023-04-06T09:14:00+00:00"
+    }
+  },
+  "20230707": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202306/oisst-avhrr-v02r01.20230621.nc",
+    "sha256": "8e56c9fbed3fd098f1ff16459f3c3b1ef59a70afc5941f01b332699ed47edf58",
+    "bytes": 1523803,
+    "server_last_modified": "2023-07-06T16:18:00+00:00",
+    "dates": {
+      "time_coverage_start": "2023-06-21T00:00:00+00:00",
+      "time_coverage_end": "2023-06-21T23:59:59+00:00",
+      "date_created": "2023-07-06T09:13:00+00:00",
+      "date_modified": "2023-07-06T09:13:00+00:00"
+    }
+  },
+  "20231007": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202309/oisst-avhrr-v02r01.20230921.nc",
+    "sha256": "73c419ce03ca6fe3da71a616d51e163f8fa68848106ceb7f1615eea9c8acd4b8",
+    "bytes": 1512902,
+    "server_last_modified": "2023-10-06T16:16:58+00:00",
+    "dates": {
+      "time_coverage_start": "2023-09-21T00:00:00+00:00",
+      "time_coverage_end": "2023-09-21T23:59:59+00:00",
+      "date_created": "2023-10-06T09:14:00+00:00",
+      "date_modified": "2023-10-06T09:14:00+00:00"
+    }
+  },
+  "20230207": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202301/oisst-avhrr-v02r01.20230122.nc",
+    "sha256": "6ec96d7716032e7d0da0d8f9f6d07fed5b55b9f1e9b64790a8febc52570d9905",
+    "bytes": 1545409,
+    "server_last_modified": "2023-02-06T16:17:05+00:00",
+    "dates": {
+      "time_coverage_start": "2023-01-22T00:00:00+00:00",
+      "time_coverage_end": "2023-01-22T23:59:59+00:00",
+      "date_created": "2023-02-06T09:13:00+00:00",
+      "date_modified": "2023-02-06T09:13:00+00:00"
+    }
+  },
+  "20230501": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202304/oisst-avhrr-v02r01.20230415.nc",
+    "sha256": "dbd2c3f5e6f74fd94898575d4625da2c00585c3a804ef1b958b0b8aa8f4d4f51",
+    "bytes": 1504241,
+    "server_last_modified": "2023-04-30T16:18:31+00:00",
+    "dates": {
+      "time_coverage_start": "2023-04-15T00:00:00+00:00",
+      "time_coverage_end": "2023-04-15T23:59:59+00:00",
+      "date_created": "2023-04-30T09:13:00+00:00",
+      "date_modified": "2023-04-30T09:13:00+00:00"
+    }
+  },
+  "20230804": {
+    "status": "FAILED_OISST_VINTAGE",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202307/oisst-avhrr-v02r01.20230719.nc",
+    "sha256": "1210c7b38f3fb991521f8fd3d61ed9ad31f91925e6d5a6b94b214008e218c326",
+    "bytes": 1533043,
+    "server_last_modified": "2023-08-04T21:18:12+00:00",
+    "reason": "coverage, production or revision not strictly before initialization"
+  },
+  "20231107": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202310/oisst-avhrr-v02r01.20231022.nc",
+    "sha256": "ccbfa762194b1e7db64dc75a5ee84377bb309c4e093e76aaa1c5f2e594047092",
+    "bytes": 1505539,
+    "server_last_modified": "2023-11-06T16:17:56+00:00",
+    "dates": {
+      "time_coverage_start": "2023-10-22T00:00:00+00:00",
+      "time_coverage_end": "2023-10-22T23:59:59+00:00",
+      "date_created": "2023-11-06T09:14:00+00:00",
+      "date_modified": "2023-11-06T09:14:00+00:00"
+    }
+  },
+  "20230307": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202302/oisst-avhrr-v02r01.20230219.nc",
+    "sha256": "e434f96f7a60ff804ba248fa0d98f3c0f5a57092bec32812f6b64e5777013fb2",
+    "bytes": 1529888,
+    "server_last_modified": "2023-03-06T16:17:35+00:00",
+    "dates": {
+      "time_coverage_start": "2023-02-19T00:00:00+00:00",
+      "time_coverage_end": "2023-02-19T23:59:59+00:00",
+      "date_created": "2023-03-06T09:13:00+00:00",
+      "date_modified": "2023-03-06T09:13:00+00:00"
+    }
+  },
+  "20230607": {
+    "status": "FAILED_OISST_VINTAGE",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230522.nc",
+    "sha256": "bb9e9dca2b3d29226ae7250db4d6978fc3016f7a68e229c076306d6967dec659",
+    "bytes": 1509368,
+    "server_last_modified": "2023-06-07T12:42:47+00:00",
+    "reason": "source revision outside cycle"
+  },
+  "20230908": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202308/oisst-avhrr-v02r01.20230823.nc",
+    "sha256": "1f51037f5f4c4caf12e1f00c6e66b3b98b7f3bb79d0ebacb4628057a1024b444",
+    "bytes": 1522783,
+    "server_last_modified": "2023-09-07T15:16:42+00:00",
+    "dates": {
+      "time_coverage_start": "2023-08-23T00:00:00+00:00",
+      "time_coverage_end": "2023-08-23T23:59:59+00:00",
+      "date_created": "2023-09-07T09:13:00+00:00",
+      "date_modified": "2023-09-07T09:13:00+00:00"
+    }
+  },
+  "20231208": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202311/oisst-avhrr-v02r01.20231122.nc",
+    "sha256": "7e013b713320003fbf835591c75de3ef4b6fc2b847b3f56a6d79221910557f4d",
+    "bytes": 1503318,
+    "server_last_modified": "2023-12-07T16:18:22+00:00",
+    "dates": {
+      "time_coverage_start": "2023-11-22T00:00:00+00:00",
+      "time_coverage_end": "2023-11-22T23:59:59+00:00",
+      "date_created": "2023-12-07T09:12:00+00:00",
+      "date_modified": "2023-12-07T09:12:00+00:00"
+    }
+  },
+  "20230110": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202212/oisst-avhrr-v02r01.20221225.nc",
+    "sha256": "80393945c94c21e2afda1b03eb2693f7293198aa3e310106977dc9512de8edf7",
+    "bytes": 1549562,
+    "server_last_modified": "2023-01-09T16:16:53+00:00",
+    "dates": {
+      "time_coverage_start": "2022-12-25T00:00:00+00:00",
+      "time_coverage_end": "2022-12-25T23:59:59+00:00",
+      "date_created": "2023-01-09T09:14:00+00:00",
+      "date_modified": "2023-01-09T09:14:00+00:00"
+    }
+  },
+  "20230424": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202304/oisst-avhrr-v02r01.20230408.nc",
+    "sha256": "c9b9a03e6f87b006103e08a07407c55eb6184f76d1a9b4740587f6cb4d2273d1",
+    "bytes": 1506408,
+    "server_last_modified": "2023-04-23T16:19:01+00:00",
+    "dates": {
+      "time_coverage_start": "2023-04-08T00:00:00+00:00",
+      "time_coverage_end": "2023-04-08T23:59:59+00:00",
+      "date_created": "2023-04-23T09:13:00+00:00",
+      "date_modified": "2023-04-23T09:13:00+00:00"
+    }
+  },
+  "20230714": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202306/oisst-avhrr-v02r01.20230628.nc",
+    "sha256": "02f3d979fd91b53e388959bb3114f37751c47ad4ff8ccc22711997cacc9d12d3",
+    "bytes": 1523302,
+    "server_last_modified": "2023-07-13T16:18:01+00:00",
+    "dates": {
+      "time_coverage_start": "2023-06-28T00:00:00+00:00",
+      "time_coverage_end": "2023-06-28T23:59:59+00:00",
+      "date_created": "2023-07-13T09:13:00+00:00",
+      "date_modified": "2023-07-13T09:13:00+00:00"
+    }
+  },
+  "20231024": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202310/oisst-avhrr-v02r01.20231008.nc",
+    "sha256": "5ffe5c05ccce62fd39994e914c07d72999a4438a4f5e5d20e1801f437edc98a1",
+    "bytes": 1511331,
+    "server_last_modified": "2023-10-23T15:16:21+00:00",
+    "dates": {
+      "time_coverage_start": "2023-10-08T00:00:00+00:00",
+      "time_coverage_end": "2023-10-08T23:59:59+00:00",
+      "date_created": "2023-10-23T09:14:00+00:00",
+      "date_modified": "2023-10-23T09:14:00+00:00"
+    }
+  },
+  "20230214": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202301/oisst-avhrr-v02r01.20230129.nc",
+    "sha256": "63f4400f05bb1818beaf72712378cf202350991a4c9d51eecff82f1cf725a784",
+    "bytes": 1547838,
+    "server_last_modified": "2023-02-13T16:17:19+00:00",
+    "dates": {
+      "time_coverage_start": "2023-01-29T00:00:00+00:00",
+      "time_coverage_end": "2023-01-29T23:59:59+00:00",
+      "date_created": "2023-02-13T09:14:00+00:00",
+      "date_modified": "2023-02-13T09:14:00+00:00"
+    }
+  },
+  "20230508": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202304/oisst-avhrr-v02r01.20230422.nc",
+    "sha256": "7297ae58e2a8d5213ee0c9391ef803e9773f48820a0b802cc1ad36eba5f9c555",
+    "bytes": 1499449,
+    "server_last_modified": "2023-05-07T17:18:30+00:00",
+    "dates": {
+      "time_coverage_start": "2023-04-22T00:00:00+00:00",
+      "time_coverage_end": "2023-04-22T23:59:59+00:00",
+      "date_created": "2023-05-07T09:13:00+00:00",
+      "date_modified": "2023-05-07T09:13:00+00:00"
+    }
+  },
+  "20230811": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202307/oisst-avhrr-v02r01.20230726.nc",
+    "sha256": "cb39defdad85a58278390da48fcd46c0bc33dfcb49ec0972bc2277aaa87d185d",
+    "bytes": 1531126,
+    "server_last_modified": "2023-08-10T15:17:46+00:00",
+    "dates": {
+      "time_coverage_start": "2023-07-26T00:00:00+00:00",
+      "time_coverage_end": "2023-07-26T23:59:59+00:00",
+      "date_created": "2023-08-10T09:14:00+00:00",
+      "date_modified": "2023-08-10T09:14:00+00:00"
+    }
+  },
+  "20231124": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202311/oisst-avhrr-v02r01.20231108.nc",
+    "sha256": "8aa8f994d9f8ccbf4c90db6f4c813ebef2620d6aeaf9648dae983d6464eb80f6",
+    "bytes": 1500110,
+    "server_last_modified": "2023-11-23T16:17:33+00:00",
+    "dates": {
+      "time_coverage_start": "2023-11-08T00:00:00+00:00",
+      "time_coverage_end": "2023-11-08T23:59:59+00:00",
+      "date_created": "2023-11-23T09:14:00+00:00",
+      "date_modified": "2023-11-23T09:14:00+00:00"
+    }
+  },
+  "20230314": {
+    "status": "FAILED_OISST_VINTAGE",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202302/oisst-avhrr-v02r01.20230226.nc",
+    "sha256": "6d0e562c35e269df98dd71bc7e94e17b21b58345e6aa6086c9eaeb92ee95d5c9",
+    "bytes": 1528523,
+    "server_last_modified": "2023-03-16T19:17:12+00:00",
+    "reason": "coverage, production or revision not strictly before initialization"
+  },
+  "20230614": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230529.nc",
+    "sha256": "4c4ad348cf939c31fcdaddd355c583781a35f77129475cc5878b3fa63d025548",
+    "bytes": 1514656,
+    "server_last_modified": "2023-06-13T20:17:59+00:00",
+    "dates": {
+      "time_coverage_start": "2023-05-29T00:00:00+00:00",
+      "time_coverage_end": "2023-05-29T23:59:59+00:00",
+      "date_created": "2023-06-13T09:13:00+00:00",
+      "date_modified": "2023-06-13T09:13:00+00:00"
+    }
+  },
+  "20230915": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202308/oisst-avhrr-v02r01.20230830.nc",
+    "sha256": "df90471a2880a94bde94793092c9e0b044cfe16792b479b4f5f53f26758fbc7a",
+    "bytes": 1520976,
+    "server_last_modified": "2023-09-14T15:16:56+00:00",
+    "dates": {
+      "time_coverage_start": "2023-08-30T00:00:00+00:00",
+      "time_coverage_end": "2023-08-30T23:59:59+00:00",
+      "date_created": "2023-09-14T09:14:00+00:00",
+      "date_modified": "2023-09-14T09:14:00+00:00"
+    }
+  },
+  "20231215": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202311/oisst-avhrr-v02r01.20231129.nc",
+    "sha256": "349d863b2912e6ba84f3f7d2cc8559380bca5fd5e220eb7f5c0ec2a5b3bac2ed",
+    "bytes": 1533685,
+    "server_last_modified": "2023-12-14T16:17:55+00:00",
+    "dates": {
+      "time_coverage_start": "2023-11-29T00:00:00+00:00",
+      "time_coverage_end": "2023-11-29T23:59:59+00:00",
+      "date_created": "2023-12-14T09:12:00+00:00",
+      "date_modified": "2023-12-14T09:12:00+00:00"
+    }
+  },
+  "20230117": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202301/oisst-avhrr-v02r01.20230101.nc",
+    "sha256": "deaafb583ca5339028f9324900da100e1f83f19a281b211992722089ed494fb7",
+    "bytes": 1544285,
+    "server_last_modified": "2023-01-16T16:16:41+00:00",
+    "dates": {
+      "time_coverage_start": "2023-01-01T00:00:00+00:00",
+      "time_coverage_end": "2023-01-01T23:59:59+00:00",
+      "date_created": "2023-01-16T09:14:00+00:00",
+      "date_modified": "2023-01-16T09:14:00+00:00"
+    }
+  },
+  "20230721": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202307/oisst-avhrr-v02r01.20230705.nc",
+    "sha256": "07d13cbd8e7d4a995fa294828024817fa6f323ecda22638e64333a6a353c53be",
+    "bytes": 1527969,
+    "server_last_modified": "2023-07-20T15:18:31+00:00",
+    "dates": {
+      "time_coverage_start": "2023-07-05T00:00:00+00:00",
+      "time_coverage_end": "2023-07-05T23:59:59+00:00",
+      "date_created": "2023-07-20T09:13:00+00:00",
+      "date_modified": "2023-07-20T09:13:00+00:00"
+    }
+  },
+  "20231031": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202310/oisst-avhrr-v02r01.20231015.nc",
+    "sha256": "9e5f4a06044b3ca21556647ca0a06d7277da7803390408db8c2fa4f6f1e1b72c",
+    "bytes": 1516129,
+    "server_last_modified": "2023-10-30T16:17:55+00:00",
+    "dates": {
+      "time_coverage_start": "2023-10-15T00:00:00+00:00",
+      "time_coverage_end": "2023-10-15T23:59:59+00:00",
+      "date_created": "2023-10-30T09:14:00+00:00",
+      "date_modified": "2023-10-30T09:14:00+00:00"
+    }
+  },
+  "20230221": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202302/oisst-avhrr-v02r01.20230205.nc",
+    "sha256": "eea035819522437807a16d15e3f85847481b34cd2853af23836e8d56cc92bf0b",
+    "bytes": 1535232,
+    "server_last_modified": "2023-02-20T17:17:20+00:00",
+    "dates": {
+      "time_coverage_start": "2023-02-05T00:00:00+00:00",
+      "time_coverage_end": "2023-02-05T23:59:59+00:00",
+      "date_created": "2023-02-20T09:13:00+00:00",
+      "date_modified": "2023-02-20T09:13:00+00:00"
+    }
+  },
+  "20230524": {
+    "status": "FAILED_OISST_VINTAGE",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230508.nc",
+    "sha256": "65b93874583f8dcdecb956665adf203a32155f0fb806ddcf6534089a16119c55",
+    "bytes": 1506374,
+    "server_last_modified": "2023-05-24T00:17:20+00:00",
+    "reason": "source revision outside cycle"
+  },
+  "20230818": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202308/oisst-avhrr-v02r01.20230802.nc",
+    "sha256": "5b3ca348082f44b1a5b6c4fe4f474e8c69566bc7cd10ffaaadc338774bbed65c",
+    "bytes": 1530784,
+    "server_last_modified": "2023-08-17T15:17:30+00:00",
+    "dates": {
+      "time_coverage_start": "2023-08-02T00:00:00+00:00",
+      "time_coverage_end": "2023-08-02T23:59:59+00:00",
+      "date_created": "2023-08-17T09:13:00+00:00",
+      "date_modified": "2023-08-17T09:13:00+00:00"
+    }
+  },
+  "20230321": {
+    "status": "FAILED_OISST_VINTAGE",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202303/oisst-avhrr-v02r01.20230305.nc",
+    "sha256": "277c99e5305669c41d7b0fb4d0464048cadd0650820bab8e7c742cf90da11b9a",
+    "bytes": 1540353,
+    "server_last_modified": "2023-04-03T15:47:18+00:00",
+    "reason": "coverage, production or revision not strictly before initialization"
+  },
+  "20230621": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202306/oisst-avhrr-v02r01.20230605.nc",
+    "sha256": "2e26a9cfe75fd67721870607178ed8f4a2f9cedab5de5beae1708d2cea739d8b",
+    "bytes": 1520037,
+    "server_last_modified": "2023-06-20T16:18:48+00:00",
+    "dates": {
+      "time_coverage_start": "2023-06-05T00:00:00+00:00",
+      "time_coverage_end": "2023-06-05T23:59:59+00:00",
+      "date_created": "2023-06-20T09:13:00+00:00",
+      "date_modified": "2023-06-20T09:13:00+00:00"
+    }
+  },
+  "20230922": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202309/oisst-avhrr-v02r01.20230906.nc",
+    "sha256": "a3688532d73c4fbc9e341c4fe67d964126ebc7934c83085c25cbb7da9fbce9e2",
+    "bytes": 1517015,
+    "server_last_modified": "2023-09-21T16:18:22+00:00",
+    "dates": {
+      "time_coverage_start": "2023-09-06T00:00:00+00:00",
+      "time_coverage_end": "2023-09-06T23:59:59+00:00",
+      "date_created": "2023-09-21T09:14:00+00:00",
+      "date_modified": "2023-09-21T09:14:00+00:00"
+    }
+  },
+  "20231222": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202312/oisst-avhrr-v02r01.20231206.nc",
+    "sha256": "a55db76c218c6330e033633a412b3aa9af0ece3b669162befb95157e8b32e2c0",
+    "bytes": 1523247,
+    "server_last_modified": "2023-12-21T16:17:44+00:00",
+    "dates": {
+      "time_coverage_start": "2023-12-06T00:00:00+00:00",
+      "time_coverage_end": "2023-12-06T23:59:59+00:00",
+      "date_created": "2023-12-21T09:13:00+00:00",
+      "date_modified": "2023-12-21T09:13:00+00:00"
+    }
+  },
+  "20230124": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202301/oisst-avhrr-v02r01.20230108.nc",
+    "sha256": "a51648a5805f22754678468b8af45e4f456802574434b0e8f2717dc38c9cb6ea",
+    "bytes": 1548849,
+    "server_last_modified": "2023-01-23T16:16:51+00:00",
+    "dates": {
+      "time_coverage_start": "2023-01-08T00:00:00+00:00",
+      "time_coverage_end": "2023-01-08T23:59:59+00:00",
+      "date_created": "2023-01-23T09:13:00+00:00",
+      "date_modified": "2023-01-23T09:13:00+00:00"
+    }
+  },
+  "20230728": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202307/oisst-avhrr-v02r01.20230712.nc",
+    "sha256": "7e3f7621c937d721288910169a860c8d2ea1c9f73562f0b0bb3f2e24e4a091ef",
+    "bytes": 1531861,
+    "server_last_modified": "2023-07-27T15:17:32+00:00",
+    "dates": {
+      "time_coverage_start": "2023-07-12T00:00:00+00:00",
+      "time_coverage_end": "2023-07-12T23:59:59+00:00",
+      "date_created": "2023-07-27T09:13:00+00:00",
+      "date_modified": "2023-07-27T09:13:00+00:00"
+    }
+  },
+  "20230228": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202302/oisst-avhrr-v02r01.20230212.nc",
+    "sha256": "19a20e709dcd58cfe93361edd973b498b551292430b2caae8bfacdde0763f139",
+    "bytes": 1539018,
+    "server_last_modified": "2023-02-27T16:17:13+00:00",
+    "dates": {
+      "time_coverage_start": "2023-02-12T00:00:00+00:00",
+      "time_coverage_end": "2023-02-12T23:59:59+00:00",
+      "date_created": "2023-02-27T09:14:00+00:00",
+      "date_modified": "2023-02-27T09:14:00+00:00"
+    }
+  },
+  "20230531": {
+    "status": "UNAVAILABLE",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230515.nc",
+    "reason": "HTTPSConnectionPool(host='www.ncei.noaa.gov', port=443): Read timed out."
+  },
+  "20230825": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202308/oisst-avhrr-v02r01.20230809.nc",
+    "sha256": "282092671fad583efbb12d309b1d84a77cd8b73a5fd752241056230e60ec28a9",
+    "bytes": 1536607,
+    "server_last_modified": "2023-08-24T15:17:22+00:00",
+    "dates": {
+      "time_coverage_start": "2023-08-09T00:00:00+00:00",
+      "time_coverage_end": "2023-08-09T23:59:59+00:00",
+      "date_created": "2023-08-24T09:13:00+00:00",
+      "date_modified": "2023-08-24T09:13:00+00:00"
+    }
+  },
+  "20230131": {
+    "status": "ACCEPTED",
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202301/oisst-avhrr-v02r01.20230115.nc",
+    "sha256": "156fd57b1df5534513b5e07dcaa3ac46292277673cecfcdec3ec7066b5fb82e0",
+    "bytes": 1543218,
+    "server_last_modified": "2023-01-30T16:17:03+00:00",
+    "dates": {
+      "time_coverage_start": "2023-01-15T00:00:00+00:00",
+      "time_coverage_end": "2023-01-15T23:59:59+00:00",
+      "date_created": "2023-01-30T09:13:00+00:00",
+      "date_modified": "2023-01-30T09:13:00+00:00"
+    }
+  }
+}

@@ -1,0 +1,2 @@
+# Preserve the exact input bytes consumed and hashed by CALPUFF on Windows.
+*/ISCMET.txt -text whitespace=cr-at-eol

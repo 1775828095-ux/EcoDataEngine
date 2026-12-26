@@ -1,0 +1,52 @@
+[
+  {
+    "case": "HUC06",
+    "model": "modflow6",
+    "file": "mfsim.nam",
+    "registered": 1,
+    "file_sha256": "d39c0d56276e5ba923021e43e71598a5439cb325784c31a9f28e501300dd5faa",
+    "log": "stdout.log",
+    "log_sha256": "958a70c079de00a70f2d3f80fd61818a4012da115e112d005ef42040f757cead",
+    "lines": [
+      " Using Simulation name file: mfsim.nam",
+      "    Solving:  Stress period:     1    Time step:     1",
+      " Run end date and time (yyyy/mm/dd hh:mm:ss): 2026/12/27  1:00:46",
+      " Elapsed run time:  2 Minutes, 32.518 Seconds",
+      " Normal termination of simulation."
+    ]
+  },
+  {
+    "case": "CAPTEX2-CALMET",
+    "model": "calpuff",
+    "file": "SURF.DAT",
+    "registered": 1,
+    "file_sha256": "5ad0cf343ceda714d6f2a7b229ca8674e4e1c339ede9954a8765eb96305f4c28",
+    "log": "cmet.lst",
+    "log_sha256": "73414dde50e181cbeed2f5230a153881356ed14c14569b3a18a91aa4245bc43c",
+    "lines": [
+      "  LAST DAY/HOUR PROCESSED:",
+      "     Year: 1983  Month:  9   Day: 26   Julian day: 269   Hour: 17",
+      "  End of run -- Clock time: 01:03:50",
+      "                      Date: 12-27-2026",
+      "        Elapsed clock time:        6.0 (seconds)",
+      "                  CPU time:        6.0 (seconds)"
+    ]
+  },
+  {
+    "case": "CAPTEX2-CALPUFF",
+    "model": "calpuff",
+    "file": "CPUF.INP",
+    "registered": 1,
+    "file_sha256": "dbffbe67b1f0b25977fe19c1159f91770a1125556a97ed5df3132603b6274362",
+    "log": "CPUF.LST",
+    "log_sha256": "9728b28b4f9e998eabda7b47602760ebafa88ac8a2d93defe74271977e7c7e53",
+    "lines": [
+      "  LAST DAY/HOUR PROCESSED:",
+      "     Year: 1983  Month:  9   Day: 26   Julian day: 269   Hour: 17",
+      "  End of run -- Clock time: 01:03:51",
+      "                      Date: 12-27-2026",
+      "        Elapsed Clock Time:        0.0 (seconds)",
+      "                  CPU Time:        0.1 (seconds)"
+    ]
+  }
+]

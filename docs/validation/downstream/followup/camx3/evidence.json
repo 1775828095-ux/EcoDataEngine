@@ -1,0 +1,21 @@
+{
+  "plan_sha256": "217e4cd3128b9a9a81e80e39d963594332595ccc6735f2596c13df716c08c669",
+  "sources": {
+    "pairs.csv": "ec126ea96c3c2a81232fc7b720777a6f6d983bb4d6bfdec718c0b56bbef0d117",
+    "coverage.csv": "bedbd2a6c0ac05e4002ed98d98f6962f48d16b2d1c9a356a648eb86673dab713",
+    "metrics.csv": "b236543243e7e50991c4a28683741499447ec8cd4b0f51d89c2f7b8e6a35e165",
+    "peaks.csv": "e3bdab36114c354f07a6a3a7dc1420136dbdcf33f38f97d65d7e7a37059c72cb",
+    "hourly.csv": "30db5273ee84ea62bc03bf8f2692d1bef8172348c1701f19765a1794f191ef00",
+    "verification.json": "d1c5a397f8bb18c6e22d6f9e9decd3a3f4eee377584a08596aaa572fa6d154ff"
+  },
+  "independent_episodes_added": 0,
+  "new_native_runs": 0,
+  "unique_sites": 162,
+  "paired_station_hours": 1782,
+  "grid_cells": 127,
+  "first_hour_peaks": 97,
+  "last_hour_peaks": 10,
+  "repeated_peaks": 21,
+  "repeated_at_edge": 7,
+  "unique_interior_peaks": 41
+}

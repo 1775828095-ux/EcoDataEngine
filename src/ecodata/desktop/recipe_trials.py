@@ -113,6 +113,15 @@ def combine(aligned, variable, steps):
 SAMPLING_RELATIVE_MARGIN = 0.01
 
 
+def resolution_floor(variable, unit):
+    variable = str(variable).lower()
+    if "temperature" in variable and unit in ("K", "degC", "°C"):
+        return 1e-6
+    if ("precip" in variable or "rain" in variable) and unit in ("mm", "mm/day"):
+        return 1e-8
+    return 1e-12
+
+
 def _absolute_margin(request, unit):
     spec = request.get("sampling_absolute_tolerance")
     if spec is None:
@@ -149,12 +158,7 @@ def score(candidate, baseline, truth, reference, *, retained, request=None, samp
     gain = common_gain(*measured, policy)
     variable = str((request or {}).get("variable","")).lower()
     unit = (request or {}).get("unit","")
-    if "temperature" in variable and unit in ("K","degC","°C"):
-        floor = 1e-6
-    elif ("precip" in variable or "rain" in variable) and unit in ("mm","mm/day"):
-        floor = 1e-8
-    else:
-        floor = 1e-12
+    floor = resolution_floor(variable, unit)
     epsilon = min(epsilon,float(np.finfo(np.float32).eps))
     magnitude = float(np.linalg.norm(baseline[expected].astype(float))/np.sqrt(expected.sum()))
     absolute = max(floor,2*epsilon*magnitude)
@@ -171,6 +175,9 @@ def score(candidate, baseline, truth, reference, *, retained, request=None, samp
                   absolute_tolerance=absolute,relative_loss_tolerance=relative,
                   loss_tolerance=tolerance, scoring_rule=policy["version"], metric_weights=policy["weights"])
     if sampling:
+        from ecodata.algorithms.precipitation_response import amount
+        if unit == "mm" and amount(variable, (request or {}).get("temporal_semantics")):
+            result["rain_amount_mm"] = True
         result.update(numeric_loss_tolerance=numeric, numerical_rmse_tolerance=numeric / scale_factor,
                       sampling_absolute_tolerance=margin, sampling_relative_margin=SAMPLING_RELATIVE_MARGIN,
                       practical_loss_tolerance=policy["delta"])
@@ -227,28 +234,73 @@ def reference_positions(size, phase, seed, *, partitions=4):
 
 
 def audit(population, unit, trial, *, excluded=(), scope=None, seed=None, paired=False):
+    excluded = set(excluded)
+    if scope and excluded:
+        raise ValueError("排除单元与锁定的分层回检不可混用")
+    if any(not 0 <= i < population for i in excluded):
+        raise ValueError("上一轮抽检单元与本轮数据总体不一致")
     if not population or len(excluded) == population:
         return dict(status="pending", basis="no_disjoint_partition", population=0, unit=unit, count=0, checks=[])
     scores = []
+    compare = (paired or unit in {"independent_date", "withheld_station_times"}) and not (
+        scope and scope["mode"] == "development")
+    # Compatibility callers may not declare an objective. Only their first score
+    # can determine a different protocol, and that trial must never run twice.
+    first = {}
+    signature = None
 
     def check(index):
-        group, metrics, reason = trial(index)
+        nonlocal signature
+        if index in first:
+            group, metrics, reason = first[index]
+        else:
+            group, metrics, reason = trial(index)
+            if compare and not paired and not scores:
+                first[index] = group, metrics, reason
         if metrics:
             items = metrics if isinstance(metrics, list) else [metrics]
-            scores.extend(dict(unit=str(group), **score_cohort(scope, index), **item) for item in items)
-        elif not reason:
+            if compare and reason in (None, "recipe_score_below_single_source"):
+                channels = {r.get("assessment", "overall"): (
+                    r.get("metric_weights"), r.get("rain_amount_mm", False),
+                    r.get("sampling_absolute_tolerance") if r.get("rain_amount_mm") else None
+                ) for r in items}
+                if signature is None:
+                    signature = channels
+                if (len(channels) != len(items) or channels != signature or
+                        not all(paired_risk.valid_pair(r) for r in items)):
+                    return dict(unit=str(group), rule="incomplete_paired_scores", unscored=True)
+            tags = score_cohort(scope, index)
+            if compare and scope and scope["mode"] == "census":
+                used = index in scope["previous"] or index in scope["development_new"]
+                tags["review_cohort"] = "已调组" if used else "未调组"
+            scores.extend(dict(item, unit=str(group), **tags) for item in items)
+            if unit == "independent_date":
+                for row in scores[-len(items):]:
+                    if row.get("rain_amount_mm"):
+                        row["rain_date_review"] = True
+        elif not reason or reason == "recipe_score_below_single_source":
             reason = "insufficient_score_support"
         if reason:
             return dict(unit=str(group), rule=reason, unscored=reason in UNSCORED)
         return None
 
     report = None
-    if (paired or unit in {"independent_date", "withheld_station_times"}) and not scope and not excluded:
-        report = paired_risk.review(population, unit, check, scores, seed)
+    if compare:
+        report = paired_risk.review(population, unit, check, scores, seed, scope=scope,
+                                    excluded=excluded, composite=paired)
     if report is None:
+        compare = False
         scores.clear()
-        report = sample_acceptance(population, unit, check, scope=scope, excluded=excluded,**({'seed':seed} if seed is not None else {}))
+        report = sample_acceptance(population, unit, check, scope=scope, excluded=excluded, seed=seed)
     check_pooled_error(report, scores)
+    if compare and scope and report["status"] == "checked":
+        for label in ("已调组", "未调组"):
+            cohort = dict(status="checked")
+            check_pooled_error(cohort, [r for r in scores if r["review_cohort"] == label])
+            if "pooled_rmse" in cohort:
+                report.setdefault("cohort_pooled_rmse", {})[label] = cohort["pooled_rmse"]
+            if cohort.get("pooled_error_increased"):
+                report.update(status="failed", pooled_error_increased=True, reason=label + cohort["reason"])
     basis = ("joint_recipe_acceptance_passed" if report["status"] == "checked" else
              "recipe_numeric_rejected" if report["status"] == "failed" else
              "recipe_scoring_reference_insufficient" if report["unscored"] else
@@ -260,7 +312,7 @@ def audit(population, unit, trial, *, excluded=(), scope=None, seed=None, paired
     report["feedback"] = audit_feedback(report, scores)
     return dict(status=report["status"], basis=basis, count=sum(item["count"] for item in scores),
                 checks=["fixed_alignment_gap_fusion_trial"], acceptance_sampling=report, sampled_scores=scores,
-                reason="；".join(reasons[code] for code in sorted(missing)) if missing else report.get("reason", ""))
+                reason="；".join(reasons.get(code, "复核指标缺失或不一致") for code in sorted(missing)) if missing else report.get("reason", ""))
 
 
 def audit_feedback(audit, scores):
@@ -271,6 +323,10 @@ def audit_feedback(audit, scores):
             return dict(action="accept")
         if audit["status"] == "pending":
             return dict(action="expand_sample", remaining=audit["remaining_after_review"])
+        if audit.get("panel_risks"):
+            panel = audit["risk"]["panel"]
+            scores = [s for s in scores if " ".join(filter(None, (
+                s.get("review_cohort"), s.get("assessment", "overall")))) == panel]
         return paired_risk.diagnose(scores) or dict(action="global_search")
     if audit.get("pooled_error_increased"):
         return dict(action="global_search")
@@ -319,7 +375,7 @@ def revision_scope(audit, previous_scope=None):
     from secrets import randbits
 
     population = audit["population"]
-    previous = set(audit["inspected_indices"])
+    previous = set(audit["inspected_indices"]) | set(audit.get("excluded_indices", ()))
     if previous_scope:
         if previous_scope.get("population") != population:
             return None
@@ -336,7 +392,13 @@ def revision_scope(audit, previous_scope=None):
     participants = len(previous) + len(new)
     sizes = participants, population - participants
     quota = min(*sizes, BAYESIAN_CHECKPOINT // 2)
-    balanced = quota and stratified_posterior(sizes, (quota, quota), (0, 0)) >= BAYESIAN_TARGET
+    if audit.get("acceptance_rule") == paired_risk.RULE:
+        if not sizes[1]:
+            return None  # No remaining independent group to confirm a new proposal.
+        # The posterior never pre-screens a paired revision. Small lots can be checked in full.
+        balanced = population > BAYESIAN_CHECKPOINT and quota > 0
+    else:
+        balanced = quota and stratified_posterior(sizes, (quota, quota), (0, 0)) >= BAYESIAN_TARGET
     if not balanced and population > BAYESIAN_CHECKPOINT:
         return None
     return dict(population=population, unit=audit.get("unit"), previous=tuple(sorted(previous)), development_new=tuple(new),
@@ -362,8 +424,11 @@ def revision_feedback(report):
 
     cohorts = [dict(item, **summarize([score for score in scores if score.get("review_cohort") == item["label"]]))
                for item in audit.get("strata", ())]
-    diagnostics = (dict(acceptance_rule=audit["acceptance_rule"], posterior_diagnostic_only=True)
-                   if audit.get("posterior_diagnostic_only") else {})
+    diagnostics = {}
+    if audit.get("posterior_diagnostic_only"):
+        diagnostics = dict(acceptance_rule=audit["acceptance_rule"], posterior_diagnostic_only=True,
+                           risk=audit["risk"], pooled_rmse=audit.get("pooled_rmse", {}),
+                           cohort_pooled_rmse=audit.get("cohort_pooled_rmse", {}))
     return dict(population=audit["population"], inspected=audit["inspected"], scored=audit["scored"],
                 failed=audit["failed"], posterior_probability=audit["posterior_probability"], **diagnostics,
                 unscored=audit.get("unscored", 0), development_only=audit.get("development_only", False),
