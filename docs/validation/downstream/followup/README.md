@@ -59,3 +59,30 @@ python tools/check_air_opportunity.py daily_81102_2023.zip daily_81102_2024.zip 
 复查 2016 年单小时重启以及 48 小时基准配对。另用 camx_point_stream.py 分块读取 point.camx.othpt.POA_OP.20160611.nc，核对 [53 个排放字段](inventory.json)的 454,958,784 个值。文件吞吐验证不计入融合收益。得州 2019 完整工程尚未获得。
 
 Windows 源码版对符合条件的大网格逐点计算与复验启用本地检查点，重启时验证输入和已完成块。适用范围限于支持分块且磁盘空间足够的任务。本轮相关测试 365 项通过，两项依赖弃用警告。
+
+## SWAT+ 两年逐值复跑
+
+本轮修复后的版本 e272b3f 在两个年份分别重建 30 个流域的日降水。每年均比较单源、固定、统一、复核前候选、交付五列。核查时同时比较分区集合、气象来源、站点、日期和实际交付值。
+
+| 年度 | 分区数 | 通过 | 试用 | 交付相对单源改值的分区日 | 新旧输入不同的值 |
+|---|---:|---:|---:|---:|---:|
+| [2014](repeat_2014.csv) | 1,161 | 43 | 69 | 4,038 | 0 / 2,118,825 |
+| [2019](repeat_2019.csv) | 1,161 | 45 | 70 | 4,269 | 0 / 2,118,825 |
+
+60 份分区决策文件的摘要全部一致。分区日计数包括订正等实际数值变化，不能等同于第二源直接供值的天数。复用已核验的流量统计，不把重复求解计作新增案例。
+
+另选密苏里州 Bourbeuse 河 07140103 流域（USGS 07016500），复核两年结果方向相反的案例。2014 年重新求解全部五组，350 天可评价，交付相对单源的 RMSE 增加 0.01282 m³/s。2019 年重跑候选和交付，其他三组复用输入相同的已核验结果，365 天可评价，RMSE 降低 0.06920 m³/s。7 次新增求解全部正常退出。两年的逐日配对文件和评分表分别与历史版本逐字节相同。运行日志摘要因运行时间等信息而变化。2014 年属于工程校准期，只作历史诊断。
+
+- 2014 年 [求解记录](rerun_2014_model_audit.csv) · [逐日配对](rerun_2014_pairs.csv)
+- 2019 年 [求解记录](rerun_2019_model_audit.csv) · [逐日配对](rerun_2019_pairs.csv)
+
+沿用[原始工程及观测目录约定](../swat/calendar/README.md)。ARCHIVE 为原工程，OLD 为历史两年目录父级，NEW14、NEW19 为两个独立的新目录。逐一指定 --basins 加流域编号与一次处理完整队列等价。2014 年原生复跑前，将原 2014 年 usgs 目录内对应站的清单和清单引用的观测文件放入 NEW14/usgs。
+
+```text
+python tools/downstream/swat_replay_daily.py ARCHIVE NEW19
+python tools/downstream/swat_replay_daily.py ARCHIVE NEW14 --independent OLD/inputs
+python tools/downstream/swat_policy_repeat.py OLD/replay NEW19 2019 repeat_2019.csv
+python tools/downstream/swat_policy_repeat.py OLD/independent NEW14 2014 repeat_2014.csv
+python tools/downstream/swat_calendar.py ARCHIVE NEW19 2019 --hucs 07140103 --workers 1
+python tools/downstream/swat_calendar.py ARCHIVE NEW14 2014 --hucs 07140103 --workers 1
+```

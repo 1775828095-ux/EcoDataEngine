@@ -84,3 +84,41 @@ def test_missing_gauges_match_exclusions():
     assert {r["site"] for r in cases if r["status"] == "no_verified_gauge_series"} == {
         r["site"] for r in checked if r["returned"] == 0}
     assert len(checked) == 4
+
+@pytest.mark.parametrize("year,accepted,trial,changed,fresh", [(2014,43,69,4038,5),(2019,45,70,4269,2)])
+def test_swat_two_year_forcing_and_native_repeat(year, accepted, trial, changed, fresh):
+    summary = pd.read_csv(FOLDER / f"repeat_{year}.csv", dtype={"huc":str}).set_index("huc")
+    path = repeat.SOURCE / str(year)
+    def table(name):
+        return pd.read_csv(path / name, dtype={"huc":str, "site":str})
+    zones = table("zone_audit.csv").groupby("huc")
+    assert len(summary) == 30 and summary.index.is_unique and summary.year.eq(year).all()
+    assert (summary.old_policy_sha256 == summary.new_policy_sha256).all()
+    assert summary.forcing_values.sum() == 2118825 and summary.decision_changes.eq(0).all()
+    for col in repeat.ARMS:
+        assert summary[col+"_differences"].eq(0).all()
+    for col, expected in [("zones", zones.size()), ("accepted", zones.accepted.sum()),
+                          ("trial", zones.trial.sum()), ("delivered_zone_days", zones.changed_days.sum())]:
+        pd.testing.assert_series_equal(summary[col], expected, check_names=False)
+    assert tuple(summary[["accepted","trial","delivered_zone_days"]].sum()) == (accepted,trial,changed)
+
+    huc = "07140103"
+    audit = pd.read_csv(FOLDER / f"rerun_{year}_model_audit.csv", dtype={"huc":str, "site":str})
+    assert audit.exit.eq(0).all() and (~audit.previous_verified_control).sum() == fresh
+    assert audit.policy_sha256.eq(summary.loc[huc,"new_policy_sha256"]).all()
+    old = table("receipts.csv")
+    for frame in (audit, old.loc[old.huc.eq(huc)].copy()):
+        assert len(frame) == 5
+    pd.testing.assert_frame_equal(audit.drop(columns="log_sha256"),
+        old.loc[old.huc.eq(huc)].drop(columns="log_sha256").reset_index(drop=True))
+
+    panel = pd.read_csv(FOLDER / f"rerun_{year}_pairs.csv")
+    assert panel.date.tolist() == pd.date_range(f"{year}-01-01", periods=365).strftime("%Y-%m-%d").tolist()
+    paired = panel.loc[panel.eligible == 1]
+    scores = table("scores.csv").query("huc == @huc").set_index("arm")
+    for arm in repeat.ARMS:
+        row = scores.loc[arm]
+        assert row.n == len(paired)
+        assert row.rmse == pytest.approx(((paired[arm] - paired.observed)**2).mean()**.5)
+        assert row.peak_error_m3s == pytest.approx(paired[arm].max()-paired.observed.max())
+        assert row.peak_lag_days == paired[arm].idxmax()-paired.observed.idxmax()
