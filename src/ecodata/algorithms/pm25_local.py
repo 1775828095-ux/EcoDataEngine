@@ -804,14 +804,14 @@ def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, d
     for name in ("pm25_source_delta", "pm25_source_gap", "background", "temporal_change"):
         if name not in panel:
             continue
-        values = np.asarray(panel[name], float)
-        if not np.isfinite(values).all() or np.ptp(values) == 0:
+        feature_values = np.asarray(panel[name], float)
+        if not np.isfinite(feature_values).all() or np.ptp(feature_values) == 0:
             continue
-        cuts = list(np.quantile(values, [.25, .5, .75]))
+        cuts = list(np.quantile(feature_values, [.25, .5, .75]))
         if name == "pm25_source_delta":
             cuts.append(0.)
         for cut in sorted(set(cuts)):
-            left = values <= cut
+            left = feature_values <= cut
             sides = [left, ~left]
             if any(side.sum() < budget.min_leaf_samples or any(
                     np.unique(blocks[side & half]).size < budget.min_independent_units

@@ -196,3 +196,20 @@ def test_final_method_trace_follows_supported_ratio_and_retains_the_live_input()
     assert summary["family"] == "MULTISOURCE"
     assert summary["steps"] == ["spatial.idw", pm.RATIO, pm.SUPPORTED_RATIO, "spatial.blend", "pm25.quiet_limit"]
     assert "pm25." not in plan_name(summary["steps"], summary["family"])
+
+
+def test_split_thresholds_keep_using_features_after_a_valid_first_cut():
+    days = np.arange(80)
+    gap = days % 4
+    frame = pd.DataFrame({"pm25_source_gap": gap})
+    observed = np.where(gap <= 1, 10., 20.)
+    predictions = {pm.BASE: np.full(80, 30.), "low": np.full(80, 10.), "high": np.full(80, 20.)}
+    budget = SimpleNamespace(max_depth=2, min_independent_units=2, min_leaf_samples=6)
+    log = {}
+    tree = pm.propose_split(frame, predictions, observed, days, budget, gates=(.01, .5, .2), diagnostics=log)
+    # The first quartile is useful, but the median separates the regimes exactly.
+    assert log["cuts"] == 3
+    assert tree["condition"] == dict(feature="pm25_source_gap", op="<=", threshold=1.5)
+    result = np.where(gap <= tree["condition"]["threshold"], predictions[tree["left"]["candidate_id"]],
+                      predictions[tree["right"]["candidate_id"]])
+    np.testing.assert_equal(result, observed)

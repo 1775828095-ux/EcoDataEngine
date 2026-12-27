@@ -59,3 +59,31 @@ def test_published_station_day_panels_reproduce_reported_risk_and_product_totals
         record = data[(data.panel == "known") & (data.aqs == site)].iloc[0]
         np.testing.assert_allclose(routes.extra_squared_error.sum(),
                                    60*(record.tree_rmse**2 - record.global_rmse**2), rtol=1e-7)
+
+
+def test_interleaved_windows_account_for_all_days_and_separate_actual_delivery():
+    folder = DATA.parent / "pm_cut_check"
+    summary = pd.read_csv(folder / "comparison.csv")
+    pairs = pd.read_csv(folder / "paired.csv", dtype={"aqs": str})
+    sensitivity = pd.read_csv(folder / "sensitivity.csv")
+    assert not pairs.duplicated(["panel", "aqs"]).any()
+    assert len(pairs) == 340 and pairs.aqs.nunique() == 126
+    for _, windows in pairs.groupby("aqs"):
+        ordered = windows.sort_values("first")
+        assert all(a < b for a, b in zip(ordered["last"], ordered["first"].iloc[1:]))
+    final = summary.query('version == "after"').reset_index(drop=True)
+    repeated = sensitivity.query('version == "final"').reset_index(drop=True)
+    pd.testing.assert_frame_equal(final.drop(columns="version"), repeated.drop(columns="version"))
+    assert final.days.sum() == 20400
+    assert final.delivery_other.sum() == final.delivery_high.sum() == 0
+    for row in final.itertuples():
+        panel = pairs[pairs.panel == row.panel]
+        assert len(panel) == row.stations
+        assert panel.new_other.sum() == row.candidate_other and panel.new_high.sum() == row.candidate_high
+        assert panel.new_product.sum() == row.products
+        assert np.sqrt(np.mean(panel.new_delivered**2)) == pytest.approx(row.delivered, rel=1e-7)
+    retained = pd.read_csv(folder / "withheld.csv", dtype={"aqs": str})
+    assert len(retained) == final.candidate_other.sum() == 3
+    assert (retained.excess > retained.allowance).all() and not retained.high.any()
+    assert not retained["product"].any()
+    np.testing.assert_array_equal(retained.delivered, retained.background)

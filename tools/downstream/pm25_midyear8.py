@@ -80,9 +80,9 @@ def run(prior,extra,historical,earlier,dest, *, years_back=0):
     dest.mkdir(parents=True,exist_ok=False)
     roster = pd.concat([pd.read_csv(ROOT/panel/"roster.csv").assign(panel=panel)
                         for panel in ("known","reserve")],ignore_index=True)
-    if years_back not in (0, 2, 4):
+    if years_back not in (0, 1, 2, 3, 4):
         raise ValueError("Only predefined retrospective windows are allowed")
-    # Retrospective stress tests use the same triples two or four years earlier.
+    # Retrospective stress tests use the same triples one to four years earlier.
     # No date in that period overlaps either original evaluation window
     # for the same triple. Never search for a year yielding a better score.
     if years_back:
@@ -132,6 +132,6 @@ if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     for name in ("prior","extra","historical","earlier","dest"):
         cli.add_argument(name,type=Path)
-    cli.add_argument("--years-back", type=int, choices=(0, 2, 4), default=0,
+    cli.add_argument("--years-back", type=int, choices=(0, 1, 2, 3, 4), default=0,
                      help="Shift every fixed triple back by the same number of years")
     run(**vars(cli.parse_args()))

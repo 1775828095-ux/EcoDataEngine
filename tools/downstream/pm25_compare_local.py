@@ -117,10 +117,18 @@ def attribution(before, after, dest):
     pd.DataFrame(rows).to_csv(dest / "ablation.csv", index=False, float_format="%.10g", lineterminator="\n")
 
 
-def run(before, after, dest):
+def run(before, after, dest, *, adjacent=False):
     summary, details = [], []
-    for label in ("pm25main", "pm25reserve", "pm25mid", "earlier", "older"):
+    panels = ("pm25main", "pm25reserve", "pm25mid", "earlier", "older")
+    seen = set()
+    for label in panels + (("back1", "back3") if adjacent else ()):
         rows, audit = compare(before / label, after / label, label)
+        if adjacent:
+            days = read(after / label, "daily.csv")
+            keys = set(zip(days.aqs, days.day))
+            if keys & seen:
+                raise ValueError("Evaluation dates repeated for the same station across panels")
+            seen.update(keys)
         summary.extend(rows)
         details.extend(audit)
     dest.mkdir(parents=True, exist_ok=True)
@@ -133,4 +141,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for folder in ("before", "after", "dest"):
         cli.add_argument(folder, type=Path)
+    cli.add_argument("--adjacent", action="store_true",
+                     help="Include the intervening one- and three-year retrospective windows")
     run(**vars(cli.parse_args()))
