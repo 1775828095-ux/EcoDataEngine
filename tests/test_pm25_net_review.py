@@ -19,12 +19,15 @@ def review(candidate, *, census=True):
                                         sampled_scores=rows))
 
 
-def test_mild_losses_require_complete_support_and_stable_gain():
-    assert review([1.9, .8, .8, 1.1])["status"] == "checked"
-    assert review([1.9, .8, .8, 1.1], census=False)["status"] == "failed"
-    assert review([1., 1., 1., 1.1])["status"] == "failed"
-    assert review([1.9, .3, .3, 1.4])["status"] == "failed"
-    assert review([2.1, .3, .3, 1.])["status"] == "failed"
+def test_compensated_losses_remain_diagnostic_only():
+    audit = review([1.9, .8, .8, 1.1])
+    evidence = audit["acceptance_sampling"]["risk"]
+    assert evidence["stable_mse_gain"] > 0 and evidence["compensated_gain_diagnostic"]
+    assert audit["status"] == "failed" and not evidence["tail_ok"]
+    for rejected in (review([1.9, .8, .8, 1.1], census=False), review([1., 1., 1., 1.1]),
+                     review([1.9, .3, .3, 1.4]), review([2.1, .3, .3, 1.])):
+        assert rejected["status"] == "failed"
+        assert not rejected["acceptance_sampling"]["risk"].get("compensated_gain_diagnostic")
 
 
 def test_failed_replacement_preserves_supported_low_concentration_region():

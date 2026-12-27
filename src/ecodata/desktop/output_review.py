@@ -39,6 +39,12 @@ def plan_name(steps, family=None):
 
     local_names = {"rain.occurrence_gated_blend": "降水干湿判别融合",
                   "pm25.robust": "PM2.5 稳健局部订正",
+                  "pm10.robust": "PM10 稳健局部订正",
+                  "pm25.robust/spatial_clip": "PM10 空间订正限幅",
+                  "pm25.agreement": "同向订正取较小幅度",
+                  "source_affine": "历史实测线性偏差订正",
+                  "station.source_unverified": "来源待核验",
+                  "fusion.idw": "反距离权重插值（IDW）",
                   "rain.disagreement_shrinkage": "降水分歧收缩融合",
                   "rain.common_wet_shrinkage": "共同湿日降水融合"}
     single_names = {

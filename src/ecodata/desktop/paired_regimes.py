@@ -136,13 +136,27 @@ def _paired_idw_support(rows, clock, background, estimate):
         return False
 
 
+def _pm_confirmation_route(selection, *, require_stable_gain):
+    """Reserve exactly one default route using only the incumbent's development panel."""
+    required = {"aggregate_gain", "sufficient", "stable_gain", "local_risk"}
+    if not selection or not required.issubset(selection):
+        return "incumbent"
+    risk = selection["local_risk"]["status"]
+    if (not selection["aggregate_gain"] or not selection["sufficient"]
+            or (require_stable_gain and not selection["stable_gain"])
+            or risk in {"LIMIT_EXCEEDED", "UNASSESSED_TOLERANCE"}):
+        return "group"
+    return "incumbent"
+
+
 def evaluate(frame, station, request, directory, *, api_key, progress=None, history=None):
     protocol = station["paired_protocol"]
     variable = request["variable"]
     if request.get("temporal_semantics", "instantaneous") not in ("instantaneous", "accumulation", "mean"):
         raise ValueError("Undefined time support")
     isolation = request.get("recommendation_isolation")
-    if isolation and isolation.get("status") != "RESERVED":
+    if any(item and item.get("status") != "RESERVED"
+           for item in (isolation, station.get("recommendation_isolation"))):
         raise ValueError("Recommendation and confirmation lack an independent reserve")
     candidate = station.get("candidate_product")
     if not candidate or not station.get("candidate_frozen_before_confirmation"):
@@ -342,6 +356,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             # Raw comparators remain unchanged, including the fixed strata.
             controls = scored
             pm_state["parents"] = [key for key in scored if key != pm25_local.BASE]
+            if cid == "idw" and _paired_idw_support(rows, clock, bg, pred):
+                pm_state["verified_idw_source"] = cid
             if pm_state.get("calibration_version") == 2:
                 # Any aligned frozen estimate may define a routing feature. Only a
                 # known contemporaneous source can corroborate a historical change.
@@ -387,6 +403,17 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 guarded = pm25_local.PREFIX + key
                 descriptions[guarded] = ["颗粒物稳健局部订正", descriptions[key]]
                 scored[guarded] = predictions[guarded][eligible]
+    # The desktop mutation search also evaluates the same test dates. A
+    # failed confirmation must not unlock a second chance on these dates.
+    route = None
+    if is_particulate(variable) and station.get("evaluation_protocol") == "blocked_confirmation_v1":
+        route = _pm_confirmation_route(
+            (station.get("recommendation_review") or {}).get("selection"),
+            require_stable_gain=not (request.get("accept_declared_block_risk") is True
+                                     and request.get("review_risk_limits")))
+    allow_root = (route == "group" if route else
+                  not (station.get("post_mutation_acceptance") or {}).get("recommended")
+                  and (not station.get("product") or station.get("delivery_status") == "BASELINE_RETAINED"))
     report = recommend_regime_plan(
         features.loc[eligible].reset_index(drop=True), scored, obs[eligible], days[eligible],
         confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
@@ -395,8 +422,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         station_controls=controls, station_repairs=repair_sources,
         initial_classification=request.get("initial_classification"),
         rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
-        allow_verified_root=(not (station.get("post_mutation_acceptance") or {}).get("recommended")
-                             and (not station.get("product") or station.get("delivery_status") == "BASELINE_RETAINED")),
+        allow_verified_root=allow_root,
         sampling_absolute_tolerance=request.get("sampling_absolute_tolerance"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     if pm_state is not None:
@@ -417,6 +443,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     report["reference_basis"] = request.get("reference_basis", "held_out_station_measurements")
     report["deployment_scope"] = "observed station locations and application timestamps only"
     product = None
+    if route is not None:
+        report["confirmation_route"] = route
+        if route == "incumbent":
+            report["group_delivery_status"] = "COMPARISON_ONLY"
+            return report, None
     if report["verdict"] in ("DYNAMIC_VALIDATED", "UNIFORM_VALIDATED", "FIXED_VALIDATED"):
         from ecodata.algorithms.group_optimization import materialize
         mixes = report.get("group_optimization",{}).get("recipes",{})
@@ -428,9 +459,6 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         output[variable] = output[variable].copy(data=np.asarray(values, float).reshape(output[variable].shape))
         metrics, references = [], []
         confirmation = eligible & sealed
-        repair = report.get("station_repair")
-        if repair is not None:
-            confirmation &= ~np.isin(days, repair["diagnostic_dates"])
         for mask in (eligible & ~sealed, confirmation):
             truth = base[variable].isel(time=mask).astype(float).copy(deep=True)
             truth.values[:] = obs[mask].reshape(truth.shape)
@@ -447,60 +475,9 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                       risk_limits=request.get("review_risk_limits"))
         if amount(variable, request.get("temporal_semantics")):
             enforce_response(gate, output, base, references, variable)
-        def additional_review(result, mask):
-            if (pm_state is not None and "confirmed_severe_blocks" in report and quality
-                    and (not isolation or isolation.get("status") == "RESERVED")):
-                from .paired_risk import PEAK_LIMIT
-                if (result["status"] == "TRIAL_AVAILABLE" and request.get("review_risk_limits") is None
-                        and any(result[k]["local_risk"]["status"] == "UNASSESSED_TOLERANCE"
-                                for k in ("selection", "confirmation"))):
-                    # Use the existing peak fraction as an engineering screen,
-                    # never as an inferred physical or user-supplied tolerance.
-                    from ecodata.algorithms.group_optimization import _local_risk
-                    pooled = report["frozen_tree"].get("reason") == "station_recovery"
-                    from .paired_risk import cvar
-                    for scope in (eligible & ~sealed, mask):
-                        _, ids = np.unique(days[scope], return_inverse=True)
-                        counts = np.bincount(ids)
-                        def daily_errors(series):
-                            sq = (series[scope]-obs[scope])**2
-                            return np.sqrt(np.bincount(ids, weights=sq)/counts)
-                        b, c = daily_errors(bg), daily_errors(values)
-                        if (len(b) < 20
-                                or not _local_risk(values[scope], bg[scope], obs[scope], days[scope],
-                                                   PEAK_LIMIT)["safe"]):
-                            return
-                        if not pooled and cvar(c) > cvar(b):
-                            return
-                        if pooled:
-                            from ecodata.algorithms.rain_risk import stable_error_gain
-                            if stable_error_gain(b, c, counts) <= 0 or c.mean() >= b.mean():
-                                return
-                    result["daily_peak_recheck"] = True
-                    if pooled and all(result[k]["sufficient"] and result[k]["aggregate_gain"]
-                                      for k in ("selection", "confirmation")):
-                        result.update(status="RECOMMENDED_WITHIN_OBSERVED_WINDOWS", recommended=True,
-                                      candidate_trial_available=False, decision="RECOMMEND",
-                                      prior_status="TRIAL_AVAILABLE", additional_review="paired_daily_net_gain")
-                pm25_local.stable_delivery(result, bg[mask], values[mask], obs[mask], days[mask], PEAK_LIMIT)
-
-        additional_review(gate, confirmation)
+        # A trial remains a trial. No station-specific post-processing may
+        # promote it or overrule the blocked confirmation decision.
         apply_recommendation_isolation(gate, isolation)
-        if repair is not None:
-            full = eligible & sealed
-            truth = base[variable].isel(time=full).astype(float).copy(deep=True)
-            truth.values[:] = obs[full].reshape(truth.shape)
-            truth.attrs["split"] = "search_validation"
-            scorer = BlockedSearchValidation(truth, variable)
-            full_gate = review(*metrics[:2], scorer(output.sel(time=truth.time)),
-                               scorer(base.sel(time=truth.time)), quality_pass=quality,
-                               risk_limits=request.get("review_risk_limits"))
-            additional_review(full_gate, full)
-            apply_recommendation_isolation(full_gate, isolation)
-            repair["full_delivery_review"] = full_gate
-            if not full_gate["recommended"] and gate["recommended"]:
-                repair["independent_delivery_review"] = gate
-                gate = full_gate
         report["delivery_review"] = gate
         report["group_delivery_status"] = gate["status"]
         trial = (gate["status"] == "TRIAL_AVAILABLE" and gate.get("candidate_trial_available")

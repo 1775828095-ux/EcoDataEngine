@@ -333,7 +333,7 @@ def review(population, unit, check, scores, seed, *, excluded=(), scope=None, co
 
 
 def station_net_review(audit, *, pooled=False):
-    """Allow compensated, non-severe losses on a complete particulate date panel only."""
+    """Describe compensated losses for audit only. Never reverse the paired risk decision."""
     report = audit["acceptance_sampling"]
     risk = report.get("risk", {})
     rows = audit["sampled_scores"]
@@ -369,7 +369,5 @@ def station_net_review(audit, *, pooled=False):
         risk["pooled_gain"] = True
     elif cvar(c) > cvar(b) or risk["candidate_cvar"] > risk["baseline_cvar"]:
         return audit
-    report.update(status="checked", acceptance_rule="pm25_net_gain_v1", feedback=dict(action="accept"),
-                  original_reason=report.get("reason"), reason="")
-    audit.update(status="checked", basis="pm25_net_gain_v1", reason="")
+    risk["compensated_gain_diagnostic"] = True
     return audit

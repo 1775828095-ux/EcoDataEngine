@@ -2066,8 +2066,6 @@ def recommend_regime_plan(
         from .paired_risk import station_net_review
         result = recipe_trials.audit(len(dates), "independent_date", check_date, seed=seed, paired=True)
         result = station_net_review(result, pooled=str(variable).strip().casefold() == "pm10")
-        if result["basis"] == "pm25_net_gain_v1":
-            recipe_trials.check_pooled_error(result["acceptance_sampling"], result["sampled_scores"])
         return result
 
     report = run_dynamic_regime_workflow(
@@ -2124,25 +2122,11 @@ def recommend_regime_plan(
         report["verdict"] = "DAILY_NO_ELIGIBLE_POLICY"
         if selected:
             report["delivery_policy"] = selected
-    # Preserve the research ranking. Only the already frozen tree may
-    # challenge a retained background; never reselect on sealed observations.
-    station_review = False
+    # A station audit can veto a winner, never reverse the three-way comparison.
     if paired_root and station_controls is not None and is_particulate(variable):
         report["three_way_verdict"] = report["verdict"]
-        checks = report["freeze_review"].get("station_gain", {})
-        # A single route on confirmation does not prove that the same
-        # predictor works everywhere. Retain the frozen regional exclusions.
-        single_route = (report["verdict"] == "PRUNED_TO_GLOBAL"
-                        and report["frozen_tree"]["condition"] is not None
-                        and report["active_candidates_on_confirmation"] != [base]
-                        and len(report["active_candidates_on_confirmation"]) == 1)
-        station_review = (
-            (report["verdict"] in ("KEEP_GLOBAL_DEFAULT", "FIXED_STRATUM_BETTER") or single_route)
-            and all(checks.get(k, {}).get("passed") for k in ("development", "validation"))
-            and not report["three_way_confirmation"]["boundary_audit"]["excessive"]
-        )
     eligible_review = (selected is not None if daily is not None else
-                       report["verdict"] == "DYNAMIC_VALIDATED" or uniform or station_review)
+                       report["verdict"] == "DYNAMIC_VALIDATED" or uniform)
     if eligible_review and review_unit is not None:
         # One final audit of the frozen mapping. The sealed outcomes never
         # return to a search or a recommendation prompt.
@@ -2162,8 +2146,8 @@ def recommend_regime_plan(
             frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])
         sealed = splits["confirmation"]
         repair = report.get("station_repair")
-        if repair is not None:
-            sealed = sealed & ~np.isin(blocks.astype(str), repair["diagnostic_dates"])
+        if repair is not None and np.any(sealed & np.isin(blocks.astype(str), repair["diagnostic_dates"])):
+            raise ValueError("Diagnostics overlap the sealed panel")
         dates = np.unique(blocks[sealed])
         if selected:
             from ecodata.algorithms.rain_delivery import assign_policy, audit_boundary_jumps
@@ -2172,10 +2156,6 @@ def recommend_regime_plan(
                 X_obs, output, keys, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
         else:
             output,_,leaves = _policy_predictions(RegimeNode(**report["frozen_tree"]), X_obs, frozen, sealed)
-            if station_review:
-                from ecodata.algorithms.dynamic_regime_selection import audit_boundary_jumps
-                report["station_boundary"] = audit_boundary_jumps(
-                    X_obs, output, leaves, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
         review_request = dict(variable=variable, unit=review_unit)
         if rain_local_search is not None:
             review_request.update(temporal_semantics="accumulation",
@@ -2196,33 +2176,15 @@ def recommend_regime_plan(
         report["batch_review"] = audit["acceptance_sampling"]
         if audit["status"]!="checked":
             report["verdict"] = "GROUP_AUDIT_FAILED"
-        elif selected or station_review:
+        elif selected:
             y = np.asarray(y_true)[sealed]
             improved = np.mean((output[sealed] - y)**2) < np.mean((predictions[base][sealed] - y)**2)
-            boundary = report["station_boundary"] if station_review else daily["boundary"]
-            if station_review:
-                from ecodata.algorithms.pm25_local import review_correction
-                report["station_shift"] = review_correction(
-                    predictions[base][sealed], output[sealed], y, blocks[sealed], PEAK_LIMIT)
-                if report["station_shift"].get("triggered"):
-                    # A quiet subgroup can be obscured by the full-station
-                    # error scale. Repeat the stress check within each route.
-                    checks = {}
-                    for path in sorted(set(leaves[sealed])):
-                        region = sealed & (leaves == path)
-                        checks[path] = review_correction(
-                            frozen[base][region], output[region], np.asarray(y_true)[region],
-                            blocks[region], PEAK_LIMIT)
-                    report["station_shift"]["regions"] = checks
-                    report["station_shift"]["passed"] &= all(x["passed"] for x in checks.values())
-            if boundary["excessive"]:
+            if daily["boundary"]["excessive"]:
                 report["verdict"] = "GROUP_BOUNDARY_FAILED"
-            elif station_review and not report["station_shift"]["passed"]:
-                report["verdict"] = "GROUP_SHIFT_EXCEEDED"
             elif not improved:
                 report["verdict"] = "GROUP_NOT_IMPROVED"
             else:
-                report["verdict"] = ("DYNAMIC" if station_review else selected["kind"].upper()) + "_VALIDATED"
+                report["verdict"] = selected["kind"].upper() + "_VALIDATED"
         elif uniform:
             y = np.asarray(y_true)[sealed]
             improved = np.mean((output[sealed] - y)**2) < np.mean((predictions[base][sealed] - y)**2)
@@ -2241,39 +2203,25 @@ def recommend_regime_plan(
             if any(report["confirmed_severe_blocks"].values()):
                 report["verdict"] = "GROUP_LOCAL_PEAK_FAILED"
         if repair is not None and report["verdict"] in ("DYNAMIC_VALIDATED", "UNIFORM_VALIDATED"):
-            from ecodata.algorithms.dynamic_regime_selection import audit_boundary_jumps
+            from ecodata.algorithms.dynamic_regime_selection import audit_boundary_jumps, _discovery_leaves
             from ecodata.algorithms.pm25_local import review_correction
-            from ecodata.algorithms.group_optimization import _local_risk
-            whole = splits["confirmation"]
-            combined, _, labels = _policy_predictions(
-                RegimeNode(**report["frozen_tree"]), X_obs, frozen, whole)
-            combined_audit = audit_station(combined, whole)
-            repair["full_review"] = combined_audit["acceptance_sampling"]
             repair["boundary"] = audit_boundary_jumps(
-                X_obs, combined, labels, frozen[base], whole, max_boundary_jump_ratio=max_boundary_jump_ratio)
-            repair["local_checks"] = {}
+                X_obs, output, leaves, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
             # A changed algorithm may not be shipped for an unconfirmed leaf.
-            from ecodata.algorithms.dynamic_regime_selection import _discovery_leaves
-            leaves = list(_discovery_leaves(RegimeNode(**report["frozen_tree"]), X_obs, sealed))
+            regions = list(_discovery_leaves(RegimeNode(**report["frozen_tree"]), X_obs, sealed))
             repair["unsupported"] = [item["leaf"] for item in repair["changes"]
                                      if item["selected"] != base and
-                                     (leaves[item["leaf"]][1].sum() < budget.min_leaf_samples or
-                                      np.unique(blocks[leaves[item["leaf"]][1]]).size < budget.min_independent_units)]
-            for path in sorted(set(labels[whole])):
-                region = sealed & (labels == path)
-                if not region.any():
-                    continue
+                                     (regions[item["leaf"]][1].sum() < budget.min_leaf_samples or
+                                      np.unique(blocks[regions[item["leaf"]][1]]).size < budget.min_independent_units)]
+            repair["local_checks"] = {}
+            for path in sorted(set(leaves[sealed])):
+                region = sealed & (leaves == path)
                 repair["local_checks"][path] = _local_risk(
-                    combined[region], frozen[base][region], np.asarray(y_true)[region], blocks[region], PEAK_LIMIT)
-            if station_review or uniform:
-                repair["full_shift"] = review_correction(
-                    frozen[base][whole], combined[whole], np.asarray(y_true)[whole], blocks[whole], PEAK_LIMIT)
+                    output[region], frozen[base][region], np.asarray(y_true)[region], blocks[region], PEAK_LIMIT)
             if uniform:
-                repair["reserve_shift"] = review_correction(
-                    frozen[base][sealed], combined[sealed], np.asarray(y_true)[sealed], blocks[sealed], PEAK_LIMIT)
-            if (not repair.get("reserve_shift", {}).get("passed", True)
-                    or repair["unsupported"] or combined_audit["status"] != "checked"
-                    or repair["boundary"]["excessive"]
+                repair["full_shift"] = review_correction(
+                    frozen[base][sealed], output[sealed], np.asarray(y_true)[sealed], blocks[sealed], PEAK_LIMIT)
+            if (repair["unsupported"] or repair["boundary"]["excessive"]
                     or any(not v["safe"] for v in repair["local_checks"].values())
                     or not repair.get("full_shift", {}).get("passed", True)
                     or (repair["changes"] and not all(

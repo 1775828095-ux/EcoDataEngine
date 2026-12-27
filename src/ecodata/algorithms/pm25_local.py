@@ -244,47 +244,9 @@ def review_correction(background, candidate, observed, blocks, peak_limit):
 
 
 def station_gain(candidate, baseline, truth, blocks, margin, win_fraction, detail):
-    """Keep the standard route, plus reproducible gains below the default 1%."""
+    """All station candidates use the original gain and block-win requirements."""
     from .group_optimization import _improves
-    if _improves(candidate, baseline, truth, blocks, margin, win_fraction, detail):
-        return True
-    if margin != .01 or detail["block_win_fraction"] < win_fraction:
-        return False
-    _, ids = np.unique(blocks, return_inverse=True)
-    savings = np.bincount(ids, weights=(baseline-truth)**2 - (candidate-truth)**2)
-    if len(savings) < 6 or not np.isfinite(savings).all():
-        return False
-    # Ties on unchanged dates cannot supply evidence. Require repeat wins
-    # and a positive pooled gain after omitting the largest contribution.
-    tol = 64 * np.finfo(float).eps * max(1., float(np.sum((baseline-truth)**2)))
-    changed = np.abs(savings) > tol
-    wins = int(np.sum(savings > tol))
-    remaining = float(savings.sum() - savings.max())
-    accepted = bool(wins >= 3 and wins > changed.sum()/2 and remaining > tol)
-    detail["small_gain"] = dict(passed=accepted, wins=wins, changed=int(changed.sum()),
-                                residual_savings=remaining)
-    return accepted
-
-
-def stable_delivery(gate, baseline, candidate, truth, blocks, peak_limit):
-    """Second review for a trial, never for a hard veto or missing support."""
-    from .group_optimization import _local_risk
-    if gate["status"] != "TRIAL_AVAILABLE" or not gate.get("candidate_trial_available"):
-        return
-    for phase in ("selection", "confirmation"):
-        panel = gate[phase]
-        bounds = panel["uncertainty"].get("leave_one_unit_out_range")
-        if (not panel["sufficient"] or not panel["aggregate_gain"] or not bounds
-                or not bounds[1] < -panel["roundoff_only_tolerance"]
-                or (panel["local_risk"]["status"] not in ("NO_OBSERVED_DEGRADATION", "WITHIN_DECLARED_LIMITS")
-                    and not (gate.get("daily_peak_recheck")
-                             and panel["local_risk"]["status"] == "UNASSESSED_TOLERANCE"))):
-            return
-    if not _local_risk(candidate, baseline, truth, blocks, peak_limit)["safe"]:
-        return
-    gate.update(status="RECOMMENDED_WITHIN_OBSERVED_WINDOWS", recommended=True,
-                candidate_trial_available=False, decision="RECOMMEND",
-                prior_status="TRIAL_AVAILABLE", additional_review="leave_one_block_out")
+    return _improves(candidate, baseline, truth, blocks, margin, win_fraction, detail)
 
 
 def uniform_review(tree, features, candidate, background, truth, blocks, discovery,
@@ -436,10 +398,7 @@ def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, prob
         previous = predictions[original]
         local = _local_risk(previous[check], background[check], truth[check], blocks[check], peak_limit)
         screening = audit(previous, check) if local["safe"] else None
-        # A compensated loss can keep the incumbent, but still prepare a
-        # backup before the independent dates are opened.
-        if (screening and screening["status"] == "checked"
-                and screening.get("basis") != "pm25_net_gain_v1"):
+        if screening and screening["status"] == "checked":
             continue
         train, valid = region & fit, region & validation
         entry = dict(group=leaf.node_id, leaf=index, original=original, local_risk=local,
@@ -501,7 +460,6 @@ def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, prob
                         continue
                     assessment = audit(option, check)
                     trial["audit"] = assessment["status"]
-                    trial["net_only"] = assessment.get("basis") == "pm25_net_gain_v1"
                     if trial["audit"] != "checked":
                         continue
                     # Compare worst-decile increases in daily RMSE as well as
@@ -509,7 +467,7 @@ def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, prob
                     excess = np.maximum(0., errors(option) - reference_errors)
                     tail = float(np.sort(excess)[-int(np.ceil(.1 * len(excess))):].mean())
                     trial["tail_excess"] = tail
-                    score = (trial["net_only"], trial["validation_rmse"] + tail, fraction != 1.)
+                    score = (trial["validation_rmse"] + tail, fraction != 1.)
                     if best_score is None or score < best_score:
                         best_score = score
                         best, source, weight, anchor = option, key, fraction, parent
@@ -551,38 +509,41 @@ def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, prob
 
 
 def recover_station(tree, features, predictions, order, truth, blocks, discovery, probes,
-                    validation, budget, peak_limit):
-    """Compare bounded alternatives before opening independent confirmation."""
+                    validation, budget, peak_limit, *, margin=.01, win_fraction=.5):
+    """Rank on discovery, then give one bounded blend an independent veto."""
     from .dynamic_regime_selection import _discovery_leaves
     from .group_optimization import _local_risk
-    base = predictions[BASE]
+
+    if np.any(discovery & validation) or np.any(probes & (discovery | validation)):
+        raise ValueError("Station recovery panels overlap")
+    for mask in (discovery, validation):
+        if mask.sum() < budget.min_leaf_samples or np.unique(blocks[mask]).size < budget.min_independent_units:
+            return None, {}
+    base, anchor = predictions[BASE], predictions[SPATIAL_CLIP]
     checks = {}
-    masks = (discovery | probes, validation)
-    if any(m.sum() < budget.min_leaf_samples or np.unique(blocks[m]).size < budget.min_independent_units
-           for m in masks):
-        return None, checks
-    anchor = predictions[SPATIAL_CLIP]
+
+    def screen(values, mask, risk_mask):
+        detail = {}
+        gain = station_gain(values[mask], base[mask], truth[mask], blocks[mask],
+                            margin, win_fraction, detail)
+        risk = _local_risk(values[risk_mask], base[risk_mask], truth[risk_mask],
+                           blocks[risk_mask], peak_limit)
+        local_peak = any(_local_risk(values[r], base[r], truth[r], blocks[r], peak_limit)["severe_blocks"]
+                         for _, r in _discovery_leaves(tree, features, risk_mask) if r.any())
+        detail.update(passed=bool(gain and risk["safe"] and not local_peak), risk=risk, local_peak=local_peak)
+        return detail
+
     for key in order:
-        if not key.startswith(PREFIX):
-            continue
-        # Test the same equal-weight blend that will be reconstructed at delivery.
-        values = .5 * predictions[key] + .5 * anchor
-        panels = []
-        for mask in masks:
-            risk = _local_risk(values[mask], base[mask], truth[mask], blocks[mask], peak_limit)
-            if risk["severe_blocks"]:
-                break
-            if any(_local_risk(values[r], base[r], truth[r], blocks[r], peak_limit)["severe_blocks"]
-                   for _, r in _discovery_leaves(tree, features, mask) if r.any()):
-                break
-            panels.append(risk)
-        else:
-            m = masks[0] | masks[1]
-            pooled = _local_risk(values[m], base[m], truth[m], blocks[m], peak_limit)
-            if pooled["safe"] and pooled["rmse"] < pooled["baseline_rmse"]:
-                checks[key] = [*panels, pooled]
-    best = min(checks, key=lambda k: checks[k][-1]["rmse"], default=None)
-    return best, checks
+        if key.startswith(PREFIX):
+            values = .5 * predictions[key] + .5 * anchor
+            checks[key] = {"development": screen(values, discovery, discovery | probes)}
+    eligible = [key for key in checks if checks[key]["development"]["passed"]]
+    if not eligible:
+        return None, checks
+    best = min(eligible, key=lambda k: checks[k]["development"]["validation_rmse"])
+    test = screen(.5 * predictions[best] + .5 * anchor, validation, validation)
+    checks[best]["validation"] = test
+    return (best if test["passed"] else None), checks
 
 
 def add_features(state, features, predictions):

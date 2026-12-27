@@ -79,23 +79,35 @@ def station_group_delivery(report, station, filename):
     recipes = report.get("group_optimization", {}).get("recipes", {})
     graphs = report.get("candidate_graphs", {})
     counts = report["deployed_candidate_counts"]
-    source_key = report["candidate_graph_key"]
-    _, source_family = station_method(station["best"], paired=True)
+    source_key = report.get("candidate_graph_key")
+    state = report.get("pm25_state") or {}
+    best = station.get("best") or {}
+    if best.get("key", source_key) != source_key:
+        best = {}
+    source_steps, source_family = station_method(best, paired=True)
+    verified_idw = (state.get("verified_idw_source"), state.get("live"))
     family = None
+    seen = set()
 
     def visit(key):
         nonlocal family
-        if key == "original_background":
+        if not key or key == pm25_local.BASE or key in seen:
             return
+        seen.add(key)
         if key == source_key and family is None:
             family = source_family
         if key in recipes:
             for parent in recipes[key]["parents"]:
                 visit(parent)
             steps.append(recipes[key].get("operation", "spatial.blend"))
+        elif key == pm25_local.SPATIAL_CLIP:
+            # This is a transform of the frozen input, not a predictor named
+            # "spatial_clip". Never substitute an unrelated winning graph.
+            visit(state.get("spatial_source"))
+            steps.append(key)
         elif key.startswith(pm25_local.PREFIX):
             visit(key[len(pm25_local.PREFIX):])
-            steps.append(pm25_local.METHOD)
+            steps.append("pm10.robust" if "spatial_source" in state else pm25_local.METHOD)
         elif key in (GATED, SHRUNK, WET_ONLY):
             visit(source_key)
             steps.append(key)
@@ -103,14 +115,22 @@ def station_group_delivery(report, station, filename):
         elif key in graphs:
             steps.extend(n["algorithm"] for n in graphs[key]["nodes"])
         elif key == source_key:
-            steps.extend(report.get("candidate_steps") or (["spatial.idw"] if key == "idw" else [key]))
-            if key == "idw":
-                family = "MULTISOURCE"
+            methods = report.get("candidate_steps") or source_steps or best.get("steps")
+            if not methods and key in verified_idw:
+                methods = ["spatial.idw"]
+            steps.extend(methods or ["station.source_unverified"])
+        elif key in state.get("repair_sources", {}):
+            # These regressions use both the background and historical observations.
+            steps.append(key)
+            family = "MULTISOURCE"
         else:
             steps.append(key)
+        if key in verified_idw and family is None:
+            family = "MULTISOURCE"
 
-    for key in counts:
-        visit(key)
+    for key, count in counts.items():
+        if count > 0:
+            visit(key)
     if any(s.startswith("bias.prior_series_") or s.startswith("bias.xsdba_") for s in steps):
         family = "MULTISOURCE"
     return dict(default_file=filename, status="GROUP_POLICY_ACCEPTED",
