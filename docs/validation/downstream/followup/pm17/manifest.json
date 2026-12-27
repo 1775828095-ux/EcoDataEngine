@@ -1,0 +1,243 @@
+{
+  "plan_sha256": "75db3996a52428a1054c516ed8819dd8afaecad34db5db8232cccb1896b343a7",
+  "prior_sha256": "991e4118fca65463d1228332c195c7fd732991ad9e7bdeaf43325b3de27c3250",
+  "revisions": [
+    "d19fd8e2bb42dc304c5192da05d4753b30a9a8f1",
+    "869dfe5433643fc6d39f2d79f37653e1779b8d16"
+  ],
+  "archive_sha256": {
+    "2024": "409c2d884935bd0a4099d640b7c526ecb0af1d3aac049697e34c2f9f69dbe91d",
+    "2025": "cc8cb80bcc0317705202d12a472918438b8bee60316f54777d6f748c58ac2661",
+    "2023": "4b40502e8147419643a1120c666c4aa952633094f21f65475844172bcc78833b",
+    "2022": "82f5035943a447f8edebf1f0b3f774e08b81a250a86295871a8574726d6b2f94",
+    "2021": "c3f876f8cd898c3bd921db45e1a2dd39c52ed7f5bb48e82a600066a434f6afd4",
+    "2020": "18283fe4ffceb53e3091a7fa7de57a2d5b925ce3d56a08d3518021e00212a3ec",
+    "2019": "88b9b0b1bbd0c7545ffc07959a5ecbd4c6fbe951c67ea648cef70cafe956af53",
+    "2018": "a82e60b1bd486ebd23adacedd4f1822a41cda0985194b3a21898e135cdf468e5",
+    "2017": "0a09c955d4a84e604acfb3d3bfc864a4bff883eaca9ac1deb208563204256d74",
+    "2016": "bb70b9a2050de500d5dde412d46045feca5c9699848a2a8111e166c47cd3fd05",
+    "2015": "8366bc742d7c449840a41bbcab34c4916dbcf92647a268624d6ad4ee603d8d2a",
+    "2014": "08ca941413bbd620e3ccbebee44fb88442848098c6a7584b995bfbc2d5bdbda6",
+    "2013": "2c4c725ffd3c08966a1a3a96eaf13ac247d17ebcbf51d36bfa673ce62d20cd4e",
+    "2012": "1bf821445dbc73654eaccaf8cc5d9ae0464905e80913390a74583c4cb9a3c2c7",
+    "2011": "cd08b23cc4db39ed6c74cc9898efba0742ae0d71497ad1d7df46e0f308214d6d",
+    "2010": "d01e1b4e76ed963b0fdfc84722b2772a440561001a9145898e50daa48344346a",
+    "2009": "5d41fc01218cb6cedc12d2f10657a10afe0c2257e64e24a8ce54eac3e7215a26",
+    "2008": "a50ba0464534c1b8a681229f0ff07adc6a4e3ff716d8701d88d194bc52672cba"
+  },
+  "roster_sha256": "8feda65fce7cb19029cb59d841070cefe67be8590c6f126719adc8c327944e71",
+  "targets": 62,
+  "windows": {
+    "2025": {
+      "targets": 16,
+      "before_cap": 45,
+      "rejected": {
+        "fewer_than_two_available": 149
+      },
+      "files": {
+        "site-2025-1.csv": "da5ad5b87bf80fd9af682da0dcf25cc400531032dbee63ba41ffbaf25a015dbe",
+        "site-2025-2.csv": "4ab78d2fe5e5ce44a6700ab2bacf007dc2f3ea4f37160ef3410b037d1bd457f2",
+        "site-2025-3.csv": "d3e80e7ce891e7619696deb85bbdfeafd721825db91184db596c98057db05816",
+        "site-2025-4.csv": "0b174697fe8b0725073d56d1029a5be1a6a245377cca56d1f35608a7f42fc318",
+        "site-2025-5.csv": "a5537da017227ce831f7fe821df33dc14229c3f6dbc8371fe8969b1d5d5f67ca",
+        "site-2025-6.csv": "46257753eca7aa65eee9c8ad35d9a61ac5a36f2443a2374d8a6711fb00af95bb",
+        "site-2025-7.csv": "f6bf021db894e540c26260f4e63154221d79fd8ab7da23a95bcceef8b8d42a69",
+        "site-2025-8.csv": "91ce73d81eb401574b768fd3a384fd8a83e0900945efc034541d7f8f6527bddd",
+        "site-2025-9.csv": "13922d9c04834fd7b62a53d8d369cc29583f4b6969025e7b974e07564638d2f1",
+        "site-2025-10.csv": "84f19ca1bfc8b8193680032212f983abe27eb5961c9cef8c35174093c0e28f65",
+        "site-2025-11.csv": "af2d5aa4819cfc8266dec9d93f7f6c2e8ad69a3b45e8893b6a2e1baed8e09ca2",
+        "site-2025-12.csv": "e91d3dcc74f490ba473213a5b60b7aa5f77cbd4f8ae732ddecd8803396ae1ae3",
+        "site-2025-13.csv": "e84e8cd3f870d90c884f80586261afe53e3e9d2ee161a6abb443d05ca85f374e",
+        "site-2025-14.csv": "587b5fb30ca2dc7cd10134b5f6e36bbcbd2fb765dac5fff0c470cd29061fd47e",
+        "site-2025-15.csv": "66cf577220ab4bbdac17427a3c574f7655db17aa9d3832c7a55403e9bb066386",
+        "site-2025-16.csv": "f52e89ba21c6e0283514591179ebf6ee8c28a760528bf6fa01fcf2ed86a5e4cd"
+      }
+    },
+    "2024": {
+      "targets": 9,
+      "before_cap": 9,
+      "rejected": {
+        "fewer_than_two_available": 73,
+        "common_days_or_zero_fit": 2
+      },
+      "files": {
+        "site-2024-1.csv": "5f0fcb90d97e04f9fb9db5154f7f8df6374fde34251eb76734eb04f4c10953fb",
+        "site-2024-2.csv": "85bde287713a27edaa8a1d6684b61be797d17aa692b2badd7ec4f448a959ec37",
+        "site-2024-3.csv": "abd790f06f66279fdd174aae2e805fcdae9db6d2fef74f54f0ef0928aacab4a7",
+        "site-2024-4.csv": "062837f1d1072790a5d1b858d527af13b523ed8c1f3069874e3ba3d9735bc9ee",
+        "site-2024-5.csv": "3482b26944d133bdfe88b0c28a3581ef1c670924f19de0089fcd0b3162519148",
+        "site-2024-6.csv": "1253ca38ea0fd25ef1f5160093c404bcab2e2cd531e5120aa6dcc185fa650088",
+        "site-2024-7.csv": "3338657e31e8a95e09a67df1ca3cecd86e1366d64f61a055ee2b49fca7bb02a7",
+        "site-2024-8.csv": "b4a7b9085defa040b43cf4c14a1dafdd123751e08602f22fb4ee919730b3441e",
+        "site-2024-9.csv": "db35ac15ecf6f40dda8b547e4af6d06ad65cdc5850b451c0f20f7b4b5d0743d2"
+      }
+    },
+    "2023": {
+      "targets": 12,
+      "before_cap": 12,
+      "rejected": {
+        "fewer_than_two_available": 111
+      },
+      "files": {
+        "site-2023-1.csv": "aecc7c3054b2cc603c0eb7a37433ad55e061df73c8ecfdb5bb2a7b04c3f1e0d5",
+        "site-2023-2.csv": "85e4074c9e88b1fbb4b8a8b9d511a6f2bc6bc13c0e3357d1ce773bb5a9d7af43",
+        "site-2023-3.csv": "633373b09db1a012b17d5af7db3f5987cc4d72b0a8086a2c71e5d0451fcf57e6",
+        "site-2023-4.csv": "f7ea466079e6038c8e06b8fe5d5ac51949b6f32bfc6d695d0914bb19f2f92a37",
+        "site-2023-5.csv": "86c60b3055f8426fb5f711ef9ddef0b9b478ca4dd806d03729917a91b0cf6026",
+        "site-2023-6.csv": "ea687e4a6bfe4c5b3f6d01623152ca89f884b8e74fd46d5bc250f358fcc13da5",
+        "site-2023-7.csv": "f7424c42872a245ebd4562b42f3c4ae7eac8dfdeea5245e5c4cdd0e6fcb43f9a",
+        "site-2023-8.csv": "da8a8f6ce749c0cb3440d07a8427649dc197b4ee75fc093a5fbb682320006463",
+        "site-2023-9.csv": "7d30c854a1350037e20a0966f5a0b00f22d6a3593f9afb8734f70483997d2e0b",
+        "site-2023-10.csv": "a343e5bb5993076099ae8755868289b2ee9904cf6ffd289c305fed4a1f37021e",
+        "site-2023-11.csv": "f80a6ede241f3cfe7d2fd19497530c04223b6190a6458d3fb28e3e4c03072445",
+        "site-2023-12.csv": "e9e70e3458af05b48621fdfef2faab9312347dca8d5d3059a511f7db0e26e60f"
+      }
+    },
+    "2022": {
+      "targets": 5,
+      "before_cap": 5,
+      "rejected": {
+        "fewer_than_two_available": 103
+      },
+      "files": {
+        "site-2022-1.csv": "6467dceec18b468f8998455365812f01b3053c8a3bb6b2dfd936978c5ae816fc",
+        "site-2022-2.csv": "4558f65eb4fdf78d8a24f0865fa0319a62c27c90d30934d80804f0352724b9a3",
+        "site-2022-3.csv": "958c8f6be9f141c726a69f0347e96f7aeef0a12a9038fcbb83fc03c1f8716255",
+        "site-2022-4.csv": "5228fb5d8027e958a2748589fb7c2d5c222f7c48b43f8c9e9b7bd29d2df4435b",
+        "site-2022-5.csv": "adf022f5ad4fffe46eaf4f778175741b0c55fc6d7acb686603cbe72b338caef0"
+      }
+    },
+    "2021": {
+      "targets": 1,
+      "before_cap": 1,
+      "rejected": {
+        "fewer_than_two_available": 90
+      },
+      "files": {
+        "site-2021-1.csv": "4f207e51473891b61458a78bad0efe401f56de5e9fd8fe493c93a2956d34c25e"
+      }
+    },
+    "2020": {
+      "targets": 0,
+      "before_cap": 0,
+      "rejected": {
+        "fewer_than_two_available": 89
+      },
+      "files": {}
+    },
+    "2019": {
+      "targets": 0,
+      "before_cap": 0,
+      "rejected": {
+        "fewer_than_two_available": 78
+      },
+      "files": {}
+    },
+    "2018": {
+      "targets": 2,
+      "before_cap": 2,
+      "rejected": {
+        "fewer_than_two_available": 66
+      },
+      "files": {
+        "site-2018-1.csv": "b9aacf6401fe3316889ab96b0dd68f69e7dc76ce11ae4a7283e214b2e8742de3",
+        "site-2018-2.csv": "3cd02a00a6020803a2d553be1b7c7118d82f9777ae572b6f1662f8491e1a37e1"
+      }
+    },
+    "2017": {
+      "targets": 7,
+      "before_cap": 7,
+      "rejected": {
+        "fewer_than_two_available": 62
+      },
+      "files": {
+        "site-2017-1.csv": "24d8db5fcd062f24573286712aafd343e98f2cdad4fc727dc01dc593c4afcd40",
+        "site-2017-2.csv": "420c37d174f607c5cc01127884227ade0fc1725dc64f61a4ec3595a0d59245cd",
+        "site-2017-3.csv": "1f9934ce3dc7b8d509ce0f0233b8da9d26c7ff523c18e562949c9b7ee38f5a8f",
+        "site-2017-4.csv": "d07fb735d6f4edd3e7b598133fd5124fa8149590a1a90ccb60ed20cce82f87f0",
+        "site-2017-5.csv": "37ca146357c0ac30e07e1c923801b84d239fc9d37ae1407e728968e92d683f82",
+        "site-2017-6.csv": "739e3939b8fa12102e536c22b5625c481fdca79b958b2e85c719d0cb6adbed41",
+        "site-2017-7.csv": "c6911409b4bb6c811d951fc9d4d32dc762ffa0eb2ca062d7fa21f1fd337edc0f"
+      }
+    },
+    "2016": {
+      "targets": 0,
+      "before_cap": 0,
+      "rejected": {
+        "fewer_than_two_available": 52
+      },
+      "files": {}
+    },
+    "2015": {
+      "targets": 3,
+      "before_cap": 3,
+      "rejected": {
+        "fewer_than_two_available": 50
+      },
+      "files": {
+        "site-2015-1.csv": "81b61944d50199a6c089d3dfc3a1a2acb0c6e7cf1ca358eb89ef266231cf76d0",
+        "site-2015-2.csv": "4311b864d95e695cd3d65e275ff91400673d7a32d36cc3e9a1a79335b1ded097",
+        "site-2015-3.csv": "39e5b1483abe4bfae4db14cea6771deaeee3997d9a751e6b4847187f32c1fdff"
+      }
+    },
+    "2014": {
+      "targets": 3,
+      "before_cap": 3,
+      "rejected": {
+        "fewer_than_two_available": 37
+      },
+      "files": {
+        "site-2014-1.csv": "3dbcba182832ee7aedc20f54c2012367d86758bd2a344aca5b3e0a4e5df82c2b",
+        "site-2014-2.csv": "528768b3a79e2ec08f143f33c179319e48f882a4303756b7c9d3c9539fef8449",
+        "site-2014-3.csv": "de948e95a6c492cc807bf517cd6384ecaf7e38b02d75412a0223caf2bd60e39f"
+      }
+    },
+    "2013": {
+      "targets": 2,
+      "before_cap": 2,
+      "rejected": {
+        "fewer_than_two_available": 30
+      },
+      "files": {
+        "site-2013-1.csv": "2229cfa0e89b562d6c8a957c3e49de43a75f9cdd6560ee4429b3a5610ac87579",
+        "site-2013-2.csv": "8eb61cfc06204ca7c046102ea276bb18e7934d6479ba9ab4cbf68a51e6b5a875"
+      }
+    },
+    "2012": {
+      "targets": 1,
+      "before_cap": 1,
+      "rejected": {
+        "fewer_than_two_available": 29
+      },
+      "files": {
+        "site-2012-1.csv": "c2ba4618aa373171c23be1830848c2482da860e6314d0f074a96179bfd609cb5"
+      }
+    },
+    "2011": {
+      "targets": 0,
+      "before_cap": 0,
+      "rejected": {
+        "fewer_than_two_available": 22
+      },
+      "files": {}
+    },
+    "2010": {
+      "targets": 1,
+      "before_cap": 1,
+      "rejected": {
+        "fewer_than_two_available": 11
+      },
+      "files": {
+        "site-2010-1.csv": "28616bf2fa5b5cc62ba4a0f11b8e56ee771176fb0c04c60201b2692a35b37a5f"
+      }
+    },
+    "2009": {
+      "targets": 0,
+      "before_cap": 0,
+      "rejected": {
+        "fewer_than_two_available": 2
+      },
+      "files": {}
+    }
+  }
+}
