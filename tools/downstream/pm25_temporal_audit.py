@@ -142,10 +142,13 @@ def measure(sid, stage, rows):
         sums["high_days"] += int(high)
         for name,value in (("background",bg),("idw",idw),("candidate",cand),("delivery",out)):
             sums[name+"_sse"] += (value-obs)**2
+            sums[name+"_sae"] += abs(value-obs)
             if name not in ("candidate","delivery"):
                 continue
             diff = abs(value-obs)-ref
             sums[name+"_changed_days"] += int(abs(value-bg)>EPS)
+            sums[name+"_improved"] += int(diff < -EPS)
+            sums[name+"_high_worse"] += int(high and diff>EPS)
             sums[name+"_high_severe"] += int(high and diff>threshold)
             sums[name+"_ordinary_severe"] += int(not high and diff>threshold)
             sums[name+"_ordinary_worse"] += int(not high and diff>EPS)
@@ -216,8 +219,9 @@ def aggregate(entries, scope, version):
         count.update(e[4])
     result = dict(scope=scope,version=version,panels=len({e[0] for e in rows}),
                   stations=len({e[2] for e in rows}))
-    result.update({k:v for k,v in count.items() if not k.endswith("_sse")})
+    result.update({k:v for k,v in count.items() if not k.endswith(("_sse", "_sae"))})
     for k in ("background","idw","candidate","delivery"):
+        result[k+"_mae"] = math.fsum(e[4][k+"_sae"] for e in rows)/count["days"]
         result[k+"_rmse"] = math.sqrt(math.fsum(e[4][k+"_sse"] for e in rows)/count["days"])
     return result
 
@@ -229,10 +233,10 @@ def save(path,rows):
         writer.writerows(rows)
 
 
-def routes(after):
+def routes(after, panels=PANELS):
     """Join the new replay to the actual file checks. Keep trial receipts separate."""
     rows = []
-    for panel in PANELS:
+    for panel in panels:
         folder = after / panel
         _, _, approved, _ = load(folder)
         stages = index(read(folder / "stages.csv"), "aqs")
@@ -245,6 +249,14 @@ def routes(after):
         for sid, site in approved.items():
             stage = stages[sid,]
             receipt = receipts.get((sid,), {})
+            if stage.get("route"):
+                grouped = flag(stage["grouping_started"])
+                check(grouped == (stage["route"] == "local_degradation"), panel, sid, "Bad trigger")
+                if grouped:
+                    check(stage.get("risk_axis") and stage.get("risk_candidate"), panel, sid, "Missing risk")
+                else:
+                    check(int(stage["groups"]) == 0 and stage["verdict"] != DYNAMIC,
+                          panel, sid, "Unexpected grouping")
             check(site["verdict"] == stage["verdict"] and site["year"] == stage["year"]
                   and site["site"] == stage["site"], panel, sid, "Stage mismatch")
             if receipt:
@@ -253,7 +265,8 @@ def routes(after):
                       and int(receipt["replayed_rows"]) == int(receipt["checked_rows"]) + 60,
                       panel, sid, "Incorrect export receipt")
             data = dict(panel=panel, year=site["year"], aqs=sid)
-            for k in ("optimized","frozen","confirmation","confirmed_methods","screened_anchors",
+            for k in ("route", "grouping_started", "uniform_candidate", "risk_axis", "risk_candidate",
+                      "optimized","frozen","confirmation","confirmed_methods","screened_anchors",
                       "rescue","rescue_limit","rescue_feature","rescue_supported","rescue_qualified","rescue_vetoes"):
                 data[k] = stage.get(k, "")
             data.update(review_global=site["review_global"], review_fixed=site["review_fixed"],
@@ -267,11 +280,12 @@ def routes(after):
 
 
 def run(before, after, *, out=None, strict=False, strict_controls=False, previous=None, reference=None,
-        with_routes=False):
+        with_routes=False, history7=False):
     """Compare two complete replay directories, optionally supplementing older archives."""
     previous = previous or before
+    selected = PANELS[:7] if history7 else PANELS
     seen, entries, pending = set(), [], []
-    for i,panel in enumerate(PANELS):
+    for i,panel in enumerate(selected):
         old = (before if i<7 else previous)/panel
         new = after/panel
         if not all((root/file).is_file() for file in ("daily.csv","sites.csv") for root in (old,new)):
@@ -284,7 +298,9 @@ def run(before, after, *, out=None, strict=False, strict_controls=False, previou
     if not entries:
         return []
     summary = []
-    scopes = [(p,(p,)) for p in PANELS] + [("history7",PANELS[:7]),("reserve2",PANELS[7:]),("all9",PANELS)]
+    scopes = [(p,(p,)) for p in selected] + [("history7",PANELS[:7])]
+    if not history7:
+        scopes.extend([("reserve2",PANELS[7:]),("all9",PANELS)])
     print("window    ver n/60d  days ctrls  bgRMSE candRMSE outRMSE   C:H/O/W   D:H/O/W  approved/dyn/multi/?")
     for label,panels in scopes:
         part = [e for e in entries if e[0] in panels]
@@ -312,7 +328,7 @@ def run(before, after, *, out=None, strict=False, strict_controls=False, previou
             details.append(dict(aqs=sid,verdict=verdict,**aggregate([(panel,ver,sid,verdict,counts)],panel,ver)))
         save(out/"stations.csv",details)
         if with_routes:
-            save(out/"routes.csv", routes(after))
+            save(out/"routes.csv", routes(after, selected))
     return summary
 
 
@@ -323,7 +339,8 @@ if __name__=="__main__":
     parser.add_argument("--previous", type=Path, help="Old extra windows if stored separately")
     parser.add_argument("--reference", type=Path, help="Supplement old evidence from an exact rerun")
     parser.add_argument("--out",type=Path)
-    parser.add_argument("--with-routes", action="store_true", help="Check and export all nine stage logs and receipts")
+    parser.add_argument("--history7", action="store_true", help="Audit only the first seven panels, excluding back5 and back6")
+    parser.add_argument("--with-routes", action="store_true", help="Check and export stage logs and receipts for selected panels")
     parser.add_argument("--strict",action="store_true",help="Fail on any missing window")
     parser.add_argument("--strict-controls",action="store_true",help="Require both frozen scores at every site")
     run(**vars(parser.parse_args()))

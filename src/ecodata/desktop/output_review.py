@@ -799,6 +799,36 @@ def preparation_summaries(result):
     return summaries
 
 
+def _uniform_summary(regime, routing):
+    """The third comparison column holds the frozen policy even without a split."""
+    verdict = regime["verdict"]
+    delivery = regime.get("group_delivery_status")
+    if verdict == "PRUNED_TO_GLOBAL":
+        reason = {
+            "insufficient_support": "开发样本不足，保留背景。",
+            "no_uniform_gain": "统一方案未显示稳定收益，保留背景。",
+        }.get(routing.get("reason"), "统一方案未通过开发复核，保留背景。")
+    elif verdict == "UNIFORM_VALIDATED":
+        reason = f"统一方案通过独立复核（{verdict}）。"
+    else:
+        reason = f"统一方案未通过独立复核（{verdict}）。"
+    if delivery:
+        outcome = {
+            "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": "默认交付统一方案",
+            "TRIAL_AVAILABLE": "统一方案仅供试用",
+            "COMPARISON_ONLY": "统一方案仅供对照",
+        }.get(delivery, "统一方案未获默认交付")
+        reason += f"{outcome}（{delivery}）。"
+    scores = regime.get("three_way_confirmation") or {}
+    for field, name in (("global_best", "全局"), ("fixed_stratum", "固定分层"),
+                        ("dynamic_regime", "冻结方案")):
+        rmse = (scores.get(field) or {}).get("RMSE")
+        if isinstance(rmse, (int, float)) and isfinite(rmse):
+            reason += f"{name} RMSE={rmse:.4g}。"
+    return dict(task=regime.get("task", "regime:partition"), title="统一方案复核 · 未启动动态分组",
+                performed=True, steps=["regime.uniform_review"], reason=reason)
+
+
 def selection_summaries(items, failures, recommendations, *, result=None):
     """Summarize recorded outcomes without treating AI recommendations as winners."""
     from .recommendations import recipe_name
@@ -818,7 +848,10 @@ def selection_summaries(items, failures, recommendations, *, result=None):
                 summaries.append(summary)
     result=result or {}
     regime=result.get('dynamic_regime_report')
-    if isinstance(regime, dict) and regime.get('verdict'):
+    routing = regime.get('uniform_routing') if isinstance(regime, dict) else None
+    if isinstance(routing, dict) and routing.get("launch_groups") is False and regime.get("verdict"):
+        summaries.append(_uniform_summary(regime, routing))
+    elif isinstance(regime, dict) and regime.get('verdict'):
         three_way=regime.get('three_way_confirmation') or {}
         g_rmse=(three_way.get('global_best') or {}).get('RMSE')
         f_rmse=(three_way.get('fixed_stratum') or {}).get('RMSE')

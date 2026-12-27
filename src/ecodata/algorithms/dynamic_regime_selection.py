@@ -1253,6 +1253,7 @@ def run_dynamic_regime_workflow(
     station_specialists=None,
     station_calibration=None,
     station_audit=None,
+    uniform_only: bool = False,
     protect_station_groups: bool = False,
     rain_local_search: dict[str, float] | None = None,
     rain_allocation_state=None,
@@ -1324,6 +1325,11 @@ def run_dynamic_regime_workflow(
             disc_mask = disc_mask.copy()
             disc_mask[extra[:count]] = True
 
+    if uniform_only and (proposed_tree is None or proposed_tree.condition is not None
+                         or proposed_tree.candidate_id not in candidate_order or not protect_station_groups
+                         or not independent_groups or station_audit is None or station_controls is None
+                         or respect_explicit_leaves or rain_local_search is not None or local_peak_limit is None):
+        raise ValueError("Uniform station review requires a single guarded discovery winner")
     # Build/validate dynamic candidate tree using ONLY observable features + discovery split.
     if proposed_tree is not None:
         raw_tree = validate_regime_tree(
@@ -1332,7 +1338,7 @@ def run_dynamic_regime_workflow(
             candidate_ids=candidate_order,
             max_depth=budget.max_depth,
         )
-        proposer_origin = "explicit_tree"
+        proposer_origin = "station_uniform" if uniform_only else "explicit_tree"
     elif proposed_rules is not None:
         raw_tree = rules_to_tree(
             proposed_rules,
@@ -1395,9 +1401,9 @@ def run_dynamic_regime_workflow(
         disc_mask,
         candidate_order,
         baseline_id=base,
-        respect_explicit_leaves=respect_explicit_leaves,
+        respect_explicit_leaves=respect_explicit_leaves or uniform_only,
     )
-    local = dict(groups=[],recipes={})
+    local = dict(groups=[], recipes={}, local_repair=False, repair_comparison={})
     pooled = []
     uniform_candidate, uniform_review = None, {}
     protect_station_groups = bool(protect_station_groups and independent_groups and
@@ -1416,7 +1422,7 @@ def run_dynamic_regime_workflow(
             diagnostic = val_mask & np.isin(blocks, dates[-count:])
             val_mask = val_mask & ~diagnostic
             splits["block_counts"].update(diagnostic=count, honest_validation=len(dates) - count)
-    if independent_groups and not respect_explicit_leaves:
+    if independent_groups and not respect_explicit_leaves and not uniform_only:
         from .group_optimization import optimize
         supplied_predictions = predictions
         predictions = dict(predictions)
@@ -1474,35 +1480,40 @@ def run_dynamic_regime_workflow(
         rain_local_search=rain_local_search,
     )
 
-    # Also compute open-source sklearn baseline comparator when caller supplied external rules/tree.
-    sklearn_tree_fitted = propose_honest_sklearn_tree(
-        X_obs,
-        {key:predictions[key] for key in candidate_order},
-        y_arr,
-        disc_mask,
-        observable_features=obs_cols,
-        baseline_id=base,
-        budget=budget,
-        seed=seed,
-    )
-    sklearn_pruned, _ = prune_honest_tree(
-        sklearn_tree_fitted,
-        X_obs,
-        predictions,
-        y_arr,
-        blocks,
-        val_mask,
-        budget=budget,
-        min_relative_gain=min_relative_gain,
-        min_block_win_fraction=min_block_win_fraction,
-        max_boundary_jump_ratio=max_boundary_jump_ratio,
-        prune_on_boundary_jump=prune_on_boundary_jump,
-    )
+    # A comparator tree would itself start a second grouping search.
+    sklearn_pruned = None
+    if not uniform_only:
+        sklearn_tree_fitted = propose_honest_sklearn_tree(
+            X_obs,
+            {key:predictions[key] for key in candidate_order},
+            y_arr,
+            disc_mask,
+            observable_features=obs_cols,
+            baseline_id=base,
+            budget=budget,
+            seed=seed,
+        )
+        sklearn_pruned, _ = prune_honest_tree(
+            sklearn_tree_fitted,
+            X_obs,
+            predictions,
+            y_arr,
+            blocks,
+            val_mask,
+            budget=budget,
+            min_relative_gain=min_relative_gain,
+            min_block_win_fraction=min_block_win_fraction,
+            max_boundary_jump_ratio=max_boundary_jump_ratio,
+            prune_on_boundary_jump=prune_on_boundary_jump,
+        )
 
     # 1. Policy: Global Best (frozen on discovery + honest_validation).
     local_uniform, _ = _best_candidate_on_mask(
         predictions, y_arr, disc_mask | val_mask, candidate_order, baseline_id=base
     )
+    if uniform_only:
+        # Validation may veto the frozen winner, never replace it.
+        local_uniform = raw_tree.candidate_id
     # Diagnostics are reserved within the challenger only. The two raw
     # benchmarks retain the original, complete development sample.
     control_validation = val_mask | diagnostic
@@ -1536,7 +1547,7 @@ def run_dynamic_regime_workflow(
     )
     # 3. Policy: Frozen Pruned Dynamic Regime Policy.
     if (fallback_to_honest_sklearn_on_collapse and not pooled and not local["groups"]
-            and sklearn_pruned.condition is not None):
+            and sklearn_pruned is not None and sklearn_pruned.condition is not None):
         # Strict validation-only comparison (never inspect conf_mask for selection).
         use_rescue = pruned_tree.condition is None
         if not use_rescue:
@@ -1660,7 +1671,7 @@ def run_dynamic_regime_workflow(
             pruned_tree, X_obs, alternatives, new_recipes, visible, blocks,
             disc_mask, probes & ~disc_mask, val_mask, diagnostic, candidate_order, budget,
             min_relative_gain, min_block_win_fraction, local_peak_limit, station_audit,
-            tuple(station_repairs or ()))
+            tuple(station_repairs or ()), allow_split=not uniform_only)
         damped = (moderate_shift(pruned_tree, X_obs, alternatives, visible, blocks,
                                  diagnostic, local_peak_limit)
                   if pruned_tree.condition is not None else None)
@@ -1707,7 +1718,7 @@ def run_dynamic_regime_workflow(
         safe_policy, detail = guard_quiet_periods(
             pruned_tree, X_obs, predictions, np.where(conf_mask, np.nan, y_arr), blocks, disc_mask,
             station_calibration, local_peak_limit, min_relative_gain, min_block_win_fraction,
-            budget, val_mask, probes & ~disc_mask)
+            budget, val_mask, probes & ~disc_mask, uniform_only=uniform_only)
         freeze_review["quiet_review"] = detail
         if safe_policy:
             prior = pruned_tree
@@ -1725,7 +1736,7 @@ def run_dynamic_regime_workflow(
                     freeze_review.pop("verified_root")
                 else:
                     freeze_review["verified_root"] = pruned_tree.candidate_id
-    if (station_search and station_calibration and station_calibration.get("live")
+    if (not uniform_only and station_search and station_calibration and station_calibration.get("live")
             and station_calibration.get("paired_training") and diagnostic.any()
             and independent_groups and not respect_explicit_leaves):
         from .pm25_fallback import contrast_rescue
@@ -1807,12 +1818,14 @@ def run_dynamic_regime_workflow(
         cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
         fixed_conf_pred[idx] = controls[cid][idx]
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
-    sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 
     global_metrics = _metrics_from_errors(global_conf_pred, y_arr, conf_mask)
     fixed_metrics = _metrics_from_errors(fixed_conf_pred, y_arr, conf_mask)
     dynamic_metrics = _metrics_from_errors(dyn_conf_pred, y_arr, conf_mask)
-    sklearn_metrics = _metrics_from_errors(sk_conf_pred, y_arr, conf_mask)
+    sklearn_metrics = None
+    if sklearn_pruned is not None:
+        sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
+        sklearn_metrics = _metrics_from_errors(sk_conf_pred, y_arr, conf_mask)
 
     boundary_audit = audit_boundary_jumps(
         X_obs,

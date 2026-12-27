@@ -1867,17 +1867,47 @@ def recommend_regime_plan(
         reserve[planned] = True
     else:
         sample = profile = np.flatnonzero(discover)
+    # Only automatic, reviewable PM2.5 station decisions use this route.
+    # Explicit partitions and the other models keep their own protocols.
+    routing = None
+    if (station_panel and refine_groups and station_controls is not None and allow_verified_root
+            and review_unit is not None and confirmation_mask is not None and is_pm25(variable)
+            and base == "original_background" and "pollutant_level" in obs_cols
+            and not respect_explicit_leaves and initial_classification is None and rain_local_search is None):
+        from ecodata.algorithms.pm25_routing import uniform_first
+        from .paired_risk import PEAK_LIMIT
+
+        def screen_uniform():
+            return uniform_first(
+                X_obs[obs_cols].iloc[sample], {k: np.asarray(v)[sample] for k, v in predictions.items()},
+                np.asarray(y_true)[sample], blocks[sample], base, budget,
+                min_relative_gain, min_block_win_fraction, PEAK_LIMIT)
+
+        routing = screen_uniform()
+
     feedback = None
-    if graph_trials is not None:
+    if graph_trials is not None and (routing is None or routing["candidate"] == base):
         from .group_graph_trials import development_feedback
         # Global retries can add complete candidates. Leaf-only trials remain
         # scoped to their own search and never compete as global candidates.
         predictions = dict(predictions)
         feedback = development_feedback(X_obs[obs_cols], predictions, y_true, base, sample, budget, graph_trials)
         candidate_ids = list(predictions)
+        if routing is not None and feedback.get("added"):
+            routing = screen_uniform()
+    direct = routing is not None and not routing["launch_groups"]
+    if routing is not None and progress:
+        progress({"local_degradation": "统一方案存在局部退化风险，启动动态分组。",
+                  "uniform_first": "统一方案在开发样本中表现稳定，进入独立复核。",
+                  "no_uniform_gain": "统一方案未显示稳定收益，未发现可分组改善的局部风险。",
+                  "insufficient_support": "开发样本不足，保留背景。"}[routing["reason"]])
     screen = None
     leaf_offers = None
-    if specialists:
+    if specialists and direct:
+        from ecodata.algorithms.pm25_local import PREFIX
+        # Composite specialist recipes are scoped to actual group trials.
+        station_repairs = {k: v for k, v in station_repairs.items() if k.startswith(PREFIX)}
+    if specialists and not direct:
         from ecodata.algorithms.pm25_local import propose_split, PREFIX
         from .paired_risk import PEAK_LIMIT
         # Challenge the original policy on the discovery panel only. Without
@@ -1963,7 +1993,10 @@ def recommend_regime_plan(
             max_depth=budget.max_depth,
         )
 
-    if initial_classification is not None:
+    if direct:
+        rule_origin = routing["reason"]
+        proposed_tree = RegimeNode(node_id="root", candidate_id=routing["candidate"], reason=rule_origin)
+    elif initial_classification is not None:
         def bind(node):
             return node.model_copy(update={"candidate_id":base,
                 "left":bind(node.left) if node.left else None,
@@ -2042,7 +2075,7 @@ def recommend_regime_plan(
     if refine_groups:
         sampled_fit = np.zeros(len(discover), dtype=bool)
         sampled_fit[sample] = True
-    if refine_groups and proposed_tree is not None and (api_key or mock or on_request is not None):
+    if refine_groups and not direct and proposed_tree is not None and (api_key or mock or on_request is not None):
         def ask(evidence):
             followup = dict(payload, phase="group_recommendation",
                             group_evidence=evidence,
@@ -2127,6 +2160,7 @@ def recommend_regime_plan(
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
         protect_station_groups=task_id == "paired_fusion" and is_particulate(variable),
+        uniform_only=direct,
         station_controls=station_controls, station_repairs=station_repairs, station_specialists=leaf_offers,
         station_calibration=station_calibration if specialists else None,
         station_audit=(audit_station if allow_verified_root and review_unit is not None
@@ -2137,6 +2171,8 @@ def recommend_regime_plan(
         rain_allocation_state=allocation_state,
         graph_trials=graph_trials,
     )
+    if routing is not None:
+        report["uniform_routing"] = routing
     if screen is not None:
         screen["consensus_available"] = "pm25.spatial_consensus" in predictions
         report["specialist_screen"] = screen

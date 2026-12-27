@@ -9,11 +9,15 @@ from ecodata.algorithms import pm25_local as local
 from ecodata.desktop import paired_regimes
 
 
-def _evaluate(tmp_path, *, change_confirmation=False, quiet=False):
+def _evaluate(tmp_path, *, change_confirmation=False, quiet=False, harm=False):
     days = np.arange(360)
     times = pd.date_range("2020-01-01", periods=len(days))
     bg = 10. + (days % 7) * .1
-    alt = bg + np.where(days % 2, -0.16, 0.02)
+    # The original +.02 signal helps both cohorts. In the risk case the
+    # second cohort has an adverse shift and the two background levels differ.
+    if harm:
+        bg[(days >= 60) & (days % 2 == 1)] -= .4
+    alt = bg + np.where(days % 2, -0.16, -0.02 if harm else 0.02)
     observed = bg + np.where(days % 2, -.16, .16)
     observed[:60] = bg[:60] + 1.0 + .2*(days[:60]%2)
     if change_confirmation:
@@ -34,9 +38,44 @@ def _evaluate(tmp_path, *, change_confirmation=False, quiet=False):
     report, path = paired_regimes.evaluate(frame, station, request, tmp_path, api_key=None)
     return report, path, frame
 
+
+def test_uniform_fusion_skips_all_partition_search_and_respects_confirmation(tmp_path, monkeypatch):
+    from ecodata.algorithms import dynamic_regime_selection, group_optimization, pm25_fallback
+    from ecodata.desktop import paired_risk, service
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("A stable station must not launch group search")
+
+    for module, func in ((local, "propose_split"), (paired_risk, "propose"),
+                         (dynamic_regime_selection, "propose_honest_sklearn_tree"),
+                         (group_optimization, "optimize"), (pm25_fallback, "contrast_rescue"),
+                         (service, "send")):
+        monkeypatch.setattr(module, func, forbidden)
+    other = tmp_path / "veto"
+    other.mkdir()
+    report, path, _ = _evaluate(tmp_path)
+    rejected, rejected_path, _ = _evaluate(other, change_confirmation=True)
+    assert path and report["verdict"] == "UNIFORM_VALIDATED"
+    assert report["delivery_review"]["recommended"]
+    key = report["frozen_uniform_candidate"]
+    assert report["deployed_candidate_counts"] == {key: 360}
+    guard = report["group_optimization"]["recipes"][key]
+    assert guard["parents"] == [local.BASE, local.PREFIX + "idw"]
+    with xr.open_dataset(path) as product:
+        original = 10. + (np.arange(360) % 7) * .1
+        assert np.max(np.abs(product.PM25.values - original)) <= guard["limit"] + 1.e-12
+    assert report["uniform_routing"]["launch_groups"] is False
+    assert report["group_optimization"]["groups"] == []
+    assert report["three_way_confirmation"]["sklearn_honest_tree"] is None
+    assert not rejected_path and rejected["verdict"] != "UNIFORM_VALIDATED"
+    for key in ("uniform_routing", "frozen_tree", "confirmation_fingerprint"):
+        assert report[key] == rejected[key]
+
+
 def test_specialists_can_deliver_two_methods_and_replay_without_targets(tmp_path):
-    report, path, frame = _evaluate(tmp_path)
+    report, path, frame = _evaluate(tmp_path, harm=True)
     idw, bias = local.PREFIX + "idw", local.PREFIX + "station.bias.holdout"
+    assert report["uniform_routing"]["launch_groups"] is True
     assert path and report["verdict"] == report["three_way_verdict"] == "DYNAMIC_VALIDATED"
     assert report["delivery_review"]["recommended"]
     assert set(report["active_candidates_on_confirmation"]) == {idw, bias}
@@ -62,8 +101,8 @@ def test_changed_confirmation_can_veto_but_cannot_select_another_specialist(tmp_
     first, second = tmp_path / "reference", tmp_path / "changed"
     first.mkdir()
     second.mkdir()
-    original, path, _ = _evaluate(first)
-    rejected, other, _ = _evaluate(second, change_confirmation=True)
+    original, path, _ = _evaluate(first, harm=True)
+    rejected, other, _ = _evaluate(second, change_confirmation=True, harm=True)
     assert path and not other
     for key in ("pm25_state", "frozen_tree", "initial_partition"):
         assert original[key] == rejected[key]

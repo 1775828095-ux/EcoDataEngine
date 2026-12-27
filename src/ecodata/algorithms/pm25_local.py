@@ -248,7 +248,7 @@ def limit_shift(base, prediction, recipe, live=None):
 
 
 def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, calibration, peak, margin, wins,
-                        budget, validation, probes):
+                        budget, validation, probes, *, uniform_only=False):
     """Challenge the selected policy on quiet dates, without reranking the tree."""
     from .dynamic_regime_selection import _discovery_leaves, _policy_predictions
     from .group_optimization import _local_risk
@@ -282,7 +282,12 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
     # correction, never reverse it. Otherwise require repeated spatial skill.
     directional = live and (calibration.get("reliable_training_idw") or (
         not gain and calibration.get("paired_training")))
-    if detail["reason"] == "stable" and not directional:
+    # A station-wide policy also reaches quiet periods absent from the
+    # discovery sample. Freeze the existing quiet budget even if all observed
+    # moves were small. An agreement between sources does not bound the shift.
+    if uniform_only and tree.condition is not None:
+        raise ValueError("Expected an unconditional station policy")
+    if not uniform_only and detail["reason"] == "stable" and not directional:
         return None, detail
     recipes, changes = {}, []
     for index, (leaf, region) in enumerate(leaves):
@@ -293,7 +298,7 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
         weak_leaf = not gain and not station_gain(
             output[rows], baseline[rows], truth[rows], blocks[rows], margin, wins, {})
         affected = exposed[index].size
-        needs_limit = weak_leaf or (detail["adverse_dates"] >= budget.min_independent_units and affected > 0)
+        needs_limit = uniform_only or weak_leaf or (detail["adverse_dates"] >= budget.min_independent_units and affected > 0)
         conflicts_only = not needs_limit and directional and source == PREFIX + RATIO
         if not needs_limit and not conflicts_only:
             continue
@@ -304,7 +309,7 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
         support = None
         # Stronger moves require a live, matching displacement. Keep the
         # absolute ceiling on weak policies and unverified/indirect methods.
-        if live and (conflicts_only or (gain and source in (PREFIX + live, PREFIX + RATIO))):
+        if not uniform_only and live and (conflicts_only or (gain and source in (PREFIX + live, PREFIX + RATIO))):
             support = calibration["series"]
             spec.update(parents=[BASE, source, live], share=CORRECTION_SHARE,
                         conflicts_only=bool(conflicts_only))
@@ -324,7 +329,7 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
         if not all(v["passed"] for v in checks.values()):
             # Do not retain an unqualified, repeatedly harmful adjustment
             # when even the conservative replacement has insufficient gain.
-            if weak_leaf and affected >= budget.min_independent_units:
+            if uniform_only or (weak_leaf and affected >= budget.min_independent_units):
                 leaf.candidate_id, leaf.reason = BASE, "local_baseline_fallback"
                 changes.append(dict(group=leaf.node_id, leaf=index, original=source, selected=BASE))
             continue
@@ -606,7 +611,8 @@ def _partial_fallback(leaf, features, previous, background, truth, blocks, train
 
 
 def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, probes, validation,
-                  diagnostic, candidates, budget, margin, win_fraction, peak_limit, audit, extra_sources=()):
+                  diagnostic, candidates, budget, margin, win_fraction, peak_limit, audit, extra_sources=(),
+                  *, allow_split=True):
     """Search only on exposed rows, never inspect the remaining dates."""
     from .dynamic_regime_selection import _discovery_leaves
     from .group_optimization import Blend, _local_risk, _peak_bounded_share
@@ -732,7 +738,7 @@ def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, prob
                     else:
                         recipes[chosen] = dict(operation="spatial.blend", parents=[anchor, source],
                                                weight=1. - weight)
-        if (chosen == BASE and local["severe_blocks"] and supported
+        if (allow_split and chosen == BASE and local["severe_blocks"] and supported
                 and depth < budget.max_depth and "pollutant_level" in features):
             split = _partial_fallback(leaf, features, previous, background, truth, blocks,
                                       train, probes & region, valid, check, budget,

@@ -70,7 +70,11 @@ def group_trace(year, site, aqs, report):
     tested = Counter(t["reason"] for g in groups for t in g.get("specialist_trials", {}).values())
     guard = report["freeze_review"].get("quiet_review", {})
     rescue = report["freeze_review"].get("contrast_rescue", {})
+    routing = report.get("uniform_routing", {})
     return dict(year=year, site=site, aqs=f"{aqs:09d}", feature=report["initial_partition"]["feature"],
+                route=routing.get("reason"), grouping_started=routing.get("launch_groups"),
+                uniform_candidate=routing.get("candidate"), risk_axis=routing.get("risk", {}).get("axis"),
+                risk_candidate=routing.get("risk", {}).get("candidate"),
                 merged=len(report["group_optimization"].get("pooled_siblings", [])),
                 development_risk_days=guard.get("adverse_dates"), quiet_action=guard.get("reason"),
                 leaf_tested=sum(tested.values()), leaf_eligible=tested["eligible"],
@@ -162,7 +166,8 @@ def verify_seal(frame, report):
     checked = []
 
     def proposal(item):
-        return (item["frozen_tree"], item["pm25_state"], item["group_optimization"]["recipes"],
+        return (item.get("uniform_routing"), item["frozen_tree"], item["pm25_state"],
+                item["group_optimization"]["recipes"],
                 item["freeze_review"].get("contrast_rescue", {}), item["confirmation_fingerprint"])
 
     def capture(*args, **kwargs):

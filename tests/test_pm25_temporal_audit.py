@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.downstream import pm25_temporal_audit as audit
 from tools.downstream.pm25_temporal_audit import PANELS, EXPECTED, measure
 
 
@@ -14,6 +15,66 @@ DATA = Path(__file__).resolve().parents[1] / "docs/validation/downstream/followu
 def read(name):
     with (DATA / name).open(encoding="utf8", newline="") as file:
         return list(csv.DictReader(file))
+
+
+def _write_window(root, panel, monkeypatch):
+    """One uniform release, with a distinct target and a full 60-day holdout."""
+    monkeypatch.setitem(EXPECTED, panel, 1)
+    folder = root / panel
+    folder.mkdir()
+    identity = dict(aqs=f"{PANELS.index(panel) + 1:09d}", site="site", year="2020")
+    stage = dict(**identity, verdict="UNIFORM_VALIDATED", product=True, trial=False,
+                 review_global=0.7, review_fixed=1, review_dynamic=0.7, key="locked", three_way="uniform")
+    audit.save(folder / "sites.csv", [stage])
+    audit.save(folder / "stages.csv", [stage])
+    audit.save(folder / "roster.csv", [dict(**identity, role=r) for r in ("target", "a", "b")])
+    audit.save(folder / "daily.csv", [
+        dict(**identity, day=f"{i:02}", observed=1, background=2, idw=1.7, candidate=1.7,
+             delivered=1.7, product=True, route="idw", high=False, train_p90=3,
+             background_rmse=1, allowance=0.2, excess=-0.3, severe=False)
+        for i in range(60)])
+    audit.save(folder / "exports.csv", [dict(**identity, artifact="regime_product.nc",
+                                            checked_rows=10, replayed_rows=70)])
+
+
+def test_history7_limits_scores_and_receipts_even_with_reserve_data(tmp_path, monkeypatch):
+    for panel in PANELS:
+        _write_window(tmp_path, panel, monkeypatch)
+    for name, kwargs, selected, totals in (
+        ("seven", {"history7": True}, PANELS[:7], ["history7"]),
+        ("default", {}, PANELS, ["history7", "reserve2", "all9"]),
+    ):
+        out = tmp_path / name
+        rows = audit.run(tmp_path, tmp_path, out=out, strict=True, strict_controls=True,
+                         with_routes=True, **kwargs)
+        assert [r["scope"] for r in rows if r["version"] == "new"] == [*selected, *totals]
+        assert rows[-1]["days"] == len(selected) * 60
+        assert rows[-1]["products"] == len(selected) and not rows[-1]["dynamic_products"]
+        assert {r["scope"] for r in audit.read(out / "stations.csv")} == set(selected)
+        assert [r["panel"] for r in audit.read(out / "routes.csv")] == list(selected)
+
+
+def test_history7_still_requires_complete_windows_controls_and_receipts(tmp_path, monkeypatch):
+    for panel in PANELS[:6]:
+        _write_window(tmp_path, panel, monkeypatch)
+    opts = dict(out=tmp_path / "out", strict=True, strict_controls=True, with_routes=True, history7=True)
+    with pytest.raises(ValueError, match="Missing windows.*older"):
+        audit.run(tmp_path, tmp_path, **opts)
+    _write_window(tmp_path, PANELS[6], monkeypatch)
+    audit.run(tmp_path, tmp_path, **opts)
+    with pytest.raises(ValueError, match="Missing windows.*back5.*back6"):
+        audit.run(tmp_path, tmp_path, strict=True)
+    folder = tmp_path / PANELS[6]
+    stage = audit.read(folder / "stages.csv")[0]
+    for name in ("sites.csv", "stages.csv"):
+        audit.save(folder / name, [dict(stage, review_global="")])
+    with pytest.raises(ValueError, match="Missing control scores"):
+        audit.run(tmp_path, tmp_path, **opts)
+    audit.save(folder / "stages.csv", [stage])
+    receipt = audit.read(folder / "exports.csv")[0]
+    audit.save(folder / "exports.csv", [dict(receipt, replayed_rows=69)])
+    with pytest.raises(ValueError, match="Incorrect export receipt"):
+        audit.run(tmp_path, tmp_path, **opts)
 
 
 def test_no_unverified_release_or_reused_cohort():
@@ -59,6 +120,8 @@ def test_audit_rejects_mislabelled_output_and_severe_days():
     metadata = dict(product="False", trial="True", verdict="DYNAMIC_VALIDATED")
     counts = measure("site", metadata, days)
     assert counts["candidate_ordinary_severe"] == 60 and not counts["delivery_ordinary_severe"]
+    assert not counts["delivery_improved"] and not counts["delivery_high_worse"]
+    assert counts["delivery_sae"] == 60 and counts["candidate_sae"] == 90
     bad = [dict(x) for x in days]
     bad[-1]["delivered"] = "2.5"
     with pytest.raises(ValueError, match="Delivery mismatch"):
