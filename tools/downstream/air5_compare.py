@@ -74,7 +74,7 @@ def position(lon, lat, aqs_lon, aqs_lat, model):
     return round(float(metres), 2), footprint(*a, model) == footprint(*b, model)
 
 
-def read_cmaq(cache, month):
+def read_cmaq_month(cache, month):
     p = cache / "equates" / (month+".csv")
     meta = json.loads(p.with_suffix(".json").read_bytes())
     if digest(p) != meta["sha256"] or f"/{month[:4]}/{month[4:]}/" not in meta["url"]:
@@ -88,6 +88,11 @@ def read_cmaq(cache, month):
             or data.duplicated(["SiteId", "Time On"]).any()):
         raise ValueError("Duplicate or invalid EQUATES sampling interval")
     data["utc"] = start - OFFSET * HOUR
+    return data, meta
+
+
+def read_cmaq(cache, month):
+    data, meta = read_cmaq_month(cache, month)
     start = ref.STARTS[month]
     data = data[data.utc.between(start, start+24*HOUR, inclusive="left")]
     return data, meta
@@ -122,7 +127,20 @@ def read_camx(cache, month, code, registry, obs, path):
     return data[data.utc.between(t, t+24*HOUR, inclusive="left")], dict(url=tx.ROOT+path, sha256=digest(p))
 
 
+class MissingEndpoint(ValueError):
+    """A paired hour is unavailable, as distinct from a corrupt input."""
+
+
+class ObservationMismatch(ValueError):
+    """The archive observation disagrees with the locked EPA record."""
+
+
 def align(model, window, code, frame, sim):
+    return align_day(model, window, code, frame, sim, ref.STARTS[window])
+
+
+def align_day(model, window, code, frame, sim, start):
+    """Apply the archive crosswalk to one predeclared 24-hour assessment interval."""
     if frame.empty:
         return None, dict(offset_m=None, status="no_observation")
     if sim.empty:
@@ -142,12 +160,12 @@ def align(model, window, code, frame, sim):
     merged = frame.merge(sim, left_on="start_utc", right_on="utc", how="inner", validate="1:1")
     values = merged[["o3_ppb", "O3_mod", "O3_ob"]].astype(float)
     if not np.isfinite(values).all().all() or values.le(-900).any().any():
-        raise ValueError("Nonfinite/sentinel in matching hours")
+        raise MissingEndpoint("Nonfinite/sentinel in matching hours")
     # Never substitute observations in the archived series for the EPA verification panel.
     paired = values.O3_ob if model == MODELS[0] else np.trunc(values.O3_ob)
     if not np.allclose(values.o3_ppb, paired, rtol=0, atol=1.e-6):
-        raise ValueError("Observation crosswalk failed")
-    reference = pd.date_range(ref.STARTS[window], periods=24, freq="h")
+        raise ObservationMismatch("Observation crosswalk failed")
+    reference = pd.date_range(start, periods=24, freq="h")
     if not merged.utc.isin(reference).all():
         raise ValueError("Outside fixed window")
     status = "spatial_mismatch" if not same else "complete" if len(merged) == 24 else "incomplete"

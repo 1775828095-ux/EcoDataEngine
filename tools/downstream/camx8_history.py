@@ -151,8 +151,17 @@ def freeze(pairs):
     if dev.empty or set(dev.code) & set(a.targets()):
         raise ValueError("Incomplete or contaminated development sample")
     starts = {v["case"]: pd.Timestamp(v["proposed_start_utc"]) for v in LOCK["cases"]}
-    if (dev.end_utc > dev.window.map(starts)).any() or dev.duplicated(["site", "start_utc"]).any():
-        raise ValueError("Future or duplicate development sample")
+    limit = dev.window.map(starts)
+    values = dev[["o3_ppb", "modeled"]].to_numpy(dtype=float)
+    # Recheck the paired input itself. NaT comparisons otherwise miss unknown cases.
+    if (limit.isna().any() or dev.start_utc.isna().any()
+            or not dev.start_utc.eq(dev.start_utc.dt.floor("h")).all()
+            or not dev.end_utc.eq(dev.start_utc + a.HOUR).all()
+            or (dev.start_utc < limit - pd.Timedelta(days=30)).any()
+            or (dev.end_utc > limit).any()
+            or dev.duplicated(["site", "start_utc"]).any()
+            or not np.isfinite(values).all() or (values < 0).any()):
+        raise ValueError("Invalid historic sample in development window")
     dev["hour"] = dev.start_utc.dt.hour
     dev["residual"] = dev.o3_ppb - dev.modeled
     group = dev.groupby(["window", "site", "hour", "longitude", "latitude"])

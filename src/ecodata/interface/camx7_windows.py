@@ -127,6 +127,58 @@ def time_check(path, name, start, end, zone, ignore_dates):
     return info
 
 
+def _restart_layout(path, start, zone):
+    """Check CAMx 7.20/7.40 IO_bin/wrtcon.f records without loading field arrays."""
+    def record(size):
+        marker = struct.pack(">i", size)
+        if stream.read(4) != marker:
+            raise ValueError("Missing or invalid CAMx restart record")
+        data = stream.read(size)
+        if len(data) != size or stream.read(4) != marker:
+            raise ValueError("Damaged CAMx restart record")
+        return data
+
+    with path.open("rb") as stream:
+        head = record(304)
+        if head[:40:4].strip() != b"INSTANT":
+            raise ValueError("Unsupported restart header")
+        z, count, day, hour = struct.unpack_from(">iiif", head, 280)
+        if (not math.isfinite(hour) or z != zone or count < 1 or int(start.strftime("%y%j")) != day
+                or abs(start.hour + start.minute/60 - hour) > 1e-5):
+            raise ValueError("Restart time or timezone mismatch")
+        nx, ny, layers = struct.unpack_from(">iii", record(60), 28)
+        if min(nx, ny, layers) < 1 or struct.unpack(">iiii", record(16)) != (1, 1, nx, ny):
+            raise ValueError("Inconsistent CAMx master-grid dimensions")
+        field_size = 44 + 4*nx*ny
+        # Count all record markers. Reject impossible layouts before iterating over fields.
+        expected = stream.tell() + 8 + 40*count + 24 + (field_size+8)*count*layers
+        if max(field_size, 40*count) > 2**31 - 1 or expected != path.stat().st_size:
+            raise ValueError("CAMx restart size disagrees with grid, species or layers")
+        # Read the species table through a separate cursor to bound memory on large files.
+        names_offset = stream.tell() + 4
+        table_marker = struct.pack(">I", 40*count)
+        if stream.read(4) != table_marker:
+            raise ValueError("Missing CAMx restart species table")
+        stream.seek(40*count, 1)
+        if stream.read(4) != table_marker or record(16) != head[288:]:
+            raise ValueError("Inconsistent CAMx restart time record")
+        marker = struct.pack(">i", field_size)
+        with path.open("rb") as names:
+            names.seek(names_offset)
+            for _ in range(count):
+                label = names.read(40)
+                if not label[::4].strip():
+                    raise ValueError("Missing CAMx species label")
+                prefix = marker + struct.pack(">i", 1) + label
+                for _ in range(layers):
+                    if stream.read(len(prefix)) != prefix:
+                        raise ValueError("CAMx restart species or layer record out of order")
+                    stream.seek(field_size - 44, 1)
+                    if stream.read(4) != marker:
+                        raise ValueError("Damaged CAMx restart layer marker")
+    return dict(check="restart_record_layout", nx=nx, ny=ny, layers=layers, species=count)
+
+
 def _reference(value, control, roots):
     if not re.fullmatch(r"'[^'\\:\r\n]+'", value) or value[1:].startswith("/"):
         raise ValueError("Require a relative local file")
@@ -178,16 +230,7 @@ def inspect_window(control, *, roots):
                 if detail.get("date_override"):
                     warnings.append(name + ": ignored emission date")
             elif name == "Master_Grid_Restart":
-                with p.open("rb") as f:
-                    head = f.read(312)
-                if (len(head) != 312 or head[:4] != struct.pack(">i",304) or head[:4] != head[-4:]
-                        or head[4:44:4].strip() != b"INSTANT"):
-                    raise ValueError("Unsupported restart header")
-                z, count, day, hour = struct.unpack(">iiif", head[284:300])
-                if (not math.isfinite(hour) or z != zone or count < 1 or int(start.strftime("%y%j")) != day
-                        or abs(start.hour + start.minute/60 - hour) > 1e-5):
-                    raise ValueError("Restart time or timezone mismatch")
-                detail["check"] = "restart_header_only"
+                detail.update(_restart_layout(p, start, zone))
             else:
                 raise ValueError("Unsupported time-dependent format")
         except (OSError, KeyError, ValueError, RuntimeError, AttributeError, OverflowError, TypeError) as exc:
