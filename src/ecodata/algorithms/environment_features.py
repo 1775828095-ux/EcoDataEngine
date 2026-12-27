@@ -10,6 +10,10 @@ def is_pm25(variable):
     return "".join(ch for ch in normalized if ch.isalnum()) in {"pm25", "pm2p5"}
 
 
+def is_particulate(variable):
+    return is_pm25(variable) or str(variable).strip().casefold() == "pm10"
+
+
 def family(variable):
     if is_pm25(variable):
         return "pollution"

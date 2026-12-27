@@ -92,7 +92,7 @@ def station_group_delivery(report, station, filename):
         if key in recipes:
             for parent in recipes[key]["parents"]:
                 visit(parent)
-            steps.append("spatial.blend")
+            steps.append(recipes[key].get("operation", "spatial.blend"))
         elif key.startswith(pm25_local.PREFIX):
             visit(key[len(pm25_local.PREFIX):])
             steps.append(pm25_local.METHOD)

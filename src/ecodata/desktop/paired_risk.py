@@ -330,3 +330,46 @@ def review(population, unit, check, scores, seed, *, excluded=(), scope=None, co
                 unscored=len(unknown), unscored_units=unknown, failed=len(failures), failures=failures,
                 remaining_after_review=available-n, sampling_seed=seed, census=n==available,
                 posterior_probability=probability, posterior_diagnostic_only=True, allowed_failures=None)
+
+
+def station_net_review(audit, *, pooled=False):
+    """Allow compensated, non-severe losses on a complete particulate date panel only."""
+    report = audit["acceptance_sampling"]
+    risk = report.get("risk", {})
+    rows = audit["sampled_scores"]
+    pooled = pooled and len(rows) >= 20
+    if (audit["status"] != "failed" or not report.get("census") or report.get("unscored")
+            or report.get("acceptance_rule") != RULE or report.get("panel_risks")
+            or len(rows) != report["population"] or len(rows) < 2
+            or len({row["unit"] for row in rows}) != len(rows)
+            or (report["failures"] and not risk.get("tail_supported"))
+            or report.get("pooled_error_increased") or not risk.get("peak_ok")
+            or (not pooled and (not risk.get("gain_supported") or risk.get("tail_ok") is not False))
+            or any(f["rule"] != "recipe_score_below_single_source" for f in report["failures"])):
+        return audit
+    # Keep the daily peak limit. Charge every loss
+    # against squared-error savings, then remove the largest winning date.
+    from ecodata.algorithms.rain_risk import stable_error_gain
+    b = np.array([row["baseline"]["RMSE"] for row in rows])
+    c = np.array([row["candidate"]["RMSE"] for row in rows])
+    counts = np.array([row["count"] for row in rows])
+    gain = stable_error_gain(b, c, counts)
+    scale = np.sqrt(np.average(b*b, weights=counts))
+    peak = bool(np.any(c-b > PEAK_LIMIT * np.maximum(scale, b)))
+    risk.update(stable_mse_gain=gain, severe_rmse=peak,
+                tail_rmse_change=float(cvar(c)-cvar(b)))
+    if not np.isfinite(gain) or peak or gain <= 0:
+        return audit
+    if pooled:
+        if np.average(c-b, weights=counts) >= 0:
+            return audit
+        loss = [r["candidate_loss"] - r["baseline_loss"] for r in rows]
+        if not np.isfinite(loss).all() or np.average(loss, weights=counts) >= 0:
+            return audit
+        risk["pooled_gain"] = True
+    elif cvar(c) > cvar(b) or risk["candidate_cvar"] > risk["baseline_cvar"]:
+        return audit
+    report.update(status="checked", acceptance_rule="pm25_net_gain_v1", feedback=dict(action="accept"),
+                  original_reason=report.get("reason"), reason="")
+    audit.update(status="checked", basis="pm25_net_gain_v1", reason="")
+    return audit

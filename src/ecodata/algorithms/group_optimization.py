@@ -29,6 +29,10 @@ def materialize(values, recipes, needed):
     for key in needed:
         if key in recipes:
             recipe = recipes[key]
+            if recipe.get("operation") == "pm25.agreement":
+                from .pm25_local import agreement
+                values[key] = agreement(*(values[p] for p in recipe["parents"]))
+                continue
             a, b = recipe["parents"]
             values[key] = blend_fields(values[a], values[b], recipe["weight"])
 

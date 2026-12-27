@@ -43,6 +43,9 @@ def _pm_replay_inputs(report, features, predictions, clock):
     state = report["pm25_state"]
     parents = state["parents"]
     expected = {pm25_local.PREFIX + key for key in parents}
+    expected.update(pm25_local.PREFIX + key for key in state.get("repair_sources", {}))
+    if state.get("spatial_source"):
+        expected.add(pm25_local.SPATIAL_CLIP)
     present = {key for key in predictions if key.startswith(pm25_local.PREFIX)}
     if present and present != expected:
         raise ValueError("Incomplete or unexpected protected PM2.5 predictions")
@@ -206,11 +209,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             predictions[correction] = vals
             descriptions[correction] = dict(groups=option["proposed_groups"],steps=option["steps"])
     options = [*request.get("recommended_graphs", ()), *(o for o in original_choices if o.get("graph"))]
-    from ecodata.algorithms.environment_features import is_pm25
+    from ecodata.algorithms.environment_features import is_particulate
     from ecodata.algorithms import pm25_local
     pm_state = None
     pm_roles = {}
-    if (is_pm25(variable) and "pollutant_level" in features and cid != pm25_local.BASE
+    if (is_particulate(variable) and "pollutant_level" in features and cid != pm25_local.BASE
             and cid in predictions and np.isfinite([bg,pred]).all() and np.min([bg,pred]) >= 0
             and training_days.size and not training_days.hasnans
             and training_days.max() < clock[eligible].normalize().min()):
@@ -258,7 +261,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             if pm_state is not None and "parents" in pm_state:
                 guarded_key, key = key, key.removeprefix(pm25_local.PREFIX)
                 if guarded_key != pm25_local.PREFIX + graph_signature(graph):
-                    raise ValueError("PM2.5 graph identity mismatch")
+                    raise ValueError("Particulate graph identity mismatch")
             option = dict(graph=graph, time_matching=request.get("time_matching"))
             fit = fit_graph_history(SimpleNamespace(fitting_history=history or {}), training,
                                     dict(request, recommended_graphs=[option], recommended_recipes=[]),
@@ -331,6 +334,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         raise ValueError("No distinct complete frozen candidates on this cohort")
     scored = {k: v[eligible] for k, v in predictions.items()}
     controls = None
+    repair_sources = {}
     if pm_state is not None:
         if any(np.any(v < 0) or not np.isfinite(v).all() for v in predictions.values()):
             pm_state = None
@@ -348,8 +352,26 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                         break
                 if pm_state.get("live") != cid:
                     pm_state["contrast_source"] = cid
+            params = pm25_local.fit_repair_sources(training.background, training.observed, offset)
+            pm_state["repair_sources"] = {k: v for k, v in params.items() if k not in pm_state["parents"]}
+            if str(variable).strip().casefold() == "pm10":
+                from .paired_risk import PEAK_LIMIT
+                pm_state["spatial_source"] = cid
+                errors = np.abs(training.background - training.observed)
+                typical = float(np.median(errors) or np.mean(errors))
+                daily = errors.groupby(training_days).mean().sort_index()
+                # Fit the cap on the quietest seven training dates in sequence.
+                quiet = float(daily.rolling(7).mean().min())
+                pm_state["spatial_cap"] = .5 * PEAK_LIMIT * typical
+                pm_state["correction_cap"] = PEAK_LIMIT * min(typical, quiet or .5 * typical)
             pm25_local.extend(pm_state, predictions)
             pm25_local.add_features(pm_state, features, predictions)
+            if "spatial_source" in pm_state:
+                clipped = pm25_local.SPATIAL_CLIP
+                repair_sources[clipped] = predictions[clipped][eligible]
+            for source in pm_state["repair_sources"]:
+                key = pm25_local.PREFIX + source
+                repair_sources[key] = predictions[key][eligible]
             if trials is not None:
                 trials.result_prefix = pm25_local.PREFIX
 
@@ -363,14 +385,14 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             scored = {pm25_local.BASE: bg[eligible]}
             for key in pm_state["parents"]:
                 guarded = pm25_local.PREFIX + key
-                descriptions[guarded] = ["PM2.5 稳健局部订正", descriptions[key]]
+                descriptions[guarded] = ["颗粒物稳健局部订正", descriptions[key]]
                 scored[guarded] = predictions[guarded][eligible]
     report = recommend_regime_plan(
         features.loc[eligible].reset_index(drop=True), scored, obs[eligible], days[eligible],
         confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
         candidate_descriptions={k:descriptions[k] for k in scored},
-        station_controls=controls,
+        station_controls=controls, station_repairs=repair_sources,
         initial_classification=request.get("initial_classification"),
         rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
         allow_verified_root=(not (station.get("post_mutation_acceptance") or {}).get("recommended")
@@ -405,14 +427,17 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         output = base.copy(deep=True)
         output[variable] = output[variable].copy(data=np.asarray(values, float).reshape(output[variable].shape))
         metrics, references = [], []
-        for mask in (eligible & ~sealed, eligible & sealed):
+        confirmation = eligible & sealed
+        repair = report.get("station_repair")
+        if repair is not None:
+            confirmation &= ~np.isin(days, repair["diagnostic_dates"])
+        for mask in (eligible & ~sealed, confirmation):
             truth = base[variable].isel(time=mask).astype(float).copy(deep=True)
             truth.values[:] = obs[mask].reshape(truth.shape)
             truth.attrs["split"] = "search_validation"
             references.append(truth)
             scorer = BlockedSearchValidation(truth, variable)
             metrics.extend([scorer(output.sel(time=truth.time)), scorer(base.sel(time=truth.time))])
-        confirmation = eligible & sealed
         residuals = values[confirmation] - obs[confirmation]
         report["confirmation_metrics"] = dict(RMSE=float(np.sqrt(np.mean(residuals**2))),
                                               MAE=float(np.mean(np.abs(residuals))),
@@ -422,7 +447,60 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                       risk_limits=request.get("review_risk_limits"))
         if amount(variable, request.get("temporal_semantics")):
             enforce_response(gate, output, base, references, variable)
+        def additional_review(result, mask):
+            if (pm_state is not None and "confirmed_severe_blocks" in report and quality
+                    and (not isolation or isolation.get("status") == "RESERVED")):
+                from .paired_risk import PEAK_LIMIT
+                if (result["status"] == "TRIAL_AVAILABLE" and request.get("review_risk_limits") is None
+                        and any(result[k]["local_risk"]["status"] == "UNASSESSED_TOLERANCE"
+                                for k in ("selection", "confirmation"))):
+                    # Use the existing peak fraction as an engineering screen,
+                    # never as an inferred physical or user-supplied tolerance.
+                    from ecodata.algorithms.group_optimization import _local_risk
+                    pooled = report["frozen_tree"].get("reason") == "station_recovery"
+                    from .paired_risk import cvar
+                    for scope in (eligible & ~sealed, mask):
+                        _, ids = np.unique(days[scope], return_inverse=True)
+                        counts = np.bincount(ids)
+                        def daily_errors(series):
+                            sq = (series[scope]-obs[scope])**2
+                            return np.sqrt(np.bincount(ids, weights=sq)/counts)
+                        b, c = daily_errors(bg), daily_errors(values)
+                        if (len(b) < 20
+                                or not _local_risk(values[scope], bg[scope], obs[scope], days[scope],
+                                                   PEAK_LIMIT)["safe"]):
+                            return
+                        if not pooled and cvar(c) > cvar(b):
+                            return
+                        if pooled:
+                            from ecodata.algorithms.rain_risk import stable_error_gain
+                            if stable_error_gain(b, c, counts) <= 0 or c.mean() >= b.mean():
+                                return
+                    result["daily_peak_recheck"] = True
+                    if pooled and all(result[k]["sufficient"] and result[k]["aggregate_gain"]
+                                      for k in ("selection", "confirmation")):
+                        result.update(status="RECOMMENDED_WITHIN_OBSERVED_WINDOWS", recommended=True,
+                                      candidate_trial_available=False, decision="RECOMMEND",
+                                      prior_status="TRIAL_AVAILABLE", additional_review="paired_daily_net_gain")
+                pm25_local.stable_delivery(result, bg[mask], values[mask], obs[mask], days[mask], PEAK_LIMIT)
+
+        additional_review(gate, confirmation)
         apply_recommendation_isolation(gate, isolation)
+        if repair is not None:
+            full = eligible & sealed
+            truth = base[variable].isel(time=full).astype(float).copy(deep=True)
+            truth.values[:] = obs[full].reshape(truth.shape)
+            truth.attrs["split"] = "search_validation"
+            scorer = BlockedSearchValidation(truth, variable)
+            full_gate = review(*metrics[:2], scorer(output.sel(time=truth.time)),
+                               scorer(base.sel(time=truth.time)), quality_pass=quality,
+                               risk_limits=request.get("review_risk_limits"))
+            additional_review(full_gate, full)
+            apply_recommendation_isolation(full_gate, isolation)
+            repair["full_delivery_review"] = full_gate
+            if not full_gate["recommended"] and gate["recommended"]:
+                repair["independent_delivery_review"] = gate
+                gate = full_gate
         report["delivery_review"] = gate
         report["group_delivery_status"] = gate["status"]
         trial = (gate["status"] == "TRIAL_AVAILABLE" and gate.get("candidate_trial_available")

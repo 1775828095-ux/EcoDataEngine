@@ -1202,10 +1202,12 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
             # Only a genuine root can be considered. Its pooled risk checks
             # already passed above. Extra veto probes are not gain evidence.
             from .group_optimization import _improves
+            from .pm25_local import station_gain
+            improves = station_gain if protect_station_groups else _improves
             panels = {}
             for name, mask in (("development", discovery), ("validation", validation)):
                 detail = {}
-                detail["passed"] = _improves(
+                detail["passed"] = improves(
                     preds[selected][mask], preds[base][mask], truth[mask], blocks[mask],
                     pruning.get("min_relative_gain", .01), pruning.get("min_block_win_fraction", .5), detail)
                 panels[name] = detail
@@ -1249,6 +1251,8 @@ def run_dynamic_regime_workflow(
     independent_groups: bool = False,
     local_peak_limit: float | None = None,
     station_controls=None,
+    station_repairs=None,
+    station_audit=None,
     protect_station_groups: bool = False,
     rain_local_search: dict[str, float] | None = None,
     rain_allocation_state=None,
@@ -1574,8 +1578,143 @@ def run_dynamic_regime_workflow(
             rain_local_search=rain_local_search, candidate_order=candidate_order,
             protect_station_groups=protect_station_groups)
         pruned_log.extend(freeze_review.get("repruned", []))
-    # Freeze the alternative before reading any sealed losses. A multi-leaf tree
-    # that happens to take one path on confirmation is never recast as uniform.
+    fixed_conf_pred = np.full(n, np.nan, dtype=float)
+    for idx in np.flatnonzero(conf_mask):
+        cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
+        fixed_conf_pred[idx] = controls[cid][idx]
+    # Exposure of predictors is allowed. Only the routing keys, never the
+    # confirmation labels, determine whether a single rule covers this panel.
+    if (station_audit is not None and protect_station_groups and station_controls is not None
+            and pruned_tree.condition is not None and base == "original_background"):
+        from .pm25_local import uniform_review
+        routed, _ = assign_tree_candidates(pruned_tree, X_obs, mask=conf_mask)
+        keys = set(routed[conf_mask])
+        if len(keys) == 1 and base not in keys:
+            key = next(iter(keys))
+            panels = uniform_review(pruned_tree, X_obs, predictions[key], predictions[base],
+                                    y_arr, blocks, disc_mask, probes & ~disc_mask, val_mask,
+                                    budget, min_relative_gain, min_block_win_fraction, local_peak_limit)
+            freeze_review["single_route"] = dict(candidate=key, panels=panels)
+            if all(panel["passed"] for panel in panels.values()):
+                freeze_review["verified_root"] = key
+                pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=key,
+                                         reason="uniform_revalidated")
+    # Prefer a bounded spatial blend to a bare ratio or an unverified tree.
+    # The regional tree remains available if no such correction qualifies.
+    from .pm25_local import SPATIAL_CLIP, recover_station
+    if (station_audit is not None and protect_station_groups and station_controls is not None
+            and base == "original_background" and station_repairs and SPATIAL_CLIP in station_repairs
+            and freeze_review.get("verified_root") in (None, "pm25.robust/bias.prior_series_ratio")):
+        from .group_optimization import Blend
+        choices = {**predictions, **station_repairs}
+        source, checks = recover_station(
+            ungated_tree, X_obs, choices, [*candidate_order, *station_repairs], y_arr, blocks,
+            disc_mask, probes & ~disc_mask, val_mask, budget, local_peak_limit)
+        freeze_review["station_recovery"] = checks
+        if source is not None:
+            key = "station_recovered_blend"
+            if key in choices or key in local["recipes"]:
+                raise ValueError("Duplicate station correction")
+            predictions[key] = Blend(choices[SPATIAL_CLIP], choices[source], .5)
+            local["recipes"][key] = dict(operation="spatial.blend", parents=[SPATIAL_CLIP, source], weight=.5)
+            freeze_review["verified_root"] = key
+            pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=key,
+                                     reason="station_recovery")
+    # Precompute at most one backup before reading any final losses.
+    # An unchanged incumbent retains its original full-length review.
+    repair_report = None
+    if (station_audit is not None and protect_station_groups and station_controls is not None
+            and pruned_tree.reason != "station_recovery"
+            and (pruned_tree.condition is not None or freeze_review.get("verified_root"))
+            and base == "original_background"):
+        from .pm25_local import repair_groups
+        dates = np.unique(blocks[conf_mask])
+        if len(dates) >= 2 * budget.min_leaf_samples:
+            diagnostic = conf_mask & np.isin(blocks, dates[:len(dates)//2])
+            reserve = conf_mask & ~diagnostic
+            fresh = split_honest_blocks(blocks, confirmation_mask=reserve, seed=seed)
+            if ledger is not None and not allow_adjustment_reuse:
+                ledger.assert_unexposed(fresh["confirmation_fingerprint"])
+            alternatives, new_recipes = dict(predictions), {}
+            if station_repairs:
+                if set(alternatives).intersection(station_repairs):
+                    raise ValueError("Duplicate station repair source")
+                alternatives.update(station_repairs)
+            backup, changes = repair_groups(
+                pruned_tree, X_obs, alternatives, new_recipes,
+                np.where(reserve, np.nan, y_arr), blocks, disc_mask, probes & ~disc_mask,
+                val_mask, diagnostic, candidate_order, budget, min_relative_gain,
+                min_block_win_fraction, local_peak_limit, station_audit, tuple(station_repairs or ()))
+            from .pm25_local import moderate_shift, correction_guard
+            damped = (moderate_shift(pruned_tree, X_obs, alternatives, y_arr, blocks, diagnostic, local_peak_limit)
+                      if pruned_tree.condition is not None else None)
+            if changes or damped:
+                incumbent, keys, _ = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
+                collapsed = pruned_tree.condition is not None and len(set(keys[conf_mask])) < 2
+                primary = station_audit(incumbent, conf_mask)
+                severe = any(item["local_risk"]["severe_blocks"] for item in changes)
+                activate = bool(changes) and (severe or collapsed or primary["status"] == "failed")
+                if (not activate and damped and primary["status"] == "checked"
+                        and not correction_guard(predictions[base][conf_mask], incumbent[conf_mask],
+                                                 y_arr[conf_mask], local_peak_limit)["passed"]):
+                    # Only a challenger that needed the extra shift review
+                    # can use damping. Never displace an outright winner.
+                    loss = _metrics_from_errors(incumbent, y_arr, conf_mask)["RMSE"]
+                    beats_controls = (
+                        not collapsed
+                        and loss < _metrics_from_errors(global_conf_pred, y_arr, conf_mask)["RMSE"]
+                        and loss <= _metrics_from_errors(fixed_conf_pred, y_arr, conf_mask)["RMSE"])
+                    if not beats_controls:
+                        backup, new_recipes, changes = damped
+                        activate = True
+                freeze_review["repair_screen"] = dict(
+                    activated=activate, severe=severe, collapsed=collapsed, primary_status=primary["status"],
+                    reason=primary.get("reason"), affected_groups=len(changes))
+                if activate:
+                    repair_report = dict(diagnostic_dates=[str(x) for x in dates[:len(dates)//2]],
+                                         original_tree=pruned_tree.model_dump(), changes=changes,
+                                         original_fingerprint=conf_fp)
+                    pruned_tree, predictions, conf_mask = backup, alternatives, reserve
+                    freeze_review.pop("verified_root", None)
+                    if backup.condition is None and backup.candidate_id != base:
+                        freeze_review["verified_root"] = backup.candidate_id
+                    local["recipes"].update(new_recipes)
+                    if ledger is not None:
+                        ledger.mark_exposed(conf_fp)
+                    conf_fp = fresh["confirmation_fingerprint"]
+                    splits["block_counts"].update(diagnostic=len(dates)//2, confirmation=len(dates)-len(dates)//2)
+    # If only one non-baseline algorithm reaches confirmation, unobserved
+    # algorithms may not be deployed into other regions. Keep the original
+    # feature boundaries and recheck this restricted policy on both panels.
+    if station_audit is not None and protect_station_groups and pruned_tree.condition is not None:
+        routed, _ = assign_tree_candidates(pruned_tree, X_obs, mask=conf_mask)
+        keys = set(routed[conf_mask])
+        if len(keys) == 1 and base not in keys:
+            pruned_tree = pruned_tree.model_copy(deep=True)
+            for leaf, _ in _discovery_leaves(pruned_tree, X_obs, conf_mask):
+                if leaf.candidate_id not in keys and leaf.candidate_id != base:
+                    leaf.candidate_id = base
+                    leaf.reason = "unconfirmed_region"
+            freeze_review["restricted_to"] = next(iter(keys))
+    # Compare a guarded PM2.5 tree to the actual fallback before opening
+    # confirmation. Raw benchmark policies are not deliverable alternatives.
+    if (station_controls is not None and protect_station_groups and freeze_review
+            and rain_local_search is None and (pruned_tree.condition is not None or repair_report)):
+        from .pm25_local import station_gain
+        checks = {}
+        for phase, mask in (("development", disc_mask), ("validation", val_mask)):
+            values, _, leaves = _policy_predictions(pruned_tree, X_obs, predictions, mask)
+            detail = {}
+            boundary = audit_boundary_jumps(
+                X_obs, values, leaves, predictions[base], mask,
+                max_boundary_jump_ratio=max_boundary_jump_ratio)
+            detail["passed"] = bool(mask.any() and not boundary["excessive"] and station_gain(
+                values[mask], predictions[base][mask], y_arr[mask], blocks[mask],
+                min_relative_gain, min_block_win_fraction, detail))
+            detail["boundary"] = boundary
+            checks[phase] = detail
+        freeze_review["station_gain"] = checks
+    # Rain retains the single predictor selected before confirmation.
     frozen_uniform = (pruned_tree.candidate_id if rain_local_search is not None
                       and pruned_tree.condition is None and pruned_tree.candidate_id != base else None)
     daily_delivery = None
@@ -1587,10 +1726,6 @@ def run_dynamic_regime_workflow(
             local_peak_limit, min_relative_gain, min_block_win_fraction, max_boundary_jump_ratio,
             confirmation=conf_mask, partition=delivery_partition, recipes=local["recipes"],
             probes=probes & ~disc_mask)
-    fixed_conf_pred = np.full(n, np.nan, dtype=float)
-    for idx in np.flatnonzero(conf_mask):
-        cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
-        fixed_conf_pred[idx] = controls[cid][idx]
     dyn_conf_pred, dyn_cands, dyn_leaves = _policy_predictions(pruned_tree, X_obs, predictions, conf_mask)
     sk_conf_pred, _, _ = _policy_predictions(sklearn_pruned, X_obs, predictions, conf_mask)
 
@@ -1662,6 +1797,7 @@ def run_dynamic_regime_workflow(
                                   reason=raw_tree.reason, feature=raw_tree.condition.feature if raw_tree.condition else None),
         "freeze_review": freeze_review,
         "before_freeze_review": ungated_tree.model_dump(),
+        **({"station_repair": repair_report} if repair_report is not None else {}),
         "discovery_added_rows": int((disc_mask & ~requested_mask).sum()),
         "preflight_added_rows": int((pilot_mask & ~requested_mask).sum()),
         "discovery_stability": stability,
