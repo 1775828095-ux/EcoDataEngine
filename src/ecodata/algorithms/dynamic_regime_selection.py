@@ -1741,17 +1741,19 @@ def run_dynamic_regime_workflow(
             and station_calibration.get("paired_training") and diagnostic.any()
             and independent_groups and not respect_explicit_leaves):
         from .pm25_fallback import contrast_rescue
-        # Do not replace any surviving route, even an infrequent one.
+        # A surviving method must never be replaced by the rescue.
         exposed = disc_mask | probes | val_mask | diagnostic
-        if all(leaf.candidate_id == base for leaf, _ in _discovery_leaves(pruned_tree, X_obs, exposed)):
+        survivors = {leaf.candidate_id for leaf, _ in _discovery_leaves(pruned_tree, X_obs, exposed)}
+        partial = len(survivors) > 1
+        if base in survivors and (not partial or station_calibration.get("direction_fit") is not None):
             pool = {**predictions, **(station_repairs or {}), **(station_specialists or {})}
             log = dict(source=station_calibration["live"])
-            freeze_review["contrast_rescue"] = log
+            freeze_review["partial_extension" if partial else "contrast_rescue"] = log
             proposed = contrast_rescue(
                 X_obs, pool, station_calibration, np.where(exposed, y_arr, np.nan),
                 blocks, disc_mask, probes & ~disc_mask, val_mask, diagnostic, budget,
                 min_relative_gain, min_block_win_fraction, local_peak_limit, station_audit,
-                max_boundary_jump_ratio, log)
+                max_boundary_jump_ratio, log, retained=pruned_tree if partial else None)
             if proposed is not None:
                 tree, X_obs, changes, recipes = proposed
                 from .group_optimization import materialize
@@ -1760,8 +1762,23 @@ def run_dynamic_regime_workflow(
                 for spec in recipes.values():
                     source = spec["parents"][1]
                     supplied_predictions[source] = pool[source]
+                    if "direction" in spec:
+                        # A bounded IDW proposal is not the raw spatial signal.
+                        live = station_calibration["live"]
+                        series = station_calibration["series"]
+                        if (spec["parents"][2:] != [live] or live in recipes
+                                or any(live in bank and not np.array_equal(bank[live], series)
+                                       for bank in (pool, supplied_predictions))):
+                            raise ValueError("Ambiguous regional spatial input")
+                        supplied_predictions[live] = pool[live] = series
                 materialize(pool, recipes, recipes)
                 local["recipes"].update(recipes)
+                if partial:
+                    # Leaf positions have not changed. Preserve every earlier
+                    # review obligation for the unmodified branches.
+                    by_leaf = {c["leaf"]: c for c in (repair_report or {}).get("changes", [])}
+                    by_leaf.update({c["leaf"]: c for c in changes})
+                    changes = list(by_leaf.values())
                 repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
                                      original_tree=pruned_tree.model_dump(), changes=changes,
                                      original_fingerprint=conf_fp, previous=repair_report)
@@ -1864,6 +1881,14 @@ def run_dynamic_regime_workflow(
 
     active_candidates = sorted({str(c) for c in dyn_cands[conf_mask] if c is not None})
     is_collapsed_to_single = len(active_candidates) <= 1 or pruned_tree.condition is None
+    rescue = freeze_review.get("partial_extension") or freeze_review.get("contrast_rescue", {})
+    if not is_collapsed_to_single and rescue.get("result") == "frozen":
+        # Veto a numerically uniform route; never use held labels to pick
+        # another tree or to substitute either of the two methods.
+        same = any(np.array_equal(dyn_conf_pred[conf_mask], predictions[k][conf_mask])
+                   for k in active_candidates)
+        rescue["equivalent_to_single"] = same
+        is_collapsed_to_single = same
 
     if is_collapsed_to_single:
         verdict = "PRUNED_TO_GLOBAL"

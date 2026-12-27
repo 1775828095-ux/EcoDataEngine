@@ -75,6 +75,48 @@ def sustained_agreement(training, background, live, days):
     return True
 
 
+def historical_support(training, background, live, truth, days, min_dates, min_period=2):
+    """Learn input bands from fit only and check low-level bias twice."""
+    def daily(x, donor, observed, dates):
+        _, idx, counts = np.unique(dates, return_inverse=True, return_counts=True)
+        return [np.bincount(idx, weights=v) / counts for v in (x, donor, observed)]
+
+    early = daily(*training)
+    # A source with a sustained positive bias can be above the station's
+    # historical high threshold even before it reaches its own upper band.
+    upper = [float(np.quantile(v, .75)) for v in early[:2]]
+    high = float(np.quantile(early[2], .9))
+    if high > 0:
+        upper = [min(v, high) for v in upper]
+    periods = early, daily(background, live, truth, days)
+    # Mere disagreement is not evidence of harm. Learn separately for
+    # upward and downward steps, using no confirmation or validation labels.
+    veto = []
+    for sign in (-1, 1):
+        evidence = []
+        for x, donor, obs in periods:
+            conflicts = (x >= upper[0]) & (donor >= upper[1]) & ((donor - x) * sign < 0)
+            evidence.append((obs - x)[conflicts] * sign)
+        # Require the conflict itself to recur in both periods. One
+        # seasonal episode cannot impose a new veto on the entire station.
+        if (sum(map(len, evidence)) >= min_dates and min(map(len, evidence)) >= min_period
+                and any(np.quantile(v, .25) <= 0 for v in evidence)):
+            veto.append(sign)
+    rule = dict(upper_inputs=upper, upper_veto=veto)
+    low = float(np.median(early[0]))
+    offsets = []
+    for x, donor, obs in periods:
+        rows = (x < low) & (donor > x)
+        if rows.sum() < min_dates:
+            return rule
+        offsets.append(float(np.quantile((obs - x)[rows], .25)))
+    # Demand repeated evidence of underestimation, even in the weaker
+    # period. No release for flat or contrary observations.
+    if min(offsets) > 0:
+        rule.update(low_level=low, low_offset=min(offsets))
+    return rule
+
+
 def apply(model, background, prediction, live, cap, share):
     """Keep the source on ambiguous dates. Never reverse a correction."""
     errors = np.asarray(model["error"], float)
@@ -112,6 +154,31 @@ def apply(model, background, prediction, live, cap, share):
     if typical > 0 and budget == "quiet_history":
         relative = cap * np.maximum(background, 0.) / typical
         spatial = np.maximum(direction * gap, 0.)
-        limit = np.where(background < typical, np.minimum(limit, np.maximum(relative, spatial)), limit)
+        quiet = np.maximum(relative, spatial)
+        if "low_offset" in model or "low_level" in model:
+            low, offset = model.get("low_level", np.nan), model.get("low_offset", np.nan)
+            if not np.isfinite([low, offset]).all() or min(low, offset) <= 0:
+                raise ValueError("Invalid PM2.5 low band")
+            # Preserve both caps. Release a fraction of the smaller observed
+            # bias only on dates supported by both the donor and the model.
+            allowance = np.minimum(cap, share * np.minimum(support, offset))
+            # A historical bias must not immediately consume the entire
+            # allowance when the live displacement is small. Interpolate
+            # on a relative scale and leave a zero budget at zero.
+            # The donor gap already contributes to quiet. Do not include
+            # it a second time when interpolating the historical component.
+            joint = np.sqrt(relative * np.maximum(allowance, 0.))
+            quiet = np.where((background < low) & (gap > 0) & (direction > 0),
+                             np.maximum(quiet, joint), quiet)
+        limit = np.where(background < typical, np.minimum(limit, quiet), limit)
+    if "upper_inputs" in model or "upper_veto" in model:
+        upper = np.asarray(model.get("upper_inputs"), float)
+        veto = model.get("upper_veto")
+        if (upper.shape != (2,) or not np.isfinite(upper).all() or np.any(upper < 0)
+                or not isinstance(veto, list) or any(s not in (-1, 1) for s in veto)):
+            raise ValueError("Invalid PM2.5 upper band")
+        # The observed high-day label is unavailable at deployment.
+        conflict = (background >= upper[0]) & (live >= upper[1]) & (direction * gap < 0)
+        limit = np.where(conflict & np.isin(direction, veto), 0., limit)
     amount = np.minimum(np.abs(prediction - background), limit)
     return np.where(support > 0, background + direction * amount, background)

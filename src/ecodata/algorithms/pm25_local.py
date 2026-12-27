@@ -345,6 +345,15 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
                             model["budget"] = "corroborated_ratio"
                         elif stable or not sustained_agreement(training, background, donor, dates):
                             model["budget"] = "quiet_history"
+                        if training is not None:
+                            from .pm25_direction import historical_support
+                            bands = historical_support(
+                                training, background, donor, ref, dates,
+                                max(budget.min_leaf_samples, budget.min_independent_units),
+                                budget.min_independent_units)
+                            if model.get("budget") != "quiet_history":
+                                bands = {k: v for k, v in bands.items() if k.startswith("upper_")}
+                            model.update(bands)
                     support = calibration["series"]
                     spec.update(parents=[BASE, source, live], share=CORRECTION_SHARE, direction=model)
         candidate = limit_shift(baseline, predictions[source][:], spec, support)
@@ -878,6 +887,33 @@ def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, d
         if diagnostics is None:
             diagnostics = {}
         diagnostics.update(screened=list(keys), cuts=0, repeatable=0, supported=0)
+    def repeatable_pairs(sides, primary):
+        # Leave an admissible first choice alone. Only a failed, gated cut
+        # may search further, always on the same two discovery periods.
+        if all(errors[k, side & half].mean() < errors[other, side & half].mean()
+               for k, other, side in zip(primary, reversed(primary), sides) for half in panels):
+            yield primary
+        if gates is None:
+            return
+        # Compare one row at a time. Never build a pair-by-sample tensor.
+        low, high = [np.stack([errors[:, side & half].mean(axis=1) for half in panels])
+                     for side in sides]
+        for i in range(len(keys)):
+            eligible = (low > low[:, i:i+1]).all(axis=0) & (high < high[:, i:i+1]).all(axis=0)
+            if i == primary[0]:
+                eligible[primary[1]] = False
+            for j in np.flatnonzero(eligible):
+                yield i, int(j)
+
+    def safe_side(k, side, cache):
+        if k in cache:
+            return cache[k]
+        values = np.asarray(predictions[keys[k]])[side]
+        cache[k] = ((k == global_idx or _improves(
+            values, uniform[side], observed[side], blocks[side], margin, win_fraction, {}))
+            and _local_risk(values, baseline[side], observed[side], blocks[side], limit)["safe"])
+        return cache[k]
+
     # The deployed source contrast and concentrations recur across seasons.
     # Never consult features or outcomes from the confirmation period.
     for name in ("pm25_source_delta", "pm25_source_gap", "background", "temporal_change"):
@@ -898,33 +934,34 @@ def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, d
                 continue
             if gates is not None:
                 diagnostics["cuts"] += 1
-            ids = [int(errors[:,side].mean(axis=1).argmin()) for side in sides]
-            if ids[0] == ids[1]:
+            primary = tuple(int(errors[:, side].mean(axis=1).argmin()) for side in sides)
+            if primary[0] == primary[1]:
+                # The same uniform winner already minimizes both sides.
                 continue
-            routed = np.where(left, errors[ids[0]], errors[ids[1]])
-            # Each side must support its own choice against the opposite
-            # specialist across distinct discovery periods.
-            if any(errors[k,side & half].mean() >= errors[other,side & half].mean()
-                   for k,other,side in zip(ids, reversed(ids), sides) for half in panels):
-                continue
+            repeatable = supported = False
+            safe_left, safe_right = {}, {}
+            for i, j in repeatable_pairs(sides, primary):
+                repeatable = True
+                if gates is not None:
+                    # Each method faces the original local screens at most
+                    # once per side. The joint comparison remains mandatory.
+                    if not safe_side(i, left, safe_left) or not safe_side(j, sides[1], safe_right):
+                        continue
+                    values = np.where(left, predictions[keys[i]], predictions[keys[j]])
+                    if not _improves(values, uniform, observed, blocks, margin, win_fraction, {}):
+                        continue
+                    supported = True
+                routed = np.where(left, errors[i], errors[j])
+                score = min(float(np.mean((errors[global_idx]-routed)[half])) for half in panels)
+                if score > best:
+                    best = score
+                    winner = dict(node_id="pm25_local", condition=dict(feature=name, op="<=", threshold=float(cut)),
+                                  left=dict(node_id="low", candidate_id=keys[i]),
+                                  right=dict(node_id="high", candidate_id=keys[j]))
+                if (i, j) == primary and score > 0:
+                    break
             if gates is not None:
-                # A small lead can disappear at the first local comparison.
-                # Screen the proposed policy on discovery with the real margin,
-                # block and peak checks. This is not an acceptance decision.
-                diagnostics["repeatable"] += 1
-                values = np.where(left, predictions[keys[ids[0]]], predictions[keys[ids[1]]])
-                if any((k != global_idx and not _improves(
-                        values[side], uniform[side], observed[side], blocks[side], margin, win_fraction, {}))
-                       or not _local_risk(values[side], baseline[side], observed[side], blocks[side], limit)["safe"]
-                       for k, side in zip(ids, sides)):
-                    continue
-                if not _improves(values, uniform, observed, blocks, margin, win_fraction, {}):
-                    continue
-                diagnostics["supported"] += 1
-            score = min(float(np.mean((errors[global_idx]-routed)[half])) for half in panels)
-            if score > best:
-                best = score
-                winner = dict(node_id="pm25_local", condition=dict(feature=name, op="<=", threshold=float(cut)),
-                              left=dict(node_id="low", candidate_id=keys[ids[0]]),
-                              right=dict(node_id="high", candidate_id=keys[ids[1]]))
+                # Count supported cuts, not the number of viable pairs.
+                diagnostics["repeatable"] += int(repeatable)
+                diagnostics["supported"] += int(supported)
     return winner

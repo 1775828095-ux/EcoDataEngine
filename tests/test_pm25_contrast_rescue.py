@@ -103,3 +103,73 @@ def test_a_probe_cannot_rescue_a_capped_leaf_that_fails_discovery(monkeypatch):
     tree, _, _, _ = contrast_rescue(**data)
     assert tree.right.candidate_id == BASE
     assert data["log"]["vetoes"] == {"1": "discovery"}
+
+
+def test_paired_rescue_uses_frozen_values_and_reserved_labels_cannot_change_rank():
+    import json
+    data = panel()
+    x = data["predictions"][BASE]
+    donor = data["calibration"]["series"]
+    # The positive proposal also acts on dates when the donor and truth
+    # both reverse. Direction support must veto just those moves.
+    rows = data["days"] % 10 == 1
+    donor[rows] = x[rows] - .3
+    data["truth"][rows] = x[rows] - .8
+    data["calibration"].update(paired_training=True, direction_fit=(
+        x[:40], donor[:40], data["truth"][:40], data["days"][:40] - 40))
+    tree, _, _, recipes = contrast_rescue(**data)
+    assert data["log"]["bounded_ranking"] and data["log"]["direction_variants"]
+    assert any("direction" in spec for spec in recipes.values())
+    data["truth"][100:] = np.nan
+    other, _, _, repeated = contrast_rescue(**data)
+    assert other == tree and repeated == recipes
+    frozen = json.loads(json.dumps(recipes))
+    bank = dict(data["predictions"], idw=donor)
+    full = dict(bank)
+    materialize(full, frozen, frozen)
+    for ix in np.array_split(data["days"], 9):
+        part = {k: v[ix] for k, v in bank.items()}
+        materialize(part, frozen, frozen)
+        for key in frozen:
+            np.testing.assert_array_equal(part[key], full[key][ix])
+            assert np.max(abs(part[key] - part[BASE])) <= data["log"]["limit"] + 1.e-10
+
+
+def test_partial_extension_only_fills_an_inactive_side_and_preserves_veto():
+    from ecodata.algorithms.dynamic_regime_selection import RegimeNode, RegimeCondition
+    data = panel()
+    x = data["predictions"][BASE]
+    days = data["days"]
+    low = np.where(days < 40, days < 14, days % 2 == 0)
+    data["features"]["pollutant_level"] = (~low).astype(float)
+    donor = x + np.where(low, -.15, .15)
+    data["truth"] = x + np.where(low, -.8, .8)
+    data["predictions"][PREFIX + "idw"] = donor
+    data["calibration"].update(series=donor, paired_training=True,
+                               direction_fit=(x[:40], donor[:40], data["truth"][:40], days[:40] - 40))
+    fixed = PREFIX + "station.bias.holdout"
+    retained = RegimeNode(node_id="split", condition=RegimeCondition(
+        feature="pollutant_level", op="<=", threshold=.5),
+        left=RegimeNode(node_id="low", candidate_id=BASE),
+        right=RegimeNode(node_id="high", candidate_id=fixed))
+    updated, _, changes, recipes = contrast_rescue(**data, retained=retained)
+    assert retained.left.candidate_id == BASE and retained.right == updated.right
+    assert updated.left.candidate_id in recipes and [c["leaf"] for c in changes] == [0]
+    assert data["log"]["inactive_periods"] == 1
+    data["truth"][100:] = np.nan
+    assert contrast_rescue(**data, retained=retained)[0] == updated
+    data["truth"][low & data["valid"]] = x[low & data["valid"]]
+    assert contrast_rescue(**data, retained=retained) is None
+    assert data["log"]["candidates"][0]["veto"] == "validation"
+    assert retained.left.candidate_id == BASE and retained.right.candidate_id == fixed
+
+
+def test_single_veto_cannot_leave_a_numerically_uniform_policy():
+    data = panel()
+    # The left-side method already outputs the background on the right.
+    # If the other side is vetoed, there is no need to route by group.
+    x = data["predictions"][BASE]
+    data["predictions"][PREFIX + "idw"][1::2] = x[1::2]
+    data["truth"][41:70:2] -= 2.
+    assert contrast_rescue(**data) is None
+    assert data["log"]["result"] == "identical_after_limit"

@@ -8,15 +8,18 @@ import pytest
 
 from tools.downstream.pm25_temporal_audit import PANELS, EXPECTED
 
-BASE = Path(__file__).resolve().parents[1] / "docs/validation/downstream/followup/pm_direction"
+BASE = Path(__file__).resolve().parents[1] / "docs/validation/downstream/followup"
 
 
-def rows(name):
-    with (BASE / name).open(encoding="utf-8", newline="") as stream:
-        return list(csv.DictReader(stream))
+@pytest.fixture(params=["pm_direction", "pm_bands"])
+def rows(request):
+    def read(name):
+        with (BASE / request.param / name).open(encoding="utf-8", newline="") as stream:
+            return list(csv.DictReader(stream))
+    return read
 
 
-def test_changes_reconcile_by_station_and_window():
+def test_changes_reconcile_by_station_and_window(rows):
     pairs = rows("day_changes.csv")
     stations = rows("stations.csv")
     by_id = {(row["scope"], row["aqs"], row["version"]): row for row in stations}
@@ -37,7 +40,7 @@ def test_changes_reconcile_by_station_and_window():
             assert r["sealed_check"] == "OK"
 
 
-def test_rmse_and_serious_counts_use_the_delivered_series():
+def test_rmse_and_serious_counts_use_the_delivered_series(rows):
     stations = rows("stations.csv")
     windows = dict(history7=PANELS[:7], reserve2=PANELS[7:], all9=PANELS)
     for r in rows("summary.csv"):
@@ -52,3 +55,40 @@ def test_rmse_and_serious_counts_use_the_delivered_series():
             assert sum(int(s[key]) for s in group) == int(r[key])
         mse = math.fsum(float(s["delivery_rmse"]) ** 2 for s in group) / len(group)
         assert math.sqrt(mse) == pytest.approx(float(r["delivery_rmse"]), abs=1e-12)
+
+def test_transition_matches_previous_version_and_trial_evidence():
+    def load(folder, file):
+        with (BASE / folder / file).open(encoding="utf-8", newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    previous = load("pm_direction", "stations.csv")
+    new = load("pm_bands", "stations.csv")
+    def by_scope(rows, version):
+        return {(r["scope"], r["aqs"]): {k: v for k, v in r.items() if k != "version"}
+                for r in rows if r["version"] == version}
+    assert by_scope(previous, "new") == by_scope(new, "old")
+    trials = load("pm_bands", "prior_trials.csv")
+    prior = load("pm_direction", "routes.csv")
+    expected = {(r["panel"], r["aqs"]) for r in prior
+                if r["verdict"] == "DYNAMIC_VALIDATED" and r["trial"] == "True"}
+    assert len(trials) == 2 * len(expected)
+    for phase in ("selection", "confirmation"):
+        selected = [r for r in trials if r["phase"] == phase]
+        assert {(r["panel"], r["aqs"]) for r in selected} == expected
+        for r in selected:
+            values = [float(r[f"rmse_change_{i}"]) for i in (1, 2, 3)]
+            assert sum(values) / 3 == pytest.approx(float(r["mean_change"]))
+            if phase == "confirmation":
+                assert float(r["interval_upper"]) == 0 and r["stable_gain"] == "False"
+
+    peaks = load("pm_bands", "high_days.csv")
+    for r in peaks:
+        obs, bg = float(r["observed"]), float(r["background"])
+        assert obs >= float(r["train_p90"])
+        for tag in ("e8a7387", "d19fd8e", "current"):
+            excess = abs(float(r["out_" + tag]) - obs) - abs(bg - obs)
+            assert excess == pytest.approx(float(r["excess_" + tag]))
+    totals = load("pm_bands", "summary.csv")
+    for version, tag in (("old", "d19fd8e"), ("new", "current")):
+        row = next(r for r in totals if r["version"] == version and r["scope"] == "all9")
+        assert sum(float(r["excess_" + tag]) > 1.e-6 for r in peaks) == int(row["delivery_high_worse"])
