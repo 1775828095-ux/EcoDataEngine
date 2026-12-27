@@ -166,7 +166,28 @@ def measure(sid, stage, rows):
     return sums
 
 
-def compare(panel, before, after, seen, reference=None):
+def day_changes(before, after):
+    """Explain transitions in actual delivery error on already matched dates."""
+    counts = Counter(common=0, added=0, removed=0, opposite=0, exact_background=0, overshot=0)
+    for old, new in zip(before, after, strict=True):
+        target, base = float(old["observed"]), float(old["background"])
+        loss = abs(target - base)
+        prior = abs(float(old["delivered"]) - target) - loss > EPS
+        now = abs(float(new["delivered"]) - target) - loss > EPS
+        if prior:
+            counts["common" if now else "removed"] += 1
+        elif now:
+            counts["added"] += 1
+            if base == target:
+                counts["exact_background"] += 1
+            elif (float(new["delivered"]) - base) * (target - base) < 0:
+                counts["opposite"] += 1
+            else:
+                counts["overshot"] += 1
+    return counts
+
+
+def compare(panel, before, after, seen, reference=None, *, changes=None):
     lm,lr,ls,ld = load(before)
     # Some archived cross-year runs only retained the final scores. Accept
     # additional evidence after checking the rerun reproduces the archive.
@@ -197,6 +218,8 @@ def compare(panel, before, after, seen, reference=None):
             token = (sid,l["day"])
             check(token not in seen, panel,"Overlapping evaluation",token)
             seen.add(token)
+        if changes is not None:
+            changes.append(dict(panel=panel, aqs=sid, **day_changes(left, right)))
         matched = {}
         for k in ("review_global","review_fixed","key","control"):
             both = bool(old.get(k) and new.get(k))
@@ -284,14 +307,15 @@ def run(before, after, *, out=None, strict=False, strict_controls=False, previou
     """Compare two complete replay directories, optionally supplementing older archives."""
     previous = previous or before
     selected = PANELS[:7] if history7 else PANELS
-    seen, entries, pending = set(), [], []
+    seen, entries, pending, changes = set(), [], [], []
     for i,panel in enumerate(selected):
         old = (before if i<7 else previous)/panel
         new = after/panel
         if not all((root/file).is_file() for file in ("daily.csv","sites.csv") for root in (old,new)):
             pending.append(panel)
             continue
-        entries.extend(compare(panel,old,new,seen,reference/panel if reference else None))
+        entries.extend(compare(panel,old,new,seen,reference/panel if reference else None,
+                               changes=changes if out else None))
     if pending:
         print("PENDING " + ", ".join(pending),file=sys.stderr)
         check(not strict,"Missing windows",pending)
@@ -327,6 +351,7 @@ def run(before, after, *, out=None, strict=False, strict_controls=False, previou
         for panel,ver,sid,verdict,counts in entries:
             details.append(dict(aqs=sid,verdict=verdict,**aggregate([(panel,ver,sid,verdict,counts)],panel,ver)))
         save(out/"stations.csv",details)
+        save(out/"day_changes.csv", changes)
         if with_routes:
             save(out/"routes.csv", routes(after, selected))
     return summary

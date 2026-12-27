@@ -1718,7 +1718,8 @@ def run_dynamic_regime_workflow(
         safe_policy, detail = guard_quiet_periods(
             pruned_tree, X_obs, predictions, np.where(conf_mask, np.nan, y_arr), blocks, disc_mask,
             station_calibration, local_peak_limit, min_relative_gain, min_block_win_fraction,
-            budget, val_mask, probes & ~disc_mask, uniform_only=uniform_only)
+            budget, val_mask, probes & ~disc_mask, uniform_only=uniform_only,
+            upstream=local["recipes"])
         freeze_review["quiet_review"] = detail
         if safe_policy:
             prior = pruned_tree

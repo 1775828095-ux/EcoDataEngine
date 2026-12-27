@@ -405,6 +405,10 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                             bg[train], pred[train], obs[train], days[train], PEAK_LIMIT)
                         station_calibration.update(live=cid, series=controls[cid], reliable_training_idw=reliable,
                                                paired_training=np.unique(days[train]).size >= 20)
+                        # Fit dates were removed from every eligible panel above.
+                        # Only the fitted coefficients enter the frozen recipe.
+                        station_calibration["direction_fit"] = (
+                            bg[train], pred[train], obs[train], days[train])
                         pm_state["reliable_training_idw"] = reliable
                         if reliable and pm25_local.supported_sources(pm_state):
                             pm_state["support_vs_idw"] = pm25_local.challenge_supported(

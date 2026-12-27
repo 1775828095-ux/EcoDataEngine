@@ -235,11 +235,16 @@ def limit_shift(base, prediction, recipe, live=None):
     if (not np.isfinite(cap) or cap < 0 or np.shape(base) != np.shape(prediction)
             or not np.isfinite([base, prediction]).all()):
         raise ValueError("Invalid PM2.5 quiet limit")
+    if "direction" in recipe and live is None:
+        raise ValueError("Missing contemporaneous PM2.5 support")
     if live is not None:
         share = recipe["share"]
         if (not np.isfinite(share) or not 0 <= share <= 1 or np.shape(live) != np.shape(base)
                 or not np.isfinite(live).all()):
             raise ValueError("Invalid contemporaneous PM2.5 support")
+        if "direction" in recipe:
+            from .pm25_direction import apply as apply_direction
+            return apply_direction(recipe["direction"], base, prediction, live, cap, share)
         evidence = np.sign(prediction-base) * (live-base)
         if recipe.get("conflicts_only"):
             return np.where(evidence > 0, prediction, np.clip(prediction, base-cap, base+cap))
@@ -248,7 +253,7 @@ def limit_shift(base, prediction, recipe, live=None):
 
 
 def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, calibration, peak, margin, wins,
-                        budget, validation, probes, *, uniform_only=False):
+                        budget, validation, probes, *, uniform_only=False, upstream=None):
     """Challenge the selected policy on quiet dates, without reranking the tree."""
     from .dynamic_regime_selection import _discovery_leaves, _policy_predictions
     from .group_optimization import _local_risk
@@ -313,6 +318,35 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
             support = calibration["series"]
             spec.update(parents=[BASE, source, live], share=CORRECTION_SHARE,
                         conflicts_only=bool(conflicts_only))
+        # A pruned tree can also end in one station-wide method.
+        if (tree.condition is None and live and calibration.get("paired_training")
+                and (uniform_only or source == PREFIX + live)):
+            from .pm25_direction import fit as fit_direction, sustained_agreement
+            origin = (upstream or {}).get(source, {})
+            # A direct spatial estimate that already succeeds on every
+            # discovery date needs neither a second fit nor a wider budget.
+            spatial_risk = source == PREFIX + live and np.any(np.abs(current-ref) > np.abs(background-ref))
+            consensus = (origin.get("operation") == "pm25.agreement"
+                         and set(origin["parents"]) == {BASE, PREFIX + live, PREFIX + RATIO})
+            historical = source == PREFIX + RATIO
+            if spatial_risk or consensus or historical:
+                training = calibration.get("direction_fit")
+                donor = calibration["series"][discovery]
+                model = fit_direction(background, donor, ref, dates, training=training)
+                if model is not None:
+                    if consensus:
+                        model["budget"] = "agreement"
+                    elif historical:
+                        # Unchallenged transfers need repeated spatial skill.
+                        # After adverse periods, require persistent directional
+                        # support before relying on the fitted error band alone.
+                        stable = detail["reason"] == "stable"
+                        if stable and calibration.get("reliable_training_idw"):
+                            model["budget"] = "corroborated_ratio"
+                        elif stable or not sustained_agreement(training, background, donor, dates):
+                            model["budget"] = "quiet_history"
+                    support = calibration["series"]
+                    spec.update(parents=[BASE, source, live], share=CORRECTION_SHARE, direction=model)
         candidate = limit_shift(baseline, predictions[source][:], spec, support)
         checks = {}
         detail.setdefault("groups", []).append(dict(leaf=index, adverse_dates=int(affected), checks=checks))
@@ -329,7 +363,7 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
         if not all(v["passed"] for v in checks.values()):
             # Do not retain an unqualified, repeatedly harmful adjustment
             # when even the conservative replacement has insufficient gain.
-            if uniform_only or (weak_leaf and affected >= budget.min_independent_units):
+            if uniform_only or "direction" in spec or (weak_leaf and affected >= budget.min_independent_units):
                 leaf.candidate_id, leaf.reason = BASE, "local_baseline_fallback"
                 changes.append(dict(group=leaf.node_id, leaf=index, original=source, selected=BASE))
             continue

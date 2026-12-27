@@ -171,3 +171,12 @@ def test_expanded_controls_are_a_separate_paired_experiment():
     assert sum(r["product"] == "True" and r["verdict"] == "DYNAMIC_VALIDATED" for r in evaluated) == 2
     rmse = math.sqrt(math.fsum(float(r["delivered"])**2 for r in evaluated) / len(evaluated))
     assert rmse == pytest.approx(4.065296869629263, abs=1.e-10)
+
+
+def test_day_changes_use_delivery_and_separate_wrong_direction_from_overshoot():
+    def row(target, value):
+        return dict(background=4., observed=target, delivered=value, candidate=99.)
+    before = [row(5., 4.), row(5., 5.), row(4., 4.), row(5., 2.), row(5., 2.), row(5., 4.)]
+    after = [row(5., 3.), row(5., 7.), row(4., 3.), row(5., 3.), row(5., 5.), row(5., 4. - 1e-8)]
+    assert audit.day_changes(before, after) == dict(
+        common=1, added=3, removed=1, opposite=1, overshot=1, exact_background=1)
