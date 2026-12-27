@@ -69,6 +69,7 @@ def group_trace(year, site, aqs, report):
     reasons = Counter(g.get("rollback", "pooled") for g in groups if g["reason"] == "local_baseline_fallback")
     tested = Counter(t["reason"] for g in groups for t in g.get("specialist_trials", {}).values())
     guard = report["freeze_review"].get("quiet_review", {})
+    rescue = report["freeze_review"].get("contrast_rescue", {})
     return dict(year=year, site=site, aqs=f"{aqs:09d}", feature=report["initial_partition"]["feature"],
                 merged=len(report["group_optimization"].get("pooled_siblings", [])),
                 development_risk_days=guard.get("adverse_dates"), quiet_action=guard.get("reason"),
@@ -87,6 +88,12 @@ def group_trace(year, site, aqs, report):
                 frozen="|".join(sorted(leaves(report["frozen_tree"]) - background)),
                 confirmation="|".join(sorted(active)),
                 confirmed_methods="|".join(sorted({method(k) for k in active - background})),
+                rescue=rescue.get("result"), rescue_feature=rescue.get("feature"),
+                rescue_limit=rescue.get("limit"),
+                rescue_vetoes="|".join(rescue.get("vetoes", {}).values()),
+                screened_anchors="|".join(k for k,v in report.get("pm25_state", {}).get(
+                    "support_vs_idw", {}).items() if not v),
+                rescue_supported=rescue.get("supported"), rescue_qualified=rescue.get("qualified"),
                 three_way=stage, verdict=report["verdict"],
                 delivery=report.get("group_delivery_status", ""),
                 interval_blocked=bool(report.get("graph_trials_unavailable")))
@@ -147,7 +154,29 @@ def local_trace(frame, report, product, station, folder):
                         idw_impact=int((np.abs(values[-60:]-ablated[-60:]) > 1e-6).sum()), steps="|".join(steps))
 
 
-def run(prior, extra, historical, dest, new=None, reserve_panel=False, trace_local=False):
+def verify_seal(frame, report):
+    """Perturb only the confirmation labels. A verdict may change but the proposal may not."""
+    changed = frame.copy()
+    changed.loc[changed.index[-120:-60], "observed"] = np.linspace(5., 50., 60)
+    original = paired_regimes.evaluate
+    checked = []
+
+    def proposal(item):
+        return (item["frozen_tree"], item["pm25_state"], item["group_optimization"]["recipes"],
+                item["freeze_review"].get("contrast_rescue", {}), item["confirmation_fingerprint"])
+
+    def capture(*args, **kwargs):
+        other, artifact = original(*args, **kwargs)
+        checked.append(proposal(other))
+        return other, artifact
+
+    with patch.object(paired_regimes, "evaluate", capture):
+        evaluate_arm([changed], "auto", "combined")
+    if checked != [proposal(report)]:
+        raise ValueError("Confirmation labels changed the pre-confirmation proposal")
+
+
+def run(prior, extra, historical, dest, new=None, reserve_panel=False, trace_local=False, check_seal=False):
     dest.mkdir(exist_ok=False, parents=True)
     trials, evidence, sources, roster = [], [], {}, []
     original = paired_regimes.evaluate
@@ -178,6 +207,9 @@ def run(prior, extra, historical, dest, new=None, reserve_panel=False, trace_loc
                 _, (result,) = evaluate_arm([frame], "auto", "combined", trace=post)
             report = reports.pop()
             stages.append(group_trace(year, site, frame.attrs["sites"][0][0], report))
+            if check_seal:
+                verify_seal(frame, report)
+                stages[-1]["sealed_check"] = "OK"
             review = report["three_way_confirmation"]
             state = report.get("pm25_state", {})
             if result["candidate"]["severe"] != evidence[-1].severe.sum():
@@ -245,6 +277,7 @@ if __name__ == "__main__":
     cli.add_argument("--new",type=Path)
     cli.add_argument("--reserve-panel",action="store_true")
     cli.add_argument("--trace-local", action="store_true", help="Audit confirmation routes, files and chunk replay")
+    cli.add_argument("--check-seal", action="store_true", help="Check independence from confirmation labels")
     cli.add_argument("--omit", choices=["pool", "anchors", "quiet"], help="Offline main-panel ablation only")
     args = vars(cli.parse_args())
     omit = args.pop("omit")

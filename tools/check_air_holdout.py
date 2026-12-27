@@ -101,7 +101,7 @@ def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False
         paired_days=sum(len(f) for _, _, f, _ in selected))
 
 
-def evaluate(frame, *, difference=False, trace=None):
+def evaluate(frame, *, difference=False, trace=None, site_table=None):
     from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy
     from ecodata.algorithms.group_optimization import materialize
     from ecodata.algorithms.paired_station_search import correction_coefficients
@@ -109,6 +109,9 @@ def evaluate(frame, *, difference=False, trace=None):
     from ecodata.desktop import paired_regimes as paired
 
     variable, unit = frame.attrs.get("pollutant", "PM10"), "ug/m3"
+    if site_table is not None:
+        from downstream.epa_day_support import add_bounds
+        frame = add_bounds(frame, site_table)
     train = frame.iloc[:60]
     front = frame.iloc[:-60]
     held = front.iloc[-60:]
@@ -123,6 +126,8 @@ def evaluate(frame, *, difference=False, trace=None):
                                   attrs=dict(units=unit, physical_variable=variable, temporal_semantics="mean"))
             series.to_dataset(name=variable).to_netcdf(root / path, engine="h5netcdf")
         protocol = dict(train_times=list(train.grid_time), test_times=list(held.grid_time))
+        if site_table is not None:
+            protocol.update(intervals_verified=True, temporal_semantics="mean")
         station = dict(station=frame.station.iloc[0], paired_protocol=protocol,
                        candidate_product=root / "idw.nc", candidate_frozen_before_confirmation=True,
                        best=dict(key="idw", quality=dict(status="PASS")))
@@ -142,6 +147,47 @@ def evaluate(frame, *, difference=False, trace=None):
         bg = frame.background.to_numpy()
         ratio = correction_coefficients(train)[1]
         preds = {"original_background": bg, "idw": frame.idw.to_numpy(), RATIO: bg * ratio}
+        if site_table is not None:
+            from ecodata.algorithms.paired_station_search import predict_partition
+            from ecodata.algorithms.registered_graph import graph_signature
+            if report.get("graph_trials_unavailable"):
+                raise ValueError(report["graph_trials_unavailable"])
+            query = frame[["station", "grid_time", "background", "latitude", "longitude",
+                           "interval_start", "interval_end", "temporal_semantics"]].copy()
+            query = query.iloc[len(train):].reset_index(drop=True)
+            from ecodata.core.exceptions import ValidationError
+            # Distribution-dependent transforms must see exactly the same
+            # application block at replay. Later inputs belong to another call.
+            def predict(graph, block, support):
+                index = pd.MultiIndex.from_frame(block[["station", "grid_time"]])
+                values = predict_partition(graph, train, block.reset_index(drop=True), variable,
+                                           unit, temporal_semantics="mean", nonnegative=True)
+                routes = values.attrs.get("execution_routes", [])
+                if not routes or routes != support["routes"]:
+                    raise ValueError("Replay changed the resolved station graph")
+                return values.reindex(index).to_numpy(float)
+            future_rejected = set()
+            for key, graph in report["candidate_graphs"].items():
+                support = report["graph_support"][key]
+                if (graph_signature(graph) != key or support["added_pairs"]
+                        or support["fit_background_rows"] != len(train)
+                        or support["application_rows"] != len(query) - 60):
+                    raise ValueError("Unexpected graph or supplemental history")
+                earlier = predict(graph, query.iloc[:-60], support)
+                try:
+                    later = predict(graph, query.iloc[-60:], support)
+                except ValidationError as exc:
+                    blocks = {c["id"] for c in (exc.report or {}).get("checks", [])
+                              if c["status"] == "BLOCK"}
+                    if blocks != {"output.nonnegative"}:
+                        raise
+                    # Do not discard a whole station because an unused graph
+                    # failed. Below, explicitly reject any use of this placeholder.
+                    future_rejected.add(key)
+                    later = bg[-60:]
+                preds[key] = np.r_[bg[:len(train)], earlier, later]
+                if not np.isfinite(preds[key]).all() or (preds[key] < 0).any():
+                    raise ValueError("Invalid graph replay on the frozen cohort")
         raw_predictors = dict(preds)
         local = report["group_optimization"]
         if report.get("pm25_state"):
@@ -171,6 +217,29 @@ def evaluate(frame, *, difference=False, trace=None):
                 json.loads(json.dumps(frozen, sort_keys=True)), inputs, raw_predictors, clock)
             np.testing.assert_array_equal(replay, candidate)
             np.testing.assert_array_equal(routes, assignments)
+        uniform_available = True
+        if site_table is not None:
+            review = report["three_way_confirmation"]
+            required = set(assignments[-60:])
+            # The fixed comparator is evaluated independently of the product.
+            # If it is invalid in the future, publish no future score for it.
+            uniform_available = report["global_best_candidate"] not in future_rejected
+            recipes = local["recipes"]
+            while True:
+                parents = {p for k in required if k in recipes for p in recipes[k]["parents"]}
+                if parents <= required:
+                    break
+                required.update(parents)
+            from ecodata.algorithms.pm25_local import PREFIX
+            required.update(state.get(k) for k in ("contrast_source", "live", "verified_idw_source",
+                                                   "spatial_source") if state.get(k))
+            required.add((report.get("pollutant_candidate_contrast") or {}).get("candidate", ""))
+            if future_rejected & {key.removeprefix(PREFIX) for key in required}:
+                raise ValueError("Selected graph failed future nonnegative check")
+            evidence_rejected = len(future_rejected) - int(not uniform_available)
+            for name, values in (("dynamic_regime", candidate), ("global_best", preds[report["global_best_candidate"]])):
+                actual = np.sqrt(np.mean((values[-120:-60] - held.observed.to_numpy())**2))
+                np.testing.assert_allclose(actual, review[name]["RMSE"], rtol=0, atol=1e-10)
         trial = report.get("trial_artifact")
         deployed = bg[:-60]
         if trial or product:
@@ -190,10 +259,15 @@ def evaluate(frame, *, difference=False, trace=None):
         uniform = preds[report["global_best_candidate"]]
         high = frame.disagreement.to_numpy()[-60:] > train.disagreement.quantile(.75)
         err = np.abs(observed[-60:] - bg[-60:])
-        excess = np.abs(observed[-60:] - uniform[-60:]) - err
-        severe = excess > .2 * np.maximum(err, np.sqrt(np.mean(err**2)))
-        assert int(severe.sum()) == future(uniform)["severe"]
-        evidence = {}
+        evidence = {"unused_future_rejected": evidence_rejected} if site_table is not None else {}
+        if uniform_available:
+            excess = np.abs(observed[-60:] - uniform[-60:]) - err
+            severe = excess > .2 * np.maximum(err, np.sqrt(np.mean(err**2)))
+            assert int(severe.sum()) == future(uniform)["severe"]
+            high_severe = int((high & severe).sum())
+        else:
+            evidence["control_unavailable"] = "output.nonnegative"
+            high_severe = None
         if variable == "PM25":
             audit = report.get("batch_review", {})
             root_choice = report.get("frozen_uniform_candidate")
@@ -208,14 +282,14 @@ def evaluate(frame, *, difference=False, trace=None):
                     local_actions="|".join(item["reason"] for item in local["groups"]),
                     frozen=report["frozen_tree"].get("candidate_id"),
                     veto_count=len(report["freeze_review"].get("local_vetoes", [])),
-                    high_days=int(high.sum()), high_severe=int((high & severe).sum()),
+                    high_days=int(high.sum()), high_severe=high_severe,
                     fit_rows=int(report["discovery_fit_rows"]),
                     initial_feature=report["initial_partition"]["feature"],
                     change_gate=report.get("group_delivery_status", "not_released"),
                     origin=report["rule_origin"], verdict=report["verdict"], repaired=local["local_repair"],
                     trial=bool(trial), product=bool(product),
                     base=future(bg), idw=future(preds["idw"]), candidate=future(candidate),
-                    uniform=future(uniform),
+                    uniform=future(uniform) if uniform_available else None,
                     confirmation=score(observed[-120:-60], bg[-120:-60], deployed[-60:]),
                     default_rule=future(candidate if product else bg))
 

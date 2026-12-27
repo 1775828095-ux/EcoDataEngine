@@ -170,7 +170,12 @@ def training_guard(background, observed, days, limit):
 def supported_sources(state):
     if not state.get("persistent_direction") or not state.get("verified_idw_source"):
         return []
-    return [SUPPORTED_IDW] + ([SUPPORTED_RATIO] if state.get("use_live_ratio") else [])
+    choices = [SUPPORTED_IDW] + ([SUPPORTED_RATIO] if state.get("use_live_ratio") else [])
+    # Older frozen products have no cross-fit evidence. Replay exactly their
+    # original candidate set; only new fits run the challenge below.
+    if "support_vs_idw" not in state:
+        return choices
+    return [k for k in choices if state["support_vs_idw"].get(k) is True]
 
 
 def extend_supported(state, predictions):
@@ -184,10 +189,44 @@ def extend_supported(state, predictions):
         raise ValueError("Invalid directional PM2.5 sources")
     x = np.asarray(predictions[BASE], float)
     delta = direction * (predictions[state["verified_idw_source"]] - x)
-    predictions[SUPPORTED_IDW] = x + direction * np.clip(delta, 0., cap)
+    if SUPPORTED_IDW in sources:
+        predictions[SUPPORTED_IDW] = x + direction * np.clip(delta, 0., cap)
     if SUPPORTED_RATIO in sources:
         ratio = predictions[RATIO]
         predictions[SUPPORTED_RATIO] = np.where((delta > 0) & (direction*(ratio-x) > 0), ratio, x)
+
+
+def challenge_supported(state, background, live, observed, days, peak_limit):
+    """Require incremental skill when the donor is already reliable on training dates.
+
+    Fit each directional adjustment on the other half of the training dates.
+    Do not score its ratio or shift budget on the rows that estimated them.
+    This only screens the two stronger adjustments, never the ordinary pool.
+    """
+    base, donor, truth = (np.asarray(a, float) for a in (background, live, observed))
+    days = np.asarray(days)
+    if base.ndim != 1 or any(a.shape != base.shape for a in (donor, truth, days)):
+        raise ValueError("Unaligned PM2.5 training support")
+    dates = np.unique(days)
+    candidates = {k: np.full_like(base, np.nan) for k in supported_sources(state)}
+    if len(dates) < 20 or not np.isfinite([base, donor, truth]).all():
+        return {k: False for k in candidates}
+    for part in np.array_split(dates, 2):
+        held = np.isin(days, part)
+        fit = ~held
+        fold = training_guard(base[fit], truth[fit], days[fit], peak_limit)
+        total = base[fit].sum()
+        fold.update(verified_idw_source=state["verified_idw_source"],
+                    use_live_ratio=bool(SUPPORTED_RATIO in candidates and total > 0))
+        preds = {BASE: base[held], fold["verified_idw_source"]: donor[held]}
+        if fold["use_live_ratio"]:
+            preds[RATIO] = base[held] * (truth[fit].sum() / total)
+        extend_supported(fold, preds)
+        for key, values in candidates.items():
+            if key in preds:
+                values[held] = preds[key]
+    return {key: bool(spatial_evidence(donor, values, truth, days, peak_limit))
+            for key, values in candidates.items()}
 
 
 def limit_shift(base, prediction, recipe, live=None):

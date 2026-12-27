@@ -76,13 +76,31 @@ def match(data, roster, year, site):
 
 def run(prior,extra,historical,earlier,dest, *, years_back=0):
     from pm25_days7 import diagnostic
-    from pm25_replay6 import evaluate_arm
+    from unittest.mock import patch
+    from pm25_replay6 import evaluate_arm, paired_regimes
+    from pm25_replay8 import group_trace, local_trace
+
+    original = paired_regimes.evaluate
+    stages, receipts = [], []
+
+    def capture(*args, **kwargs):
+        report, artifact = original(*args, **kwargs)
+        stage = group_trace(year, site, target, report)
+        stages.append(stage)
+        scores = report["three_way_confirmation"]
+        record.update(review_global=scores["global_best"]["RMSE"], review_fixed=scores["fixed_stratum"]["RMSE"],
+                      review_dynamic=scores["dynamic_regime"]["RMSE"], key=report["confirmation_fingerprint"],
+                      confirmed_methods=stage["confirmed_methods"])
+        _, receipt = local_trace(frame, report, artifact, args[1], args[3])
+        if receipt:
+            receipts.append(receipt)
+        return report, artifact
     dest.mkdir(parents=True,exist_ok=False)
     roster = pd.concat([pd.read_csv(ROOT/panel/"roster.csv").assign(panel=panel)
                         for panel in ("known","reserve")],ignore_index=True)
-    if years_back not in (0, 1, 2, 3, 4):
+    if years_back not in range(7):
         raise ValueError("Only predefined retrospective windows are allowed")
-    # Retrospective stress tests use the same triples one to four years earlier.
+    # Retrospective stress tests use the same triples one to six years earlier.
     # No date in that period overlaps either original evaluation window
     # for the same triple. Never search for a year yielding a better score.
     if years_back:
@@ -115,7 +133,8 @@ def run(prior,extra,historical,earlier,dest, *, years_back=0):
                     table["product"] = bool(delivered)
                     day_tables.append(table)
 
-                _, (result,) = evaluate_arm([frame],"auto","combined",trace=post)
+                with patch.object(paired_regimes, "evaluate", capture):
+                    _, (result,) = evaluate_arm([frame],"auto","combined",trace=post)
                 record.update(days=len(frame), last_fit=frame.grid_time.iloc[59].date(),
                               confirm=frame.grid_time.iloc[-120].date(), first_test=frame.grid_time.iloc[-60].date(),
                               last_test=frame.grid_time.iloc[-1].date(),verdict=result["verdict"],
@@ -124,6 +143,11 @@ def run(prior,extra,historical,earlier,dest, *, years_back=0):
         previous = current
     if len(sites)!=126:
         raise ValueError("Incomplete roster")
+    if len(stages) != len(day_tables):
+        raise ValueError("Missing frozen policy records")
+    pd.DataFrame(stages).to_csv(dest/"stages.csv", index=False, lineterminator="\n")
+    if receipts:
+        pd.DataFrame(receipts).to_csv(dest/"readback.csv", index=False, lineterminator="\n")
     pd.DataFrame(sites).to_csv(dest/"sites.csv",index=False,lineterminator="\n")
     pd.concat(day_tables).to_csv(dest/"daily.csv",index=False,lineterminator="\n")
 
@@ -132,6 +156,6 @@ if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     for name in ("prior","extra","historical","earlier","dest"):
         cli.add_argument(name,type=Path)
-    cli.add_argument("--years-back", type=int, choices=(0, 1, 2, 3, 4), default=0,
+    cli.add_argument("--years-back", type=int, choices=range(7), default=0,
                      help="Shift every fixed triple back by the same number of years")
     run(**vars(cli.parse_args()))

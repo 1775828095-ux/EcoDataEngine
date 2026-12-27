@@ -1725,6 +1725,36 @@ def run_dynamic_regime_workflow(
                     freeze_review.pop("verified_root")
                 else:
                     freeze_review["verified_root"] = pruned_tree.candidate_id
+    if (station_search and station_calibration and station_calibration.get("live")
+            and station_calibration.get("paired_training") and diagnostic.any()
+            and independent_groups and not respect_explicit_leaves):
+        from .pm25_fallback import contrast_rescue
+        # Do not replace any surviving route, even an infrequent one.
+        exposed = disc_mask | probes | val_mask | diagnostic
+        if all(leaf.candidate_id == base for leaf, _ in _discovery_leaves(pruned_tree, X_obs, exposed)):
+            pool = {**predictions, **(station_repairs or {}), **(station_specialists or {})}
+            log = dict(source=station_calibration["live"])
+            freeze_review["contrast_rescue"] = log
+            proposed = contrast_rescue(
+                X_obs, pool, station_calibration, np.where(exposed, y_arr, np.nan),
+                blocks, disc_mask, probes & ~disc_mask, val_mask, diagnostic, budget,
+                min_relative_gain, min_block_win_fraction, local_peak_limit, station_audit,
+                max_boundary_jump_ratio, log)
+            if proposed is not None:
+                tree, X_obs, changes, recipes = proposed
+                from .group_optimization import materialize
+                if recipes.keys() & (pool.keys() | local["recipes"].keys()):
+                    raise ValueError("Ambiguous regional adjustment")
+                for spec in recipes.values():
+                    source = spec["parents"][1]
+                    supplied_predictions[source] = pool[source]
+                materialize(pool, recipes, recipes)
+                local["recipes"].update(recipes)
+                repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
+                                     original_tree=pruned_tree.model_dump(), changes=changes,
+                                     original_fingerprint=conf_fp, previous=repair_report)
+                freeze_review.pop("verified_root", None)
+                pruned_tree, predictions = tree, pool
     if station_search:
         freeze_review["diagnostic_dates"] = [str(x) for x in np.unique(blocks[diagnostic])]
     # If only one non-baseline algorithm reaches confirmation, unobserved

@@ -272,6 +272,12 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             if "temporal_semantics" in rows:
                 columns.append("temporal_semantics")
         query = rows.set_index("grid_time").loc[clock].rename_axis("grid_time").reset_index()[columns]
+        # Some particulate files also contain the fitting prefix. A graph
+        # may forecast only the later application dates, never the fit rows.
+        prefix = (clock.isin(training.grid_time) if pm_state is not None
+                  else np.zeros(len(clock), dtype=bool))
+        if prefix.any():
+            query = query.loc[~prefix].reset_index(drop=True)
         keys = pd.MultiIndex.from_frame(query[["station", "grid_time"]])
         seeds = list(station_seeds(positive))
         def execute(key, graph):
@@ -291,7 +297,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 raise ValueError("Training overlaps validation or confirmation dates")
             series = predict_partition(graph, fit, query, variable, request["unit"],
                                        temporal_semantics=semantics, nonnegative=positive)
-            values = series.reindex(keys).to_numpy(float)
+            values = np.asarray(bg, dtype=float).copy()
+            values[~prefix] = series.reindex(keys).to_numpy(float)
             if not np.isfinite(values).all() or (positive and np.any(values < 0)):
                 raise ValueError("Incomplete or physically invalid station graph output")
             if key in predictions and not np.array_equal(predictions[key], values):
@@ -300,6 +307,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
             predictions[key] = values
             descriptions[key] = [n["algorithm"] for n in graph["nodes"]]
             graph_support[key] = dict(training_pairs=len(fit), added_pairs=len(added),
+                                      fit_background_rows=int(prefix.sum()), application_rows=len(query),
                                       routes=series.attrs.get("execution_routes", []))
             if pm_state is not None and pm_state.get("calibration_version") == 2:
                 pm_roles[key] = pm25_local.registered_role(key, graph, graph_support[key]["routes"])
@@ -398,6 +406,9 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                         station_calibration.update(live=cid, series=controls[cid], reliable_training_idw=reliable,
                                                paired_training=np.unique(days[train]).size >= 20)
                         pm_state["reliable_training_idw"] = reliable
+                        if reliable and pm25_local.supported_sources(pm_state):
+                            pm_state["support_vs_idw"] = pm25_local.challenge_supported(
+                                pm_state, bg[train], pred[train], obs[train], days[train], PEAK_LIMIT)
 
             params = pm25_local.fit_repair_sources(training.background, training.observed, offset)
             pm_state["repair_sources"] = {k: v for k, v in params.items() if k not in pm_state["parents"]}
