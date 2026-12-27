@@ -1250,6 +1250,7 @@ def run_dynamic_regime_workflow(
     local_peak_limit: float | None = None,
     station_controls=None,
     station_repairs=None,
+    station_specialists=None,
     station_audit=None,
     protect_station_groups: bool = False,
     rain_local_search: dict[str, float] | None = None,
@@ -1438,7 +1439,8 @@ def run_dynamic_regime_workflow(
                                         disc_mask,val_mask,base,budget,min_relative_gain,min_block_win_fraction,
                                         peak_limit=local_peak_limit, rain_local_search=rain_local_search,
                                         discovery_probes=probes & ~disc_mask, graph_trials=graph_trials,
-                                        protect_station_groups=protect_station_groups)
+                                        protect_station_groups=protect_station_groups,
+                                        station_specialists=station_specialists)
             for entry in local["groups"]:
                 for key in entry.get("trial_keys", ()):
                     supplied_predictions[key] = predictions[key]
@@ -1636,7 +1638,8 @@ def run_dynamic_regime_workflow(
         from .pm25_local import repair_groups, moderate_shift, correction_guard
         alternatives, new_recipes = dict(predictions), {}
         if station_repairs:
-            if set(alternatives).intersection(station_repairs):
+            if any(k not in (station_specialists or {}) or alternatives[k] is not station_repairs[k]
+                   for k in alternatives.keys() & station_repairs.keys()):
                 raise ValueError("Duplicate station repair source")
             alternatives.update(station_repairs)
         visible = np.where(conf_mask, np.nan, y_arr)

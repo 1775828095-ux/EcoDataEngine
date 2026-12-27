@@ -68,7 +68,7 @@ def _pm_replay_inputs(report, features, predictions, clock):
             restored["abs_diff"] = np.abs(np.asarray(raw[contrast["candidate"]], float) - raw[base])
     except KeyError as exc:
         raise ValueError("Missing PM2.5 prediction or calibration field") from exc
-    for name in ("pm25_source_delta", "abs_diff"):
+    for name in ("pm25_source_delta", "pm25_source_gap", "abs_diff"):
         if name in features and not np.array_equal(restored[name], features[name]):
             raise ValueError(f"Inconsistent PM2.5 replay feature: {name}")
     # JSON key order is not the dependency order of nested blends.
@@ -234,6 +234,9 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         # Cross-season review did not establish a deployment benefit.
         # Studies opt in before fitting. Do not choose a version from final scores.
         policy = request.get("pm25_local_policy", "stable")
+        quiet_ceiling = policy == "quiet_ceiling"
+        if quiet_ceiling:
+            policy = "stable"
         pm_state = pm25_local.fit(training.background, training.observed, training_days, policy=policy)
         if pm_state is not None and policy != "stable":
             pm_roles[cid] = ("idw" if cid == "idw" else
@@ -349,6 +352,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     scored = {k: v[eligible] for k, v in predictions.items()}
     controls = None
     repair_sources = {}
+    early_recipes = {}
     if pm_state is not None:
         if any(np.any(v < 0) or not np.isfinite(v).all() for v in predictions.values()):
             pm_state = None
@@ -368,6 +372,16 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                         break
                 if pm_state.get("live") != cid:
                     pm_state["contrast_source"] = cid
+            from ecodata.algorithms.environment_features import is_pm25
+            if policy == "stable" and is_pm25(variable) and request.get("initial_classification") is None:
+                # Recurrent features available on the application date. Their
+                # presence does not certify the source as a spatial estimator.
+                pm_state.update(contrast_source=cid, local_specialists=True)
+                if quiet_ceiling:
+                    # Separate sensitivity study. Keep the original correction
+                    # scale in production, including on existing guarded methods.
+                    pm_state["correction_cap"] = pm25_local.CORRECTION_SHARE * pm25_local.quiet_scale(
+                        training.background, training.observed, training_days, pm_state["scale"])
             params = pm25_local.fit_repair_sources(training.background, training.observed, offset)
             pm_state["repair_sources"] = {k: v for k, v in params.items() if k not in pm_state["parents"]}
             if str(variable).strip().casefold() == "pm10":
@@ -403,6 +417,20 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 guarded = pm25_local.PREFIX + key
                 descriptions[guarded] = ["颗粒物稳健局部订正", descriptions[key]]
                 scored[guarded] = predictions[guarded][eligible]
+            if pm_state.get("local_specialists"):
+                # These fits already exist before discovery. Score them in every
+                # leaf, not just as a last resort after a risk veto. Do not add
+                # them to the raw uniform/fixed benchmarks or fit on a held day.
+                from ecodata.algorithms.group_optimization import materialize
+                early_recipes = pm25_local.specialist_recipes(pm_state)
+                if predictions.keys() & early_recipes.keys():
+                    raise ValueError("Ambiguous PM2.5 specialist identifier")
+                materialize(predictions, early_recipes, early_recipes)
+                for key in repair_sources:
+                    descriptions[key] = [pm25_local.METHOD, key.removeprefix(pm25_local.PREFIX)]
+                for key, recipe in early_recipes.items():
+                    repair_sources[key] = predictions[key][eligible]
+                    descriptions[key] = recipe
     # The desktop mutation search also evaluates the same test dates. A
     # failed confirmation must not unlock a second chance on these dates.
     route = None
@@ -418,7 +446,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         features.loc[eligible].reset_index(drop=True), scored, obs[eligible], days[eligible],
         confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
-        candidate_descriptions={k:descriptions[k] for k in scored},
+        candidate_descriptions={k:descriptions[k] for k in (*scored, *repair_sources) if k in descriptions},
         station_controls=controls, station_repairs=repair_sources,
         initial_classification=request.get("initial_classification"),
         rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
@@ -427,6 +455,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     if pm_state is not None:
         report["pm25_state"] = pm_state
+        if early_recipes and report.get("specialist_screen", {}).get("consensus_available"):
+            local = report["group_optimization"]
+            if early_recipes.keys() & local["recipes"].keys():
+                raise ValueError("Duplicate PM2.5 recipe")
+            local["recipes"] = {**early_recipes, **local["recipes"]}
     if rain_state is not None:
         report["rain_regime_state"] = rain_state
     if contrast:

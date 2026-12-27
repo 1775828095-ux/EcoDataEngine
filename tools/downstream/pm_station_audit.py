@@ -75,7 +75,7 @@ def pm10_replay(archives, out):
     pd.DataFrame(records).to_csv(out / "checked10.csv", index=False)
 
 
-def station_summary(out):
+def station_summary(out, *, pm25_only=False):
     """One row per station/window. The 60 future days never participate in the verdict."""
     records = []
     for panel, folder, size in (("known", "pm25main", 104), ("reserve", "pm25reserve", 22),
@@ -121,6 +121,8 @@ def station_summary(out):
                 global_rmse=row.get("review_global"), fixed_rmse=row.get("review_fixed"),
                 tree_rmse=row.get("review_dynamic"), confirmation_key=row.get("key")))
     pd.DataFrame(records).to_csv(out / "pm25.csv", index=False, lineterminator="\n")
+    if pm25_only:
+        return
     data = pd.read_csv(out / "checked10.csv")
     assert data.groupby(data.year >= 2019).size().to_dict() == {False: 48, True: 63}
     assert not data.duplicated(["year", "aqs"]).any()
@@ -132,8 +134,10 @@ def station_summary(out):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out", type=Path, help="Contains pm25main, pm25reserve and pm25mid replay folders")
-    cli.add_argument("--pm10", nargs="+", type=Path, help="Archive directories; omit to reuse checked10.csv")
+    choice = cli.add_mutually_exclusive_group()
+    choice.add_argument("--pm25-only", action="store_true", help="Check the PM2.5 panels without PM10 archives")
+    choice.add_argument("--pm10", nargs="+", type=Path, help="Archive directories; omit to reuse checked10.csv")
     args = cli.parse_args()
     if args.pm10:
         pm10_replay(args.pm10, args.out)
-    station_summary(args.out)
+    station_summary(args.out, pm25_only=args.pm25_only)

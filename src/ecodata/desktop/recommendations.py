@@ -1845,6 +1845,10 @@ def recommend_regime_plan(
     pm_panel = (station_controls is not None and task_id == "paired_fusion" and refine_groups
                 and is_pm25(variable) and "pm25_source_delta" in obs_cols
                 and initial_classification is None and not respect_explicit_leaves)
+    specialists = pm_panel and "pm25_source_gap" in obs_cols and bool(station_repairs)
+    had_abs_diff = "abs_diff" in obs_cols
+    if specialists and had_abs_diff:
+        obs_cols.remove("abs_diff")  # Same absolute contrast; do not double its weight.
     if pm_panel and "month" in obs_cols:
         # A single seasonal traversal supplies no repeated calendar regimes.
         months = X_obs.loc[discover, "month"]
@@ -1870,6 +1874,35 @@ def recommend_regime_plan(
         predictions = dict(predictions)
         feedback = development_feedback(X_obs[obs_cols], predictions, y_true, base, sample, budget, graph_trials)
         candidate_ids = list(predictions)
+    screen = None
+    leaf_offers = None
+    if specialists:
+        from ecodata.algorithms.pm25_local import propose_split, PREFIX
+        from .paired_risk import PEAK_LIMIT
+        # Challenge the original policy on the discovery panel only. Without
+        # evidence for a repeatable split, a new fit must not silently replace
+        # the entire station. Retain its historical fits for local repairs.
+        if predictions.keys() & (station_repairs or {}).keys():
+            raise ValueError("Duplicate PM2.5 specialist")
+        expanded = {**predictions, **(station_repairs or {})}
+        screen = {"promoted": False, "rows": len(sample)}
+        proposed_split = propose_split(
+            X_obs[obs_cols].iloc[sample], {k: np.asarray(v)[sample] for k, v in expanded.items()},
+            np.asarray(y_true)[sample], blocks[sample], budget,
+            gates=(min_relative_gain, min_block_win_fraction, PEAK_LIMIT), diagnostics=screen)
+        if proposed_split is not None:
+            predictions = expanded
+            candidate_ids = list(predictions)
+            station_repairs = None
+            screen["promoted"] = True
+        else:
+            leaf_offers = station_repairs
+            station_repairs = {k: v for k, v in (station_repairs or {}).items() if k.startswith(PREFIX)}
+            obs_cols.remove("pm25_source_gap")
+            obs_cols.remove("pm25_source_delta")
+            if had_abs_diff:
+                obs_cols.append("abs_diff")
+        candidate_descriptions = {k:v for k,v in (candidate_descriptions or {}).items() if k in predictions}
     summaries = summarize_observable_features(X_obs[obs_cols].iloc[profile])
     if refine_groups and (len(predictions) < 2 or
             any(not np.isfinite(np.asarray(p)).all() for p in predictions.values()
@@ -1898,6 +1931,8 @@ def recommend_regime_plan(
     repair_attempted = False
 
     def _repeatable_split():
+        if specialists:
+            return RegimeNode(**proposed_split) if proposed_split is not None else None
         # Keep the exact same discovery rows for offline and failed online
         # partitioning. Never use the final block to rescue a proposal.
         from ecodata.algorithms.pm25_local import propose_split
@@ -2091,7 +2126,7 @@ def recommend_regime_plan(
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
         protect_station_groups=task_id == "paired_fusion" and is_particulate(variable),
-        station_controls=station_controls, station_repairs=station_repairs,
+        station_controls=station_controls, station_repairs=station_repairs, station_specialists=leaf_offers,
         station_audit=(audit_station if allow_verified_root and review_unit is not None
                        and confirmation_mask is not None and task_id == "paired_fusion"
                        and is_particulate(variable) and station_controls is not None else None),
@@ -2100,6 +2135,9 @@ def recommend_regime_plan(
         rain_allocation_state=allocation_state,
         graph_trials=graph_trials,
     )
+    if screen is not None:
+        screen["consensus_available"] = "pm25.spatial_consensus" in predictions
+        report["specialist_screen"] = screen
     if graph_trials is not None:
         receipts.extend(graph_trials.receipts)
         report.update(group_recommendation_calls=graph_trials.calls, development_feedback=feedback)

@@ -205,18 +205,19 @@ def rain_uniform_candidate(preds, keys, truth, blocks, discovery, validation, pr
 
 def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction,
              *, peak_limit=None, rain_local_search=None, discovery_probes=None, graph_trials=None,
-             protect_station_groups=False):
+             protect_station_groups=False, station_specialists=None):
     """Production always uses the complete repair, followed by the release checks."""
     return _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget,
                      margin, win_fraction, peak_limit=peak_limit, substitute=True, allow_rollback=True,
                      rain_local_search=rain_local_search, discovery_probes=discovery_probes,
-                     graph_trials=graph_trials, protect_station_groups=protect_station_groups)
+                     graph_trials=graph_trials, protect_station_groups=protect_station_groups,
+                     station_specialists=station_specialists)
 
 
 def _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin,
               win_fraction, *, peak_limit, substitute, allow_rollback,
               rain_local_search=None, discovery_probes=None, graph_trials=None, bounded_pollutant=False,
-              protect_station_groups=False):
+              protect_station_groups=False, station_specialists=None):
     """Private switches isolate repair actions in offline comparisons only."""
     from .dynamic_regime_selection import evaluate_condition, _best_candidate_on_mask, _policy_predictions
     original = list(preds)
@@ -303,6 +304,43 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                                  if k in request}
             trial_logs[index].update(trial_compared=request["compared"], trial_regressions=request["failures"])
 
+    if station_guard and station_specialists:
+        # A rejected whole-station partition need not disqualify a method
+        # inside a different, supported leaf. Plan these offers before any
+        # validation scores, leaving the original global candidate unchanged.
+        from .dynamic_regime_selection import _discovery_leaves
+        if preds.keys() & station_specialists.keys():
+            raise ValueError("Duplicate station specialist")
+        for key, values in station_specialists.items():
+            if np.shape(values) != truth.shape or not np.isfinite(values).all():
+                raise ValueError("Station specialist must cover the same finite cohort")
+        for index, (_, scope) in enumerate(_discovery_leaves(tree, features, discovery | validation | probes)):
+            train = discovery & scope
+            if not supported(train) or not supported(validation & scope):
+                continue
+            current, _ = _best_candidate_on_mask(preds, truth, train, original, baseline_id=base)
+            dates = np.unique(blocks[train])
+            if len(dates) < 2 * budget.min_independent_units:
+                continue
+            halves = [train & np.isin(blocks, part) for part in np.array_split(dates, 2)]
+            screen = train | (scope & probes)
+            log = trial_logs.setdefault(index, {}).setdefault("specialist_trials", {})
+            for key, values in station_specialists.items():
+                detail = log[key] = {}
+                passed = improves(values[train], preds[current][train], train, detail)
+                detail["discovery_rmse"] = detail.pop("validation_rmse")
+                if not passed:
+                    detail["reason"] = "no_discovery_gain"
+                elif any(np.mean((values[m]-truth[m])**2) >= np.mean((preds[current][m]-truth[m])**2)
+                         for m in halves):
+                    detail["reason"] = "not_repeatable"
+                elif not risk_on(values[screen], screen)["safe"]:
+                    detail["reason"] = "local_risk"
+                else:
+                    detail["reason"] = "eligible"
+                    preds[key] = values
+                    trial_keys.setdefault(index, []).append(key)
+
     def visit(node, train, val, extra):
         if node.condition is not None:
             left = evaluate_condition(features,node.condition)
@@ -311,8 +349,8 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 right=visit(node.right, train & ~left, val & ~left, extra & ~left)))
         entry = dict(group=node.node_id, discovery=int(train.sum()), validation=int(val.sum()),
                      fallback=global_id, rounds=[], initial=node.candidate_id)
-        if len(trials) in trial_keys:
-            entry.update(trial_logs[len(trials)], trial_keys=trial_keys[len(trials)])
+        if len(trials) in trial_logs:
+            entry.update(trial_logs[len(trials)], trial_keys=trial_keys.get(len(trials), []))
 
         def choose(key, reason):
             entry.update(selected=key, reason=reason)

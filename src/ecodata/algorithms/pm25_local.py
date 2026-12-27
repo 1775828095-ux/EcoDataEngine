@@ -5,6 +5,7 @@ import numpy as np
 BASE = "original_background"
 PREFIX = "pm25.robust/"
 METHOD = "pm25.robust"
+CORRECTION_SHARE = .15
 RATIO = "bias.prior_series_ratio"
 SPATIAL_CLIP = PREFIX + "spatial_clip"
 
@@ -123,6 +124,19 @@ def fit(background, observed, days, *, policy='repeatable'):
     return state
 
 
+def quiet_scale(background, observed, days, scale):
+    """Estimate a quiet-period error scale from complete training dates only."""
+    x, y = np.asarray(background, float), np.asarray(observed, float)
+    _, group = np.unique(days, return_inverse=True)
+    mse = np.bincount(group, weights=(x-y)**2) / np.bincount(group)
+    if len(mse) < 7:
+        return scale
+    # The same seven-date horizon used for the later shift audit. Equal day
+    # weights prevent a densely observed date from setting the correction cap.
+    windows = np.lib.stride_tricks.sliding_window_view(mse, 7)
+    return min(scale, float(np.quantile(np.sqrt(windows.mean(axis=1)), .25)))
+
+
 def apply(state, background, alternate):
     """Use no target, future-window statistic or sample-dependent normalisation."""
     x, alt = np.asarray(background, float), np.asarray(alternate, float)
@@ -143,10 +157,12 @@ def apply(state, background, alternate):
         raise ValueError("Invalid typical error scale")
     if typical <= 1.e-6:
         return x.copy()
-    cap = .15 * typical * (1. - .5 * band)
+    cap = CORRECTION_SHARE * typical * (1. - .5 * band)
     magnitude = cap * np.tanh(np.abs(gap) / cap) / np.maximum(1., np.abs(gap) / scale)
     # Limit corrections to the typical training error budget even on high-variance series.
     if "correction_cap" in state:
+        if not np.isfinite(state["correction_cap"]) or state["correction_cap"] < 0:
+            raise ValueError("Invalid PM correction cap")
         magnitude = np.minimum(magnitude, state["correction_cap"])
     return x + np.copysign(np.minimum(magnitude, np.abs(gap)), gap)
 
@@ -556,9 +572,24 @@ def add_features(state, features, predictions):
                 or not np.isfinite([source, background]).all()):
             raise ValueError("Misaligned PM2.5 predictor")
         features["pm25_source_delta"] = source - background
+        if state.get("local_specialists"):
+            features["pm25_source_gap"] = np.abs(source - background)
 
 
-def propose_split(panel, predictions, observed, blocks, budget):
+def specialist_recipes(state):
+    """A live spatial neighbour can corroborate a frozen historical adjustment."""
+    live = state.get("verified_idw_source")
+    if not live or not state.get("local_specialists"):
+        return {}
+    history = state["repair_sources"]
+    calibration = "source_affine" if "source_affine" in history else "station.bias.holdout"
+    if calibration not in history:
+        return {}
+    return {"pm25.spatial_consensus": dict(operation="pm25.agreement",
+            parents=[BASE, PREFIX + live, PREFIX + calibration])}
+
+
+def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, diagnostics=None):
     """Compare simple cuts only within discovery. A one-period win cannot pick a cut."""
     if budget.max_depth < 1 or BASE not in predictions or len(predictions) < 2:
         return None
@@ -572,9 +603,17 @@ def propose_split(panel, predictions, observed, blocks, budget):
         return None
     global_idx = int(errors.mean(axis=1).argmin())
     winner, best = None, 0.
+    if gates is not None:
+        from .group_optimization import _improves, _local_risk
+        margin, win_fraction, limit = gates
+        baseline = np.asarray(predictions[BASE])
+        uniform = np.asarray(predictions[keys[global_idx]])
+        if diagnostics is None:
+            diagnostics = {}
+        diagnostics.update(screened=list(keys), cuts=0, repeatable=0, supported=0)
     # The deployed source contrast and concentrations recur across seasons.
     # Never consult features or outcomes from the confirmation period.
-    for name in ("pm25_source_delta", "background", "temporal_change"):
+    for name in ("pm25_source_delta", "pm25_source_gap", "background", "temporal_change"):
         if name not in panel:
             continue
         values = np.asarray(panel[name], float)
@@ -590,6 +629,8 @@ def propose_split(panel, predictions, observed, blocks, budget):
                     np.unique(blocks[side & half]).size < budget.min_independent_units
                     for half in panels) for side in sides):
                 continue
+            if gates is not None:
+                diagnostics["cuts"] += 1
             ids = [int(errors[:,side].mean(axis=1).argmin()) for side in sides]
             if ids[0] == ids[1]:
                 continue
@@ -599,6 +640,20 @@ def propose_split(panel, predictions, observed, blocks, budget):
             if any(errors[k,side & half].mean() >= errors[other,side & half].mean()
                    for k,other,side in zip(ids, reversed(ids), sides) for half in panels):
                 continue
+            if gates is not None:
+                # A small lead can disappear at the first local comparison.
+                # Screen the proposed policy on discovery with the real margin,
+                # block and peak checks. This is not an acceptance decision.
+                diagnostics["repeatable"] += 1
+                values = np.where(left, predictions[keys[ids[0]]], predictions[keys[ids[1]]])
+                if any((k != global_idx and not _improves(
+                        values[side], uniform[side], observed[side], blocks[side], margin, win_fraction, {}))
+                       or not _local_risk(values[side], baseline[side], observed[side], blocks[side], limit)["safe"]
+                       for k, side in zip(ids, sides)):
+                    continue
+                if not _improves(values, uniform, observed, blocks, margin, win_fraction, {}):
+                    continue
+                diagnostics["supported"] += 1
             score = min(float(np.mean((errors[global_idx]-routed)[half])) for half in panels)
             if score > best:
                 best = score

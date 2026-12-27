@@ -157,7 +157,8 @@ def evaluate(frame, *, difference=False, trace=None):
             assert report["pollutant_candidate_contrast"]["feature"] == "abs_diff"
         assert "pollutant_level" in features
         candidate, assignments = apply_frozen_policy(report["frozen_tree"], features, preds)
-        if (report.get("pm25_state") or {}).get("calibration_version") == 2:
+        state = report.get("pm25_state") or {}
+        if state.get("calibration_version") == 2 or state.get("local_specialists"):
             # Also exercise the public replay path with only source values
             # and a sorted JSON round trip. No held-out measurements are passed.
             import json
@@ -165,7 +166,7 @@ def evaluate(frame, *, difference=False, trace=None):
                       "pollutant_candidate_contrast") if k in report}
             frozen["group_optimization"] = {"recipes": local["recipes"]}
             clock = pd.DatetimeIndex(frame.grid_time)
-            inputs = features.drop(columns=["pm25_source_delta", "abs_diff"], errors="ignore")
+            inputs = features.drop(columns=["pm25_source_delta", "pm25_source_gap", "abs_diff"], errors="ignore")
             replay, routes = paired.apply_delivery_policy(
                 json.loads(json.dumps(frozen, sort_keys=True)), inputs, raw_predictors, clock)
             np.testing.assert_array_equal(replay, candidate)

@@ -34,11 +34,60 @@ def reserve(prior, extra, historical):
         yield year, frames, info
 
 
+def group_trace(year, site, aqs, report):
+    """Trace attrition without treating an ID in a tree as an actual delivery."""
+    from collections import Counter
+
+    def leaves(node):
+        if not node.get("condition"):
+            return {node["candidate_id"]}
+        return leaves(node["left"]) | leaves(node["right"])
+
+    recipes = report["group_optimization"].get("recipes", {})
+
+    def method(key):
+        # Distinct leaf IDs and blend coefficients do not imply different
+        # algorithms. Compare transformations and their source methods.
+        spec = recipes.get(key)
+        if spec is None:
+            return key.removeprefix("pm25.robust/")
+        parents = sorted(method(p) for p in spec["parents"])
+        return spec["operation"] + "(" + ",".join(parents) + ")"
+
+    screen = report.get("specialist_screen", {})
+    groups = report["group_optimization"]["groups"]
+    chosen = {g["selected"] for g in groups}
+    active = set(report["active_candidates_on_confirmation"])
+    background = {"original_background"}
+    stage = report["three_way_verdict"]
+    reasons = Counter(g.get("rollback", "pooled") for g in groups if g["reason"] == "local_baseline_fallback")
+    tested = Counter(t["reason"] for g in groups for t in g.get("specialist_trials", {}).values())
+    return dict(year=year, site=site, aqs=f"{aqs:09d}", feature=report["initial_partition"]["feature"],
+                leaf_tested=sum(tested.values()), leaf_eligible=tested["eligible"],
+                leaf_no_gain=tested["no_discovery_gain"], leaf_inconsistent=tested["not_repeatable"],
+                leaf_risk=tested["local_risk"],
+                screened=len(screen.get("screened", [])), proposed=screen.get("cuts", 0),
+                repeatable=screen.get("repeatable", 0), supported=screen.get("supported", 0),
+                promoted=screen.get("promoted", False), groups=len(groups),
+                insufficient=reasons["insufficient_group_support"], repair_rejected=reasons["repair_rejected"],
+                unverified=reasons["unverified_substitute"], pooled=reasons["pooled"],
+                local_uniform=sum(g["reason"] == "no_local_gain" for g in groups),
+                failed_validation=sum(g["reason"] == "local_validation_failed" for g in groups),
+                verified=sum(g["reason"] in ("verified_safe_substitute", "local_gain_verified") for g in groups),
+                optimized="|".join(sorted(chosen - background)),
+                frozen="|".join(sorted(leaves(report["frozen_tree"]) - background)),
+                confirmation="|".join(sorted(active)),
+                confirmed_methods="|".join(sorted({method(k) for k in active - background})),
+                three_way=stage, verdict=report["verdict"],
+                delivery=report.get("group_delivery_status", ""),
+                interval_blocked=bool(report.get("graph_trials_unavailable")))
+
+
 def run(prior, extra, historical, dest, new=None, reserve_panel=False):
     dest.mkdir(exist_ok=False, parents=True)
     trials, evidence, sources, roster = [], [], {}, []
     original = paired_regimes.evaluate
-    reports = []
+    reports, stages = [], []
 
     def capture(*args, **kwargs):
         report, artifact = original(*args, **kwargs)
@@ -59,6 +108,7 @@ def run(prior, extra, historical, dest, new=None, reserve_panel=False):
             with patch.object(paired_regimes, "evaluate", capture):
                 _, (result,) = evaluate_arm([frame], "auto", "combined", trace=post)
             report = reports.pop()
+            stages.append(group_trace(year, site, frame.attrs["sites"][0][0], report))
             review = report["three_way_confirmation"]
             state = report.get("pm25_state", {})
             if result["candidate"]["severe"] != evidence[-1].severe.sum():
@@ -93,6 +143,7 @@ def run(prior, extra, historical, dest, new=None, reserve_panel=False):
         print(year, len(frames), flush=True)
     for name, table in (("sites",pd.DataFrame(trials)),("daily",pd.concat(evidence)),("roster",pd.DataFrame(roster))):
         table.to_csv(dest/(name+".csv"),index=False,lineterminator="\n")
+    pd.DataFrame(stages).to_csv(dest/"stages.csv", index=False, lineterminator="\n")
     (dest/"sources.json").write_text(json.dumps(sources,indent=2)+"\n",encoding="utf8",newline="\n")
 
 
