@@ -1,0 +1,12 @@
+aqs,route,n,uniform,grouped_rmse,uniform_rmse,extra_squared_error,version
+120110033,pm25.robust/bias.prior_series_ratio,59,bias.prior_series_ratio,1.945516582,0.5398852179,206.1199646,before
+120110033,pm25.robust/station.bias.holdout,1,bias.prior_series_ratio,3.98723612,0.4929135375,15.65508812,before
+410390059,original_background,26,idw,3.621623096,3.39779825,40.8491433,before
+410390059,pm25.robust/idw,29,idw,2.105757749,1.967703108,16.30844518,before
+410390059,pm25.robust/station.bias.holdout,5,idw,2.443745387,2.326013224,2.807769999,before
+120110033,pm25_local_0/pm25.robust/supported_ratio,54,bias.prior_series_ratio,1.451024113,0.5421901152,97.8210462,after
+120110033,pm25_local_1/pm25.robust/supported_ratio,5,bias.prior_series_ratio,2.329764282,0.5143345846,25.81630773,after
+120110033,pm25_local_2/pm25.robust/supported_ratio,1,bias.prior_series_ratio,2.436116575,0.4929135375,5.691700211,after
+410390059,pm25.robust/station.bias.holdout,5,idw,2.443745387,2.326013224,2.807769999,after
+410390059,pm25_local_1/pm25.robust/supported_ratio,29,idw,1.596512482,1.967703108,-38.36709901,after
+410390059,pm25_quiet/pm25.robust/bias.prior_series_ratio,26,idw,3.488036894,3.39779825,16.15557897,after

@@ -100,6 +100,11 @@ def station_group_delivery(report, station, filename):
             for parent in recipes[key]["parents"]:
                 visit(parent)
             steps.append(recipes[key].get("operation", "spatial.blend"))
+        elif key in (pm25_local.SUPPORTED_IDW, pm25_local.SUPPORTED_RATIO):
+            visit(state.get("verified_idw_source"))
+            if key == pm25_local.SUPPORTED_RATIO:
+                visit(pm25_local.RATIO)
+            steps.append(key)
         elif key == pm25_local.SPATIAL_CLIP:
             # This is a transform of the frozen input, not a predictor named
             # "spatial_clip". Never substitute an unrelated winning graph.

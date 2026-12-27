@@ -8,6 +8,8 @@ METHOD = "pm25.robust"
 CORRECTION_SHARE = .15
 RATIO = "bias.prior_series_ratio"
 SPATIAL_CLIP = PREFIX + "spatial_clip"
+SUPPORTED_IDW = PREFIX + "supported_idw"
+SUPPORTED_RATIO = PREFIX + "supported_ratio"
 
 
 def _source_role(operations):
@@ -137,6 +139,191 @@ def quiet_scale(background, observed, days, scale):
     return min(scale, float(np.quantile(np.sqrt(windows.mean(axis=1)), .25)))
 
 
+def spatial_evidence(base, live, observed, blocks, peak_limit):
+    """Require training support, repeated improvement and no local spike."""
+    from .group_optimization import _local_risk
+    dates = np.unique(blocks)
+    if len(dates) < 20 or not np.isfinite([base, live, observed]).all():
+        return False
+    for part in np.array_split(dates, 2):
+        m = np.isin(blocks, part)
+        if not _local_risk(live[m], base[m], observed[m], blocks[m], peak_limit)["safe"]:
+            return False
+        if not station_gain(live[m], base[m], observed[m], blocks[m], .01, .5, {}):
+            return False
+    return True
+
+
+def training_guard(background, observed, days, limit):
+    """A noisy part of the fitting period must not finance a large shift on quiet dates."""
+    diff = np.asarray(observed, float) - np.asarray(background, float)
+    _, group = np.unique(days, return_inverse=True)
+    daily = np.bincount(group, weights=np.abs(diff)) / np.bincount(group)
+    windows = np.lib.stride_tricks.sliding_window_view(daily, 7)
+    # Only a persistent, one-sided training bias warrants trying a larger
+    # correction. Direction is not evidence of either magnitude or safety.
+    direction = 1 if np.all(diff > 0) else -1 if np.all(diff < 0) else 0
+    return dict(quiet_date_limit=float(limit * windows.mean(axis=1).min()),
+                persistent_direction=direction, directional_limit=float(np.quantile(daily, .1)))
+
+
+def supported_sources(state):
+    if not state.get("persistent_direction") or not state.get("verified_idw_source"):
+        return []
+    return [SUPPORTED_IDW] + ([SUPPORTED_RATIO] if state.get("use_live_ratio") else [])
+
+
+def extend_supported(state, predictions):
+    """Only make larger moves when a contemporaneous donor corroborates the fit."""
+    sources = supported_sources(state)
+    if not sources:
+        return
+    direction, cap = state["persistent_direction"], state["directional_limit"]
+    if (direction not in (-1, 1) or not np.isfinite(cap) or cap < 0
+            or predictions.keys() & set(sources)):
+        raise ValueError("Invalid directional PM2.5 sources")
+    x = np.asarray(predictions[BASE], float)
+    delta = direction * (predictions[state["verified_idw_source"]] - x)
+    predictions[SUPPORTED_IDW] = x + direction * np.clip(delta, 0., cap)
+    if SUPPORTED_RATIO in sources:
+        ratio = predictions[RATIO]
+        predictions[SUPPORTED_RATIO] = np.where((delta > 0) & (direction*(ratio-x) > 0), ratio, x)
+
+
+def limit_shift(base, prediction, recipe, live=None):
+    """Replay a pre-confirmation correction budget using only observable signals."""
+    cap = recipe["limit"]
+    if (not np.isfinite(cap) or cap < 0 or np.shape(base) != np.shape(prediction)
+            or not np.isfinite([base, prediction]).all()):
+        raise ValueError("Invalid PM2.5 quiet limit")
+    if live is not None:
+        share = recipe["share"]
+        if (not np.isfinite(share) or not 0 <= share <= 1 or np.shape(live) != np.shape(base)
+                or not np.isfinite(live).all()):
+            raise ValueError("Invalid contemporaneous PM2.5 support")
+        evidence = np.sign(prediction-base) * (live-base)
+        if recipe.get("conflicts_only"):
+            return np.where(evidence > 0, prediction, np.clip(prediction, base-cap, base+cap))
+        cap = np.maximum(cap, share * evidence)
+    return np.clip(prediction, base - cap, base + cap)
+
+
+def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, calibration, peak, margin, wins,
+                        budget, validation, probes):
+    """Challenge the selected policy on quiet dates, without reranking the tree."""
+    from .dynamic_regime_selection import _discovery_leaves, _policy_predictions
+    from .group_optimization import _local_risk
+    output, _, _ = _policy_predictions(tree, features, predictions, discovery)
+    baseline = predictions[BASE]
+    current, background = output[discovery], baseline[discovery]
+    ref, dates = truth[discovery], blocks[discovery]
+    unique, ids = np.unique(dates, return_inverse=True)
+    if len(unique) < 7 or np.array_equal(current, background):
+        return None, {}
+    count = np.bincount(ids)
+    before = np.bincount(ids, weights=np.abs(background-ref)) / count
+    quiet = float(np.lib.stride_tricks.sliding_window_view(before, 7).mean(axis=1).min())
+    cap = min(calibration["limit"], peak * quiet)
+    # Hourly series can visit several leaves on one date. Attribute harm
+    # only to its own leaf; count a date just once at the station level.
+    result = tree.model_copy(deep=True)
+    leaves = list(_discovery_leaves(result, features, discovery | validation | probes))
+    exposed = []
+    for _, region in leaves:
+        rows = region & discovery
+        day, group = np.unique(blocks[rows], return_inverse=True)
+        excess = np.abs(output[rows]-truth[rows]) - np.abs(baseline[rows]-truth[rows])
+        exposed.append(day[np.bincount(group, weights=excess) > cap * np.bincount(group)])
+    detail = dict(limit=cap, adverse_dates=int(np.unique(np.concatenate(exposed)).size))
+    gain = station_gain(current, background, ref, dates, margin, wins, detail)
+    detail["reason"] = ("weak_gain" if not gain else "quiet_risk"
+                        if detail["adverse_dates"] >= budget.min_independent_units else "stable")
+    live = calibration.get("live")
+    # With weak station evidence, disagreement can reduce a historical
+    # correction, never reverse it. Otherwise require repeated spatial skill.
+    directional = live and (calibration.get("reliable_training_idw") or (
+        not gain and calibration.get("paired_training")))
+    if detail["reason"] == "stable" and not directional:
+        return None, detail
+    recipes, changes = {}, []
+    for index, (leaf, region) in enumerate(leaves):
+        rows = region & discovery
+        source = leaf.candidate_id
+        if source == BASE or not rows.any():
+            continue
+        weak_leaf = not gain and not station_gain(
+            output[rows], baseline[rows], truth[rows], blocks[rows], margin, wins, {})
+        affected = exposed[index].size
+        needs_limit = weak_leaf or (detail["adverse_dates"] >= budget.min_independent_units and affected > 0)
+        conflicts_only = not needs_limit and directional and source == PREFIX + RATIO
+        if not needs_limit and not conflicts_only:
+            continue
+        key = ("pm25_conflict/" if conflicts_only else "pm25_quiet/") + source
+        if key in predictions and key not in recipes:
+            raise ValueError("Ambiguous PM2.5 quiet limit")
+        spec = dict(operation="pm25.quiet_limit", parents=[BASE, source], limit=cap)
+        support = None
+        # Stronger moves require a live, matching displacement. Keep the
+        # absolute ceiling on weak policies and unverified/indirect methods.
+        if live and (conflicts_only or (gain and source in (PREFIX + live, PREFIX + RATIO))):
+            support = calibration["series"]
+            spec.update(parents=[BASE, source, live], share=CORRECTION_SHARE,
+                        conflicts_only=bool(conflicts_only))
+        candidate = limit_shift(baseline, predictions[source][:], spec, support)
+        checks = {}
+        detail.setdefault("groups", []).append(dict(leaf=index, adverse_dates=int(affected), checks=checks))
+        for name, panel in (("development", discovery), ("validation", validation)):
+            mask = region & panel
+            risk_mask = region & (panel | probes) if name == "development" else mask
+            review = checks[name] = {}
+            review["passed"] = bool(
+                mask.sum() >= budget.min_leaf_samples
+                and np.unique(blocks[mask]).size >= budget.min_independent_units
+                and _local_risk(candidate[risk_mask], baseline[risk_mask], truth[risk_mask],
+                                blocks[risk_mask], peak)["safe"]
+                and station_gain(candidate[mask], baseline[mask], truth[mask], blocks[mask], margin, wins, review))
+        if not all(v["passed"] for v in checks.values()):
+            # Do not retain an unqualified, repeatedly harmful adjustment
+            # when even the conservative replacement has insufficient gain.
+            if weak_leaf and affected >= budget.min_independent_units:
+                leaf.candidate_id, leaf.reason = BASE, "local_baseline_fallback"
+                changes.append(dict(group=leaf.node_id, leaf=index, original=source, selected=BASE))
+            continue
+        predictions[key] = candidate
+        recipes[key] = spec
+        changes.append(dict(group=leaf.node_id, leaf=index, original=source, selected=key))
+        leaf.candidate_id, leaf.reason = key, "quiet_limit_verified"
+    return ((result, recipes, changes) if changes else None), detail
+
+
+def pool_sparse_siblings(tree, features, blocks, discovery, validation, budget):
+    """Pool unsupported siblings before local ranking, without reading outcomes."""
+    from .dynamic_regime_selection import evaluate_condition, RegimeNode
+
+    def supported(scope):
+        for panel in (discovery, validation):
+            rows = scope & panel
+            if rows.sum() < budget.min_leaf_samples or np.unique(blocks[rows]).size < budget.min_independent_units:
+                return False
+        return True
+
+    pooled = []
+
+    def visit(node, scope):
+        if node.condition is None:
+            return node
+        side = evaluate_condition(features, node.condition)
+        left, right = scope & side, scope & ~side
+        if supported(scope) and not supported(left) and not supported(right):
+            pooled.append(dict(group=node.node_id,
+                               discovery=[int((s & discovery).sum()) for s in (left, right)],
+                               validation=[int((s & validation).sum()) for s in (left, right)]))
+            return RegimeNode(node_id=node.node_id, candidate_id=BASE, reason="pooled_before_selection")
+        return node.model_copy(update=dict(left=visit(node.left, left), right=visit(node.right, right)))
+
+    return visit(tree, discovery | validation), pooled
+
+
 def apply(state, background, alternate):
     """Use no target, future-window statistic or sample-dependent normalisation."""
     x, alt = np.asarray(background, float), np.asarray(alternate, float)
@@ -169,6 +356,7 @@ def apply(state, background, alternate):
 
 def extend(state, predictions):
     """Reconstruct every local predictor before materializing any learned blends."""
+    extend_supported(state, predictions)
     for source in state["parents"]:
         key = PREFIX + source
         if key in predictions or source == BASE or source.startswith(PREFIX):

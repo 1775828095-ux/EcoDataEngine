@@ -1251,6 +1251,7 @@ def run_dynamic_regime_workflow(
     station_controls=None,
     station_repairs=None,
     station_specialists=None,
+    station_calibration=None,
     station_audit=None,
     protect_station_groups: bool = False,
     rain_local_search: dict[str, float] | None = None,
@@ -1397,6 +1398,7 @@ def run_dynamic_regime_workflow(
         respect_explicit_leaves=respect_explicit_leaves,
     )
     local = dict(groups=[],recipes={})
+    pooled = []
     uniform_candidate, uniform_review = None, {}
     protect_station_groups = bool(protect_station_groups and independent_groups and
                                   not respect_explicit_leaves and local_peak_limit is not None and
@@ -1422,6 +1424,13 @@ def run_dynamic_regime_workflow(
             fitted_tree = propose_honest_sklearn_tree(
                 X_obs,predictions,y_arr,disc_mask,observable_features=obs_cols,
                 baseline_id=base,budget=budget,seed=seed)
+        if station_search and station_calibration and station_calibration["anchors"]:
+            from .pm25_local import pool_sparse_siblings
+            fitted_tree, pooled = pool_sparse_siblings(
+                fitted_tree, X_obs, blocks, disc_mask, val_mask, budget)
+            if pooled:
+                fitted_tree = fit_discovery_leaf_candidates(
+                    fitted_tree, X_obs, predictions, y_arr, disc_mask, candidate_order, baseline_id=base)
         if rain_local_search is not None:
             # Capture original support before a rollback or prune can merge
             # a problematic region into another. Never rank local trial IDs.
@@ -1440,10 +1449,13 @@ def run_dynamic_regime_workflow(
                                         peak_limit=local_peak_limit, rain_local_search=rain_local_search,
                                         discovery_probes=probes & ~disc_mask, graph_trials=graph_trials,
                                         protect_station_groups=protect_station_groups,
-                                        station_specialists=station_specialists)
+                                        station_specialists=station_specialists,
+                                        station_anchors=(station_calibration or {}).get("anchors") if station_search else None)
             for entry in local["groups"]:
                 for key in entry.get("trial_keys", ()):
                     supplied_predictions[key] = predictions[key]
+    if pooled:
+        local["pooled_siblings"] = pooled
     rollback_base = base if local.get("local_repair") or rain_local_search is not None or protect_station_groups else None
     pruned_tree, pruned_log = prune_honest_tree(
         fitted_tree,
@@ -1523,7 +1535,8 @@ def run_dynamic_regime_workflow(
         baseline_id=base,
     )
     # 3. Policy: Frozen Pruned Dynamic Regime Policy.
-    if fallback_to_honest_sklearn_on_collapse and not local["groups"] and sklearn_pruned.condition is not None:
+    if (fallback_to_honest_sklearn_on_collapse and not pooled and not local["groups"]
+            and sklearn_pruned.condition is not None):
         # Strict validation-only comparison (never inspect conf_mask for selection).
         use_rescue = pruned_tree.condition is None
         if not use_rescue:
@@ -1689,6 +1702,29 @@ def run_dynamic_regime_workflow(
                 if backup.condition is None and backup.candidate_id != base:
                     freeze_review["verified_root"] = backup.candidate_id
                 local["recipes"].update(new_recipes)
+    if station_search and station_calibration and diagnostic.any():
+        from .pm25_local import guard_quiet_periods
+        safe_policy, detail = guard_quiet_periods(
+            pruned_tree, X_obs, predictions, np.where(conf_mask, np.nan, y_arr), blocks, disc_mask,
+            station_calibration, local_peak_limit, min_relative_gain, min_block_win_fraction,
+            budget, val_mask, probes & ~disc_mask)
+        freeze_review["quiet_review"] = detail
+        if safe_policy:
+            prior = pruned_tree
+            pruned_tree, recipes, changes = safe_policy
+            local["recipes"].update(recipes)
+            # Preserve every earlier repair obligation. No split was changed
+            # by the limit, so traversal positions still identify the leaves.
+            by_leaf = {c["leaf"]: c for c in (repair_report or {}).get("changes", [])}
+            by_leaf.update({c["leaf"]: c for c in changes})
+            repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
+                                 original_tree=prior.model_dump(), changes=list(by_leaf.values()),
+                                 original_fingerprint=conf_fp, previous=repair_report)
+            if freeze_review.get("verified_root"):
+                if pruned_tree.candidate_id == base:
+                    freeze_review.pop("verified_root")
+                else:
+                    freeze_review["verified_root"] = pruned_tree.candidate_id
     if station_search:
         freeze_review["diagnostic_dates"] = [str(x) for x in np.unique(blocks[diagnostic])]
     # If only one non-baseline algorithm reaches confirmation, unobserved

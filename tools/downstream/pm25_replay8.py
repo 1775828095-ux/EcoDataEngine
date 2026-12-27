@@ -50,7 +50,13 @@ def group_trace(year, site, aqs, report):
         # algorithms. Compare transformations and their source methods.
         spec = recipes.get(key)
         if spec is None:
-            return key.removeprefix("pm25.robust/")
+            method_id = key.removeprefix("pm25.robust/")
+            return {"supported_idw": "idw", "supported_ratio": "bias.prior_series_ratio"}.get(method_id, method_id)
+        if spec["operation"] == "pm25.quiet_limit":
+            # Limiting the shift does not create a distinct method.
+            return method(spec["parents"][1])
+        if key.startswith(("pm25_pooled/", "pm25_local_")) and spec["operation"] == "spatial.blend":
+            return method(spec["parents"][1])
         parents = sorted(method(p) for p in spec["parents"])
         return spec["operation"] + "(" + ",".join(parents) + ")"
 
@@ -62,7 +68,10 @@ def group_trace(year, site, aqs, report):
     stage = report["three_way_verdict"]
     reasons = Counter(g.get("rollback", "pooled") for g in groups if g["reason"] == "local_baseline_fallback")
     tested = Counter(t["reason"] for g in groups for t in g.get("specialist_trials", {}).values())
+    guard = report["freeze_review"].get("quiet_review", {})
     return dict(year=year, site=site, aqs=f"{aqs:09d}", feature=report["initial_partition"]["feature"],
+                merged=len(report["group_optimization"].get("pooled_siblings", [])),
+                development_risk_days=guard.get("adverse_dates"), quiet_action=guard.get("reason"),
                 leaf_tested=sum(tested.values()), leaf_eligible=tested["eligible"],
                 leaf_no_gain=tested["no_discovery_gain"], leaf_inconsistent=tested["not_repeatable"],
                 leaf_risk=tested["local_risk"],
@@ -83,15 +92,75 @@ def group_trace(year, site, aqs, report):
                 interval_blocked=bool(report.get("graph_trials_unavailable")))
 
 
-def run(prior, extra, historical, dest, new=None, reserve_panel=False):
+def local_trace(frame, report, product, station, folder):
+    """Read back the artifact and decompose the frozen errors. No fitting or selection."""
+    import xarray as xr
+    from ecodata.algorithms.paired_station_search import correction_coefficients
+    from ecodata.desktop.result_summary import station_group_delivery
+    from ecodata.desktop.station_recommendation import RATIO
+
+    clock = pd.DatetimeIndex(frame.grid_time)
+    base = frame.background.to_numpy()
+    inputs = {"original_background": base, "idw": frame.idw.to_numpy(),
+              RATIO: base * correction_coefficients(frame.iloc[:60])[1]}
+    features = paired_regimes.observable_features(frame.drop(columns="observed"), clock, base, "PM25", "ug/m3")
+    policy = {k: report[k] for k in ("pm25_state", "frozen_tree", "pollutant_candidate_contrast") if k in report}
+    policy["group_optimization"] = {"recipes": report["group_optimization"]["recipes"]}
+    frozen = json.loads(json.dumps(policy, sort_keys=True))
+    values, keys = paired_regimes.apply_delivery_policy(frozen, features, inputs, clock)
+    aqs = f"{frame.attrs['sites'][0][0]:09d}"
+    support = slice(-120, -60)
+    obs = frame.observed.to_numpy()[support]
+    control = report["global_best_candidate"]
+    original = inputs[control][support]
+    grouped = values[support]
+    review = report["three_way_confirmation"]
+    for label, series in [("dynamic_regime", grouped), ("global_best", original)]:
+        np.testing.assert_allclose(np.mean((series-obs)**2)**.5, review[label]["RMSE"], rtol=0, atol=1e-10)
+    routes = []
+    for key in sorted(set(keys[support])):
+        region = keys[support] == key
+        squared = (grouped[region]-obs[region])**2
+        fixed = (original[region]-obs[region])**2
+        routes.append(dict(aqs=aqs, route=key, n=int(region.sum()), uniform=control,
+                           grouped_rmse=squared.mean()**.5, uniform_rmse=fixed.mean()**.5,
+                           extra_squared_error=float(squared.sum()-fixed.sum())))
+    artifact = Path(product) if product else (folder / report["trial_artifact"] if report.get("trial_artifact") else None)
+    if artifact is None:
+        return routes, None
+    with xr.open_dataset(artifact) as ds:
+        if ds.PM25.attrs.get("units") != "ug/m3" or (not product and ds.attrs.get("delivery_status") != "TRIAL_ONLY"):
+            raise ValueError("Unexpected PM2.5 artifact metadata")
+        np.testing.assert_array_equal(ds.time, clock[:-60])
+        np.testing.assert_array_equal(ds.PM25.values, values[:-60])
+    # Use the original feature history at the chunk boundaries.
+    for start in range(0, len(frame), 17):
+        part = slice(start, start+17)
+        chunk, assigned = paired_regimes.apply_delivery_policy(
+            frozen, features.iloc[part].reset_index(drop=True), {k:v[part] for k,v in inputs.items()}, clock[part])
+        np.testing.assert_array_equal(chunk, values[part])
+        np.testing.assert_array_equal(assigned, keys[part])
+    ablated, _ = paired_regimes.apply_delivery_policy(frozen, features, dict(inputs, idw=base), clock)
+    steps = station_group_delivery(report, station, artifact.name)["steps"] if product else []
+    return routes, dict(aqs=aqs, artifact=artifact.name, checked_rows=len(base)-60, replayed_rows=len(base),
+                        future_dates=60, changed=int((np.abs(values[-60:]-base[-60:]) > 1e-6).sum()),
+                        idw_impact=int((np.abs(values[-60:]-ablated[-60:]) > 1e-6).sum()), steps="|".join(steps))
+
+
+def run(prior, extra, historical, dest, new=None, reserve_panel=False, trace_local=False):
     dest.mkdir(exist_ok=False, parents=True)
     trials, evidence, sources, roster = [], [], {}, []
     original = paired_regimes.evaluate
-    reports, stages = [], []
+    reports, stages, routes, exports = [], [], [], []
 
     def capture(*args, **kwargs):
         report, artifact = original(*args, **kwargs)
         reports.append(report)
+        if trace_local:
+            rows, file = local_trace(frame, report, artifact, args[1], args[3])
+            routes.extend(rows)
+            if file:
+                exports.append(file)
         return report, artifact
 
     if new and reserve_panel:
@@ -144,7 +213,29 @@ def run(prior, extra, historical, dest, new=None, reserve_panel=False):
     for name, table in (("sites",pd.DataFrame(trials)),("daily",pd.concat(evidence)),("roster",pd.DataFrame(roster))):
         table.to_csv(dest/(name+".csv"),index=False,lineterminator="\n")
     pd.DataFrame(stages).to_csv(dest/"stages.csv", index=False, lineterminator="\n")
+    if trace_local:
+        pd.DataFrame(routes).to_csv(dest/"confirmation_routes.csv", index=False, lineterminator="\n")
+        if exports:
+            pd.DataFrame(exports).to_csv(dest/"exports.csv", index=False, lineterminator="\n")
     (dest/"sources.json").write_text(json.dumps(sources,indent=2)+"\n",encoding="utf8",newline="\n")
+
+
+def omit_component(name):
+    """Diagnostic main panel only. Keep all the original controls and acceptance tests."""
+    from ecodata.algorithms import group_optimization as go, pm25_local
+    if name == "pool":
+        return patch.object(pm25_local, "pool_sparse_siblings", lambda tree, *args: (tree, []))
+    if name == "quiet":
+        return patch.object(pm25_local, "guard_quiet_periods", return_value=(None, {}))
+    if name != "anchors":
+        raise ValueError("Unknown diagnostic arm")
+    # Keep the data-only pooling decision, remove just the local offers.
+    original = go.optimize
+
+    def without_anchors(*args, **kwargs):
+        return original(*args, **dict(kwargs, station_anchors=None))
+
+    return patch.object(go, "optimize", without_anchors)
 
 
 if __name__ == "__main__":
@@ -153,4 +244,15 @@ if __name__ == "__main__":
         cli.add_argument(key,type=Path)
     cli.add_argument("--new",type=Path)
     cli.add_argument("--reserve-panel",action="store_true")
-    run(**vars(cli.parse_args()))
+    cli.add_argument("--trace-local", action="store_true", help="Audit confirmation routes, files and chunk replay")
+    cli.add_argument("--omit", choices=["pool", "anchors", "quiet"], help="Offline main-panel ablation only")
+    args = vars(cli.parse_args())
+    omit = args.pop("omit")
+    if omit:
+        if args["new"] or args["reserve_panel"]:
+            cli.error("--omit requires the main panel")
+        with omit_component(omit):
+            run(**args)
+        (args["dest"] / "omitted.txt").write_text(omit + "\n", encoding="utf8")
+    else:
+        run(**args)

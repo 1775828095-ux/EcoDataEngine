@@ -43,6 +43,7 @@ def _pm_replay_inputs(report, features, predictions, clock):
     state = report["pm25_state"]
     parents = state["parents"]
     expected = {pm25_local.PREFIX + key for key in parents}
+    expected.update(pm25_local.supported_sources(state))
     expected.update(pm25_local.PREFIX + key for key in state.get("repair_sources", {}))
     if state.get("spatial_source"):
         expected.add(pm25_local.SPATIAL_CLIP)
@@ -353,6 +354,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     controls = None
     repair_sources = {}
     early_recipes = {}
+    station_calibration = None
     if pm_state is not None:
         if any(np.any(v < 0) or not np.isfinite(v).all() for v in predictions.values()):
             pm_state = None
@@ -378,10 +380,25 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 # presence does not certify the source as a spatial estimator.
                 pm_state.update(contrast_source=cid, local_specialists=True)
                 if quiet_ceiling:
-                    # Separate sensitivity study. Keep the original correction
-                    # scale in production, including on existing guarded methods.
+                    # Preserve the separate, preselected sensitivity study.
                     pm_state["correction_cap"] = pm25_local.CORRECTION_SHARE * pm25_local.quiet_scale(
                         training.background, training.observed, training_days, pm_state["scale"])
+                else:
+                    from .paired_risk import PEAK_LIMIT
+                    pm_state.update(pm25_local.training_guard(
+                        training.background, training.observed, training_days, PEAK_LIMIT))
+                    station_calibration = dict(anchors={}, limit=pm_state["quiet_date_limit"])
+                    pm_state["use_live_ratio"] = cid != RATIO and RATIO in controls
+                    if pm_state.get("verified_idw_source"):
+                        train = clock.isin(training.grid_time)
+                        # In some desktop runs the live input begins after fit.
+                        # In that case it cannot veto historical corrections.
+                        reliable = pm25_local.spatial_evidence(
+                            bg[train], pred[train], obs[train], days[train], PEAK_LIMIT)
+                        station_calibration.update(live=cid, series=controls[cid], reliable_training_idw=reliable,
+                                               paired_training=np.unique(days[train]).size >= 20)
+                        pm_state["reliable_training_idw"] = reliable
+
             params = pm25_local.fit_repair_sources(training.background, training.observed, offset)
             pm_state["repair_sources"] = {k: v for k, v in params.items() if k not in pm_state["parents"]}
             if str(variable).strip().casefold() == "pm10":
@@ -396,6 +413,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 pm_state["correction_cap"] = PEAK_LIMIT * min(typical, quiet or .5 * typical)
             pm25_local.extend(pm_state, predictions)
             pm25_local.add_features(pm_state, features, predictions)
+            for anchor in pm25_local.supported_sources(pm_state):
+                station_calibration["anchors"][anchor] = predictions[anchor][eligible]
             if "spatial_source" in pm_state:
                 clipped = pm25_local.SPATIAL_CLIP
                 repair_sources[clipped] = predictions[clipped][eligible]
@@ -447,7 +466,7 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         confirmation_mask=sealed[eligible], fixed_strata=np.asarray(clock.quarter)[eligible],
         variable=variable, task_id="paired_fusion", task_goal="按站点逐时或逐日估计同变量，比较冻结组合与原背景",
         candidate_descriptions={k:descriptions[k] for k in (*scored, *repair_sources) if k in descriptions},
-        station_controls=controls, station_repairs=repair_sources,
+        station_controls=controls, station_repairs=repair_sources, station_calibration=station_calibration,
         initial_classification=request.get("initial_classification"),
         rain_local_search=rain_policy, rain_state=rain_state, graph_trials=trials,
         allow_verified_root=allow_root,

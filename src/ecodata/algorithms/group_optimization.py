@@ -29,6 +29,11 @@ def materialize(values, recipes, needed):
     for key in needed:
         if key in recipes:
             recipe = recipes[key]
+            if recipe.get("operation") == "pm25.quiet_limit":
+                from .pm25_local import limit_shift
+                a, b, *live = recipe["parents"]
+                values[key] = limit_shift(values[a], values[b], recipe, *(values[k] for k in live))
+                continue
             if recipe.get("operation") == "pm25.agreement":
                 from .pm25_local import agreement
                 values[key] = agreement(*(values[p] for p in recipe["parents"]))
@@ -205,19 +210,19 @@ def rain_uniform_candidate(preds, keys, truth, blocks, discovery, validation, pr
 
 def optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin, win_fraction,
              *, peak_limit=None, rain_local_search=None, discovery_probes=None, graph_trials=None,
-             protect_station_groups=False, station_specialists=None):
+             protect_station_groups=False, station_specialists=None, station_anchors=None):
     """Production always uses the complete repair, followed by the release checks."""
     return _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget,
                      margin, win_fraction, peak_limit=peak_limit, substitute=True, allow_rollback=True,
                      rain_local_search=rain_local_search, discovery_probes=discovery_probes,
                      graph_trials=graph_trials, protect_station_groups=protect_station_groups,
-                     station_specialists=station_specialists)
+                     station_specialists=station_specialists, station_anchors=station_anchors)
 
 
 def _optimize(tree, features, preds, truth, blocks, discovery, validation, base, budget, margin,
               win_fraction, *, peak_limit, substitute, allow_rollback,
               rain_local_search=None, discovery_probes=None, graph_trials=None, bounded_pollutant=False,
-              protect_station_groups=False, station_specialists=None):
+              protect_station_groups=False, station_specialists=None, station_anchors=None):
     """Private switches isolate repair actions in offline comparisons only."""
     from .dynamic_regime_selection import evaluate_condition, _best_candidate_on_mask, _policy_predictions
     original = list(preds)
@@ -304,7 +309,19 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                                  if k in request}
             trial_logs[index].update(trial_compared=request["compared"], trial_regressions=request["failures"])
 
-    if station_guard and station_specialists:
+    if station_guard and (station_specialists or station_anchors):
+        station_specialists = station_specialists or {}
+        station_anchors = station_anchors or {}
+        if station_anchors.keys() & (preds.keys() | station_specialists.keys()):
+            raise ValueError("Duplicate PM2.5 anchor")
+        scale = float(np.sqrt(np.mean((truth[discovery]-preds[base][discovery])**2))) if discovery.any() else 0.
+        for values in station_anchors.values():
+            if np.shape(values) != truth.shape or not np.isfinite(values).all():
+                raise ValueError("Invalid PM2.5 calibration series")
+        discovery_days = np.unique(blocks[discovery]).size if station_anchors else 0
+        shares = {k: _peak_bounded_share(preds[base][discovery], raw[discovery],
+                                         truth[discovery], blocks[discovery], peak_limit, scale)
+                  for k, raw in station_anchors.items()}
         # A rejected whole-station partition need not disqualify a method
         # inside a different, supported leaf. Plan these offers before any
         # validation scores, leaving the original global candidate unchanged.
@@ -325,8 +342,32 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
             halves = [train & np.isin(blocks, part) for part in np.array_split(dates, 2)]
             screen = train | (scope & probes)
             log = trial_logs.setdefault(index, {}).setdefault("specialist_trials", {})
-            for key, values in station_specialists.items():
+            offers = dict(station_specialists)
+            blends = {}
+            for source, raw in station_anchors.items():
+                # Another leaf's outlier must not cap this region. Allow a
+                # larger local share only when both discovery halves support
+                # it. Keep the station scale in every block risk constraint.
+                def fit_share(m):
+                    return _peak_bounded_share(
+                        preds[base][m], raw[m], truth[m], blocks[m], peak_limit, scale)
+                share = fit_share(train)
+                if share > shares[source]:
+                    # Shrink only the extra shift towards the pooled fit.
+                    # Sparse leaves otherwise jump at adjacent thresholds.
+                    extra = max(0., min(share, *map(fit_share, halves)) - shares[source])
+                    share = shares[source] + extra * (len(dates) / discovery_days)
+                if share <= 0:
+                    continue
+                key = (f"pm25_pooled/{source}" if share == shares[source] else f"pm25_local_{index}/{source}")
+                if key in original or key in offers or key in station_anchors:
+                    raise ValueError("Ambiguous local blend")
+                blends[key] = dict(operation="spatial.blend", parents=[base, source], weight=1.-share)
+                offers[key] = blend_fields(preds[base], raw, 1.-share)
+            for key, values in offers.items():
                 detail = log[key] = {}
+                if key in blends:
+                    detail["share"] = 1. - blends[key]["weight"]
                 passed = improves(values[train], preds[current][train], train, detail)
                 detail["discovery_rmse"] = detail.pop("validation_rmse")
                 if not passed:
@@ -338,6 +379,8 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                     detail["reason"] = "local_risk"
                 else:
                     detail["reason"] = "eligible"
+                    if key in blends:
+                        recipes[key] = blends[key]
                     preds[key] = values
                     trial_keys.setdefault(index, []).append(key)
 
@@ -569,6 +612,10 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 if not repair:
                     trials = prior
     selected = {entry["selected"] for entry in trials}
+    # A retained blend can itself depend on an earlier local calibration.
+    for key in reversed(recipes):
+        if key in selected:
+            selected.update(recipes[key]["parents"])
     recipes = {k:v for k,v in recipes.items() if k in selected}
     return chosen, dict(groups=trials,recipes=recipes,global_candidate=global_id,
                         maximum_rounds=MAX_ROUNDS, local_repair=repair, repair_comparison=comparison)

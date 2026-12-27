@@ -74,17 +74,28 @@ def match(data, roster, year, site):
     return frame, "|".join(monitors)
 
 
-def run(prior,extra,historical,earlier,dest):
+def run(prior,extra,historical,earlier,dest, *, years_back=0):
     from pm25_days7 import diagnostic
     from pm25_replay6 import evaluate_arm
     dest.mkdir(parents=True,exist_ok=False)
     roster = pd.concat([pd.read_csv(ROOT/panel/"roster.csv").assign(panel=panel)
                         for panel in ("known","reserve")],ignore_index=True)
+    if years_back not in (0, 2, 4):
+        raise ValueError("Only predefined retrospective windows are allowed")
+    # Retrospective stress tests use the same triples two or four years earlier.
+    # No date in that period overlaps either original evaluation window
+    # for the same triple. Never search for a year yielding a better score.
+    if years_back:
+        roster.year -= years_back
     versions = {}
     for panel in ("known","repeat"):
         versions.update({int(k):v["sha256"] for k,v in json.loads((ROOT/panel/"sources.json").read_bytes()).items()})
     previous, day_tables, sites = None, [], []
-    for year in range(2012,2026):
+    if years_back:
+        for t in roster[(roster.role == "target") & (roster.year < 2013)].itertuples():
+            sites.append(dict(panel=t.panel, year=t.year, site=t.site, aqs=f"{t.aqs:09d}",
+                              included=False, detail="outside_pinned_archives"))
+    for year in range(2012,2026-years_back):
         folder = prior if year>=2022 else extra if year>=2018 else historical if year>=2013 else earlier
         current = read_monitor(folder/f"daily_88101_{year}.zip",year,roster.aqs,versions[year])
         if previous is not None:
@@ -121,4 +132,6 @@ if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     for name in ("prior","extra","historical","earlier","dest"):
         cli.add_argument(name,type=Path)
+    cli.add_argument("--years-back", type=int, choices=(0, 2, 4), default=0,
+                     help="Shift every fixed triple back by the same number of years")
     run(**vars(cli.parse_args()))
