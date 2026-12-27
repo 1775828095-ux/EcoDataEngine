@@ -57,6 +57,18 @@ def cohorts(previous, current, intermediate=None):
                         source_sha256=digest(current), identity_overlap=0, coordinate_overlap=0)
 
 
+def _check_tree_control(row):
+    """Only change how a partition is proposed, never force a split on a direct review."""
+    if row.get("grouping_started") is False:
+        if (row.get("partition") != "station_uniform"
+                or row["origin"] not in {"uniform_first", "no_uniform_gain", "insufficient_support"}
+                or row.get("routing_reason") != row["origin"] or row["verdict"] == "DYNAMIC_VALIDATED"):
+            raise ValueError("Direct station review mislabeled as a decision tree")
+    elif (row["origin"] != "local_observable_tree"
+          or row.get("partition", "sklearn_honest_tree") != "sklearn_honest_tree"):
+        raise ValueError("Non-tree proposal in decision-tree control")
+
+
 def evaluate_arm(frames, mode, arm, *, trace=None):
     actions, sample_sizes = Counter(), []
     substitute, rollback = ARMS.get(arm, (True, True))
@@ -98,7 +110,8 @@ def evaluate_arm(frames, mode, arm, *, trace=None):
             patches.enter_context(patch.object(pm25_local, "propose_split", lambda *a, **kw: None))
         rows = [evaluate(frame, difference=arm == "contrast", trace=trace) for frame in frames]
     if mode == "tree":
-        assert all(row["origin"] == "local_observable_tree" for row in rows)
+        for row in rows:
+            _check_tree_control(row)
     assert len(sample_sizes) == len(rows)
     for r, n in zip(rows, sample_sizes):
         r["pilot"] = n

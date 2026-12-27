@@ -271,6 +271,10 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
         if variable == "PM25":
             audit = report.get("batch_review", {})
             root_choice = report.get("frozen_uniform_candidate")
+            routing = report.get("uniform_routing") or {}
+            evidence.update(grouping_started=routing.get("launch_groups"),
+                            routing_reason=routing.get("reason"),
+                            partition=report["initial_partition"]["origin"])
             evidence.update(root_sent=root_choice or "", audit_status=audit.get("status", ""),
                             audit_reason=audit.get("reason", ""),
                             audit_count=audit.get("inspected", 0),
