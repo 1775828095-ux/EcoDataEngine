@@ -1,0 +1,9 @@
+window,aqs,year,period,panel,complete_quarter,disjoint,test,last,changed,old_verdict,new_verdict,old_product,new_product,delta_candidate_sse,delta_delivery_sse,delta_delivery_improved,delta_delivery_high_worse,delta_delivery_ordinary_worse,delta_delivery_high_severe,delta_delivery_ordinary_severe
+calendar,300490026,2013,earlier,pm8/known,True,False,2013-10-31,2013-12-31,False,KEEP_GLOBAL_DEFAULT,PRUNED_TO_GLOBAL,0,0,72.70172244897913,0.0,0,0,0,0,0
+calendar,300490026,2015,earlier,pm8/known,True,False,2015-10-20,2015-12-31,False,KEEP_GLOBAL_DEFAULT,KEEP_GLOBAL_DEFAULT,0,0,-6.205895757505459,0.0,0,0,0,0,0
+q3,550250041,2025,later,pm17,True,False,2025-01-31,2025-03-31,False,GROUP_AUDIT_FAILED,PRUNED_TO_GLOBAL,0,0,-0.394285714285715,0.0,0,0,0,0,0
+q6,180970081,2019,earlier,pm17,True,False,2019-04-27,2019-06-30,False,KEEP_GLOBAL_DEFAULT,PRUNED_TO_GLOBAL,0,0,10.62441166513122,0.0,0,0,0,0,0
+q6,350490021,2020,earlier,pm17,True,False,2020-04-28,2020-06-30,False,KEEP_GLOBAL_DEFAULT,PRUNED_TO_GLOBAL,0,0,20.44081632653092,0.0,0,0,0,0,0
+q6,311770002,2023,earlier,pm17,True,False,2023-04-08,2023-06-30,False,KEEP_GLOBAL_DEFAULT,PRUNED_TO_GLOBAL,0,0,5.376736296499644,0.0,0,0,0,0,0
+q6,300630024,2025,later,pm8/known,True,False,2025-04-16,2025-06-30,False,KEEP_GLOBAL_DEFAULT,KEEP_GLOBAL_DEFAULT,0,0,13.396293877551102,0.0,0,0,0,0,0
+q9,250130008,2019,earlier,pm17,True,False,2019-08-01,2019-09-29,False,PRUNED_TO_GLOBAL,PRUNED_TO_GLOBAL,0,0,-0.9236408163265253,0.0,0,0,0,0,0

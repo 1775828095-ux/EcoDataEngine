@@ -85,10 +85,23 @@ def core_ids():
     return tuple(entry["id"] for entry in builtin()["attributes"])
 
 
+def read_envelope(path, *, packaged=()):
+    """Local publications take precedence. Never replace a corrupt local file."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if path.stem not in packaged or path.is_symlink():
+            raise
+        # Same contracts as run_robit_single_source and run_robit_era5_mutation,
+        # published without requiring a previous study's output directory.
+        bundle = BUILTIN.with_name("robit_daily_defaults.json")
+        return json.loads(bundle.read_bytes())[path.stem]
+
+
 def load(version=None):
     version=identifier(version or "builtin-v1")
     path=BUILTIN if version=="builtin-v1" else ROOT/(version+".json")
-    envelope=json.loads(path.read_text(encoding="utf-8"))
+    envelope=read_envelope(path, packaged=("robit-daily-state-v1",))
     if version=="builtin-v1":snapshot=envelope
     else:
         if set(envelope)!={"snapshot","sha256"} or digest(envelope["snapshot"])!=envelope["sha256"]:

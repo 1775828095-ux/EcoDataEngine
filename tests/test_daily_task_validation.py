@@ -74,7 +74,7 @@ def test_short_initial_baseline_cannot_discard_lower_rmse_for_transfer_whitelist
     a,items,q=daily_fixture()
     means=np.zeros(12);means[6]=10.
     state=xr.Dataset(dict(month_mean=('month',means)),coords=dict(month=np.arange(1,13)),
-        attrs=dict(training_end='1999-12-31',split='training'))
+        attrs=dict(training_end='1999-12-31',split='training',calibration_source_id='station'))
     items.append(api.SearchInput('prior.nc','state',state.to_netcdf()))
     result=api.process_current_input(items,q,tmp_path/'run',seed=11,
         budget=dict(objective_limit=180,total_call_limit=180,probe_call_limit=0,proposal_limit=1500,wall_seconds=60))
@@ -122,7 +122,13 @@ def test_daily_public_routes_share_folds_metrics_and_protection(mode,tmp_path):
     effective=json.loads((tmp_path/'run/request.json').read_text(encoding='utf-8'))['request']
     assert effective['parameters']['raster_target_times']==q['target_times']
     assert result['self_validation_protocol']['kind']=='task_matched_series'
-    assert result['best']['metrics']['complete_required_folds'] and result['best']['metrics']['fold_count']==3
+    protocol=result['self_validation_protocol']
+    review=protocol['review_reservation']
+    assert review['status']=='RESERVED'
+    assert len(set(protocol['primary_fold_ids']))==2
+    assert review['outer_id'] not in protocol['primary_fold_ids']
+    assert result['best']['metrics']['complete_required_folds']
+    assert result['best']['metrics']['fold_count']==protocol['fold_count']==2
     assert result['reliable_selection']['weights']=={'RMSE':1.}
     assert result['promotion_guard']['support_sufficient']
     for response in result['best']['fold_responses']:

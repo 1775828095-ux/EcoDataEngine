@@ -70,7 +70,7 @@ def test_spatial_search_consumes_reservation_before_fitness(tmp_path):
     with pytest.raises(ValueError,match='overlap'):
         SpatialSearch(SpatialTask.build(parsed,request,audit),tmp_path/'conflict',BUDGET,11)
     request.pop('recommendation_isolation')
-    for times,reason in [(['2000-01-08'],'strictly after'),(['2000-02-01'],'absent')]:
+    for times,reason in [(['2000-01-08'],'strictly later than selection'),(['2000-02-01'],'absent')]:
         request['confirmation_times']=times
         with pytest.raises(ValueError,match=reason):
             SpatialSearch(SpatialTask.build(parsed,request,audit),tmp_path/'conflict',BUDGET,11)

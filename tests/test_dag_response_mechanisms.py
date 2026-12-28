@@ -73,13 +73,25 @@ def test_full_scientific_state_identity_preserves_physical_and_fit_contracts():
     assert signature(a)!=signature(c)
 
 
+def test_projection_keeps_distinct_state_even_when_values_unchanged(tmp_path):
+    e=engine(tmp_path)
+    try:
+        e.initialize()
+        child=e.intern('constraint.series_nonnegative',['s1'],{})
+        result=e.execute(child,'mutation','s1')
+        assert result.get('equivalent_to')!='s1'
+        np.testing.assert_array_equal(e.states[child].precipitation.values,e.states['s1'].precipitation.values)
+        assert signature(e.states[child])!=signature(e.states['s1'])
+    finally:e.close()
+
+
 def test_equivalent_different_graphs_share_expansion_state(tmp_path):
     e=engine(tmp_path)
     try:
         e.initialize()
-        # Projection of a nonnegative source is identical; direct executor check
-        # verifies post-execution dedup independently of the preflight shortcut.
-        child=e.intern('constraint.series_nonnegative',['s1'],{})
+        # With complete primary data, fallback changes neither values nor
+        # scientific attributes. A positivity projection does change attributes.
+        child=e.intern('fusion.series_missing_fallback',['s1','s0'],dict(primary_index=0))
         r=e.execute(child,'mutation','s1')
         assert r['dominated'] and r['equivalent_to']=='s1'
         assert child not in e.active_states()
@@ -224,7 +236,7 @@ def test_unscored_shorter_representative_promoted_without_extra_main_kernel(tmp_
     try:
         e.execute('s0','initial');e.execute('s1','initial')
         inner=e.intern('fusion.series_missing_fallback',['s0','s1'],dict(primary_index=0))
-        outer=e.intern('constraint.series_nonnegative',[inner],{})
+        outer=e.intern('fusion.series_missing_fallback',[inner,'s1'],dict(primary_index=0))
         row=e.execute(outer,'mutation','s1')
         assert row['promoted_representative']==inner
         assert e.evaluated[inner]['origin']=='scientific_state_alias'

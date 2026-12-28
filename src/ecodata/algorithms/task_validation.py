@@ -87,10 +87,9 @@ def check_lineage(inputs,primary,variable=None):
                 if declared is None or not np.datetime64(declared)<cutoff:
                     raise ValueError('an explicit earlier training_end is required for a saved fitted state')
                 continue
-            from ecodata.algorithms.resource_preparation import _clock
+            from ecodata.algorithms.resource_preparation import _clock, is_training_history
             field=ds[variable]
-            roles={value for value in (ds.attrs.get('split'),field.attrs.get('split')) if value is not None}
-            if roles!={'train'}:
+            if not is_training_history(ds, field):
                 raise ValueError('raw history must carry an explicit, consistent train split')
             dates=_clock(field)
             end=dates[-1].to_datetime64()

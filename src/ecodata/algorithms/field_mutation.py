@@ -802,10 +802,14 @@ class GraphMutation:
         available.sort(key=lambda spec:spec.id not in root_applicable)
         # Score every actual root-neighbour, never a random sixteen-plan pool.
         def neighbours(spec):
+            from .station_grid_fusion import StationGridFusion
+            plugin=self.registry.get(spec.id)
+            roots=(plugin.ordered_roots(self.roots,self.states,self.context)
+                   if isinstance(plugin,StationGridFusion) else self.roots)
             arity=spec.input_contract.get('source_arity')
             for count in ([arity] if arity is not None else range(spec.input_contract.get('min_sources',1),len(self.roots)+1)):
                 if not count or count>len(self.roots): continue
-                for parents in permutations(self.roots,count):
+                for parents in permutations(roots,count):
                     try:
                         for bound, param in self.option_bindings(spec,parents):
                             row=self.candidate(None,None,spec,bound,param,'initial_registry_neighbour')

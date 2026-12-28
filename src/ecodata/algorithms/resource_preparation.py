@@ -42,14 +42,29 @@ def _metadata(dataset, field, key):
     return field.attrs.get(key, dataset.attrs.get(key))
 
 
+def is_training_history(dataset, field):
+    """Accept equivalent training labels, never validation, test or unlabeled data."""
+    labels = [v for v in (dataset.attrs.get("split"), field.attrs.get("split")) if v is not None]
+
+    def training(value):
+        return isinstance(value, str) and value.strip().casefold() in {"train", "training"}
+
+    if not labels or not all(training(v) for v in labels):
+        return False
+    if "split" in dataset:
+        rows = np.asarray(dataset["split"].values)
+        if not rows.size or not all(training(v) for v in rows.flat):
+            return False
+    return True
+
+
 def _prior_series(dataset, source, variable, *, simulation=False, matched_modeled_point=False):
     from ecodata.algorithms.platform_search import _original_observations
 
     original = dataset[variable]
     target = source[variable]
     field, _ = _original_observations(dataset, variable)
-    labels = {value for value in (original.attrs.get("split"), dataset.attrs.get("split")) if value is not None}
-    if labels != {"train"}:
+    if not is_training_history(dataset, original):
         raise ValueError("Prior fields must explicitly carry split=train without conflicting roles")
     if _entity(dataset) is None or _entity(dataset) != _entity(source):
         raise ValueError("Prior and application fields need the same declared station/entity")

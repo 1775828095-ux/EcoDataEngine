@@ -1,0 +1,5 @@
+panel,aqs,algorithm,trigger,feature,review_uniform,review_dynamic,days,changes,improved,severe,high_severe,overshoot,lower,max_excess
+back1,380250003,original_background,local_degradation,pollutant_level,2.8288211709777777,2.70175247505815,33,0,0,0,0,0,0,0.0
+back1,380250003,pm25.robust/source_affine,local_degradation,pollutant_level,2.8288211709777777,2.70175247505815,27,27,20,6,0,0,0,0.6309347518167587
+older,170191001,original_background,local_degradation,pollutant_rise,1.9355381388103503,1.9349304507297536,24,0,0,0,0,0,0,0.0
+older,170191001,pm25.robust/bias.prior_series_ratio,local_degradation,pollutant_rise,1.9355381388103503,1.9349304507297536,36,23,22,1,0,0,1,0.4506840804549359
