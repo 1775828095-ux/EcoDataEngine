@@ -216,14 +216,9 @@ class GraphTrials:
 
 
 
-def development_feedback(features, predictions, truth, base, sample, budget, trials):
-    """Diagnose only discovery examples. Never consume a confirmation label for a retry."""
-    from ecodata.algorithms.dynamic_regime_selection import _best_candidate_on_mask
+def check_window_candidates(predictions, base, mask):
+    """Remove incomplete lazy alternatives on discovery, before ranking."""
     from ecodata.algorithms.group_racing import WindowPrediction
-    trials.focus_mask = None
-    truth = np.asarray(truth,float)
-    mask = np.zeros(len(truth),dtype=bool)
-    mask[sample] = True
     rejected = {}
     for key,values in list(predictions.items()):
         if key==base or not isinstance(values, WindowPrediction):
@@ -234,6 +229,17 @@ def development_feedback(features, predictions, truth, base, sample, budget, tri
         except (ValueError,KeyError,RuntimeError,OSError,TypeError,EcoDataError) as exc:
             rejected[key] = type(exc).__name__
             del predictions[key]
+    return rejected
+
+
+def development_feedback(features, predictions, truth, base, sample, budget, trials, *, allow_local=True):
+    """Diagnose only discovery examples. Never consume a confirmation label for a retry."""
+    from ecodata.algorithms.dynamic_regime_selection import _best_candidate_on_mask
+    trials.focus_mask = None
+    truth = np.asarray(truth,float)
+    mask = np.zeros(len(truth),dtype=bool)
+    mask[sample] = True
+    rejected = check_window_candidates(predictions, base, mask)
     background = predictions[base][mask]
     if not np.isfinite(background).all() or not np.isfinite(truth[mask]).all():
         raise ValueError("Invalid reference or control on development rows")
@@ -255,7 +261,7 @@ def development_feedback(features, predictions, truth, base, sample, budget, tri
     from sklearn.tree import DecisionTreeClassifier
     panel = features.loc[mask].select_dtypes(include="number")
     panel = panel.loc[:,np.isfinite(panel.to_numpy()).all(axis=0)]
-    if panel.shape[1] and count>=2 and not bad.all() and trials.prior_action!="global_search":
+    if allow_local and panel.shape[1] and count>=2 and not bad.all() and trials.prior_action!="global_search":
         tree = DecisionTreeClassifier(max_depth=1,min_samples_leaf=budget.min_leaf_samples,random_state=0)
         tree.fit(panel.to_numpy(),bad)
         j = tree.tree_.feature[0]

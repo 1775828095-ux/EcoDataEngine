@@ -459,7 +459,7 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
         loss = scores[global_id]["RMSE"]
         entry["failures"] = int(np.count_nonzero(
             np.abs(preds[global_id][train]-truth[train]) > np.abs(preds[base][train]-truth[train])+1e-6))
-        # In a repair, prefer graphs that compensate the anchor's errors.
+        # In both passes, prefer graphs that compensate the anchor's errors.
         # Every already evaluated graph can enter; fit at most MAX_ROUNDS
         # weights, and do not retry a rejected leaf blend unchanged.
         if ("screened_out" in entry or incumbent >= loss*(1-margin)) and incumbent > 0:
@@ -470,17 +470,21 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 previous_recipe = recipes.get(entry["replaces"])
                 if previous_recipe:
                     others = [k for k in others if {k,anchor} != set(previous_recipe["parents"])]
-                residual = a - truth[train]
-                def potential(k):
-                    shift = np.asarray(preds[k][train], float) - a
-                    norm = float(shift @ shift)
-                    if norm <= 0 or not np.isfinite(norm):
-                        return 0.
-                    reduction = -float(shift @ residual)
-                    # Only interior mixtures can improve on both endpoints.
-                    return reduction**2 / norm if 0 < reduction < norm else 0.
-                others.sort(key=potential, reverse=True)
-                entry["blend_candidates"] = others[:MAX_ROUNDS]
+            # Rank by the improvement attainable *together*, on discovery
+            # rows only. The nearest standalone runners-up may all make
+            # the same mistake as the anchor and fill the entire budget.
+            residual = a - truth[train]
+
+            def potential(k):
+                shift = np.asarray(preds[k][train], float) - a
+                norm = float(shift @ shift)
+                if norm <= 0 or not np.isfinite(norm):
+                    return 0.
+                reduction = -float(shift @ residual)
+                return reduction**2 / norm if 0 < reduction < norm else 0.
+
+            others.sort(key=potential, reverse=True)
+            entry["blend_candidates"] = others[:MAX_ROUNDS]
             for other in others[:MAX_ROUNDS]:
                 b = np.asarray(preds[other][train],float)
                 diff = a-b
@@ -503,7 +507,7 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 if constrained and abs(raw - w) > 1.e-8:
                     entry["rounds"][-1].update(peak_constrained=True, unconstrained_weight=raw)
                 if err < incumbent*(1-margin):
-                    if repair:
+                    if repair or (peak_limit is not None and risk_on(preds[best][screen], screen)["safe"]):
                         screened = (blend_fields(preds[anchor][screen], preds[other][screen], w)
                                     if extra.any() else blend_fields(a, b, w))
                         if not risk_on(screened, screen)["safe"]:

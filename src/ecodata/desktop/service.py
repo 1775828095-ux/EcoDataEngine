@@ -572,7 +572,7 @@ def preview(summary, file=None, *, local_evidence=None):
                       "点数和站点数。rmse_change、mae_change、loss_change 都是候选减原网格，负数改善、正数退化。"
                       "严格以遮点恢复真实定量误差为唯一评判准则：禁止因为个别时间块波动或不同季节/强弱工况存在分异而一刀切主观放弃融合。"
                       "从 development_trials 中选择 status 为 scored 的方案编号作为 recipe（可同时给 revision 继续调优）；"
-                      "若某任务中所有候选的 status 均为 failed（即单一固定参数无法在开发块通过），请填写 recipe=\"retain_grid\" 并在 reason 中指明分组适配差异，平台会自动触发局部融合挑战（local_fusion_challenger）与分组/图变异搜索（paired_regimes/mutation），不会直接放弃融合。"
+                      "若某任务中所有候选的 status 均为 failed（即单一固定参数无法在开发块通过），请填写 recipe=\"retain_grid\" 并在 reason 中说明失败依据。平台优先比较统一方案，只有开发数据表明存在局部退化风险时才尝试动态分组。"
                       "平台随后用另一批实测独立初筛，正式初筛结果尚未产生。"
                       "每项任务返回一条，JSON 对象 recommendations 数组，每项含 task、recipe、reason。")
             if summary.get("station_revision_review"):

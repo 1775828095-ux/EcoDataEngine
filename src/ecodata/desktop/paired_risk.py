@@ -9,13 +9,13 @@ from secrets import randbits
 
 import numpy as np
 
+from ecodata.algorithms.uniform_routing import PEAK_LIMIT
 from .sampling_risk import (BAYESIAN_CHECKPOINT, evaluate_revision_sample,
                             posterior_below_five_percent, sample_other_units)
 
 RULE = "paired_gain_tail_v1"
 ALPHA = .05
 TAIL = .10
-PEAK_LIMIT = .20  # experimental operating point, not an instrument tolerance
 
 
 def capital(x, population):

@@ -61,7 +61,9 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                 _,runtime_report,rejected,_=runtime_selection(scan,[contract],folder)
                 if rejected:
                     raise ValueError(rejected[0]['reason'])
-            task_regime_options = regime_options if task.get("enable_dynamic_regime", True) else {}
+            # None permits offline evaluation. False explicitly disables grouping.
+            task_regime_options = ({"regime_key": False} if task.get("enable_dynamic_regime") is False
+                                   else regime_options)
             if route == "field_workflow":
                 from .field_workflows import selected_result
                 from .service import prepared_graph_provider

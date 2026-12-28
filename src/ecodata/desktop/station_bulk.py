@@ -552,6 +552,8 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
     batch_location, queues = {}, {}
     station_splits, sealed_stations = {}, set()
     group_pools = {}
+    if task.get("enable_dynamic_regime") is False:
+        regime_key = False
     prospective = not fixed and request.get('evaluation_protocol') != 'legacy_single_v1'
     zero_counts = {}
     if prospective and request.get('temporal_semantics','instantaneous') == 'instantaneous':

@@ -26,7 +26,7 @@ TEXT = {
         "Click to replace the key. Verified keys are saved in Windows Credential Manager.",
     "可选，例如 0.1,0.1；填写后作为硬性输出要求": "Optional, e.g. 0.1,0.1. Entered values are required for output.",
     "自动（按路由默认 NetCDF / 模型原生）": "Auto (NetCDF or native)",
-    "启用动态条件分群三方对照（DeepSeek + 诚实剪枝）": "Compare three grouping strategies (DeepSeek + pruning)",
+    "优先统一融合，发现局部退化风险时启用动态分组": "Use uniform fusion first and group only when local performance may decline",
     "选择本地数据与目标模型，平台将评估并生成处理方案。":
         "Choose local data and a target model to check your inputs and prepare processing plans.",
     "等待数据输入": "Waiting for data", "点击下方按钮开始智能分析。": "Use the button below to start the analysis.",

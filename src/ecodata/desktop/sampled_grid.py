@@ -20,7 +20,7 @@ from ecodata.spatial.regridding import reconstruction_grid_input
 from . import recipe_trials
 from .grid_resume import checkpoint_root
 from .scan import local_member
-from .windowed_grid_recipe import BLOCK, held_grid
+from .windowed_grid_recipe import BLOCK, disabled_group_review, held_grid
 
 
 def _graph(index, nonnegative, share=None):
@@ -70,12 +70,16 @@ def _summaries(scores, unit):
 
 
 def _groups(panels, predictions, task, key, progress, geo=None):
+    disabled = disabled_group_review(task, key)
+    if disabled:
+        return disabled
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from .recommendations import recommend_regime_plan
     days = pd.DatetimeIndex([p[0].split('/')[0] for p in panels]).normalize()
     unique = days.unique().sort_values()
     if len(unique) < 6:
-        return dict(verdict='UNAVAILABLE', development_days=len(unique))
+        return dict(verdict='UNAVAILABLE', development_days=len(unique),
+                    uniform_routing=dict(candidate=None, launch_groups=False, reason='insufficient_support'))
     from ecodata.algorithms.environment_features import discovery_frames, panel_positions, grid_signals
     discover = discovery_frames(days, days >= unique[-len(unique)//3])
     rows, dates, truth = [], [], []
@@ -230,6 +234,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         return recipe_trials.audit_feedback(dict(failed=len(failures),failures=failures,
             scored=len(panels),status="failed" if failures else "checked"),scores[key])
     action = feedback(uniform)
+    initial_review = dict(candidate=uniform, **action)
     # Widespread development failures get one bounded global restart using
     # registry pointwise graphs on the same panels. Never use sealed scores.
     if action["action"]=="global_search":
@@ -250,12 +255,18 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
                         raise ValueError(reason)
                     scores[key].append(dict(unit=name,issue=reason,**metrics))
                     predictions[key].append(values)
+        # Screen the actual winning uniform candidate after the bounded restart.
+        uniform = min(scores, key=lambda k: np.mean([s['candidate']['RMSE'] for s in scores[k]]))
+        action = feedback(uniform)
     try:
         grouping = _groups(panels,predictions,task,regime_key,progress,geo)
     except (ValueError,KeyError,OSError) as exc:
         grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
-    if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
+    if initial_review['action'] == 'global_search':
+        grouping['before_uniform_restart'] = initial_review
+    route = grouping.get('uniform_routing', {})
+    if grouping.get('verdict') == 'DYNAMIC_VALIDATED' and route.get('launch_groups', True):
         graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
                                  environment=dict(variable=task["quantity"], unit=task.get("unit")),
                                  mixes=grouping.get('group_optimization',{}).get('recipes',{}))
@@ -299,6 +310,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         model_constraints=constraints, registry=registry if cache is None else None,
         checkpoint_dir=cache, progress=progress)
     report = dict(task=task_id,status=status,deployed=deployed,selected=chosen,accuracy_established=False,
+                  uniform_candidate=uniform, uniform_routing=route, group_verdict=grouping.get('verdict'),
                   assignment_counts=receipt.get('assignment_counts',{}),
                   confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'])
     details = dict(report=report,gate=gate,accuracy=recipe_trials.require_external_reference(audit),

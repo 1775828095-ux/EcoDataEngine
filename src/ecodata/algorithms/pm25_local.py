@@ -865,6 +865,42 @@ def specialist_recipes(state):
             parents=[BASE, PREFIX + live, PREFIX + calibration])}
 
 
+def discovery_cuts(panel, discovery=None, *, extra=False, exposed=None):
+    """Use observed inputs only. Retry with risk bands and signed tendencies."""
+    axes = ("pm25_source_delta", "pm25_source_gap", "background", "temporal_change")
+    names = axes + ("pollutant_level", "change_per_hour", "pollutant_rise") if extra else axes
+    for name in names:
+        if name not in panel:
+            continue
+        x = np.asarray(panel[name], float)
+        sample = x if discovery is None else x[discovery]
+        if not np.isfinite(sample).all() or np.ptp(sample) == 0:
+            continue
+        if exposed is not None and not np.isfinite(x[exposed]).all():
+            continue
+        if name == "pollutant_level" and "background" in panel:
+            bg = np.asarray(panel["background"], float)
+            if np.array_equal(sample, bg if discovery is None else bg[discovery]):
+                continue
+        cuts = set(np.quantile(sample, [.25, .5, .75]))
+        if name in ("pm25_source_delta", "change_per_hour"):
+            cuts.add(0.)
+        if extra:
+            # Revisit the actual diagnostic bands. The high band includes
+            # ties at its lower edge, whereas the tree tests <= on the left.
+            lo, hi = np.quantile(sample, [1/3, 2/3])
+            seen = {int((sample <= c).sum()) for c in cuts} if name in axes else set()
+            cuts = [] if name in axes else sorted(cuts)
+            cuts.extend([lo, np.nextafter(hi, -np.inf)])
+        for cut in sorted(cuts):
+            if extra:
+                size = int((sample <= cut).sum())
+                if size in seen or not 0 < size < len(sample):
+                    continue
+                seen.add(size)
+            yield name, float(cut), x <= cut
+
+
 def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, diagnostics=None):
     """Compare simple cuts only within discovery. A one-period win cannot pick a cut."""
     if budget.max_depth < 1 or BASE not in predictions or len(predictions) < 2:
@@ -914,19 +950,9 @@ def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, d
             and _local_risk(values, baseline[side], observed[side], blocks[side], limit)["safe"])
         return cache[k]
 
-    # The deployed source contrast and concentrations recur across seasons.
-    # Never consult features or outcomes from the confirmation period.
-    for name in ("pm25_source_delta", "pm25_source_gap", "background", "temporal_change"):
-        if name not in panel:
-            continue
-        feature_values = np.asarray(panel[name], float)
-        if not np.isfinite(feature_values).all() or np.ptp(feature_values) == 0:
-            continue
-        cuts = list(np.quantile(feature_values, [.25, .5, .75]))
-        if name == "pm25_source_delta":
-            cuts.append(0.)
-        for cut in sorted(set(cuts)):
-            left = feature_values <= cut
+    def search(extra):
+        nonlocal winner, best
+        for name, cut, left in discovery_cuts(panel, extra=extra):
             sides = [left, ~left]
             if any(side.sum() < budget.min_leaf_samples or any(
                     np.unique(blocks[side & half]).size < budget.min_independent_units
@@ -964,4 +990,10 @@ def propose_split(panel, predictions, observed, blocks, budget, *, gates=None, d
                 # Count supported cuts, not the number of viable pairs.
                 diagnostics["repeatable"] += int(repeatable)
                 diagnostics["supported"] += int(supported)
+
+    search(False)
+    if gates is not None and winner is None:
+        first_count = diagnostics["cuts"]
+        search(True)
+        diagnostics["additional_cuts"] = diagnostics["cuts"] - first_count
     return winner

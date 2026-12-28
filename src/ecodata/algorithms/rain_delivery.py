@@ -35,7 +35,8 @@ def assign_policy(policy, features, predictions, strata, mask=None):
 
 def freeze_policy(features, predictions, truth, blocks, discovery, validation, base, budget,
                   tree, uniform, regions, original_ids, strata, policy, limit,
-                  margin, win_fraction, jump_limit, *, confirmation=None, partition=None, recipes=None, probes=None):
+                  margin, win_fraction, jump_limit, *, confirmation=None, partition=None, recipes=None, probes=None,
+                  uniform_only=False):
     """Only development orders candidates. Validation can veto but never tune a weight."""
     background = predictions[base]
     panel = discovery | validation
@@ -123,6 +124,13 @@ def freeze_policy(features, predictions, truth, blocks, discovery, validation, b
     # eligible. A pooled winner cannot bypass a local safety veto.
     if uniform and uniform != base:
         consider(dict(kind="uniform", default=uniform))
+    if uniform_only:
+        # The fixed-strata comparator is still reported in the research
+        # benchmark. It cannot start a second search behind a uniform decision.
+        return dict(selected=allowed[0][1] if allowed else None, candidates=evidence,
+                    stratum_vetoes=[], local_recovery=[], confirmation_feature_coverage=coverage,
+                    confirmation_labels_used_for_selection=False,
+                    selection_basis="uniform_development_with_validation_veto")
     if tree.condition is not None:
         guarded = covered_tree(tree, np.ones(len(features), dtype=bool))
         consider(dict(kind="dynamic", tree=guarded.model_dump()))

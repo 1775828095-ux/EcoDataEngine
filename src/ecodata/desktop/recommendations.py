@@ -1867,21 +1867,37 @@ def recommend_regime_plan(
         reserve[planned] = True
     else:
         sample = profile = np.flatnonzero(discover)
-    # Only automatic, reviewable PM2.5 station decisions use this route.
-    # Explicit partitions and the other models keep their own protocols.
+    # Check all automatic searches before accepting a suggested partition,
+    # including a classification previously supplied by the assistant.
+    # An explicit diagnostic comparison remains available on demand.
+    invalid_windows = {}
+    if graph_trials is not None and any(isinstance(v, WindowPrediction) for v in predictions.values()):
+        from .group_graph_trials import check_window_candidates
+        predictions = dict(predictions)
+        invalid_windows = check_window_candidates(predictions, base, sample)
+        candidate_ids = list(predictions)
     routing = None
-    if (station_panel and refine_groups and station_controls is not None and allow_verified_root
-            and review_unit is not None and confirmation_mask is not None and is_pm25(variable)
-            and base == "original_background" and "pollutant_level" in obs_cols
-            and not respect_explicit_leaves and initial_classification is None and rain_local_search is None):
-        from ecodata.algorithms.pm25_routing import uniform_first
+    # A tree supplied explicitly to the offline comparison API is a
+    # diagnostic input. A suggestion from an online run is never a waiver.
+    diagnostic = (task_id == "regime:partition" or
+                  (initial_classification is not None and not (api_key or mock or on_request)))
+    if refine_groups and not respect_explicit_leaves and not diagnostic:
+        from ecodata.algorithms.uniform_routing import uniform_first
         from .paired_risk import PEAK_LIMIT
+        axes = None
+        if station_panel and station_controls is not None and is_pm25(variable) and "pollutant_level" in obs_cols:
+            from ecodata.algorithms.pm25_routing import AXES
+            axes = AXES
 
         def screen_uniform():
-            return uniform_first(
-                X_obs[obs_cols].iloc[sample], {k: np.asarray(v)[sample] for k, v in predictions.items()},
-                np.asarray(y_true)[sample], blocks[sample], base, budget,
-                min_relative_gain, min_block_win_fraction, PEAK_LIMIT)
+            # Slice before converting lazy predictions. No validation or
+            # confirmation frame can cause a graph request or suggest a rule.
+            panel = {k: (v[sample] if isinstance(v, WindowPrediction) else np.asarray(v)[sample])
+                     for k, v in predictions.items()}
+            return uniform_first(X_obs[obs_cols].iloc[sample], panel, np.asarray(y_true)[sample],
+                                 blocks[sample], base, budget, min_relative_gain,
+                                 min_block_win_fraction, PEAK_LIMIT,
+                                 rain_local_search=rain_local_search, axes=axes)
 
         routing = screen_uniform()
 
@@ -1891,7 +1907,11 @@ def recommend_regime_plan(
         # Global retries can add complete candidates. Leaf-only trials remain
         # scoped to their own search and never compete as global candidates.
         predictions = dict(predictions)
-        feedback = development_feedback(X_obs[obs_cols], predictions, y_true, base, sample, budget, graph_trials)
+        feedback = development_feedback(
+            X_obs[obs_cols], predictions, y_true, base, sample, budget, graph_trials,
+            allow_local=routing is None or routing["launch_groups"])
+        if invalid_windows:
+            feedback["invalid_candidates"] = invalid_windows
         candidate_ids = list(predictions)
         if routing is not None and feedback.get("added"):
             routing = screen_uniform()
@@ -2003,7 +2023,7 @@ def recommend_regime_plan(
                 "right":bind(node.right) if node.right else None})
         proposed_tree = validate_regime_tree(bind(RegimeNode(**initial_classification)),
             observable_features=obs_cols,candidate_ids=candidate_ids,max_depth=budget.max_depth)
-        rule_origin = "deepseek_initial_classification"
+        rule_origin = "explicit_partition" if diagnostic else "deepseek_initial_classification"
     elif refine_groups and not api_key and not mock and on_request is None:
         rule_origin = "local_observable_tree"
         if rain_state is not None and rain_local_search is not None and budget.max_depth >= 2:
@@ -2160,7 +2180,7 @@ def recommend_regime_plan(
         independent_groups=refine_groups and task_id in {"paired_fusion","windowed_grid_fusion"},
         local_peak_limit=PEAK_LIMIT if review_unit is not None else None,
         protect_station_groups=task_id == "paired_fusion" and is_particulate(variable),
-        uniform_only=direct,
+        uniform_only=direct, automatic_routing=routing,
         station_controls=station_controls, station_repairs=station_repairs, station_specialists=leaf_offers,
         station_calibration=station_calibration if specialists else None,
         station_audit=(audit_station if allow_verified_root and review_unit is not None
@@ -2178,6 +2198,8 @@ def recommend_regime_plan(
         report["specialist_screen"] = screen
     if graph_trials is not None:
         receipts.extend(graph_trials.receipts)
+        if feedback is None and invalid_windows:
+            feedback = dict(action="keep", invalid_candidates=invalid_windows)
         report.update(group_recommendation_calls=graph_trials.calls, development_feedback=feedback)
     # A verified root leaf was frozen on development and validation. A losing
     # multi-leaf policy cannot switch to a different model after confirmation.
@@ -2333,4 +2355,3 @@ def recommend_regime_plan(
         api_receipts=receipts,
     )
     return report
-

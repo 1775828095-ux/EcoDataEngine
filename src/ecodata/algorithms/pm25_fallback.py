@@ -3,7 +3,7 @@
 import numpy as np
 
 from .group_optimization import _local_risk
-from .pm25_local import BASE, PREFIX, RATIO, limit_shift, station_gain
+from .pm25_local import BASE, PREFIX, RATIO, discovery_cuts, limit_shift, station_gain
 
 
 def _quiet_cap(bg, truth, days, train, peak, ceiling):
@@ -74,19 +74,37 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
         return (station_gain(*args, margin, wins, {})
                 and _local_risk(*args, peak)["safe"])
 
-    def best_side(region):
+    def best_side(region, *, adaptive=True):
         sample = train & region
         halves = np.array_split(np.unique(days[sample]), 2)
         scores = []
-        for key, values, spec in options:
-            if not passes(values, sample):
-                continue
-            gain = (bg[sample] - truth[sample])**2 - (values[sample] - truth[sample])**2
-            # An isolated pollution episode cannot pay for damage in
-            # another period. Rank by the weaker half, using whole dates.
-            stable = min(gain[np.isin(days[sample], part)].sum() for part in halves)
-            if stable > 0:
-                scores.append((float(stable), key, values, spec))
+
+        def rank(candidates):
+            for key, values, spec in candidates:
+                if not passes(values, sample):
+                    continue
+                gain = (bg[sample] - truth[sample])**2 - (values[sample] - truth[sample])**2
+                # An isolated pollution episode cannot pay for damage in
+                # another period. Rank by the weaker half, using whole dates.
+                stable = min(gain[np.isin(days[sample], part)].sum() for part in halves)
+                if stable > 0:
+                    scores.append((float(stable), key, values, spec))
+
+        rank(options)
+        if paired and adaptive and not scores:
+            # A quiet population can tolerate less movement than the station
+            # as a whole. Only tighten the ceiling, and freeze it before
+            # evaluating this leaf on any validation or diagnostic dates.
+            local = _quiet_cap(bg, truth, days, sample, peak, cap)
+            if 0. < local < cap:
+                log["local_limit_retries"] = log.get("local_limit_retries", 0) + 1
+                adjusted = []
+                for key, _, spec in options:
+                    recipe = dict(spec, limit=local)
+                    values = limit_shift(bg, np.asarray(predictions[key][:], float), recipe,
+                                         live if "direction" in recipe else None)
+                    adjusted.append((key, values, recipe))
+                rank(adjusted)
         return max(scores, key=lambda row: row[0], default=(0., BASE, bg, None))
 
     if retained is not None:
@@ -97,23 +115,17 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
                                  supported, passes, best_side, audit, boundary_limit, log)
 
     best = None
-    for feature in ("pm25_source_delta", "pm25_source_gap", "background", "temporal_change"):
-        if feature not in features:
-            continue
-        x = features[feature].to_numpy(dtype=float)
-        if not np.isfinite(x[train | probes | valid | diagnostic]).all():
-            continue
-        cuts = set(np.quantile(x[train], [.25, .5, .75]))
-        if feature == "pm25_source_delta":
-            cuts.add(0.)
-        for cut in sorted(cuts):
+    exposed = train | probes | valid | diagnostic
+
+    def search(*, adaptive, extra):
+        nonlocal best
+        for feature, cut, left in discovery_cuts(features, train, exposed=exposed, extra=extra):
             log["cuts"] += 1
-            left = x <= cut
             regions = left, ~left
             if not all(supported(mask & side) for side in regions for mask in (train, valid, diagnostic)):
                 continue
             log["supported"] += 1
-            (a, ka, first, sa), (b, kb, second, sb) = map(best_side, regions)
+            (a, ka, first, sa), (b, kb, second, sb) = (best_side(r, adaptive=adaptive) for r in regions)
             # Retain a background side when it has no safe correction.
             # Two labels for identical corrections do not constitute a split.
             if ka == kb:
@@ -125,11 +137,20 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
             log["qualified"] += 1
             if best is None or a + b > best[0]:
                 best = a + b, feature, float(cut), regions, (ka, kb), (first, second), (sa, sb)
+
+    search(adaptive=False, extra=False)
+    if best is None and paired:
+        # No challenger yet. Retry before (never after) an independent veto.
+        first_count = log["cuts"]
+        search(adaptive=True, extra=False)
+        search(adaptive=True, extra=True)
+        log["retry_cuts"] = log["cuts"] - first_count
     if best is None:
         return None
 
     _, feature, cut, regions, methods, vectors, specs = best
     log.update(feature=feature, threshold=cut, proposed=list(methods), vetoes={})
+    log["leaf_limits"] = [spec["limit"] if spec else None for spec in specs]
     selected = list(methods)
     if not paired:
         vectors = [limit_shift(bg, vector, {"limit": cap}) for vector in vectors]

@@ -359,7 +359,7 @@ class Window(QMainWindow):
         self.target_fmt_input.currentIndexChanged.connect(self.reset_presentation)
         self.target_fmt_input.currentIndexChanged.connect(self.reset_target)
         fmt_target_layout.addWidget(self.target_fmt_input,1)
-        self.dynamic_regime_check=QCheckBox('启用动态条件分群三方对照（DeepSeek + 诚实剪枝）')
+        self.dynamic_regime_check=QCheckBox('优先统一融合，发现局部退化风险时启用动态分组')
         self.dynamic_regime_check.setChecked(True)
         fmt_target_layout.addWidget(self.dynamic_regime_check)
         inputs.addWidget(self.target_fmt_row)
@@ -1074,10 +1074,11 @@ class Window(QMainWindow):
             self.reset_presentation()
             self.reset_path()
             key = self.effective_api_key() if not self.mock.isChecked() else ""
+            enable_dynamic_regime = self.dynamic_regime_check.isChecked()
             def inspect_grid(log):
                 scan, metrics = self.scanner.scan(path, log, shallow=True)
                 provider = s.prepared_graph_provider(key,log) if key else None
-                return scan, metrics, prepare(scan, log, provider=provider)
+                return scan, metrics, prepare(scan, log, provider=provider, enable_dynamic_regime=enable_dynamic_regime)
             self.work(inspect_grid, self.show_modflow_scan)
             return
         if self.conversion_only.isChecked():
@@ -2028,7 +2029,7 @@ class Window(QMainWindow):
             reason_text=row["reason"].strip() or "DeepSeek 未提供理由。"
             if not details:
                 if row.get("allow_grouped_regime_mutation"):
-                    reason_text = "初步统一参数试跑未直接胜出，已自动转入分组与图变异搜索（paired_regimes/mutation），按各分组遮点恢复误差择优。完整证据可展开查看。"
+                    reason_text = "优先评估统一方案，仅在开发样本中发现局部退化风险时启动动态分组。完整证据可展开查看。"
                 else:
                     reason_text=reason_text.split('。',1)[0][:200]+'。完整证据可展开查看。'
             reason=QLabel(('处理依据：' if not details else prefix) + reason_text)
@@ -3138,21 +3139,12 @@ class Window(QMainWindow):
             self.result_cards.reset("正在执行已核验方案并生成结果，请稍候…",processing=True)
             self.record_step('本地处理','正在执行已核验的处理方案')
             self.report_milestone('正在本地处理…')
-        enable_regime=self.dynamic_regime_check.isChecked()
         def perform(log):
             result=record_scoped_blocks(
                 run(scan,tasks,folder,progress=log,model_id=model_id,api_key=key,mock=mock,
                     **({'runtime_exclusions':exclusions} if exclusions else {})),blocks)
-            if enable_regime and isinstance(result,dict) and not result.get('dynamic_regime_report'):
-                extracted=self._extract_regime_inputs_from_result(result)
-                if extracted is not None:
-                    try:
-                        X_obs,predictions,y_true,block_ids=extracted
-                        result['dynamic_regime_report']=self.run_dynamic_regime_on_arrays(
-                            X_obs,predictions,y_true,block_ids,
-                            variable=result.get('variable','target'),progress=log)
-                    except Exception as exc:
-                        result['dynamic_regime_note']=f'动态条件分群未触发：{exc}'
+            # Automatic routing belongs to development, before delivery.
+            # Leave replay on a completed result to the explicit compare tool.
             return result
         self.work(perform, lambda value:self.show_result(value,model_id), experiment_model=model_id)
 

@@ -98,8 +98,17 @@ def test_batch_reviews_and_station_trials_use_each_groups_own_reply(tmp_path, mo
     from ecodata.desktop import station_grid, station_recommendation as station
     scan, _, decisions, plan, gated = station_input(tmp_path, withheld=25)
     profiles = {"dry":{"count":3}, "wet":{"count":5}}
-    monkeypatch.setattr(recommendations, "classify_development_sample",
-                        lambda *a, **kw: dict(classification={"node_id":"input"}, group_profiles=profiles))
+    # This test exercises the explicit batch protocol. Automatic station
+    # requests must start without profiles, even when a key is available.
+    original = station.training_evidence
+    def with_profiles(*args):
+        result = original(*args)
+        assert "group_profiles" not in result
+        return dict(result, classification={"node_id":"input"}, group_profiles=profiles)
+    monkeypatch.setattr(station, "training_evidence", with_profiles)
+    def unexpected(*args, **kwargs):
+        raise AssertionError("station proposal requested a partition before uniform review")
+    monkeypatch.setattr(recommendations, "classify_development_sample", unexpected)
     phases = []
     def fetch(req, opener, stage, digest, progress):
         data = json.loads(json.loads(req.data)["messages"][1]["content"])

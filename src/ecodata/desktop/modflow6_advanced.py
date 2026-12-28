@@ -80,7 +80,7 @@ def _aligned(domain, ds, field):
     return a.reindex_like(target[field]).astype(float)
 
 
-def _fuse(domain, records, provider, progress, replay=None):
+def _fuse(domain, records, provider, progress, replay=None, *, enable_dynamic_regime=True):
     from .modflow6_fusion import _check, fuse
     from .modflow6_sources import Field
     from .service import ProviderAccountError, RequestCapacityError
@@ -156,7 +156,8 @@ def _fuse(domain, records, provider, progress, replay=None):
             grid = base.values.to_dataset(name=key).assign_attrs(crs=ds.attrs["crs"])
             output, row = fuse(grid,(base,peer,ref,extra),
                                guarded if provider and not error else None,progress,centers=locations,scope=scope,
-                               replay=replay.for_scope(key, scope) if replay else None)
+                               replay=replay.for_scope(key, scope) if replay else None,
+                               enable_dynamic_regime=enable_dynamic_regime)
             row["scope"] = scope
             row["inputs"] = bindings
             if error:
@@ -179,7 +180,7 @@ def _field_summary(row):
     return label+" · "+_summary(row).replace(name,title,1)
 
 
-def prepare_if_advanced(grids, progress, provider, *, replay=None):
+def prepare_if_advanced(grids, progress, provider, *, replay=None, enable_dynamic_regime=True):
     records = [r for row in grids if (r:=_read(row)) is not None]
     if not records:
         return None
@@ -209,7 +210,7 @@ def prepare_if_advanced(grids, progress, provider, *, replay=None):
     if replay and replay.bindings != sources:
         raise ValueError("MODFLOW 6 输入文件已变化")
     if allowed:
-        d,rows = _fuse(d,records,provider,progress,replay)
+        d,rows = _fuse(d,records,provider,progress,replay,enable_dynamic_regime=enable_dynamic_regime)
     packages = [key.upper() for key in d.boundaries]
     if "lake_id" in d.arrays:
         packages.append("LAK")

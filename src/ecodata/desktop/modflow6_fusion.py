@@ -17,6 +17,7 @@ from ecodata.core.exceptions import EcoDataError
 from ecodata.core.schemas import EcoDataBundle
 from ecodata.evaluation.blocked_confirmation import review, unavailable
 from ecodata.evaluation.quality_gates import ResultQualityGate
+from . import modflow6_groups as spatial
 
 ERRORS = (ValueError, KeyError, TypeError, RuntimeError, EcoDataError, ArithmeticError)
 FILL = "fusion.series_missing_fallback"
@@ -87,7 +88,7 @@ def _metrics(score):
                 block_rmse=score["objective"], sufficient=score["block_support"]["sufficient"])
 
 
-def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None):
+def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None, enable_dynamic_regime=True):
     base, peer, ref, _ = job
     name = base.name
     unit = base.values.attrs["units"]
@@ -128,6 +129,16 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None
                                 model_constraints=dict(unit=unit,nonnegative=nonnegative))
 
     def apply(graph, left, right, *, frozen=False):
+        if frozen and spatial.is_grouped(graph):
+            single = _nearest(left if graph["baseline"]=="primary" else right, xy)
+            out = spatial.replay(graph, xy, single, lambda g: apply(g, left, right, frozen=True)[0])
+            if not ref:
+                out = left.where(left.notnull(), out)
+            _check(out, name)
+            gate = ResultQualityGate().validate(data(left), data(out), variable=name, expected_output_unit=unit)
+            if gate["status"] == "BLOCK":
+                raise ValueError("空间分组结果未通过平台质量检查")
+            return out, graph, "spatial_groups"
         ds, trace = execute_field_graph(graph, registry, context(left,right),
                                         auto_bridge=not frozen, prebridged=frozen, delivery_unit=unit)
         resolved = trace[-1].get("resolved_graph",graph)
@@ -228,6 +239,24 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None
             comparator = peer_score
     task["comparison_source"] = comparator_source
     task["baseline"] = _metrics(comparator)
+    task["uniform_routing"] = routing = dict(launch_groups=False, reason="no_candidate")
+    graphs = {}
+    groups_enabled = enable_dynamic_regime is not False
+    if groups_enabled:
+        # Isolate local validation blocks from both the donor comparison and
+        # adaptive provider feedback. Full-queue ranking and final review stay intact.
+        support = comparator["block_support"]
+        selected_truth = truth.values[select]
+        singles = {"primary": control.values[select]}
+        if ref:
+            singles["support"] = alternate.values[select]
+        discovery_scores = {k: spatial.discovery_metrics(v, selected_truth, support) for k, v in singles.items()}
+        local_base = min(singles, key=lambda k: discovery_scores[k]["block_rmse"])
+        local_score = discovery_scores[local_base]
+        predictions = {local_base: singles[local_base]}
+    else:
+        routing.update(reason="disabled")
+        local_score = task["baseline"]
     best = None
     seen = set()
     def trial(option, origin="provider"):
@@ -243,11 +272,18 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None
             field, resolved, route = apply(graph,dev,b)
             metrics = score(field, selection, select)
             row.update(status="PASS", scores=_metrics(metrics), resolved=resolved, route=route)
+            if groups_enabled:
+                key = graph_signature(resolved)
+                graphs[key] = resolved
+                predictions[key] = field.values[select]
             if best is None or metrics["objective"] < best[0]["objective"]:
                 best = metrics, resolved, origin
             progress(f"{name} 已试跑 " + " → ".join(n["algorithm"] for n in resolved["nodes"]))
-            return dict(status="PASS", scores=row["scores"], baseline=task["baseline"],
-                        improved=metrics["objective"] < comparator["objective"])
+            if origin == "provider":
+                feedback = (spatial.discovery_metrics(predictions[key], selected_truth, support)
+                            if groups_enabled else row["scores"])
+                return dict(status="PASS", scores=feedback, baseline=local_score,
+                            improved=feedback["block_rmse"] < local_score["block_rmse"])
         except ERRORS as exc:
             row.update(status="REJECTED", error=str(exc)[:500])
             return dict(status="REJECTED",error=row["error"])
@@ -269,7 +305,7 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None
         with TemporaryDirectory() as folder, recommendation_session(propose):
             receipt=run_evidence_agent(registry,context(dev.where(exposed),b.where(exposed)),
                 dict(task="spatial",unit=unit),Path(folder),evidence=samples,trial=trial,
-                baseline=task["baseline"],components={},resources=(),on_wait=lambda _:None)
+                baseline=local_score,components={},resources=(),on_wait=lambda _:None)
         task["agent"] = dict(stop=receipt["stop_reason"],development_samples=receipt["sample_count"],
                              registered=len(registry.specs()),confirmation_sent=False,
                              turns=[{k:r[k] for k in ("turn","action","request_sha256","error") if k in r}
@@ -293,6 +329,25 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None
     if best is None:
         task["review"]=unavailable("无通过实际试跑的双源图")
         return baseline,task
+    # A spatial alternative is eligible only after the discovery-only alarm.
+    # Rank it against the uniform winner on exactly the same complete queue.
+    try:
+        policy = None
+        if groups_enabled:
+            policy = spatial.propose(xy[select.ravel()], selected_truth, support, local_base,
+                                     graphs, predictions, routing)
+        if policy:
+            field, _, route = apply(policy, dev, b, frozen=True)
+            metrics = score(field, selection, select)
+            task["candidates"].append(dict(origin="spatial", graph=policy, status="PASS",
+                                           scores=_metrics(metrics), resolved=policy, route=route))
+            if metrics["objective"] < min(best[0]["objective"], comparator["objective"]):
+                best = metrics, policy, "spatial"
+                routing["outcome"] = "selected_for_confirmation"
+            else:
+                routing["outcome"] = "no_blocked_gain"
+    except ERRORS as exc:
+        routing.update(outcome="retained_uniform", error=str(exc)[:500])
     metrics, frozen, origin = best
     task.update(selected_graph=frozen, selected_origin=origin)
     try:
@@ -313,7 +368,7 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None
             output, _, _ = apply(frozen,a,b,frozen=True)
             # Confirm the delivered field actually depends on the donor. Keep the control local.
             mask = np.isfinite(b.values) & (gap if not ref else True)
-            if len(frozen["nodes"])==1 and frozen["nodes"][0]["algorithm"]==FILL:
+            if not spatial.is_grouped(frozen) and len(frozen["nodes"])==1 and frozen["nodes"][0]["algorithm"]==FILL:
                 depends = mask & (output.values == b.values)
             else:
                 control_peer = b.where(~mask,baseline)

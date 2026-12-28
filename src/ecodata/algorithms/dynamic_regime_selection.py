@@ -1254,6 +1254,7 @@ def run_dynamic_regime_workflow(
     station_calibration=None,
     station_audit=None,
     uniform_only: bool = False,
+    automatic_routing=None,
     protect_station_groups: bool = False,
     rain_local_search: dict[str, float] | None = None,
     rain_allocation_state=None,
@@ -1325,11 +1326,29 @@ def run_dynamic_regime_workflow(
             disc_mask = disc_mask.copy()
             disc_mask[extra[:count]] = True
 
+    # Direct engine callers can also ask for automatic refinement without
+    # going through the desktop recommender. Do not reinterpret supplied
+    # diagnostic trees or explicit rules as automatic searches.
+    if (automatic_routing is None and independent_groups and not uniform_only
+            and not respect_explicit_leaves and proposed_tree is None and proposed_rules is None):
+        from .uniform_routing import PEAK_LIMIT, uniform_first
+        automatic_routing = uniform_first(
+            X_obs[obs_cols].loc[disc_mask], {k: v[disc_mask] for k, v in predictions.items()},
+            y_arr[disc_mask], blocks[disc_mask], base, budget, min_relative_gain,
+            min_block_win_fraction, PEAK_LIMIT if local_peak_limit is None else local_peak_limit,
+            rain_local_search=rain_local_search)
+        if not automatic_routing["launch_groups"]:
+            uniform_only = True
+            proposed_tree = RegimeNode(node_id="root", candidate_id=automatic_routing["candidate"],
+                                       reason=automatic_routing["reason"])
+    if automatic_routing is not None and (uniform_only == automatic_routing["launch_groups"]
+                                          or respect_explicit_leaves):
+        raise ValueError("Automatic routing and partition request disagree")
     if uniform_only and (proposed_tree is None or proposed_tree.condition is not None
-                         or proposed_tree.candidate_id not in candidate_order or not protect_station_groups
-                         or not independent_groups or station_audit is None or station_controls is None
-                         or respect_explicit_leaves or rain_local_search is not None or local_peak_limit is None):
-        raise ValueError("Uniform station review requires a single guarded discovery winner")
+                         or proposed_tree.candidate_id not in candidate_order or respect_explicit_leaves
+                         or proposed_rules is not None or automatic_routing is None
+                         or proposed_tree.candidate_id != automatic_routing["candidate"]):
+        raise ValueError("Uniform review requires a single discovery winner")
     # Build/validate dynamic candidate tree using ONLY observable features + discovery split.
     if proposed_tree is not None:
         raw_tree = validate_regime_tree(
@@ -1338,7 +1357,8 @@ def run_dynamic_regime_workflow(
             candidate_ids=candidate_order,
             max_depth=budget.max_depth,
         )
-        proposer_origin = "station_uniform" if uniform_only else "explicit_tree"
+        proposer_origin = (("station_uniform" if station_controls is not None else "uniform_screen")
+                           if uniform_only else "explicit_tree")
     elif proposed_rules is not None:
         raw_tree = rules_to_tree(
             proposed_rules,
@@ -1422,6 +1442,16 @@ def run_dynamic_regime_workflow(
             diagnostic = val_mask & np.isin(blocks, dates[-count:])
             val_mask = val_mask & ~diagnostic
             splits["block_counts"].update(diagnostic=count, honest_validation=len(dates) - count)
+    if uniform_only and rain_local_search is not None:
+        # Only the discovery winner is eligible. Existing support, occurrence,
+        # peak and gain checks still have veto power before the sealed audit.
+        from .group_optimization import development_uniform_review
+        regions, delivery_partition = [], None
+        frozen_keys = list(dict.fromkeys((base, raw_tree.candidate_id)))
+        uniform_candidate, uniform_review = development_uniform_review(
+            predictions, frozen_keys, y_arr, blocks, disc_mask, val_mask, probes & ~disc_mask,
+            regions, base, budget, local_peak_limit, rain_local_search, min_relative_gain,
+            min_block_win_fraction)
     if independent_groups and not respect_explicit_leaves and not uniform_only:
         from .group_optimization import optimize
         supplied_predictions = predictions
@@ -1511,13 +1541,14 @@ def run_dynamic_regime_workflow(
     local_uniform, _ = _best_candidate_on_mask(
         predictions, y_arr, disc_mask | val_mask, candidate_order, baseline_id=base
     )
+    control_winner = local_uniform
     if uniform_only:
         # Validation may veto the frozen winner, never replace it.
         local_uniform = raw_tree.candidate_id
     # Diagnostics are reserved within the challenger only. The two raw
     # benchmarks retain the original, complete development sample.
     control_validation = val_mask | diagnostic
-    controls, control_order, global_best_id = predictions, candidate_order, local_uniform
+    controls, control_order, global_best_id = predictions, candidate_order, control_winner
     if station_controls is not None:
         if (not protect_station_groups or base not in station_controls
                 or not np.array_equal(station_controls[base], predictions[base])
@@ -1615,7 +1646,8 @@ def run_dynamic_regime_workflow(
         pruned_tree, freeze_review = _guard_frozen_groups(
             pruned_tree, X_obs, predictions, y_arr, blocks, disc_mask, val_mask,
             probes & ~disc_mask, base, local_uniform, local_peak_limit, budget, pruning,
-            rain_local_search=rain_local_search, candidate_order=candidate_order,
+            rain_local_search=rain_local_search,
+            candidate_order=frozen_keys if uniform_only and rain_local_search is not None else candidate_order,
             protect_station_groups=protect_station_groups)
         pruned_log.extend(freeze_review.get("repruned", []))
     # No confirmation observations, including the decision to use a
@@ -1830,7 +1862,7 @@ def run_dynamic_regime_workflow(
             pruned_tree, uniform_candidate, regions, candidate_order, strata, rain_local_search,
             local_peak_limit, min_relative_gain, min_block_win_fraction, max_boundary_jump_ratio,
             confirmation=conf_mask, partition=delivery_partition, recipes=local["recipes"],
-            probes=probes & ~disc_mask)
+            probes=probes & ~disc_mask, uniform_only=uniform_only)
     fixed_conf_pred = np.full(n, np.nan, dtype=float)
     for idx in np.flatnonzero(conf_mask):
         cid = fixed_policy["stratum_mapping"].get(strata[idx], fixed_policy["default_candidate"])
@@ -1912,6 +1944,7 @@ def run_dynamic_regime_workflow(
         "split_blocks": splits["block_counts"],
         **({"rain_allocation": splits["rain_allocation"]} if "rain_allocation" in splits else {}),
         "discovery_fit_rows": int(disc_mask.sum()),
+        **({"uniform_routing": automatic_routing} if automatic_routing is not None else {}),
         "initial_partition": dict(origin=proposer_origin, split=raw_tree.condition is not None,
                                   reason=raw_tree.reason, feature=raw_tree.condition.feature if raw_tree.condition else None),
         "freeze_review": freeze_review,
@@ -2014,4 +2047,3 @@ def apply_frozen_policy(
     mask = np.ones(len(X_obs), dtype=bool)
     out, cands, _ = _policy_predictions(node, X_obs, predictions, mask)
     return out, cands
-

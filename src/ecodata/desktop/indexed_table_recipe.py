@@ -507,4 +507,4 @@ def run_search(scan, task_id, task, folder, progress, *, regime_key=None):
                       dict(excluded_recommendation_groups=[] if reused_development else sorted(held),
                            recommendation_groups_reused_for_development=reused_development, paired_records=len(frame),
                            reference="primary-series proxy, not independent measurement truth"),
-                      source_indices=[index for index, _ in task["fields"]], **({"regime_key":regime_key} if regime_key else {}))
+                      source_indices=[index for index, _ in task["fields"]], **({"regime_key":regime_key} if regime_key is not None else {}))

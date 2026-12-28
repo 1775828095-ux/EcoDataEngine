@@ -60,7 +60,9 @@ def test_multioutput_tree_finds_switch_hidden_by_equal_minimum_loss(monkeypatch)
     days = np.arange(200)
     feature = days % 2
     x = pd.DataFrame({"rain_level": feature})
-    p = dict(base=np.zeros(len(days)), a=np.where(feature,10.,6.), b=np.where(feature,6.,10.))
+    # Leave equal minimum loss, but put both challengers at a real local
+    # disadvantage relative to the input on their non-specialist half.
+    p = dict(base=np.full(len(days),7.), a=np.where(feature,10.,6.), b=np.where(feature,6.,10.))
     truth = np.full(len(days),10.)
     sealed = days >= 140
     def run():

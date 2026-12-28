@@ -420,8 +420,20 @@ def review(scan, task, steps, *, independent=False):
         return report
 
 
-def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *, api_key, progress, deployment=None):
+def disabled_group_review(task, key):
+    """An explicit opt-out differs from local offline processing without a key."""
+    if task.get("enable_dynamic_regime", True) is False or key is False:
+        return dict(verdict="DISABLED", uniform_routing=dict(
+            candidate=None, launch_groups=False, reason="disabled_by_user"))
+    return None
+
+
+def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *,
+                           api_key, progress, deployment=None, steps=()):
     """Use the previously reserved dates and the existing reduced-scale evaluator."""
+    disabled = disabled_group_review(task, api_key)
+    if disabled:
+        return disabled, None
     import pandas as pd
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from ecodata.algorithms.group_racing import WindowPrediction
@@ -441,11 +453,20 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     if (len(set(days[~sealed])) < 4 or len(set(days[sealed])) < 2 or
             set(days[~sealed]) & set(days[sealed])):
         raise ValueError("需要互不重叠的开发日期与封存日期，不能用同一天的像元代替")
-    candidates = {graph_signature(o["graph"]): o["graph"] for o in graphs}
+    candidates = {} if task.get("search_after_rejection") else {
+        graph_signature(o["graph"]): o["graph"] for o in graphs}
+    # Explicit blend recipes have no recommended graph. Compare the actual
+    # recipe, not just the two inputs. Do not resurrect a filtered-out step.
+    if not graphs and not task.get('search_after_rejection') and recipe_trials.BLEND in steps:
+        candidates["recipe_blend"] = dict(nodes=[dict(id="blend", algorithm=recipe_trials.BLEND,
+            parents=["source:0", "source:1"], parameters=dict(weight=.5))], output="blend")
+
     def predict(t, left, right, needed, frame_affine=affine):
         outputs = {"primary_grid": left, "secondary_grid": right}
         for key, graph in candidates.items():
-            if key in needed:
+            if key == "recipe_blend" and key in needed:
+                outputs[key] = combine(left, right, task, steps, a.temporal)
+            elif key in needed:
                 outputs[key], _ = window_algorithm_graph(
                     registry, graph, task, a, frame_affine, t, left, right, other_grid=b)
         return outputs
@@ -491,7 +512,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
     report["available_frames"] = len(times)
     report["candidate_graphs"] = candidates
-    if report["verdict"] != "DYNAMIC_VALIDATED":
+    if (report["verdict"] != "DYNAMIC_VALIDATED" or
+            not report.get("uniform_routing", {}).get("launch_groups", True)):
         return report, None
     from ecodata.algorithms.dynamic_regime_selection import RegimeNode, assign_tree_candidates
     tree = RegimeNode(**report["frozen_tree"])
@@ -680,12 +702,16 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                         yield pair_time[0], *read_pair(a,b,window,pair_time,method)
                 review, grouped = grouped_window_product(task, graphs, a, b, transform(search_window,a.transform),
                     valid_times, shared_fields, ds, method, api_key=regime_key, progress=progress,
-                    deployment=all_frames())
+                    deployment=all_frames(), steps=steps)
                 if grouped is not None:
                     grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review
+            # A proxy comparison must not overwrite a separately accepted
+            # uniform product or claim it was the default delivery.
+            execution["group_product"] = "grouped-proxy-fusion.nc" if grouped_file else None
+            execution["default_product"] = "aligned-filled-fusion.nc"
         file, details = artifact(ds, "aligned-filled-fusion.nc", variable)
     files=[file,('joint-grid-coverage.json',json.dumps({
         'by_time':execution['joint_grid_coverage'],

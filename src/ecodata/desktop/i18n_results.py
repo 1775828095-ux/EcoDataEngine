@@ -289,7 +289,7 @@ PHRASES: dict[str, str] = {
     "处理依据": "Rationale",
     "推荐理由": "Reason for recommendation",
     "DeepSeek 未提供理由。": "DeepSeek provided no explanation.",
-    "初步统一参数试跑未直接胜出，已自动转入分组与图变异搜索（paired_regimes/mutation），按各分组遮点恢复误差择优。": "The initial uniform settings did not win. The search now compares groups and workflow variants using reconstruction error at masked points in each group.",
+    "优先评估统一方案，仅在开发样本中发现局部退化风险时启动动态分组。": "Evaluate a uniform plan first. Group only if development data show a local risk of degradation.",
     "完整证据可展开查看。": "Expand to see all evidence.",
     "此前方案检查（保留记录，不代表当前已通过）": "Previous checks (historical record only)",
     "工程成员放行与外发状态": "Project file approval and sharing status",

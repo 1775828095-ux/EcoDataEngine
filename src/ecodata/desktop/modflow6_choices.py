@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-from ecodata.algorithms.registered_graph import graph_signature
+from .modflow6_groups import is_grouped, signature as graph_signature
 from .modflow6_fusion import FILL, WEIGHT
 from .scan import assert_current
 
@@ -18,6 +18,11 @@ def _audit(result):
 
 
 def _methods(graph):
+    if is_grouped(graph):
+        methods = list(dict.fromkeys(_methods(g) for g in graph["graphs"].values()))
+        if graph["recipes"]:
+            methods.append("局部加权")
+        return "空间分组 · " + " / ".join(methods)
     names = {FILL: "辅助源补缺", WEIGHT: "主辅源加权平均"}
     return " → ".join(names.get(n["algorithm"], n["algorithm"]) for n in graph["nodes"])
 
@@ -50,6 +55,8 @@ def _options(row, index):
             continue
         params = {node["id"]: node["parameters"] for node in (graph or {}).get("nodes", [])
                   if node.get("parameters")}
+        if is_grouped(graph):
+            params = dict(tree=graph["tree"], recipes=graph["recipes"])
         options[signature] = dict(
             phase="modflow6", key=f"mf6:{index}:{signature}", task=label,
             field=row["field"], scope=scope, field_index=index, unit=row["unit"],

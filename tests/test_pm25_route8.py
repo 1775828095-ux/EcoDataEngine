@@ -19,7 +19,9 @@ def test_pm_discovery_routing(monkeypatch, route):
     day = np.arange(180)
     frame = pd.DataFrame({"background": day + 1., "month": day // 30 + 1,
                           "pm25_source_delta": np.ones(len(day))})
-    pred = {"original_background": day + 1., "guarded": day + 2.}
+    # The routing tests exercise the branch *after* a real discovery
+    # alert. A uniformly worse challenger should never reach this branch.
+    pred = {"original_background": day + 2., "guarded": day + 1. + 2. * (day % 6 == 0)}
     calls, rows = [], []
     leaf = {"node_id": "user", "candidate_id": "original_background"}
 
