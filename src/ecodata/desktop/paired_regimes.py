@@ -456,7 +456,8 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 # leaf, not just as a last resort after a risk veto. Do not add
                 # them to the raw uniform/fixed benchmarks or fit on a held day.
                 from ecodata.algorithms.group_optimization import materialize
-                early_recipes = pm25_local.specialist_recipes(pm_state)
+                early_recipes = pm25_local.specialist_recipes(
+                    pm_state, training=(station_calibration or {}).get("direction_fit"))
                 if predictions.keys() & early_recipes.keys():
                     raise ValueError("Ambiguous PM2.5 specialist identifier")
                 materialize(predictions, early_recipes, early_recipes)

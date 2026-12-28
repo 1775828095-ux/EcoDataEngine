@@ -292,7 +292,15 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
     # moves were small. An agreement between sources does not bound the shift.
     if uniform_only and tree.condition is not None:
         raise ValueError("Expected an unconditional station policy")
-    if not uniform_only and detail["reason"] == "stable" and not directional:
+    # A locally proposed spatial consensus can become station-wide after
+    # pruning. It then needs the same quiet-date and direction checks as
+    # a direct uniform correction, even if the original tree was local.
+    spatial_root = bool(tree.condition is None and tree.candidate_id == "pm25.spatial_consensus"
+                        and live and calibration.get("paired_training")
+                        and calibration.get("direction_fit") is not None)
+    if spatial_root:
+        detail["station_wide_consensus"] = True
+    if not uniform_only and not spatial_root and detail["reason"] == "stable" and not directional:
         return None, detail
     recipes, changes = {}, []
     for index, (leaf, region) in enumerate(leaves):
@@ -303,7 +311,8 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
         weak_leaf = not gain and not station_gain(
             output[rows], baseline[rows], truth[rows], blocks[rows], margin, wins, {})
         affected = exposed[index].size
-        needs_limit = uniform_only or weak_leaf or (detail["adverse_dates"] >= budget.min_independent_units and affected > 0)
+        needs_limit = (uniform_only or spatial_root or weak_leaf
+                       or (detail["adverse_dates"] >= budget.min_independent_units and affected > 0))
         conflicts_only = not needs_limit and directional and source == PREFIX + RATIO
         if not needs_limit and not conflicts_only:
             continue
@@ -320,14 +329,14 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
                         conflicts_only=bool(conflicts_only))
         # A pruned tree can also end in one station-wide method.
         if (tree.condition is None and live and calibration.get("paired_training")
-                and (uniform_only or source == PREFIX + live)):
+                and (uniform_only or spatial_root or source == PREFIX + live)):
             from .pm25_direction import fit as fit_direction, sustained_agreement
             origin = (upstream or {}).get(source, {})
             # A direct spatial estimate that already succeeds on every
             # discovery date needs neither a second fit nor a wider budget.
             spatial_risk = source == PREFIX + live and np.any(np.abs(current-ref) > np.abs(background-ref))
-            consensus = (origin.get("operation") == "pm25.agreement"
-                         and set(origin["parents"]) == {BASE, PREFIX + live, PREFIX + RATIO})
+            consensus = spatial_root or (origin.get("operation") == "pm25.agreement"
+                                         and set(origin["parents"]) == {BASE, PREFIX + live, PREFIX + RATIO})
             historical = source == PREFIX + RATIO
             if spatial_risk or consensus or historical:
                 training = calibration.get("direction_fit")
@@ -355,8 +364,29 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
                                 bands = {k: v for k, v in bands.items() if k.startswith("upper_")}
                             model.update(bands)
                     support = calibration["series"]
-                    spec.update(parents=[BASE, source, live], share=CORRECTION_SHARE, direction=model)
+                    # For a collapsed local policy the donor can veto a
+                    # correction but can never expand its quiet-date cap.
+                    spec.update(parents=[BASE, source, live],
+                                share=0. if spatial_root else CORRECTION_SHARE, direction=model)
         candidate = limit_shift(baseline, predictions[source][:], spec, support)
+        if spatial_root and not uniform_only and gain:
+            # This additional guard is a challenger, not permission to
+            # abandon a verified root. Decide on discovery only: an
+            # uncertainty band that suppresses the signal is ineligible.
+            # Both the incumbent and challenger retain the original vetoes.
+            challenge = {}
+            detail["guard_discovery"] = challenge
+            if not station_gain(candidate[rows], baseline[rows], truth[rows], blocks[rows],
+                                margin, wins, challenge):
+                checks = uniform_review(tree, features, predictions[source], baseline, truth, blocks,
+                                        discovery, probes, validation, budget, margin, wins, peak)
+                detail["incumbent_review"] = checks
+                if all(check["passed"] for check in checks.values()):
+                    detail["retained_verified_root"] = True
+                    return None, detail
+                leaf.candidate_id, leaf.reason = BASE, "local_baseline_fallback"
+                changes.append(dict(group=leaf.node_id, leaf=index, original=source, selected=BASE))
+                continue
         checks = {}
         detail.setdefault("groups", []).append(dict(leaf=index, adverse_dates=int(affected), checks=checks))
         for name, panel in (("development", discovery), ("validation", validation)):
@@ -609,9 +639,27 @@ def moderate_shift(tree, features, predictions, truth, blocks, diagnostic, limit
     return (result, recipes, changes) if changes else None
 
 
-def agreement(background, first, second):
-    """Use the smaller correction if both bounded estimates agree on direction."""
-    return np.median(np.stack([background, first, second]), axis=0)
+def agreement(background, first, second, live=None, *, direction=None):
+    """Only keep a corroborated step when the fitted residual supports it."""
+    proposal = np.median(np.stack([background, first, second]), axis=0)
+    if live is None and direction is None:
+        # Original three-input recipes, including two arbitrary repair sources.
+        return proposal
+    if live is None or not isinstance(direction, dict):
+        raise ValueError("Incomplete PM2.5 consensus support")
+    from .pm25_direction import _predict
+    base, donor = np.asarray(background, float), np.asarray(live, float)
+    if (base.ndim != 1 or donor.shape != base.shape
+            or not np.isfinite([base, donor, proposal]).all()):
+        raise ValueError("Misaligned PM2.5 consensus sources")
+    gap = donor - base
+    residual = _predict(direction, np.column_stack([base, gap]))
+    # Same-sign estimates can share the same bias. A step d is expected
+    # to reduce squared error iff 2*d*E[truth-base | base,gap] > d**2.
+    # This can veto a proposal, never enlarge or reverse it.
+    step = proposal - base
+    supported = (step * gap > 0) & (step * (2 * residual - step) > 0)
+    return np.where(supported, proposal, base)
 
 
 def _partial_fallback(leaf, features, previous, background, truth, blocks, train, probes,
@@ -852,7 +900,7 @@ def add_features(state, features, predictions):
             features["pm25_source_gap"] = np.abs(source - background)
 
 
-def specialist_recipes(state):
+def specialist_recipes(state, *, training=None):
     """A live spatial neighbour can corroborate a frozen historical adjustment."""
     live = state.get("verified_idw_source")
     if not live or not state.get("local_specialists"):
@@ -861,8 +909,21 @@ def specialist_recipes(state):
     calibration = "source_affine" if "source_affine" in history else "station.bias.holdout"
     if calibration not in history:
         return {}
-    return {"pm25.spatial_consensus": dict(operation="pm25.agreement",
-            parents=[BASE, PREFIX + live, PREFIX + calibration])}
+    recipe = dict(operation="pm25.agreement", parents=[BASE, PREFIX + live, PREFIX + calibration])
+    if training is not None:
+        from .pm25_direction import fit
+        base, donor, truth = (np.asarray(x, float) for x in training[:3])
+        dates = np.asarray(training[3])
+        if (base.ndim != 1 or any(x.shape != base.shape for x in (donor, truth, dates))
+                or not np.isfinite([base, donor, truth]).all()):
+            raise ValueError("Invalid PM2.5 consensus training pairs")
+        # Use the raw IDW gap. The bounded live estimate can shrink again
+        # at large gaps, so it cannot reconstruct this feature on replay.
+        model = fit(base, donor, truth, dates)
+        if model is not None:
+            recipe["parents"].append(live)
+            recipe["direction"] = model
+    return {"pm25.spatial_consensus": recipe}
 
 
 def discovery_cuts(panel, discovery=None, *, extra=False, exposed=None):

@@ -36,7 +36,8 @@ def materialize(values, recipes, needed):
                 continue
             if recipe.get("operation") == "pm25.agreement":
                 from .pm25_local import agreement
-                values[key] = agreement(*(values[p] for p in recipe["parents"]))
+                values[key] = agreement(*(values[p] for p in recipe["parents"]),
+                                        direction=recipe.get("direction"))
                 continue
             a, b = recipe["parents"]
             values[key] = blend_fields(values[a], values[b], recipe["weight"])
@@ -335,13 +336,28 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
             train = discovery & scope
             if not supported(train) or not supported(validation & scope):
                 continue
-            current, _ = _best_candidate_on_mask(preds, truth, train, original, baseline_id=base)
+            current, original_scores = _best_candidate_on_mask(preds, truth, train, original, baseline_id=base)
             dates = np.unique(blocks[train])
             if len(dates) < 2 * budget.min_independent_units:
                 continue
             halves = [train & np.isin(blocks, part) for part in np.array_split(dates, 2)]
             screen = train | (scope & probes)
-            log = trial_logs.setdefault(index, {}).setdefault("specialist_trials", {})
+            entry = trial_logs.setdefault(index, {})
+            log = entry.setdefault("specialist_trials", {})
+            # An unsafe or nonrepeatable winner must not eliminate safe
+            # offers before ranking. Probes can veto but cannot train.
+            def reference_ok(key):
+                if key == base:
+                    return True
+                return (risk_on(preds[key][screen], screen)["safe"] and
+                        all(np.mean((preds[key][m] - truth[m])**2) <
+                            np.mean((preds[base][m] - truth[m])**2) for m in halves))
+
+            if not reference_ok(current):
+                ranked = sorted(original, key=lambda k: original_scores[k]["RMSE"])
+                alternative = next(k for k in ranked if reference_ok(k))
+                entry["specialist_reference"] = dict(rejected=current, comparison=alternative)
+                current = alternative
             offers = dict(station_specialists)
             blends = {}
             for source, raw in station_anchors.items():
@@ -434,6 +450,34 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
         # Rank replacements on discovery only. An unsafe graph may still
         # contribute to a blend if the resulting prediction passes the guard.
         screen = train | extra
+        if station_guard and station_anchors is not None and not repair:
+            # The minimum pooled RMSE may be unsafe or owe its lead to
+            # just one episode. Recover a repeatable alternative on the
+            # original discovery rows BEFORE the one validation veto.
+            dates = np.unique(blocks[train])
+            if len(dates) >= 2 * budget.min_independent_units:
+                halves = [train & np.isin(blocks, part) for part in np.array_split(dates, 2)]
+                def eligible(key):
+                    if key == global_id:
+                        return risk_on(preds[key][screen], screen)["safe"]
+                    return (improves(preds[key][train], preds[global_id][train], train, {})
+                            and risk_on(preds[key][screen], screen)["safe"]
+                            and all(np.mean((preds[key][m] - truth[m])**2) <
+                                    np.mean((preds[global_id][m] - truth[m])**2) for m in halves))
+
+                hint = node.candidate_id
+                if hint != best and hint in original and best in original and eligible(hint):
+                    # Recheck the proposed pair even after a sample expansion.
+                    entry["discovery_replacement"] = dict(raw=best, chosen=hint, reason="screened_pair")
+                    best = hint
+                elif not eligible(best):
+                    ranked = sorted(leaf_keys, key=lambda k: scores[k]["RMSE"])
+                    replacement = next((k for k in ranked if k != best and k != global_id
+                                        and eligible(k)), None)
+                    if replacement is not None:
+                        entry["discovery_replacement"] = dict(raw=best, chosen=replacement,
+                                                              reason="safe_repeatable")
+                        best = replacement
         if rain and repair:
             # Freeze a safe replacement before testing it on validation. A large
             # average improvement does not erase a material spike in this region.

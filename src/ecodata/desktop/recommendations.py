@@ -2183,6 +2183,8 @@ def recommend_regime_plan(
         uniform_only=direct, automatic_routing=routing,
         station_controls=station_controls, station_repairs=station_repairs, station_specialists=leaf_offers,
         station_calibration=station_calibration if specialists else None,
+        screened_station_pair=bool(specialists and rule_origin in {
+            "repeatable_pm25_split", "repeatable_pm25_split_after_request_failure"}),
         station_audit=(audit_station if allow_verified_root and review_unit is not None
                        and confirmation_mask is not None and task_id == "paired_fusion"
                        and is_particulate(variable) and station_controls is not None else None),
@@ -2246,8 +2248,8 @@ def recommend_regime_plan(
                 frozen[key] = limit_shift(frozen[a], frozen[b][:], spec, *(frozen[k] for k in live))
                 continue
             if spec.get("operation") == "pm25.agreement":
-                from ecodata.algorithms.pm25_local import agreement
-                frozen[key] = agreement(*(frozen[p] for p in spec["parents"]))
+                from ecodata.algorithms.group_optimization import materialize
+                materialize(frozen, {key: spec}, [key])
                 continue
             a,b = spec["parents"]
             frozen[key] = Blend(frozen[a],frozen[b],spec["weight"])

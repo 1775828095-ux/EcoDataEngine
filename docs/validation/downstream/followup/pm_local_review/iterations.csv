@@ -1,0 +1,4 @@
+run,windows,products,dynamic_products,delivery_changed_days,delivery_improved,delivery_high_worse,delivery_ordinary_worse,delivery_high_severe,delivery_ordinary_severe,delivery_rmse,candidate_rmse
+initial,104,14,2,636,590,5,41,0,0,4.044998301408969,4.033637862864023
+mandatory_guard,104,13,2,599,558,4,37,0,0,4.0454099690426535,4.034025537381652
+final,104,14,2,636,590,5,41,0,0,4.044998301408969,4.033612707861167

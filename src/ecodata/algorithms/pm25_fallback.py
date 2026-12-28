@@ -16,6 +16,45 @@ def _quiet_cap(bg, truth, days, train, peak, ceiling):
     return min(float(ceiling), float(peak * quiet))
 
 
+def _period_balance(values, base, truth, days):
+    """Discovery ranking in daily RMSE units. Independent checks still follow.
+
+    A handful of very large improvements may hide frequent wrong moves.
+    Discount a winner by the average of its worst decile of daily increases
+    and remove the best date. Each date has equal weight within its period.
+    """
+    _, idx, counts = np.unique(days, return_inverse=True, return_counts=True)
+    def errors(v):
+        return np.sqrt(np.bincount(idx, weights=(v - truth)**2) / counts)
+    gain = errors(base) - errors(values)
+    if len(gain) < 2:
+        return -np.inf
+    tail = np.sort(np.maximum(0., -gain))[-int(np.ceil(len(gain) / 10)):]
+    return float((gain.sum() - gain.max()) / (len(gain) - 1) - tail.mean())
+
+
+def _regional_pairs(candidates, sides, train, truth):
+    """Enumerate genuine alternatives, never manufacture a split by using
+    a runner-up dominated on both sides by one of the proposed methods.
+    """
+    for i, left in enumerate(candidates[0]):
+        for j, right in enumerate(candidates[1]):
+            if left[1] == right[1]:
+                continue
+            first, second = left[2], right[2]
+            if any(np.array_equal(first[side & train], second[side & train]) for side in sides):
+                continue
+            if i or j:
+                # Only retry for a genuinely complementary pair. Retaining
+                # background on an unsupported side is a safety decision.
+                if any(own[1] != BASE and np.mean((own[2][m] - truth[m])**2) >=
+                       np.mean((other[2][m] - truth[m])**2)
+                       for own, other, m in ((left, right, sides[0] & train),
+                                             (right, left, sides[1] & train))):
+                    continue
+            yield left, right, bool(i or j)
+
+
 def contrast_rescue(features, predictions, calibration, truth, days, train, probes, valid, diagnostic,
                     budget, margin, wins, peak, audit, boundary_limit, log, *, retained=None):
     """Rank by discovery alone. Validation and diagnostic dates only have veto power."""
@@ -74,9 +113,10 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
         return (station_gain(*args, margin, wins, {})
                 and _local_risk(*args, peak)["safe"])
 
-    def best_side(region, *, adaptive=True):
+    def ranked_side(region, *, adaptive=True):
         sample = train & region
         halves = np.array_split(np.unique(days[sample]), 2)
+        periods = [sample & np.isin(days, part) for part in halves]
         scores = []
 
         def rank(candidates):
@@ -88,7 +128,11 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
                 # another period. Rank by the weaker half, using whole dates.
                 stable = min(gain[np.isin(days[sample], part)].sum() for part in halves)
                 if stable > 0:
-                    scores.append((float(stable), key, values, spec))
+                    balance = 0.
+                    if paired:
+                        balance = min(_period_balance(values[m], bg[m], truth[m], days[m])
+                                      for m in periods)
+                    scores.append((float(stable), key, values, spec, balance))
 
         rank(options)
         if paired and adaptive and not scores:
@@ -105,7 +149,13 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
                                          live if "direction" in recipe else None)
                     adjusted.append((key, values, recipe))
                 rank(adjusted)
-        return max(scores, key=lambda row: row[0], default=(0., BASE, bg, None))
+        # A repeatable gain with limited daily harm takes precedence over
+        # larger pooled gains supported by only one exceptional date.
+        scores.sort(key=lambda row: (row[4] >= 0., row[0]), reverse=True)
+        return scores or [(0., BASE, bg, None, 0.)]
+
+    def best_side(region):
+        return ranked_side(region)[0][:4]
 
     if retained is not None:
         if model is None:
@@ -125,18 +175,25 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
             if not all(supported(mask & side) for side in regions for mask in (train, valid, diagnostic)):
                 continue
             log["supported"] += 1
-            (a, ka, first, sa), (b, kb, second, sb) = (best_side(r, adaptive=adaptive) for r in regions)
-            # Retain a background side when it has no safe correction.
-            # Two labels for identical corrections do not constitute a split.
-            if ka == kb:
-                continue
-            if not all(np.any(first[side & train] != second[side & train]) for side in regions):
-                continue
-            if not passes(np.where(left, first, second), train):
-                continue
-            log["qualified"] += 1
-            if best is None or a + b > best[0]:
-                best = a + b, feature, float(cut), regions, (ka, kb), (first, second), (sa, sb)
+            candidates = [ranked_side(r, adaptive=adaptive) for r in regions]
+            if not paired:
+                candidates = [pool[:1] for pool in candidates]
+            qualified = False
+            for low, high, retry in _regional_pairs(candidates, regions, train, truth):
+                a, ka, first, sa, lower = low
+                b, kb, second, sb, upper = high
+                rank = (min(lower, upper) >= 0., a + b)
+                if qualified and best is not None and rank <= best[0]:
+                    continue
+                if not passes(np.where(left, first, second), train):
+                    continue
+                qualified = True
+                if best is None or rank > best[0]:
+                    best = rank, feature, float(cut), regions, (ka, kb), (first, second), (sa, sb)
+                    log.update(alternate_pair=retry, balanced_periods=bool(rank[0]))
+                if not retry and rank[0]:
+                    break
+            log["qualified"] += int(qualified)
 
     search(adaptive=False, extra=False)
     if best is None and paired:
@@ -212,16 +269,17 @@ def _complete_partial(retained, features, predictions, bg, days, phases, support
     train, probes, valid, diagnostic = phases
     exposed = train | probes | valid | diagnostic
     previous, _, _ = _policy_predictions(retained, features, predictions, exposed)
-    # A period with no adjustment motivates a local retry. Never predict
-    # coverage by inspecting the later confirmation window.
-    dates = np.unique(days[train])
-    periods = np.array_split(dates, 3)
-    inactive = [chunk for chunk in periods
-                if not np.any((previous != bg) & train & np.isin(days, chunk))]
-    log.update(inactive_periods=len(inactive), candidates=[], result="no_missing_period")
-    if not inactive:
+    # Each background region can have its own gap, even when a sibling
+    # changes values in every period. Never use the confirmation window
+    # or treat an occasional zero correction in a retained method as a gap.
+    periods = np.array_split(np.unique(days[train]), 3)
+    inactive = sum(not np.any((previous != bg) & train & np.isin(days, part))
+                   for part in periods if part.size)
+    inactive_rows = train & (previous == bg)
+    log.update(inactive_periods=inactive, inactive_rows=int(inactive_rows.sum()),
+               candidates=[], result="no_missing_period")
+    if not inactive_rows.any():
         return None
-    inactive_rows = train & np.isin(days, np.concatenate(inactive))
     tree = retained.model_copy(deep=True)
     bank = dict(predictions)
     changes, recipes = [], {}

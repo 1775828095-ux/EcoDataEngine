@@ -1252,6 +1252,7 @@ def run_dynamic_regime_workflow(
     station_repairs=None,
     station_specialists=None,
     station_calibration=None,
+    screened_station_pair=False,
     station_audit=None,
     uniform_only: bool = False,
     automatic_routing=None,
@@ -1421,7 +1422,11 @@ def run_dynamic_regime_workflow(
         disc_mask,
         candidate_order,
         baseline_id=base,
-        respect_explicit_leaves=respect_explicit_leaves or uniform_only,
+        # A locally screened pair has already faced repeatability and peak
+        # checks. Pass its leaf IDs to optimize as hints, not forced choices.
+        respect_explicit_leaves=(respect_explicit_leaves or uniform_only or
+                                 (screened_station_pair and protect_station_groups and
+                                  independent_groups and proposed_tree is not None)),
     )
     local = dict(groups=[], recipes={}, local_repair=False, repair_comparison={})
     pooled = []

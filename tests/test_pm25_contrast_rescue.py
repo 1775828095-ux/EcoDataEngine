@@ -135,12 +135,13 @@ def test_paired_rescue_uses_frozen_values_and_reserved_labels_cannot_change_rank
             assert np.max(abs(part[key] - part[BASE])) <= data["log"]["limit"] + 1.e-10
 
 
-def test_partial_extension_only_fills_an_inactive_side_and_preserves_veto():
+@pytest.mark.parametrize("interleaved", [False, True])
+def test_partial_extension_only_fills_an_inactive_side_and_preserves_veto(interleaved):
     from ecodata.algorithms.dynamic_regime_selection import RegimeNode, RegimeCondition
     data = panel()
     x = data["predictions"][BASE]
     days = data["days"]
-    low = np.where(days < 40, days < 14, days % 2 == 0)
+    low = days % 2 == 0 if interleaved else np.where(days < 40, days < 14, days % 2 == 0)
     data["features"]["pollutant_level"] = (~low).astype(float)
     donor = x + np.where(low, -.15, .15)
     data["truth"] = x + np.where(low, -.8, .8)
@@ -155,7 +156,8 @@ def test_partial_extension_only_fills_an_inactive_side_and_preserves_veto():
     updated, _, changes, recipes = contrast_rescue(**data, retained=retained)
     assert retained.left.candidate_id == BASE and retained.right == updated.right
     assert updated.left.candidate_id in recipes and [c["leaf"] for c in changes] == [0]
-    assert data["log"]["inactive_periods"] == 1
+    assert data["log"]["inactive_periods"] == (0 if interleaved else 1)
+    assert data["log"]["inactive_rows"] == int((low & data["train"]).sum())
     data["truth"][100:] = np.nan
     assert contrast_rescue(**data, retained=retained)[0] == updated
     data["truth"][low & data["valid"]] = x[low & data["valid"]]
