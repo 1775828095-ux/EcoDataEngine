@@ -1,0 +1,10 @@
+{
+  "source": "https://raw.githubusercontent.com/USEPA/CMAQ/5.0.2/models/ICON/prof_data/cb05_ae6_aq/ic_profile_CB05.dat",
+  "model_version": "CMAQ 5.0.2",
+  "format": "official ICON ASCII profile",
+  "bytes": 8227,
+  "sha256": "01e02e1997cffa19799a3f960e220ef9edb200855c22d69e56f350a9df027a08",
+  "unchanged": true,
+  "native_netcdf_benchmark": false,
+  "limitation": "旧版官方 profile 用于验证 PseudoNetCDF 读取；不是 5.5 原生完整 I/O API NetCDF/MCIP 示例"
+}

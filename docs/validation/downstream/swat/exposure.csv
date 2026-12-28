@@ -1,0 +1,4 @@
+huc,site,exposure,zones,approved,unsupported,written,upstream,upstream_auxiliary,changed_flow_days,eligible,eligible_flow_changes,months_better,months_tie,months_worse,months_no_observations
+07110005,05502300,unchanged,24,0,0,0,0,0,0,350,0,0,12,0,0
+07110006,05506350,upstream_auxiliary_amount,33,4,0,353,137,65,364,353,352,10,0,2,0
+07110008,05514500,unchanged,34,0,0,0,0,0,0,359,0,0,12,0,0

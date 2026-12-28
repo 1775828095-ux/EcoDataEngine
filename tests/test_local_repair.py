@@ -79,3 +79,35 @@ def test_collapse_must_not_reinstate_rejected_parent():
         budget=dr.resolve_scale_budget(12,days), rollback_base="base")
     assert log[0]["reason"] == "insufficient_independent_units"
     assert pruned.condition is None and pruned.candidate_id == "base"
+
+
+def test_merge_of_identical_verified_replacements_cannot_restore_rejected_parent():
+    # A non-rain repair may assign the same safe predictor to two leaves.
+    tree = partition()
+    for leaf in (tree.left, tree.right):
+        leaf.candidate_id = "alternative"
+        leaf.reason = "verified_safe_substitute"
+    days = np.arange(60)
+    x = pd.DataFrame(dict(area=days % 2))
+    preds = {"base": np.ones(60), "global": np.full(60, 5.), "alternative": np.zeros(60)}
+    pruned, _ = dr.prune_honest_tree(tree, x, preds, np.zeros(60), days, days >= 0,
+                                    budget=dr.resolve_scale_budget(60, days), rollback_base="base")
+    assert pruned.condition is None
+    assert pruned.candidate_id == "alternative"
+    assert pruned.reason == "verified_safe_substitute"
+
+
+def test_failed_nested_replacement_never_reinstates_a_risky_ancestor():
+    tree = partition()
+    tree.left = partition().model_copy(update={"node_id": "inner"})
+    tree.left.condition.feature = "local"
+    tree.left.left.candidate_id = "alternative"
+    tree.left.left.reason = "verified_safe_substitute"
+    days = np.arange(60)
+    # One unconfirmed inner leaf, then a sparse sibling of the parent split.
+    x = pd.DataFrame(dict(area=(days == 59).astype(int), local=(days != 0).astype(int)))
+    preds = {"base": np.ones(60), "global": np.full(60, 5.), "alternative": np.zeros(60)}
+    pruned, log = dr.prune_honest_tree(tree, x, preds, np.zeros(60), days, days >= 0,
+                                     budget=dr.resolve_scale_budget(60, days), rollback_base="base")
+    assert [entry["node_id"] for entry in log] == ["inner", "all"]
+    assert pruned.candidate_id == "base" and pruned.reason == "local_baseline_fallback"

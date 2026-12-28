@@ -422,7 +422,7 @@ def review(scan, task, steps, *, independent=False):
             failure = next((reason for reason in failures if reason not in recipe_trials.UNSCORED), None)
             return group, scores, failure or (failures[0] if failures else None)
 
-        result=recipe_trials.audit(len(groups), f"withheld_{primary.category}", trial, scope=scope)
+        result=recipe_trials.audit(len(groups), f"withheld_{primary.category}", trial, scope=scope, paired=True)
         if task.get('trial_graph') is not None and result.get('sampled_scores'):
             result['graph_execution']=True
         return result

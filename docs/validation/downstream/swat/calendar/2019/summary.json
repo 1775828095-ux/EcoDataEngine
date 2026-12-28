@@ -1,0 +1,40 @@
+{
+  "year": 2019,
+  "basins": 30,
+  "zones": 1161,
+  "approved": 45,
+  "direct": 32,
+  "changed": 4269,
+  "rejected_by_stage": {
+    "regional_veto": 152,
+    "no_reference_within_30km": 164,
+    "fewer_than_3_distinct_donors_within_60km": 98,
+    "gain_not_verified": 127,
+    "no_plan_reached_screen": 250,
+    "TRIAL_AVAILABLE": 70,
+    "GROUP_AUDIT_FAILED": 154,
+    "risk_or_occurrence": 63,
+    "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": 45,
+    "collapsed": 1,
+    "too_few_training_or_confirmation_days": 35,
+    "CONFIRMATION_FAILED": 2
+  },
+  "rebalanced": 194,
+  "accepted_gain": 37,
+  "accepted_loss": 5,
+  "accepted_missing": 3,
+  "refitted": true,
+  "previous": 35,
+  "retained": 35,
+  "gained": 10,
+  "lost": 0,
+  "old_partial": 49,
+  "expanded_with_same_plan": 48,
+  "changes_by_arm": {
+    "single": 0,
+    "fixed": 0,
+    "uniform": 0,
+    "candidate": 5730,
+    "delivered": 1087
+  }
+}

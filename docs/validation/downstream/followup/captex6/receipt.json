@@ -1,0 +1,140 @@
+{
+  "mode": "CAPTEX1 retrospective CALMET/CALPUFF",
+  "sources": [
+    "745700-13840",
+    "724210-93814",
+    "724280-14821",
+    "725200-94823",
+    "725280-14733"
+  ],
+  "upper": [
+    "74570",
+    "72520",
+    "72528"
+  ],
+  "sounding_levels": [
+    16,
+    21,
+    14,
+    20,
+    8,
+    20,
+    13,
+    16,
+    17,
+    14,
+    14,
+    12
+  ],
+  "land_types": [
+    10,
+    20,
+    40,
+    50
+  ],
+  "met_hours": 26,
+  "runs": [
+    {
+      "case": "grid",
+      "matched_positive": 9,
+      "model_positive": 11,
+      "windows": 110,
+      "rmse_pg_m3": 9150.918151282429,
+      "mae_pg_m3": 1506.3828787878788,
+      "sha256": {
+        "calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "cmet.dat": "733de55426471cd4f3020dfcd7a952829265ad19e45d20070d15c3bbdc0c1752",
+        "CMET.INP": "f344a9f76cd718b734bae0d2f3eb70f1e13e487d8adccaac136dcf3262a4bb9e",
+        "cmet.lst": "73603b10a56cd95a76fa7f513aa1f7eaa2ecfd50dff44d5b24ab6686824c263c",
+        "CPUF.CON": "522ba3c8cab8f7a2f4c4179ce9f91d044e07f296212211a397b0dee423e6a3ac",
+        "CPUF.INP": "8410902aea6df7b0f55bef7b3e093034b0ae8130178eaa208abb0818b2bc1bb6",
+        "CPUF.LST": "ddfe3c781e45855eccdb0e171f243fc379408e665f4e0a817df2f54ff8230fa9",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "qarecd.dat": "66253f70d80f166bc4cd0d6a6fbf40fc9ad5bc9d10f1f9b1059372d5a4ed61cf",
+        "qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f",
+        "SURF.DAT": "cfb5b24e405ef7aad4214b01630920dc9684277483ad1e71c3610a188b769d88",
+        "U72520.DAT": "09e00848c101d40c019ee785fc644486a7f666d0c08f7f36addf133af4d85141",
+        "U72528.DAT": "8eada030430ca2cf2048b9ebae3400ed84c8f8cbf20e1bf38d446e20c0210478",
+        "U74570.DAT": "0e357d7452b96707bb519d388eaf86595176c34cc134eff08dcb835475b53bad"
+      },
+      "calmet_warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ],
+      "met_end": "Year: 1983  Month:  9   Day: 19   Julian day: 262   Hour:  6"
+    },
+    {
+      "case": "blend",
+      "matched_positive": 9,
+      "model_positive": 11,
+      "windows": 110,
+      "rmse_pg_m3": 8608.407034755333,
+      "mae_pg_m3": 1540.374556060606,
+      "sha256": {
+        "calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "cmet.dat": "2618490b3bb9113331307d42d9c10be93fe80c34b2e4a88c73b8f88b59696887",
+        "CMET.INP": "f344a9f76cd718b734bae0d2f3eb70f1e13e487d8adccaac136dcf3262a4bb9e",
+        "cmet.lst": "73603b10a56cd95a76fa7f513aa1f7eaa2ecfd50dff44d5b24ab6686824c263c",
+        "CPUF.CON": "daf0ee4876cfe6e714878135d73d760ee87c45418c64579b7c7658282c94875e",
+        "CPUF.INP": "8410902aea6df7b0f55bef7b3e093034b0ae8130178eaa208abb0818b2bc1bb6",
+        "CPUF.LST": "f730a2ea5716b70f7c2cd8c2d10c6fe236f198c1921939b117eb5f730afbb0e9",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "qarecd.dat": "66253f70d80f166bc4cd0d6a6fbf40fc9ad5bc9d10f1f9b1059372d5a4ed61cf",
+        "qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f",
+        "SURF.DAT": "80139f4572144fd65c85489bd832eb64dcbd53d58e6ac527c76e48f619a61ede",
+        "U72520.DAT": "09e00848c101d40c019ee785fc644486a7f666d0c08f7f36addf133af4d85141",
+        "U72528.DAT": "8eada030430ca2cf2048b9ebae3400ed84c8f8cbf20e1bf38d446e20c0210478",
+        "U74570.DAT": "0e357d7452b96707bb519d388eaf86595176c34cc134eff08dcb835475b53bad"
+      },
+      "calmet_warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ],
+      "met_end": "Year: 1983  Month:  9   Day: 19   Julian day: 262   Hour:  6"
+    },
+    {
+      "case": "reviewed",
+      "matched_positive": 9,
+      "model_positive": 11,
+      "windows": 110,
+      "rmse_pg_m3": 9154.659703417445,
+      "mae_pg_m3": 1506.8728484848484,
+      "sha256": {
+        "calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "cmet.dat": "eeca0be8371534325a99a33f7d6a6fe249978f360e4f4f806f7d781aee5d64f2",
+        "CMET.INP": "f344a9f76cd718b734bae0d2f3eb70f1e13e487d8adccaac136dcf3262a4bb9e",
+        "cmet.lst": "73603b10a56cd95a76fa7f513aa1f7eaa2ecfd50dff44d5b24ab6686824c263c",
+        "CPUF.CON": "b4258a09b2c34eed117ffd4c008b0a2c1fa02c36cc3346b75afd5f3f454ec593",
+        "CPUF.INP": "8410902aea6df7b0f55bef7b3e093034b0ae8130178eaa208abb0818b2bc1bb6",
+        "CPUF.LST": "e88650c05944912e18ec364517635bf36d54dfd4c65e78adf102ad3a60b9d2c8",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "qarecd.dat": "66253f70d80f166bc4cd0d6a6fbf40fc9ad5bc9d10f1f9b1059372d5a4ed61cf",
+        "qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f",
+        "SURF.DAT": "d5b403fecbf3473e9e6858fed02f15322426c11849d161f821f66d30f73c4e45",
+        "U72520.DAT": "09e00848c101d40c019ee785fc644486a7f666d0c08f7f36addf133af4d85141",
+        "U72528.DAT": "8eada030430ca2cf2048b9ebae3400ed84c8f8cbf20e1bf38d446e20c0210478",
+        "U74570.DAT": "0e357d7452b96707bb519d388eaf86595176c34cc134eff08dcb835475b53bad"
+      },
+      "calmet_warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ],
+      "met_end": "Year: 1983  Month:  9   Day: 19   Julian day: 262   Hour:  6"
+    }
+  ],
+  "archive_sha256": {
+    "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+    "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+    "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+    "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+    "745700-13840-1983.gz": "6cec694a26128ff49e98be97ed4d0e65a356aa4c8d46d905056e5d4a6b85aa7b",
+    "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+    "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+    "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+    "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+    "USM00074570-data.txt.zip": "cdb6e25673e3b8f1bc2373b028c512a463c83a2f5f3138c3c38b8e670ec6b674"
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "seed": 20260929,
+  "hours": 48,
+  "coarse_resolution_km": 10.0,
+  "fine_resolution_km": 2.5,
+  "training_station_count": 12,
+  "validation_station_count": 10,
+  "training_grid_cells": [
+    [
+      8,
+      9
+    ],
+    [
+      16,
+      15
+    ],
+    [
+      7,
+      9
+    ],
+    [
+      9,
+      8
+    ],
+    [
+      15,
+      16
+    ],
+    [
+      17,
+      15
+    ],
+    [
+      3,
+      3
+    ],
+    [
+      3,
+      19
+    ],
+    [
+      12,
+      4
+    ],
+    [
+      12,
+      20
+    ],
+    [
+      20,
+      5
+    ],
+    [
+      21,
+      20
+    ]
+  ],
+  "validation_grid_cells": [
+    [
+      8,
+      8
+    ],
+    [
+      8,
+      10
+    ],
+    [
+      16,
+      14
+    ],
+    [
+      16,
+      16
+    ],
+    [
+      6,
+      12
+    ],
+    [
+      10,
+      6
+    ],
+    [
+      14,
+      18
+    ],
+    [
+      18,
+      12
+    ],
+    [
+      2,
+      12
+    ],
+    [
+      21,
+      10
+    ]
+  ],
+  "overlap_count": 0,
+  "files": {
+    "p3_pm25_truth_2p5km_48h.nc": "d88ea335bf2f38f43d94aa08d1f8eb3f3fcfdefee281647048cdb9ce8e2b5b83",
+    "p3_pm25_coarse_10km_48h.nc": "b3b2e9b01d7a05f479ea52a361d5ca40beb624ea0e9ebb8e80d5cc59dd7efc44",
+    "p3_pm25_train_stations.csv": "dbf66eeaa4f75dc6453332bc76600bba412052a8ede0c3b2b6805e49c4fccef5",
+    "p3_pm25_validation_stations.csv": "b71e4a06f2a0207d5badce723f68af42fb9d78a5a2c31238d8dc3770b450258c"
+  }
+}

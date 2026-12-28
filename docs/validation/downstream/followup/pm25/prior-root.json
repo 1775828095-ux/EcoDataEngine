@@ -1,0 +1,1860 @@
+{
+  "modules": {
+    "ecodata.desktop.paired_risk": "6de0dbe9ab5a5055c3aefb33c99ade9d976410e9c9af568389e7e56097f6ef51",
+    "ecodata.algorithms.dynamic_regime_selection": "3b21e705c4094c53595eea14f9c92334dbad99935981bca3b36fe2abfc6a8d9a",
+    "ecodata.algorithms.group_optimization": "b12fcb267e9a3ad4a70eded26775601b180100f602c5d50b94b66ae7cf683556",
+    "ecodata.desktop.recommendations": "f993c619b2b08155dae7085dad6bc2e4c507ef9a4b40190679bb6fb20458d85c",
+    "ecodata.desktop.paired_regimes": "b62420be913f3b938eb01561186205107bd0153602066d4c95b92b8ae9b89656"
+  },
+  "plan": "00603e0f8d4c565c0f3a500f91993c660eb7a1e8be2acff4deb562ec79fe4743",
+  "review": "250e56b26629e079898a8872bde6720191bac9caea75f70832314842d25bf06b",
+  "panel": {
+    "2024": {
+      "raw": 740924,
+      "filtered": 245276,
+      "eligible_sites": 495,
+      "targets": 16,
+      "states": 16,
+      "donors": 32,
+      "max_radius_km": 95.781,
+      "paired_days": 5378,
+      "excluded": 189,
+      "sha256": "409c2d884935bd0a4099d640b7c526ecb0af1d3aac049697e34c2f9f69dbe91d"
+    },
+    "2025": {
+      "raw": 758834,
+      "filtered": 255404,
+      "eligible_sites": 484,
+      "targets": 16,
+      "states": 16,
+      "donors": 32,
+      "max_radius_km": 94.878,
+      "paired_days": 5338,
+      "excluded": 237,
+      "sha256": "cc8cb80bcc0317705202d12a472918438b8bee60316f54777d6f748c58ac2661"
+    },
+    "2023": {
+      "raw": 847162,
+      "filtered": 282376,
+      "eligible_sites": 227,
+      "targets": 16,
+      "states": 11,
+      "donors": 32,
+      "max_radius_km": 77.93,
+      "paired_days": 5104,
+      "excluded": 285,
+      "sha256": "4b40502e8147419643a1120c666c4aa952633094f21f65475844172bcc78833b"
+    },
+    "2022": {
+      "raw": 863466,
+      "filtered": 285004,
+      "eligible_sites": 281,
+      "targets": 16,
+      "states": 14,
+      "donors": 32,
+      "max_radius_km": 99.642,
+      "paired_days": 5327,
+      "excluded": 333,
+      "sha256": "82f5035943a447f8edebf1f0b3f774e08b81a250a86295871a8574726d6b2f94"
+    }
+  },
+  "runs": [
+    {
+      "year": 2024,
+      "mode": "auto",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "verified_safe_substitute": 3,
+        "local_baseline_fallback": 3
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 14,
+        "GROUP_AUDIT_FAILED": 1,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1419,
+      "first_splits": {
+        "month": 4,
+        "change_per_hour": 1,
+        "temporal_change": 1,
+        "background": 6,
+        "pollutant_level": 4
+      },
+      "fit": 1419,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.080912,
+        "severe": 152,
+        "changed": 944
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.419729,
+        "severe": 1,
+        "changed": 123
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2024,
+      "mode": "tree",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "verified_safe_substitute": 3,
+        "local_baseline_fallback": 3
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 14,
+        "GROUP_AUDIT_FAILED": 1,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1419,
+      "first_splits": {
+        "month": 4,
+        "change_per_hour": 1,
+        "background": 8,
+        "temporal_change": 1,
+        "pollutant_level": 2
+      },
+      "fit": 1419,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.080912,
+        "severe": 152,
+        "changed": 944
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.419729,
+        "severe": 1,
+        "changed": 123
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2024,
+      "mode": "auto",
+      "arm": "balanced",
+      "origins": {
+        "sliceline_discovery": 6,
+        "local_observable_tree": 10
+      },
+      "actions": {
+        "local_baseline_fallback": 4,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 384,
+      "first_splits": {
+        "month": 5,
+        "temporal_change": 2,
+        "change_per_hour": 3,
+        "pollutant_level": 2,
+        "background": 4
+      },
+      "fit": 384,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.082562,
+        "severe": 144,
+        "changed": 945
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.359835,
+        "severe": 11,
+        "changed": 223
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2024,
+      "mode": "auto",
+      "arm": "random",
+      "origins": {
+        "local_observable_tree": 10,
+        "sliceline_discovery": 6
+      },
+      "actions": {
+        "verified_safe_substitute": 2
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 13,
+        "KEEP_GLOBAL_DEFAULT": 3
+      },
+      "pilot": 384,
+      "first_splits": {
+        "background": 5,
+        "change_per_hour": 1,
+        "pollutant_rise": 2,
+        "month": 4,
+        "pollutant_level": 1,
+        "temporal_change": 3
+      },
+      "fit": 384,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.082562,
+        "severe": 144,
+        "changed": 945
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.328876,
+        "severe": 10,
+        "changed": 193
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2024,
+      "mode": "auto",
+      "arm": "neither",
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1419,
+      "first_splits": {
+        "month": 4,
+        "change_per_hour": 1,
+        "temporal_change": 1,
+        "background": 6,
+        "pollutant_level": 4
+      },
+      "fit": 1419,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.080912,
+        "severe": 152,
+        "changed": 944
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.421061,
+        "severe": 0,
+        "changed": 125
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2024,
+      "mode": "auto",
+      "arm": "replacement",
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "verified_safe_substitute": 3,
+        "retained_for_ablation": 3
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1419,
+      "first_splits": {
+        "month": 4,
+        "change_per_hour": 1,
+        "temporal_change": 1,
+        "background": 6,
+        "pollutant_level": 4
+      },
+      "fit": 1419,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.080912,
+        "severe": 152,
+        "changed": 944
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.419573,
+        "severe": 1,
+        "changed": 160
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2024,
+      "mode": "auto",
+      "arm": "rollback",
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "local_baseline_fallback": 6
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1419,
+      "first_splits": {
+        "month": 4,
+        "change_per_hour": 1,
+        "temporal_change": 1,
+        "background": 6,
+        "pollutant_level": 4
+      },
+      "fit": 1419,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.293452,
+        "severe": 132,
+        "changed": 928
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.080912,
+        "severe": 152,
+        "changed": 944
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.42142,
+        "severe": 0,
+        "changed": 71
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.889514,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.433548,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "auto",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 13,
+        "sliceline_discovery": 3
+      },
+      "actions": {
+        "local_baseline_fallback": 4,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 14,
+        "KEEP_GLOBAL_DEFAULT": 2
+      },
+      "pilot": 1397,
+      "first_splits": {
+        "month": 2,
+        "background": 5,
+        "pollutant_level": 3,
+        "temporal_change": 2,
+        "pollutant_rise": 2,
+        "change_per_hour": 2
+      },
+      "fit": 1397,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.034608,
+        "severe": 163,
+        "changed": 888
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.478583,
+        "severe": 15,
+        "changed": 73
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "tree",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "local_baseline_fallback": 7,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 13,
+        "KEEP_GLOBAL_DEFAULT": 3
+      },
+      "pilot": 1397,
+      "first_splits": {
+        "month": 3,
+        "background": 5,
+        "temporal_change": 1,
+        "pollutant_rise": 2,
+        "change_per_hour": 3,
+        "pollutant_level": 2
+      },
+      "fit": 1397,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.034608,
+        "severe": 163,
+        "changed": 888
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.460253,
+        "severe": 22,
+        "changed": 110
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "auto",
+      "arm": "balanced",
+      "origins": {
+        "local_observable_tree": 9,
+        "sliceline_discovery": 7
+      },
+      "actions": {
+        "local_baseline_fallback": 3,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "pilot": 384,
+      "first_splits": {
+        "pollutant_rise": 2,
+        "change_per_hour": 2,
+        "background": 6,
+        "temporal_change": 3,
+        "month": 1,
+        "pollutant_level": 2
+      },
+      "fit": 384,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.033284,
+        "severe": 152,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.467033,
+        "severe": 17,
+        "changed": 102
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "auto",
+      "arm": "random",
+      "origins": {
+        "local_observable_tree": 11,
+        "sliceline_discovery": 5
+      },
+      "actions": {
+        "local_baseline_fallback": 2
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "pilot": 384,
+      "first_splits": {
+        "background": 5,
+        "temporal_change": 5,
+        "month": 1,
+        "pollutant_level": 2,
+        "pollutant_rise": 1,
+        "change_per_hour": 2
+      },
+      "fit": 384,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.044194,
+        "severe": 167,
+        "changed": 889
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.466652,
+        "severe": 1,
+        "changed": 66
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "auto",
+      "arm": "neither",
+      "origins": {
+        "local_observable_tree": 13,
+        "sliceline_discovery": 3
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1397,
+      "first_splits": {
+        "month": 2,
+        "background": 5,
+        "pollutant_level": 3,
+        "temporal_change": 2,
+        "pollutant_rise": 2,
+        "change_per_hour": 2
+      },
+      "fit": 1397,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.034608,
+        "severe": 163,
+        "changed": 888
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.48143,
+        "severe": 0,
+        "changed": 22
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "auto",
+      "arm": "replacement",
+      "origins": {
+        "local_observable_tree": 13,
+        "sliceline_discovery": 3
+      },
+      "actions": {
+        "retained_for_ablation": 4,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 1397,
+      "first_splits": {
+        "month": 2,
+        "background": 5,
+        "pollutant_level": 3,
+        "temporal_change": 2,
+        "pollutant_rise": 2,
+        "change_per_hour": 2
+      },
+      "fit": 1397,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.034608,
+        "severe": 163,
+        "changed": 888
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.467757,
+        "severe": 0,
+        "changed": 60
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2025,
+      "mode": "auto",
+      "arm": "rollback",
+      "origins": {
+        "local_observable_tree": 13,
+        "sliceline_discovery": 3
+      },
+      "actions": {
+        "local_baseline_fallback": 5
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1397,
+      "first_splits": {
+        "month": 2,
+        "background": 5,
+        "pollutant_level": 3,
+        "temporal_change": 2,
+        "pollutant_rise": 2,
+        "change_per_hour": 2
+      },
+      "fit": 1397,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.550806,
+        "severe": 226,
+        "changed": 935
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.034608,
+        "severe": 163,
+        "changed": 888
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.492196,
+        "severe": 15,
+        "changed": 35
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 2.193855,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 2.489806,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "auto",
+      "arm": "combined",
+      "origins": {
+        "sliceline_discovery": 7,
+        "local_observable_tree": 9
+      },
+      "actions": {
+        "verified_safe_substitute": 2,
+        "local_baseline_fallback": 3
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1262,
+      "first_splits": {
+        "month": 4,
+        "pollutant_level": 4,
+        "background": 5,
+        "change_per_hour": 1,
+        "temporal_change": 2
+      },
+      "fit": 1262,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.726314,
+        "severe": 105,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 3.056424,
+        "severe": 15,
+        "changed": 168
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "tree",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "verified_safe_substitute": 3,
+        "local_baseline_fallback": 4
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 14,
+        "KEEP_GLOBAL_DEFAULT": 2
+      },
+      "pilot": 1262,
+      "first_splits": {
+        "temporal_change": 2,
+        "change_per_hour": 2,
+        "background": 7,
+        "month": 4,
+        "pollutant_level": 1
+      },
+      "fit": 1262,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.726314,
+        "severe": 105,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 3.058481,
+        "severe": 15,
+        "changed": 119
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "auto",
+      "arm": "balanced",
+      "origins": {
+        "local_observable_tree": 10,
+        "sliceline_discovery": 6
+      },
+      "actions": {
+        "verified_safe_substitute": 2,
+        "local_baseline_fallback": 2
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 384,
+      "first_splits": {
+        "change_per_hour": 3,
+        "pollutant_level": 3,
+        "background": 4,
+        "month": 4,
+        "pollutant_rise": 2
+      },
+      "fit": 384,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.726775,
+        "severe": 126,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 3.073218,
+        "severe": 15,
+        "changed": 197
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "auto",
+      "arm": "random",
+      "origins": {
+        "local_observable_tree": 8,
+        "sliceline_discovery": 8
+      },
+      "actions": {
+        "local_baseline_fallback": 2
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 14,
+        "KEEP_GLOBAL_DEFAULT": 1,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "pilot": 384,
+      "first_splits": {
+        "temporal_change": 3,
+        "pollutant_level": 3,
+        "month": 5,
+        "pollutant_rise": 3,
+        "background": 2
+      },
+      "fit": 384,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.730252,
+        "severe": 101,
+        "changed": 767
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 2.97762,
+        "severe": 11,
+        "changed": 161
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "auto",
+      "arm": "neither",
+      "origins": {
+        "sliceline_discovery": 7,
+        "local_observable_tree": 9
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 1262,
+      "first_splits": {
+        "month": 4,
+        "pollutant_level": 4,
+        "background": 5,
+        "change_per_hour": 1,
+        "temporal_change": 2
+      },
+      "fit": 1262,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.726314,
+        "severe": 105,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 3.096987,
+        "severe": 1,
+        "changed": 116
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "auto",
+      "arm": "replacement",
+      "origins": {
+        "sliceline_discovery": 7,
+        "local_observable_tree": 9
+      },
+      "actions": {
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 1262,
+      "first_splits": {
+        "month": 4,
+        "pollutant_level": 4,
+        "background": 5,
+        "change_per_hour": 1,
+        "temporal_change": 2
+      },
+      "fit": 1262,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.726314,
+        "severe": 105,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 3.096987,
+        "severe": 1,
+        "changed": 116
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2023,
+      "mode": "auto",
+      "arm": "rollback",
+      "origins": {
+        "sliceline_discovery": 7,
+        "local_observable_tree": 9
+      },
+      "actions": {
+        "local_baseline_fallback": 5
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1262,
+      "first_splits": {
+        "month": 4,
+        "pollutant_level": 4,
+        "background": 5,
+        "change_per_hour": 1,
+        "temporal_change": 2
+      },
+      "fit": 1262,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 2.830408,
+        "severe": 114,
+        "changed": 940
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 2.726314,
+        "severe": 105,
+        "changed": 827
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 3.056424,
+        "severe": 15,
+        "changed": 168
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.108706,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 3.100395,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "auto",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 7,
+        "sliceline_discovery": 9
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1392,
+      "first_splits": {
+        "pollutant_level": 7,
+        "pollutant_rise": 1,
+        "change_per_hour": 1,
+        "month": 4,
+        "temporal_change": 1,
+        "background": 2
+      },
+      "fit": 1392,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069093,
+        "severe": 144,
+        "changed": 946
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.136136,
+        "severe": 0,
+        "changed": 74
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "tree",
+      "arm": "combined",
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1392,
+      "first_splits": {
+        "pollutant_level": 1,
+        "background": 8,
+        "pollutant_rise": 1,
+        "month": 5,
+        "change_per_hour": 1
+      },
+      "fit": 1392,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069093,
+        "severe": 144,
+        "changed": 946
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.141949,
+        "severe": 0,
+        "changed": 13
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "auto",
+      "arm": "balanced",
+      "origins": {
+        "sliceline_discovery": 10,
+        "local_observable_tree": 6
+      },
+      "actions": {
+        "local_baseline_fallback": 3,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 14,
+        "KEEP_GLOBAL_DEFAULT": 2
+      },
+      "pilot": 384,
+      "first_splits": {
+        "pollutant_rise": 2,
+        "month": 8,
+        "temporal_change": 4,
+        "pollutant_level": 1,
+        "background": 1
+      },
+      "fit": 384,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069093,
+        "severe": 144,
+        "changed": 946
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.130422,
+        "severe": 8,
+        "changed": 156
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "auto",
+      "arm": "random",
+      "origins": {
+        "sliceline_discovery": 10,
+        "local_observable_tree": 6
+      },
+      "actions": {
+        "local_baseline_fallback": 5
+      },
+      "decisions": {
+        "KEEP_GLOBAL_DEFAULT": 2,
+        "PRUNED_TO_GLOBAL": 14
+      },
+      "pilot": 384,
+      "first_splits": {
+        "pollutant_rise": 2,
+        "temporal_change": 4,
+        "month": 5,
+        "change_per_hour": 1,
+        "background": 1,
+        "pollutant_level": 3
+      },
+      "fit": 384,
+      "repairs": 4,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069699,
+        "severe": 131,
+        "changed": 886
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.28416,
+        "severe": 13,
+        "changed": 159
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "auto",
+      "arm": "neither",
+      "origins": {
+        "local_observable_tree": 7,
+        "sliceline_discovery": 9
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1392,
+      "first_splits": {
+        "pollutant_level": 7,
+        "pollutant_rise": 1,
+        "change_per_hour": 1,
+        "month": 4,
+        "temporal_change": 1,
+        "background": 2
+      },
+      "fit": 1392,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069093,
+        "severe": 144,
+        "changed": 946
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.136136,
+        "severe": 0,
+        "changed": 74
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "auto",
+      "arm": "replacement",
+      "origins": {
+        "local_observable_tree": 7,
+        "sliceline_discovery": 9
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1392,
+      "first_splits": {
+        "pollutant_level": 7,
+        "pollutant_rise": 1,
+        "change_per_hour": 1,
+        "month": 4,
+        "temporal_change": 1,
+        "background": 2
+      },
+      "fit": 1392,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069093,
+        "severe": 144,
+        "changed": 946
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.136136,
+        "severe": 0,
+        "changed": 74
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    {
+      "year": 2022,
+      "mode": "auto",
+      "arm": "rollback",
+      "origins": {
+        "local_observable_tree": 7,
+        "sliceline_discovery": 9
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1392,
+      "first_splits": {
+        "pollutant_level": 7,
+        "pollutant_rise": 1,
+        "change_per_hour": 1,
+        "month": 4,
+        "temporal_change": 1,
+        "background": 2
+      },
+      "fit": 1392,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 5.172366,
+        "severe": 91,
+        "changed": 939
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 5.069093,
+        "severe": 144,
+        "changed": 946
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 5.136136,
+        "severe": 0,
+        "changed": 74
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 3.242385,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 5.149841,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  ]
+}

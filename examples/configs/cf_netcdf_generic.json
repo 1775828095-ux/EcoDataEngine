@@ -1,0 +1,10 @@
+{
+  "id": "generic_cf_netcdf",
+  "name_zh": "通用 CF-NetCDF 示例模型",
+  "conventions": "CF-1.10",
+  "required_coordinates": ["time", "lat", "lon"],
+  "supported_temporal_semantics": ["instantaneous", "mean", "accumulation"],
+  "supported_spatial_grid": "rectilinear_lat_lon",
+  "required_variable_metadata": ["units", "data_kind", "temporal_semantics", "spatial_semantics"],
+  "scope_note_zh": "用于通用规则经纬度网格测试，不代表已完成 CMAQ 适配。"
+}

@@ -87,7 +87,7 @@ def _metrics(score):
                 block_rmse=score["objective"], sufficient=score["block_support"]["sufficient"])
 
 
-def fuse(grid, job, provider, progress, *, centers=None, scope=None):
+def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None):
     base, peer, ref, _ = job
     name = base.name
     unit = base.values.attrs["units"]
@@ -105,49 +105,6 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
                 default="single", candidates=[], provider="configured" if provider else "offline")
     progress(f"{name} 配对补样 {before} → {task['pairs_after']}，正在预留空间复核位置")
     baseline = _nearest(a, xy)
-    if gap.any() and not ref and not (gap & np.isfinite(b.values)).any():
-        task["review"] = unavailable("原缺口无辅助源覆盖，未采用双源融合")
-        return baseline,task
-    truth = ref.values if ref else a
-    # Use all available points, not a cropped preview. Both masks precede any requests.
-    if centers is None:
-        row, col = np.indices(a.shape)
-    else:
-        row = np.argsort(np.lexsort((x,y)))
-        col = np.zeros_like(row)
-    eligible = np.isfinite(truth.values)
-    if ref:
-        select = eligible & ((row + 2*col) % 3 == 0)
-        final = eligible & ((row + 2*col) % 3 == 1)
-    else:
-        select = eligible & ((row+2*col)%7 == 0)
-        final = eligible & ((row+2*col)%7 == 3)
-    task.update(selection_count=int(select.sum()), confirmation_count=int(final.sum()),
-                overlap=int((select & final).sum()),
-                confirmation_sha256=hashlib.sha256(np.packbits(final).tobytes()).hexdigest())
-    if (not select.any() or not final.any() or not (eligible & ~(select | final)).any()
-            or not ref and (eligible & ~(select | final)).sum()<4):
-        task["review"] = unavailable("缺少足够的开发、选型或独立确认位置")
-        return baseline, task
-    selection = BlockedSearchValidation(_score_view(truth,select,ll,name).assign_attrs(split="search_validation"),
-                                        name,axes=["space"])
-    confirmation = BlockedReference(_score_view(truth,final,ll,name).assign_attrs(split="independent_validation"),
-                                    name,axes=["space"])
-    def score(field, validation, mask):
-        return validation(_score_view(field, mask, ll, name).to_dataset())
-    dev = a if ref else a.where(~(select | final))
-    control = _nearest(dev, xy)
-    comparator = score(control, selection, select)
-    comparator_source = "primary"
-    if ref:
-        alternate = _nearest(b,xy)
-        peer_score = score(alternate,selection,select)
-        task["single_source_scores"] = dict(primary=_metrics(comparator),support=_metrics(peer_score))
-        if peer_score["objective"] < comparator["objective"]:
-            comparator_source = "support"
-            comparator = peer_score
-    task["comparison_source"] = comparator_source
-    task["baseline"] = _metrics(comparator)
     registry = platform_registry()
     concentration = name.startswith("initial_concentration")
     nonnegative = concentration or name in {"hydraulic_conductivity","recharge"}
@@ -196,6 +153,81 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
             raise ValueError("融合结果未覆盖全部模型单元")
         return out, resolved, trace[-1]["connection"]["route"]
 
+    if replay is not None:
+        row, choice = replay
+        if (row["field"] != name or row.get("scope") != scope or
+                any(row[k] != task[k] for k in ("unit", "original_gaps", "pairs_after", "basis"))):
+            raise ValueError("MODFLOW 6 候选的输入或范围已变化")
+        if choice is None:
+            graph = row.get("selected_graph") if row["default"] == "fusion" else None
+            single = "primary"
+        else:
+            graph = choice["graph"]
+            single = choice["single_source"]
+        if graph:
+            values, _, _ = apply(graph, a, b, frozen=True)
+        else:
+            values = baseline if single == "primary" else _nearest(b, xy)
+        _check(values, name)
+        if not np.isfinite(values.values).all():
+            raise ValueError("候选未覆盖全部模型单元")
+        if choice is None or choice["selected"]:
+            return original.copy(data=values.values), row
+        # Keep automatic acceptance evidence separate from a user-directed export.
+        copy = dict(row, automatic_default=row["default"], automatic_review=row["review"],
+                    automatic_graph=row.get("selected_graph"), exported_key=choice["key"],
+                    default="fusion" if graph else "single", selected_graph=graph or {},
+                    single_source=single, selected_origin="user",
+                    review=dict(recommended=False, status="USER_SELECTED", reason="用户另存，未替换默认工程。"))
+        for k in ("confirmation", "confirmation_baseline", "changed_cells"):
+            copy.pop(k, None)
+        copy["changed_cells"] = int(np.count_nonzero(values.values != baseline.values))
+        return original.copy(data=values.values), copy
+
+    if gap.any() and not ref and not (gap & np.isfinite(b.values)).any():
+        task["review"] = unavailable("原缺口无辅助源覆盖，未采用双源融合")
+        return baseline,task
+    truth = ref.values if ref else a
+    # Use all available points, not a cropped preview. Both masks precede any requests.
+    if centers is None:
+        row, col = np.indices(a.shape)
+    else:
+        row = np.argsort(np.lexsort((x,y)))
+        col = np.zeros_like(row)
+    eligible = np.isfinite(truth.values)
+    if ref:
+        select = eligible & ((row + 2*col) % 3 == 0)
+        final = eligible & ((row + 2*col) % 3 == 1)
+    else:
+        select = eligible & ((row+2*col)%7 == 0)
+        final = eligible & ((row+2*col)%7 == 3)
+    task.update(selection_count=int(select.sum()), confirmation_count=int(final.sum()),
+                overlap=int((select & final).sum()),
+                confirmation_sha256=hashlib.sha256(np.packbits(final).tobytes()).hexdigest())
+    if (not select.any() or not final.any() or not (eligible & ~(select | final)).any()
+            or not ref and (eligible & ~(select | final)).sum()<4):
+        task["review"] = unavailable("缺少足够的开发、选型或独立确认位置")
+        return baseline, task
+    selection = BlockedSearchValidation(_score_view(truth,select,ll,name).assign_attrs(split="search_validation"),
+                                        name,axes=["space"])
+    confirmation = BlockedReference(_score_view(truth,final,ll,name).assign_attrs(split="independent_validation"),
+                                    name,axes=["space"])
+    def score(field, validation, mask):
+        return validation(_score_view(field, mask, ll, name).to_dataset())
+    dev = a if ref else a.where(~(select | final))
+    control = _nearest(dev, xy)
+    comparator = score(control, selection, select)
+    task["primary_baseline"] = _metrics(comparator)
+    comparator_source = "primary"
+    if ref:
+        alternate = _nearest(b,xy)
+        peer_score = score(alternate,selection,select)
+        task["single_source_scores"] = dict(primary=_metrics(comparator),support=_metrics(peer_score))
+        if peer_score["objective"] < comparator["objective"]:
+            comparator_source = "support"
+            comparator = peer_score
+    task["comparison_source"] = comparator_source
+    task["baseline"] = _metrics(comparator)
     best = None
     seen = set()
     def trial(option, origin="provider"):

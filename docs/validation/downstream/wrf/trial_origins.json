@@ -1,0 +1,14 @@
+{
+  "20230517": {
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230501.nc",
+    "sha256": "5e8a70f5f20f2f517d8d8daa0f01176cfa913aba97e85dd428637a3972d61a63",
+    "server_last_modified": "2023-05-16T16:18:28+00:00",
+    "bytes": 1509738
+  },
+  "20230817": {
+    "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202308/oisst-avhrr-v02r01.20230801.nc",
+    "sha256": "8975f94ba92f4b97769b157ba48debcc37a64aba86b8b03357649640e3bedf39",
+    "server_last_modified": "2023-08-22T18:16:35+00:00",
+    "bytes": 1534477
+  }
+}

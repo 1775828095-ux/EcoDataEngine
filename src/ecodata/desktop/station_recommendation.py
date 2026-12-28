@@ -64,7 +64,11 @@ def training_evidence(task, execution, trial):
     from .sampling_plan import distributed
 
     task = deepcopy(task)
-    training = trial.training.iloc[distributed(range(len(trial.training)), RECOMMENDATION_SAMPLE_LIMIT)]
+    from ecodata.algorithms.environment_features import cover_events, levels
+    pool = trial.training
+    plan = distributed(range(len(pool)), RECOMMENDATION_SAMPLE_LIMIT)
+    signals = levels(pool.background.to_numpy(float), execution.get("quantity"), execution.get("unit"))
+    training = pool.iloc[cover_events(plan, np.arange(len(pool)), signals)]
     for field in task["context"].get("pair_details", ()):
         fid = field["id"]
         if field.get("recommendation_sample_basis") == "shared_development_partition":
@@ -136,7 +140,7 @@ def training_evidence(task, execution, trial):
         fit = trial.training[trial.training.station == station].sort_values('grid_time')
         query = development[development.station == station].sort_values('grid_time')
         if not query.empty and fit.grid_time.max() < query.grid_time.min():
-            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude', 'interval_start', 'interval_end') if axis in query]
+            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude', 'lat', 'lon', 'unit', 'interval_start', 'interval_end') if axis in query]
             context, _ = partition_context(fit, query[columns], execution['quantity'], execution['unit'],
                                           nonnegative=task['graph_protocol'].get('nonnegative'),
                                           temporal_semantics=execution.get('temporal_semantics','instantaneous'))
@@ -228,7 +232,7 @@ class Trial:
             else:return None,'station_graph_outside_locked_partition'
             key=(stage,graph_signature(option['graph']),request['variable'],request['unit'],option.get('time_matching'))
             if key not in self.predictions:
-                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','interval_start','interval_end','temporal_semantics'] if axis in partition]
+                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','lat','lon','unit','interval_start','interval_end','temporal_semantics'] if axis in partition]
                 try:
                     contract = dict(request, recommended_graphs=[option])
                     fit = self.training.loc[self.training.station.isin(partition.station.unique())]
@@ -738,7 +742,7 @@ def formal_review(trial, option, request, *, scope=None):
         score, issue = trial.score(option, trial.formal.iloc[[index]], request, sampling=True)
         return index, score, issue
 
-    report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope)
+    report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope, paired=True)
     audit = report["acceptance_sampling"]
     report["unit_scores"] = report["sampled_scores"]
     inspected = trial.formal.iloc[audit["inspected_indices"]]
@@ -1044,7 +1048,8 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
             from .paired_regimes import observable_features
 
             clock = pd.DatetimeIndex(training.grid_time)
-            features = observable_features(training, clock, training.background)
+            features = observable_features(training, clock, training.background,
+                                           executions[tid]["quantity"], executions[tid]["unit"])
             def request_evidence(requests):
                 scoped = [r for r in requests[:4] if isinstance(r, dict) and r.get('task') == tid]
                 return recommendations.requested_evidence(scan, plan, scoped)

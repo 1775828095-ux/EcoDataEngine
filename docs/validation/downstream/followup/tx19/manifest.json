@@ -1,0 +1,75 @@
+{
+  "source": "https://aqs.epa.gov/aqsweb/airdata/hourly_44201_2019.zip",
+  "bytes": 69524611,
+  "sha256": "04b98a2622acc718bd41d9d2d3830d23e0d4d765d252d80dc759088dc4e8c44e",
+  "national_rows": 9156542,
+  "texas_rows": 615714,
+  "eligible_texas_rows": 471723,
+  "sites": {
+    "development": 34,
+    "review": 14,
+    "holdout": 9
+  },
+  "cases": [
+    {
+      "case": "TX19-0515",
+      "proposed_start_utc": "2019-05-15T06:00:00+00:00",
+      "hours": 24,
+      "native_run": "NOT_RUN",
+      "score": "NOT_EVALUATED",
+      "development_prior_hour_sites": 32,
+      "development_sites": 34,
+      "development_records": 22740,
+      "review_prior_hour_sites": 13,
+      "review_sites": 13,
+      "review_records": 8736,
+      "complete_held_sites": 6,
+      "holdout_sites": 8,
+      "holdout_records": 188
+    },
+    {
+      "case": "TX19-0712",
+      "proposed_start_utc": "2019-07-12T06:00:00+00:00",
+      "hours": 24,
+      "native_run": "NOT_RUN",
+      "score": "NOT_EVALUATED",
+      "development_prior_hour_sites": 34,
+      "development_sites": 34,
+      "development_records": 23722,
+      "review_prior_hour_sites": 12,
+      "review_sites": 13,
+      "review_records": 8411,
+      "complete_held_sites": 8,
+      "holdout_sites": 9,
+      "holdout_records": 214
+    },
+    {
+      "case": "TX19-0907",
+      "proposed_start_utc": "2019-09-07T06:00:00+00:00",
+      "hours": 24,
+      "native_run": "NOT_RUN",
+      "score": "NOT_EVALUATED",
+      "development_prior_hour_sites": 34,
+      "development_sites": 34,
+      "development_records": 23859,
+      "review_prior_hour_sites": 14,
+      "review_sites": 14,
+      "review_records": 9681,
+      "complete_held_sites": 1,
+      "holdout_sites": 9,
+      "holdout_records": 208
+    }
+  ],
+  "files": {
+    "development/TX19-0515.csv": "c5e3bed7b5e8b9c8fe1e20292c2a06567f31262d89b14a411bf21e0b0702f127",
+    "review/TX19-0515.csv": "764cc5c139a749de5252bad2b31f25bc3a0cab8f47dd529b8eacfc47f5680df6",
+    "holdout/TX19-0515.csv": "ef5a8905074dcbf95783e04f7226a4014ca5d976833b6b800fd6c4f08282bfea",
+    "development/TX19-0712.csv": "638f6a92b3db50136ebf228cb835e72b4eee76fd9fba26f99df101e074dc0778",
+    "review/TX19-0712.csv": "0fc651f7de6679c1535d5653633dc25f832e7f10ac7be341e40d5e2341853b9f",
+    "holdout/TX19-0712.csv": "58887074ecf70bc19afd405151cc5894bc972f8481aca319dc1c0693c75c464a",
+    "development/TX19-0907.csv": "63e3be6ea3f1e7be6fb186ae33d10465fa90a7145c980d54d57d275bd32704b9",
+    "review/TX19-0907.csv": "df86d625725e795ce42ec0196dac8e6a70711ee8c9be10ad6c48b062810484ec",
+    "holdout/TX19-0907.csv": "a21d27463b3d835abeb16406c99f038c0867cc6de9c1124e400deb1db9c7d76d"
+  },
+  "native_solver_executed": false
+}

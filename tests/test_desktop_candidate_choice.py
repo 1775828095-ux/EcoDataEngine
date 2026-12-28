@@ -217,3 +217,37 @@ def test_engineering_fusion_obligation_keeps_a_complete_pending_plan(tmp_path):
     recipes = verified_plan["tasks"][0]["allowed_recipes"]
     assert [recipe["steps"] for recipe in recipes] == [
         ["spatial.regrid.conservative", "fusion.series_missing_fallback", "spatial.blend"]]
+
+def test_spatial_field_plugins_export(tmp_path, completed):
+    """A final field plugin is still part of the evaluated spatial graph."""
+    folder, _, display = completed
+    original = (folder / 'product.nc').read_bytes()
+    roots = {'quality.robust_spike_mask', 'units.harmonize', 'fusion.primary_weighted_mean'}
+    graphs = json.loads((folder / 'graphs.json').read_text(encoding='utf8'))
+    exported = set()
+    for row in candidate_options(display):
+        operation = graphs[row['key']]['operation']
+        if operation not in roots:
+            continue
+        destination = tmp_path / (row['key'] + '.zip')
+        export_evaluated_candidate(folder, row['key'], destination)
+        with zipfile.ZipFile(destination) as archive:
+            receipt = json.loads(archive.read('selection.json'))
+            assert receipt['chosen_key'] == row['key']
+            assert not receipt['deployment']['selection_performed']
+            assert archive.read('selected-product.nc')
+        exported.add(operation)
+    assert exported == roots
+    assert (folder / 'product.nc').read_bytes() == original
+
+
+def test_missing_alternate_cannot_relabel_the_default_product_as_fusion():
+    from ecodata.desktop.output_review import cards
+    for alternate in (None, "product.nc"):
+        outcome = dict(product="product.nc", candidate_product=alternate,
+                       delivery_status="BASELINE_RETAINED", best={"source_family":"MULTISOURCE"},
+                       selected_graph={"records":{"a":{"operation":"spatial.residual_idw"}}})
+        record = dict(tool="platform_search", status="PASS", label="fusion", outcome=outcome)
+        rows = cards({"research_records":[record]}, {"source_formats":["NetCDF"],"target_format":"NetCDF"})
+        assert len(rows)==1 and rows[0]["title"]=="默认交付 · 单源背景"
+        assert "product.nc" in rows[0]["reason"]

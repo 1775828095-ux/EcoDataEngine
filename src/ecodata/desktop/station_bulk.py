@@ -164,6 +164,33 @@ def reserved_station_keys(task, names):
     return reserved
 
 
+def unused_group_history(full, selected, plan, request, task, nearest=None):
+    """Spare fitting pairs stay local. The two frozen score windows never move."""
+    from .shared_samples import independent_station_rows
+    from .station_shared_scope import outside_other_reviews
+    from .station_grid import EXACT, NEAREST
+
+    split = plan["split"]
+    if split["selection_end"] >= len(selected) or "time" not in selected:
+        return {}
+    scoring = selected.iloc[split["train_end"]:]
+    reserved = reserved_station_keys(task, ("shared_development_keys", "station_screening_keys",
+        "station_preflight_protected_keys", "station_screening_score_keys", "station_other_review_keys"))
+    methods = {plan["method"]: full}
+    if (plan["method"] == EXACT and request.get("temporal_semantics", "instantaneous") == "instantaneous"
+            and nearest is not None):
+        methods[NEAREST] = nearest
+    out = {}
+    for method, source in methods.items():
+        spare = source.loc[(source.grid_time < scoring.grid_time.min()) & (source.time < scoring.time.min())
+                           & ~source.grid_time.isin(selected.grid_time) & ~source.time.isin(selected.time)]
+        if not spare.empty:
+            spare = independent_station_rows(outside_other_reviews(spare, task), dict(shared_development_keys=reserved))
+            if not spare.empty:
+                out[method] = spare
+    return out
+
+
 def supplement_fitting_history(full, selected, plan, request, task, *, nearest=None):
     """An algorithm selected later can need more training. Freeze *both* score windows."""
     from ecodata.algorithms.paired_station_search import station_partition_plan, station_training_minimum
@@ -432,7 +459,10 @@ def source_cohorts(row, task, temp, audit):
 def candidate_scores(station):
     best = station.get("best") or {}
     metrics = best.get("metrics") or {}
-    return dict(candidate_key=best.get("key"), candidate_status=best.get("status"),
+    delivered = (station.get("group_delivery") or {}).get("metrics", {})
+    return dict(delivered_group_RMSE=delivered.get("RMSE"), delivered_group_MAE=delivered.get("MAE"),
+                delivered_group_count=delivered.get("count"),
+                candidate_key=best.get("key"), candidate_status=best.get("status"),
                 candidate_RMSE=metrics.get("RMSE"), candidate_MAE=metrics.get("MAE"),
                 candidate_denominator=metrics.get("denominator", metrics.get("count")),
                 candidate_objective=metrics.get("objective"), candidate_objective_basis=metrics.get("objective_basis"),
@@ -521,6 +551,7 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
     records, matched_count, audit = {}, 0, {"unidentified_rows": 0}
     batch_location, queues = {}, {}
     station_splits, sealed_stations = {}, set()
+    group_pools = {}
     prospective = not fixed and request.get('evaluation_protocol') != 'legacy_single_v1'
     zero_counts = {}
     if prospective and request.get('temporal_semantics','instantaneous') == 'instantaneous':
@@ -593,6 +624,15 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                                                and nearest is not None and key in nearest.indices else None)
                                 selected_frame, plan = supplement_fitting_history(full, selected_frame, plan, request, task,
                                                                                   nearest=alternative)
+                                if search_enabled and regime_key is not False:
+                                    pools = unused_group_history(full, selected_frame, plan, request, task, alternative)
+                                    if pools:
+                                        stored = {}
+                                        for method, spare in pools.items():
+                                            path = temp / f"group-{batch}-{len(group_pools)}-{len(stored)}.parquet"
+                                            spare.to_parquet(path, index=False)
+                                            stored[method] = path
+                                        group_pools[key] = stored
                                 batch_plans[key] = plan
                                 parts.append(selected_frame)
                                 if (plan.get('confirmation_sealed') and plan['can_confirm']
@@ -722,7 +762,9 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                 result = run_paired(scan, task_id, station_task, part, station_request, sub, progress, station_queue,
                                     source_indices=indices, regime_key=False if developmental else regime_key,
                                     include_native=bool(model_id and model_id != "data_only"), digest_cache=digest_cache,
-                                    persist_scores=False)
+                                    persist_scores=False,
+                                    **({"group_history": {m: pd.read_parquet(p) for m,p in group_pools[key].items()}}
+                                       if key in group_pools and not developmental else {}))
             except (EcoDataError, ValueError, RuntimeError, OSError, KeyError, TypeError) as error:
                 records[key].update(search_status="SEARCH_ERROR", search_reason=f"{type(error).__name__}: {error}")
                 search_statuses.append("SEARCH_ERROR")
@@ -736,7 +778,10 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                     continue
                 detail['reference_basis'] = 'DEVELOPMENT_ONLY'
                 result['files'] = [(name, raw) for name, raw in result['files'] if not name.endswith('-exploratory-candidate.nc')]
-            collect(result, "" if i == 0 else f"search-{i+1}-")
+            prefix = "" if i == 0 else f"search-{i+1}-"
+            if entry.get("group_delivery"):
+                entry["group_delivery"]["default_file"] = prefix + entry["group_delivery"]["default_file"]
+            collect(result, prefix)
             search_statuses.append(result["mutation_status"])
             records[key].update(**candidate_scores(entry), search_status=entry.get("status"), search_reason=entry.get("error", ""),
                                 delivery_status=entry.get("delivery_status", ""), product=bool(entry.get("product")))

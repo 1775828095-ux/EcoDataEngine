@@ -1,0 +1,457 @@
+{
+  "source_repo": "https://github.com/swat-model/swatplus",
+  "source_path": "refdata/Osu_1hru",
+  "file_count": 90,
+  "files": [
+    {
+      "file": "2010",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "Imsilpcp.pcp",
+      "bytes": 337290,
+      "sha256": "70dc09ad3b23f3c3c79476357a6ec1be016468e80390903e3503a5177b06efde"
+    },
+    {
+      "file": "Imsilsol.slr",
+      "bytes": 351600,
+      "sha256": "686632de89f5e085cc87f9baf9320ea39b0264410f234f3719713ad9db184efc"
+    },
+    {
+      "file": "Imsiltmp.tmp",
+      "bytes": 549124,
+      "sha256": "df79d0f4b115aa72ca57114a1f3243d28ba55eaca16576c6f31ad1598b2a7ded"
+    },
+    {
+      "file": "Imsilwind.wnd",
+      "bytes": 351596,
+      "sha256": "74c0c24818ef59a5783699a3baa93786753f446dd79f5520458c73c4930012d8"
+    },
+    {
+      "file": "aquifer.aqu",
+      "bytes": 5739,
+      "sha256": "68deabb4a43b785c66f8aa654a19c235c37bd48c6a4e9995726428d693c40987"
+    },
+    {
+      "file": "aquifer.con",
+      "bytes": 514,
+      "sha256": "6e44612966d9ecc73d526ab55df2f54dcd9ca8ab1bb0a1a2baac8ef98d7c00a1"
+    },
+    {
+      "file": "bmpuser.str",
+      "bytes": 322,
+      "sha256": "e18ecff06d30387a985cda2e7734044fcbd490dc3573b65ef0d53fd54e1191e5"
+    },
+    {
+      "file": "cal_parms.cal",
+      "bytes": 18862,
+      "sha256": "7cdfd66e8747088f9e522d613ad3f05c279e494524d660d0e7514ae0d156ab19"
+    },
+    {
+      "file": "calibration.cal",
+      "bytes": 2085,
+      "sha256": "ed31caa512f189c51ee5bbd3ecda44093b854ce88c8072641a44def292da7e3d"
+    },
+    {
+      "file": "calibration.cal.org",
+      "bytes": 1329,
+      "sha256": "e28d0ba1e1501732c39beb7f42f7dc061f39c8f38186c9298dd0fa95bdc59e45"
+    },
+    {
+      "file": "chan_dat.swf",
+      "bytes": 419,
+      "sha256": "567a9b753a748dec6dd2055b983eaf9e36dbfc03ecb64a16cc2dd43f316dc3c8"
+    },
+    {
+      "file": "chan_dr.swf",
+      "bytes": 243,
+      "sha256": "1ca925abb72344988d1bab8263ae5506790d8985debc431619eaf601b8041ca7"
+    },
+    {
+      "file": "chandeg.con",
+      "bytes": 464,
+      "sha256": "1db8becfa92dcff01a03a267f4145333dfc014dc00d983d06156a187cb8cf5b7"
+    },
+    {
+      "file": "channel-lte.cha",
+      "bytes": 5947,
+      "sha256": "c96861b51ee4b676e3f0d4bc9fe3e567208c1317eb509d7dde5703513cfa4545"
+    },
+    {
+      "file": "chem_app.ops",
+      "bytes": 1904,
+      "sha256": "de87773f04a334de4812167b18084debfef1df49613468557577063c80bea036"
+    },
+    {
+      "file": "cntable.lum",
+      "bytes": 11056,
+      "sha256": "dec81786c5cc859e9a44cef47da35097483b87d653faa3361329a04f6c0726d4"
+    },
+    {
+      "file": "codes.bsn",
+      "bytes": 650,
+      "sha256": "7f56407260d4e196476abe70311e657030bbf400622464d15230080c6b9a80fb"
+    },
+    {
+      "file": "cons_practice.lum",
+      "bytes": 3224,
+      "sha256": "b11241783715859121b2bb6517439caf16d5af25cbfffd2f95ca419c95dabd8e"
+    },
+    {
+      "file": "fertilizer.frt",
+      "bytes": 7264,
+      "sha256": "edf793432d526ef41e6029eef5e9758cb0b156aa3664f9d7254ba021429e2ced"
+    },
+    {
+      "file": "field.fld",
+      "bytes": 7098,
+      "sha256": "029436359ef39b8e50f98b581f491407f42cca9a64469c0a62b355ad0dbc9ebc"
+    },
+    {
+      "file": "file.cio",
+      "bytes": 3409,
+      "sha256": "a9900c17042188c748f27037333f8f703240487ec93ac49e3f1e952fb46f850d"
+    },
+    {
+      "file": "file_cio.swf",
+      "bytes": 672,
+      "sha256": "19603185805e62e66ea4b8efae3f14fb427f2880f5000303a1099967123a4d4d"
+    },
+    {
+      "file": "filterstrip.str",
+      "bytes": 358,
+      "sha256": "fcee64a7a99ff5c8cf2ade2bfee0b17deb2c1487aa46a5051ccc30570805fe1a"
+    },
+    {
+      "file": "fire.ops",
+      "bytes": 281,
+      "sha256": "91dfea8288b474c7634e17b8303af7414311f68b11990ff931ca40ea2d551b58"
+    },
+    {
+      "file": "fort.2222",
+      "bytes": 84,
+      "sha256": "1d5056a2e2cb84cbd2c2a9df6be9823af8d246140787b27da28e914e11bccef2"
+    },
+    {
+      "file": "grassedww.str",
+      "bytes": 576,
+      "sha256": "961032124e9e3faef7bf373b779479f8545c6bb9fb0dfa352a1842ff469b7641"
+    },
+    {
+      "file": "graze.ops",
+      "bytes": 1633,
+      "sha256": "83492d8349d249753e077570be7e908fc3e445d4f1d4b7b42d6653a38cb6f56a"
+    },
+    {
+      "file": "harv.ops",
+      "bytes": 1278,
+      "sha256": "9a670bcc5b095869a5fa225bbcb70a4bb4e20c90e2dd0500e8383db6f5451a82"
+    },
+    {
+      "file": "hru-data.hru",
+      "bytes": 460,
+      "sha256": "bba07da1f3980ceb70168e37d70f93f773c64d7661ff65f02068622a9c46be9f"
+    },
+    {
+      "file": "hru.con",
+      "bytes": 407,
+      "sha256": "bf6e1f0e10583eb68ca5df1a2d6d0a381be6a29179b94dced82cc5a89e444df0"
+    },
+    {
+      "file": "hyd-sed-lte.cha",
+      "bytes": 19298,
+      "sha256": "a4e47e4f8927353647eb2a1b9c825f2704c26e9b7076809e82e07b44724c38d0"
+    },
+    {
+      "file": "hydrology.hyd",
+      "bytes": 517,
+      "sha256": "301582a64327e7cdf78595c1ebd638ab52a7dfcaea75c940b72e714480fd6dec"
+    },
+    {
+      "file": "hydrology.wet",
+      "bytes": 394,
+      "sha256": "dba60d570db5c0ba1beb7c4df25ba5e3e49fd7112f472db91175f53d122b5c7a"
+    },
+    {
+      "file": "initial.aqu",
+      "bytes": 339,
+      "sha256": "00d7b9f3f92f5ead9ef7c85387e953d75202b6c06bac85fb15862366ecc4a044"
+    },
+    {
+      "file": "initial.cha",
+      "bytes": 339,
+      "sha256": "ada70e999200ef479c1e3e706bc81c9c7ffff117dfea8030fc32ba3443cca9f2"
+    },
+    {
+      "file": "initial.res",
+      "bytes": 339,
+      "sha256": "9a407780de342b2e796bf53d721d0ad553f69d35a0539d297c7b2e391b04b90b"
+    },
+    {
+      "file": "irr.ops",
+      "bytes": 1008,
+      "sha256": "203fb5d85c4655d8ff0232d1fb0eb013f314326086fa5f90e9a6c8b7c5e201b4"
+    },
+    {
+      "file": "landuse.lum",
+      "bytes": 4197,
+      "sha256": "ee0a7f56ace0925676ca0edaa55a61d336b77178131e26d7ee118aff87e474e2"
+    },
+    {
+      "file": "ls_unit.def",
+      "bytes": 215,
+      "sha256": "323fdc24fa4b3b33d8511690abd1534d9b151b33dd94d10781306e06fb260f28"
+    },
+    {
+      "file": "ls_unit.ele",
+      "bytes": 279,
+      "sha256": "1784d8539f0009e84db7e5ac6bd35e624ee107afd903eaa321f1e98c568f7105"
+    },
+    {
+      "file": "lum.dtl",
+      "bytes": 60899,
+      "sha256": "7b4ed75c6fbb5e31470c2128140808867437ace1b2503aedf80ef05d430f67d7"
+    },
+    {
+      "file": "management.sch",
+      "bytes": 624,
+      "sha256": "ca8a5816606bc82c04877805234b58d8dc48d7d2acde4df212a47c58500bf18d"
+    },
+    {
+      "file": "manure_db.frt",
+      "bytes": 210,
+      "sha256": "67da54002b6157e6caa28be3be73facf3f138d07f03b5479c66032c7e2cf1dab"
+    },
+    {
+      "file": "manure_om.frt",
+      "bytes": 416,
+      "sha256": "d9cec8f742e8486f3ec2b1b365791c367c573294bae98f8047b4e129152b7f61"
+    },
+    {
+      "file": "nutrients.cha",
+      "bytes": 1184,
+      "sha256": "5404a5c781d90bbda291f2fdce072e70d53b2f0295cda11f1c0fbd06eac6df7b"
+    },
+    {
+      "file": "nutrients.res",
+      "bytes": 446,
+      "sha256": "c664ee0714c023aa011f7ac6d53d212e448934a699d720df2efd671727a27658"
+    },
+    {
+      "file": "nutrients.sol",
+      "bytes": 445,
+      "sha256": "71c8e490bc5d659befa0e8e05245a16f507c09676b10880132c9f9bd05d6cbaf"
+    },
+    {
+      "file": "object.cnt",
+      "bytes": 524,
+      "sha256": "e0fe0b0e8ed0077b0efdd414f2b768769ee785b579430f7c9bc47e9b65228736"
+    },
+    {
+      "file": "om_water.ini",
+      "bytes": 650,
+      "sha256": "de2bf9dfacc39588fa203a695683474a04f9e653fc51bcca941f9fd291933764"
+    },
+    {
+      "file": "ovn_table.lum",
+      "bytes": 1754,
+      "sha256": "2ec43e9c3665339b7032692565c8bbd427274468628e82238dc4c219f38cdd37"
+    },
+    {
+      "file": "parameters.bsn",
+      "bytes": 1317,
+      "sha256": "fcac44fbe49156ba42c4d3104e8e1a736b85e4e5e035b3188a14cd658baa7b1f"
+    },
+    {
+      "file": "pcp.cli",
+      "bytes": 114,
+      "sha256": "d606c10ef92cfedc6cd1f6a1daf2f6b09e9ff94fa6e7682b8cadb9697d79ec82"
+    },
+    {
+      "file": "pesticide.pes",
+      "bytes": 49731,
+      "sha256": "a7d6a14295fe4ac1d2fead12513063118b7f436e5b5dbce870172a76c4777018"
+    },
+    {
+      "file": "plant.ini",
+      "bytes": 2184,
+      "sha256": "778188dd45491556080de484fe937112629bbfc26cd2e771ccc2925f434e6f02"
+    },
+    {
+      "file": "plants.plt",
+      "bytes": 201890,
+      "sha256": "5b2e15d3c941dd210bf28c27664f1773811ab4863e509e03c0e7a31c597d7b26"
+    },
+    {
+      "file": "precip.swf",
+      "bytes": 178,
+      "sha256": "7c4f60362ab900aed2c3d5855b4aea653ba13e50ec7f9eba87dd6a01b8eef36b"
+    },
+    {
+      "file": "print.prt",
+      "bytes": 3435,
+      "sha256": "cbdfe4216b1f35f48de52b219671a8f71aaee8e88e09c0398e16bc453ad9727e"
+    },
+    {
+      "file": "puddle.ops",
+      "bytes": 484,
+      "sha256": "d30bd8a1a412200da108acc8b28ad3081afe47e99767277d6c4de826691312ae"
+    },
+    {
+      "file": "recall.con",
+      "bytes": 357,
+      "sha256": "5cdcebfef8c298b56c814f626a70d5fd31fdf8f5041c42243f0b8e0a7624e9dc"
+    },
+    {
+      "file": "recall.rec",
+      "bytes": 614,
+      "sha256": "a720d5c5c74f2eeb4ad35f97295f6f66d94eff91269570b12c862b9a4cf41496"
+    },
+    {
+      "file": "recall.swf",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "rout_unit.con",
+      "bytes": 569,
+      "sha256": "7da40950067bac0247c40284e38d00df61381330d80904b7eef867f81fcb38f6"
+    },
+    {
+      "file": "rout_unit.def",
+      "bytes": 187,
+      "sha256": "2228e1e4973cd5fb99ce3e4942f2b9f75f1f12ac7f9f55441a4d39624e85b922"
+    },
+    {
+      "file": "rout_unit.ele",
+      "bytes": 256,
+      "sha256": "f57441375957adc93682822569a50f0fc1afcbc6429caeb7fb4a36b19ebc8d81"
+    },
+    {
+      "file": "rout_unit.rtu",
+      "bytes": 289,
+      "sha256": "0bfdfe4d2f6d76fe1e69dd831992fc1623e93a755865d71d35bf6787ead8a5da"
+    },
+    {
+      "file": "salt_aqu.ini",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "salt_channel.ini",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "salt_hru.ini",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "sediment.res",
+      "bytes": 288,
+      "sha256": "d3dd0f7e524d51849ebcc345f9f10091f701c97a9e50c0290f39abd3afd5e4af"
+    },
+    {
+      "file": "septic.sep",
+      "bytes": 4637,
+      "sha256": "0d0649d4eecf23b8e303e83bb6888e29c95dacaac1c7e306a49466623ac323ff"
+    },
+    {
+      "file": "septic.str",
+      "bytes": 1228,
+      "sha256": "fbf10eb8e56bb80ef07e0c00dfbc12b4ee2f74efa344e9380ec37350c8b6f782"
+    },
+    {
+      "file": "slr.cli",
+      "bytes": 116,
+      "sha256": "86608672239371f444187afa56d6e01e9191694c1ec5841dfe096adadb18d939"
+    },
+    {
+      "file": "snow.sno",
+      "bytes": 344,
+      "sha256": "097c4956c97a1a99f36cc42bff07d0b34146316f9a75fd3b3027da6909741a1d"
+    },
+    {
+      "file": "soil_plant.ini",
+      "bytes": 334,
+      "sha256": "90dc4c5125e284781edfd5528ae901aec3cc46a77f5b834b4910129a05a3159a"
+    },
+    {
+      "file": "soils.sol",
+      "bytes": 143781,
+      "sha256": "192f0f2f50af5f84d91231f9f6e2b079f4c1f3e5a89dc7097b8994bc3d428e5e"
+    },
+    {
+      "file": "sweep.ops",
+      "bytes": 188,
+      "sha256": "2da50a614ac98ceae4534c515d83a871e75fa5d2b430534e78bfa6999b8f1d25"
+    },
+    {
+      "file": "tiledrain.str",
+      "bytes": 349,
+      "sha256": "bb3a608a74a3fed4c7fdec1d25a662bdfb333ed22c70c7f3b114502c0aca3794"
+    },
+    {
+      "file": "tillage.til",
+      "bytes": 8367,
+      "sha256": "b5e93effef8da76451968c1eb918434a85f32607e8060e1e1f54783035dfa487"
+    },
+    {
+      "file": "time.sim",
+      "bytes": 186,
+      "sha256": "6faa94f6acfd2de6a7da55dc2debeaa50db528f00f967a37c85739117b2af959"
+    },
+    {
+      "file": "tmp.cli",
+      "bytes": 112,
+      "sha256": "7ffd9681f89843f188f4f218ea68fb90c9f9a93a0ccb9235ff5a013390a2741b"
+    },
+    {
+      "file": "topography.hyd",
+      "bytes": 266,
+      "sha256": "e80835857e3057f00ef3cda775cc2403d35fb2a4c0bbacc10d5df28859cc8436"
+    },
+    {
+      "file": "transplant.plt",
+      "bytes": 136,
+      "sha256": "e6c92d7d790a12a22ccf5a6493959c2c2a58ebc6b4d485a165f78a18e6a340e7"
+    },
+    {
+      "file": "treatment.trt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "urban.urb",
+      "bytes": 1842,
+      "sha256": "9a4083946145e0ee8b924c3cd865c519b1d554b061962bdb9fc8002e04e7f8f8"
+    },
+    {
+      "file": "weather-sta.cli",
+      "bytes": 505,
+      "sha256": "fe4f8f299dabda238e3027a9b44092a8e5de8e299a0177961167a4e7b7e88542"
+    },
+    {
+      "file": "weather-wgn.cli",
+      "bytes": 2730,
+      "sha256": "c3c9298c55926694554d111b2255debed8a4a60a1dd6ad368dc5dbcb7795d665"
+    },
+    {
+      "file": "weir.res",
+      "bytes": 127,
+      "sha256": "0c8fabfbf3637318c75bf9bb02bcd4aa0ac7d042d03f9867f7c7380b96096cd2"
+    },
+    {
+      "file": "wetland.wet",
+      "bytes": 273,
+      "sha256": "c48c61c6c0e13580e90486eda71794aea81827f93f1905ae30d0edb79976b8d5"
+    },
+    {
+      "file": "wnd.cli",
+      "bytes": 112,
+      "sha256": "78d664290f7733801ecc357aa6011262b4b7a8035327cea1e2dac7a1a21fbd85"
+    }
+  ]
+}

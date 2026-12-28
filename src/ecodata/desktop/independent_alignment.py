@@ -283,53 +283,55 @@ def review_recipe(reserved, read_aligned, primary, alignment, steps, *, scoring_
                   excluded=(), scope=None, mask_phase=None,graph=None):
     import numpy as np
     from .grid_preparation import trial_recipe
-    from .recipe_trials import check_pooled_error, sample_acceptance, score_cohort
+    from .recipe_trials import audit
 
-    count = filled = unresolved = 0
-    scores = []
-    unavailable_protocols = []
+    # Keep only daily diagnostics. A composite score may switch the review
+    # design, in which case only the final draw contributes to the report.
+    diagnostics = {}
     phase = scope["mask_phase"] if scope else mask_phase
-    def check_day(index):
-        nonlocal count, filled, unresolved
+
+    def trial(index):
         date = reserved[index]
         output, evidence, metrics, failure = trial_recipe(read_aligned(date), primary, steps,
             scoring_request=scoring_request, native=read_native(date) if read_native else None,
-            mask_phase=phase, mask_seed=index,graph=graph)
-        count += int(np.isfinite(output.precipitation).sum())
-        filled += evidence["filled"]
-        unresolved += evidence["unresolved"]
+            mask_phase=phase, mask_seed=index, graph=graph)
+        diagnostics[index] = (int(np.isfinite(output.precipitation).sum()), evidence["filled"],
+                              evidence["unresolved"], evidence.get("evaluation_protocol") if not metrics else None)
         if metrics:
-            scores.append(dict(day=str(date), **score_cohort(scope, index), **metrics,
-                               **({'graph_trace':evidence['graph_trace']} if graph is not None else {})))
-        elif evidence.get("evaluation_protocol"):
-            unavailable_protocols.append(dict(day=str(date), **evidence["evaluation_protocol"]))
-        if failure:
-            return dict(unit=str(date), rule=failure, unscored=failure == "insufficient_score_support")
-        return None
+            labels = dict(day=str(date))
+            if graph is not None:
+                labels["graph_trace"] = evidence["graph_trace"]
+            if isinstance(metrics, list):
+                metrics = [dict(item, **labels) for item in metrics]
+            else:
+                metrics = dict(metrics, **labels)
+        return str(date), metrics, failure
 
-    report = sample_acceptance(len(reserved), "withheld_utc_day", check_day, excluded=excluded, scope=scope)
-    check_pooled_error(report, scores)
+    result = audit(len(reserved), "withheld_utc_day", trial, excluded=excluded, scope=scope, paired=True)
+    report = result.get("acceptance_sampling")
+    if report is None:
+        return dict(result, alignment=alignment, sampled_days=0, sampled_scores=[], fusion_score_groups=0,
+                    graph_execution=False, output_valid_count=0, gap_filling=dict(filled=0, unresolved=0),
+                    unavailable_evaluation_protocols=[])
+    scores = result["sampled_scores"]
+    count = filled = unresolved = 0
+    unavailable_protocols = []
+    for index in report["inspected_indices"]:
+        valid, added, missing, protocol = diagnostics[index]
+        count += valid
+        filled += added
+        unresolved += missing
+        if protocol:
+            unavailable_protocols.append(dict(day=str(reserved[index]), **protocol))
+    result.update(output_valid_count=count, unavailable_evaluation_protocols=unavailable_protocols,
+                  sampled_days=report["inspected"], graph_execution=graph is not None and bool(scores),
+                  gap_filling=dict(filled=filled, unresolved=unresolved),
+                  fusion_score_groups=len({item["day"] for item in scores}), alignment=alignment)
     failures = {row["rule"] for row in report["failures"]}
-    if report["status"] == "checked" and "spatial.blend" in steps and not scores:
-        basis = "recipe_coverage_budget_insufficient"
-    elif report["status"] == "checked":
-        basis = "joint_recipe_acceptance_passed"
-    elif report["status"] == "pending":
-        basis = "recipe_scoring_reference_insufficient" if report["unscored"] else "recipe_coverage_budget_insufficient"
-    elif report.get("pooled_error_increased") or (failures and failures <= {"recipe_score_below_single_source", "both_sources_missing_on_holdout"}):
-        basis = "recipe_numeric_rejected"
-    else:
-        basis = "joint_recipe_acceptance_rejected"
-    return dict(status="pending" if basis == "recipe_coverage_budget_insufficient" else report["status"],
-                basis=basis, checks=["fixed_alignment_gap_fusion_trial"], count=sum(item["count"] for item in scores),
-                output_valid_count=count, unavailable_evaluation_protocols=unavailable_protocols,
-                sampled_days=report["inspected"], graph_execution=graph is not None and bool(scores),
-                gap_filling=dict(filled=filled, unresolved=unresolved),
-                acceptance_sampling=report, sampled_scores=scores, fusion_score_groups=len(scores), alignment=alignment,
-                reason=report.get("reason") or ("部分留出 UTC 日缺少可比较的双源网格或评分参考。"
-                        if basis == "recipe_scoring_reference_insufficient" else
-                        "两类可同量抽取的回检组不足，全部通过也无法达到后验放行阈值。"
-                        if scope and not report["development_only"] and report["status"] == "pending" else ""))
+    if report["status"] == "failed" and not report.get("pooled_error_increased") and failures - {
+            "recipe_score_below_single_source", "both_sources_missing_on_holdout"}:
+        result["basis"] = "joint_recipe_acceptance_rejected"
+    return result
 
 
 def reserve_swat_confirmation(task, available, *, minimum_days=3):

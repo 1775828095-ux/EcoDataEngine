@@ -36,6 +36,24 @@ def station_task(tmp_path, fmt, periods=12):
     return scan, task
 
 
+def test_single_point_requires_declared_support_and_identical_coordinates(tmp_path):
+    from ecodata.desktop import station_grid as sg
+    scan, task = station_task(tmp_path, "CSV")
+    path = tmp_path / "grid.nc"
+    with xr.open_dataset(path) as source:
+        point = source.isel(lat=[0], lon=[0]).load()
+    point.to_netcdf(path)
+    with pytest.raises(ValueError, match="网格缺少有效地理覆盖"):
+        sg.load(scan, task)
+    point.temperature.attrs["spatial_semantics"] = "point"
+    point.to_netcdf(path)
+    frame = sg.load(scan, task)[sg.EXACT]
+    assert len(frame) and (frame.longitude == 3.).all() and (frame.latitude == 1.).all()
+    point.assign_coords(lon=[3.000001]).to_netcdf(path)
+    with pytest.raises(sg.NoStationMatches, match="覆盖之外"):
+        sg.load(scan, task)
+
+
 @pytest.mark.parametrize("fmt", ["CSV", "Parquet"])
 def test_all_identifiable_stations_including_cross_group_duplicates(tmp_path, monkeypatch, fmt):
     from ecodata.desktop import station_bulk, station_grid

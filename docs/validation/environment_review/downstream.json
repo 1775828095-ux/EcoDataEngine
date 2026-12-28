@@ -1,0 +1,141 @@
+{
+  "benchmark_sha256": "52c64916964509c388440f506b3f092704da8265d41e243aa68f0f040a414b9c",
+  "basis": "synthetic paired steady-state projects, same reference model",
+  "benchmark": {
+    "reference": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.07462246485983248
+    },
+    "free_cells": 672,
+    "primary": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.08922369752148965,
+      "k_rmse_m_day": 0.18963944592030835,
+      "head_rmse_m": 0.001260154861816869,
+      "head_max_abs_m": 0.0037322025832136063
+    },
+    "donor": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.05308465986729531,
+      "k_rmse_m_day": 0.30139478449715135,
+      "head_rmse_m": 0.0018536579179054035,
+      "head_max_abs_m": 0.0043557510289087276
+    },
+    "equal": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.07705385848316099,
+      "k_rmse_m_day": 0.09046028461630859,
+      "head_rmse_m": 0.0007615743423299609,
+      "head_max_abs_m": 0.003193850065054349
+    },
+    "platform": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.08124730802405848,
+      "default": "fusion",
+      "comparison_source": "primary",
+      "confirmation_count": 240,
+      "selection_count": 240,
+      "overlap": 0,
+      "pairs_before": 342,
+      "pairs_after": 684,
+      "selected_graph": {
+        "nodes": [
+          {
+            "id": "combine",
+            "algorithm": "fusion.series_missing_fallback",
+            "parents": [
+              "source:0",
+              "source:1"
+            ],
+            "parameters": {
+              "primary_index": 0
+            }
+          },
+          {
+            "id": "blend",
+            "algorithm": "fusion.primary_weighted_mean",
+            "parents": [
+              "combine",
+              "source:1"
+            ],
+            "parameters": {
+              "primary_index": 0,
+              "primary_share": 0.6
+            }
+          }
+        ],
+        "output": "blend"
+      },
+      "review": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+      "k_rmse_m_day": 0.07043735977424694,
+      "head_rmse_m": 0.0008018264902857169,
+      "head_max_abs_m": 0.003449762413833213
+    }
+  },
+  "regional": {
+    "reference": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.07462246485983248
+    },
+    "free_cells": 672,
+    "primary": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.08922369752148965,
+      "k_rmse_m_day": 0.18963944592030835,
+      "head_rmse_m": 0.001260154861816869,
+      "head_max_abs_m": 0.0037322025832136063
+    },
+    "donor": {
+      "status": "failed_water_budget",
+      "reason": "末步水量收支相对差 0.175931% 超出桌面试算阈值 0.1%"
+    },
+    "equal": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.0879685437509332,
+      "k_rmse_m_day": 0.18388293342554746,
+      "head_rmse_m": 0.0008817570637098461,
+      "head_max_abs_m": 0.002812264016011312
+    },
+    "platform": {
+      "version": "6.8.2",
+      "normal": true,
+      "budget_percent": 0.08922369752148965,
+      "default": "single",
+      "comparison_source": "primary",
+      "confirmation_count": 240,
+      "selection_count": 240,
+      "overlap": 0,
+      "pairs_before": 342,
+      "pairs_after": 684,
+      "selected_graph": {
+        "nodes": [
+          {
+            "id": "combine",
+            "algorithm": "fusion.primary_weighted_mean",
+            "parents": [
+              "source:0",
+              "source:1"
+            ],
+            "parameters": {
+              "primary_index": 0,
+              "primary_share": 0.6
+            }
+          }
+        ],
+        "output": "combine"
+      },
+      "review": "TRIAL_AVAILABLE",
+      "k_rmse_m_day": 0.18963944592030835,
+      "head_rmse_m": 0.001260154861816869,
+      "head_max_abs_m": 0.0037322025832136063
+    }
+  }
+}

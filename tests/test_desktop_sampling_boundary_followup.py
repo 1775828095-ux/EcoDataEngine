@@ -178,7 +178,9 @@ def test_two_source_daily_workflow_compares_grids_and_recovers_incomplete_days(t
     holdout = rec[0]["local_holdout_review"][0]
     assert holdout["basis"] == "external_accuracy_reference_required"
     acceptance = holdout["diagnostic_sampling"]
-    assert acceptance["acceptance_rule"] == "finite_population_uniform_prior"
+    from ecodata.desktop import paired_risk
+    assert acceptance["acceptance_rule"] == paired_risk.RULE
+    assert acceptance["posterior_diagnostic_only"]
     assert acceptance["posterior_probability"] >= .95
     selected = dict(task, recipes=[picked["steps"]], runtime_fields=rec[0]["execution_fields"])
     result = selected_processing.run(scan, [("C1:fusion", selected)],

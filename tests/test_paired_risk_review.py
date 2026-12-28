@@ -89,3 +89,4 @@ def test_sliceline_development_split_is_frozen_before_confirmation():
     altered=run(-10)
     assert altered["frozen_tree"]==fitted["frozen_tree"]
     assert altered["verdict"]!="DYNAMIC_VALIDATED"
+

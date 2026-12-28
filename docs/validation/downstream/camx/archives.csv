@@ -1,0 +1,9 @@
+path,source,bytes,sha256
+CAMx_v7.20.src.220430.tgz,CAMx_v7.20.src.220430.tgz,1924926,68245b1588f5ca659d97cecef6ac0c3f7244de3ff0c0898ef9d7c5a9d0a21509
+v7.20.specific.inputs.220430.tgz,v7.20.specific.inputs.220430.tgz,36766,6406756be34d3c8feb44a0d2a3918378ac68cd08597f1f5c45d6aa9608bc4671
+CAMx_v7.40.src.260801.tgz,CAMx_v7.40.src.260801.tgz,1755596,1b43e841f99bbda7a024f9496debd200af85429fba21187936131aac8b213bc3
+v7.40.specific.inputs.260801.tgz,v7.40.specific.inputs.260801.tgz,1456932,09fd3dd27f4ff435b82fe4be0bc0472e70cfdc024c1492fee60d227d5cf7d2d3
+public740/CAMx7-40-test_run-inputs_met-260801.tgz,CAMx7-40-test_run-inputs_met-260801.tgz,955472272,26b6427874fe9cde0a304786952c2fc33ac5caa1738ba411a8a83548da1f4807
+public740/CAMx7-40-test_run-inputs_emiss-260801.tgz,CAMx7-40-test_run-inputs_emiss-260801.tgz,820580270,1ae117c3b6b729a87528025c8fe0b4a5e3bd2279c54a242af2af0e75f9240cd7
+public740/CAMx7-40-test_run-inputs_other-260801.tgz,CAMx7-40-test_run-inputs_other-260801.tgz,1445063545,c1aa068c9c8a6711f02326f8d0673ba7624c1660e878cc7fcf3d3b0fedc4a10c
+740-stream.tgz,CAMx7-40-test_run-outputs-260801.tgz,461833019,dc807394938f86bc0e91007c831dc6ec75419ca71c46ea5230df4733850fee56

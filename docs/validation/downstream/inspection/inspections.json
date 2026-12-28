@@ -1,0 +1,53 @@
+[
+  {
+    "case": "07020010-2019",
+    "model": "swat_plus",
+    "file": "070200100606.pcp",
+    "registered": 1,
+    "file_sha256": "3b8e088ab1ee5a5b56b725f9622e46496dcf4313f1132f29fb36c6d6bfa8ec2f",
+    "log": "delivered.log",
+    "log_sha256": "5aaa6e8fcc047a267078188810b61d203809dcd572db0c004c6578380c0c2ed6",
+    "lines": [
+      "  Original Simulation       12  28  2019 Yr    4 of    4 Time  11:28: 9",
+      "  Original Simulation       12  29  2019 Yr    4 of    4 Time  11:28: 9",
+      "  Original Simulation       12  30  2019 Yr    4 of    4 Time  11:28: 9",
+      "  Original Simulation       12  31  2019 Yr    4 of    4 Time  11:28: 9",
+      " Execution successfully completed "
+    ]
+  },
+  {
+    "case": "20230517",
+    "model": "wrf",
+    "file": "reviewed_sst.nc",
+    "registered": 1,
+    "file_sha256": "3bd5dbbe405fe37e67943eaae6e0d1a18460e5675b937bc0b137c60b5742d9f8",
+    "log": "run.log",
+    "log_sha256": "d46636bca0fd285478d97c884592d1621df64db86b65308a2757cf8eddf7fed1",
+    "lines": [
+      "Completed real",
+      "Completed wrf",
+      "Completed real",
+      "Completed wrf",
+      "Completed real",
+      "Completed wrf",
+      "GUEST_EXIT=0"
+    ]
+  },
+  {
+    "case": "20160610-02",
+    "model": "camx",
+    "file": "CAMx.v7.40.36.12.20160610.avrg.grd01.nc",
+    "registered": 1,
+    "file_sha256": "b739262cc1d211402ef85f5a4cfc8a9e8e6c6bd56e3a944d62ebe910951bde80",
+    "log": "CAMx.v7.40.36.12.20160610.out",
+    "log_sha256": "055d727d0d96b35fd4ef5f0586b0e28e9edeb4617387dd5e12306d0cb0fd0545",
+    "lines": [
+      "          TUV ......   Done",
+      "     chemdriv ......   Done",
+      "       wrtcon ......   Done",
+      "Date/time: 16/06/10 02:00:00",
+      "END SIMULATION",
+      "TOTAL MASTER GRID TIME STEPS:          5"
+    ]
+  }
+]

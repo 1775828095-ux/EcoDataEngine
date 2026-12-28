@@ -1,0 +1,29 @@
+{
+  "primary": "0601_0602_0603_0604",
+  "support": "0304_0305_0306",
+  "wells": [
+    332,
+    739
+  ],
+  "overlapping_well_ids": 0,
+  "zones": [
+    60137,
+    30537
+  ],
+  "hk_m_day": [
+    1.5075283,
+    1.6124145
+  ],
+  "nearest_m": 11600.10775812018,
+  "nearest_donor_row_col": [
+    750,
+    379
+  ],
+  "huc12": "060101050206",
+  "watershed": "Lyday Creek-French Broad River",
+  "boundary": "https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer/6/query?geometry=-82.6283333%2C35.3027778&inSR=4326&spatialRel=esriSpatialRelIntersects&geometryType=esriGeometryPoint&outFields=*&outSR=4326&f=geojson",
+  "boundary_sha256": "bd45b8fbe96ea1627929aaf73b61d1c3c2722d14c7edb07521f58ae876e281b3",
+  "cells_in_watershed": 715,
+  "cells_in_transfer": 715,
+  "connected_target_cells": 27115
+}

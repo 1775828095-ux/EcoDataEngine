@@ -1,0 +1,5 @@
+station_id,longitude,latitude,synthetic_test_only
+inside_01,0.005,0.005,true
+inside_05,0.045,0.005,true
+near_10,0.105,0.005,true
+far_away,1.0,1.0,true

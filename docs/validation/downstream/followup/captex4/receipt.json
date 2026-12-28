@@ -1,0 +1,76 @@
+{
+  "upper": {
+    "UPALBR.DAT": {
+      "profiles": 30,
+      "wind_pairs": 1065,
+      "retained": 92
+    },
+    "UPCHH.DAT": {
+      "profiles": 30,
+      "wind_pairs": 844,
+      "retained": 0
+    },
+    "UPPWM.DAT": {
+      "profiles": 30,
+      "wind_pairs": 938,
+      "retained": 3
+    }
+  },
+  "peak_so2_ug_m3": 36.221,
+  "peak_start": "1990,009,0700",
+  "case": "New England 1990-01-09, official hypothetical source",
+  "captex_runs": 0,
+  "source_packages": {
+    "CALMET_v5.8.4.zip": "a426c4d9d3e498d507fca2ab575889b312142ce3d9488534d3358b730a963ea4",
+    "CALMET_v5.8.5.zip": "f94f8e107af424e52478fd87ecc6c28319ac93197b169f4a5b602c170bf12241",
+    "CALPUFF_v5.8.4.zip": "b2f4c48622629caf322e516d51683291d1c862adf83f2846504b892f98c8591e",
+    "CALPUFF_v5.8.5.zip": "b0755f287a383f99d60ac159b60b9a48773b6e9870cc35ae9b270fe64f7ab1bb",
+    "CALPOST_v6.221.zip": "ef5b77d799af175d15622d04c02a3ae87014cdf65849ccb5f79883e917708442"
+  },
+  "stages": [
+    {
+      "command": "calmet.exe CMET.INP",
+      "inputs": {
+        "calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CMET.INP": "e475c3bdb647c0f830bda0bbfbfaca7eb8d9dd27b23bb1a58cfc61758c699f34",
+        "GEO1KM.DAT": "410a286866ad3df96191620806e3822ea7e508be749800a517b658757d189a22",
+        "SURF.DAT": "a88f71a5e2f0f13a8dd85932c113a20cb27f6279bb184303649d314d180982fa",
+        "UPALBR.DAT": "eb9ba7d264c9172e53802d19c59f82384c9053fb056568e141eb9a9f265343e2",
+        "UPCHH.DAT": "79ac39fa6ce671b2c9af5d8160cbf30b717a2838888b37f83651f318bc89615d",
+        "UPPWM.DAT": "79b13dafc41ac269a5bc2e5ec9b15c4279e0a0ccb6581acb82fdba2294622d9c",
+        "4007.DAT": "fe096615e4e4092cef5ebd5b7298b4c15b61e24cd8287d4f61c3d30efa11ba6d",
+        "PRECIP.DAT": "4e38628378817c04622c26b27e2ecad54738ae79e3430462b4c8518051837148",
+        "MM4.DAT": "a24b4277bda9d1693ecf57ace58a183f2cac739ffecc2ffb09a680538377ebea"
+      },
+      "exit_code": 0,
+      "output": "CMET.DAT",
+      "bytes": 8357084,
+      "output_sha256": "0c06cbcc889b59ebce0d3cc9783772c1f4a3ccb017cf842b1cf058547d60a718"
+    },
+    {
+      "command": "calpuff.exe CPUF.INP",
+      "inputs": {
+        "calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CPUF.INP": "169ee5378e9b06897c32d2359aec6abc1961a4262af1849096ffc9a8952e10a0",
+        "CMET.DAT": "0c06cbcc889b59ebce0d3cc9783772c1f4a3ccb017cf842b1cf058547d60a718",
+        "OZONE.DAT": "634b8a960932bfdee1794c51f6490b078e9b00db490ca57d656c1b73e7d7141a"
+      },
+      "exit_code": 0,
+      "output": "CPUF.CON",
+      "bytes": 428857,
+      "output_sha256": "fbf9fa750ba0faf70c315a9030685ca66cb1f573f7e8712bf06c4a53305f11cf"
+    },
+    {
+      "command": "calpostl.exe Calpost.inp",
+      "inputs": {
+        "calpostl.exe": "3621eb97b8973ef19303c6bbd47abdd468c1de4d84b40ed375f4ce1dd43ec097",
+        "Calpost.inp": "441cb2bc3109dbdb315c928755260c15731845767c5db7546436342dbd1894e2",
+        "CALPUFF.CON": "fbf9fa750ba0faf70c315a9030685ca66cb1f573f7e8712bf06c4a53305f11cf"
+      },
+      "exit_code": 0,
+      "output": "CALPOST.LST",
+      "bytes": 157177,
+      "output_sha256": "bcadff5b63020839a54ced9ad3145d7dd9cfaff63493e1fef16a12c6d9709060"
+    }
+  ]
+}

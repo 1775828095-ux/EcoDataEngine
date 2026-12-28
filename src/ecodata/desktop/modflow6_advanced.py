@@ -80,7 +80,7 @@ def _aligned(domain, ds, field):
     return a.reindex_like(target[field]).astype(float)
 
 
-def _fuse(domain, records, provider, progress):
+def _fuse(domain, records, provider, progress, replay=None):
     from .modflow6_fusion import _check, fuse
     from .modflow6_sources import Field
     from .service import ProviderAccountError, RequestCapacityError
@@ -155,12 +155,13 @@ def _fuse(domain, records, provider, progress):
                 scope["elapsed_days"] = float(ds.period_length[:i+1].sum())
             grid = base.values.to_dataset(name=key).assign_attrs(crs=ds.attrs["crs"])
             output, row = fuse(grid,(base,peer,ref,extra),
-                               guarded if provider and not error else None,progress,centers=locations,scope=scope)
+                               guarded if provider and not error else None,progress,centers=locations,scope=scope,
+                               replay=replay.for_scope(key, scope) if replay else None)
             row["scope"] = scope
             row["inputs"] = bindings
             if error:
                 row["provider_error"] = error
-            require(not row["original_gaps"] or row.get("confirmation"),
+            require(replay is not None or not row["original_gaps"] or row.get("confirmation"),
                     f"{key} {scope} 缺少空间复核证据，无法交付补缺结果")
             ds[key][indices] = output.values
             rows.append(row)
@@ -178,7 +179,7 @@ def _field_summary(row):
     return label+" · "+_summary(row).replace(name,title,1)
 
 
-def prepare_if_advanced(grids, progress, provider):
+def prepare_if_advanced(grids, progress, provider, *, replay=None):
     records = [r for row in grids if (r:=_read(row)) is not None]
     if not records:
         return None
@@ -203,10 +204,12 @@ def prepare_if_advanced(grids, progress, provider):
         allowed.update(fields)
     d = Domain(primary,allow_missing=allowed)
     rows = []
-    if allowed:
-        d,rows = _fuse(d,records,provider,progress)
     sources = [dict(file=path,sha256=digest,source_id=source.attrs.get("source_id",""),
                     role=source.attrs.get("modflow_role","primary")) for source,path,digest in records]
+    if replay and replay.bindings != sources:
+        raise ValueError("MODFLOW 6 输入文件已变化")
+    if allowed:
+        d,rows = _fuse(d,records,provider,progress,replay)
     packages = [key.upper() for key in d.boundaries]
     if "lake_id" in d.arrays:
         packages.append("LAK")

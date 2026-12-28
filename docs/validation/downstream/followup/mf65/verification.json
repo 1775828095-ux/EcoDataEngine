@@ -1,0 +1,110 @@
+{
+  "site": "USGS-351808082374302",
+  "observed_head_m": 645.2135330019611,
+  "steady_cases": 1,
+  "independent_wells": 1,
+  "new_wells": 0,
+  "adoption": false,
+  "transfer_only": true,
+  "supplemental": {
+    "source": {
+      "holdout.html": "https://www.ncwater.org/?page=536&quado=NC-144",
+      "ksat.csv": "https://www.hydroshare.org/resource/115409dbe8354e78a2c2219d32e2b9de/data/contents/Ksat_Storage_for_CONUS_inc_infils.csv",
+      "ksat.txt": "https://www.hydroshare.org/resource/115409dbe8354e78a2c2219d32e2b9de/data/contents/readme.txt"
+    },
+    "sha256": {
+      "holdout.html": "9ba4e1e9ec85500b35c4a96a0d17b1f35924a8112fda8d02eb8f8f5bb7b17ef1",
+      "ksat.csv": "f5f4b3e6372cf10c3823667a75a8efd7c2c8aea9f875a24671a258e9a08c61a8",
+      "ksat.txt": "051db23f39af721f6b6de9e901c9da0ed67f1623b60e89d7fd2275dcb9d42aed"
+    },
+    "same_cell": true,
+    "state_regolith_screen_ft": [
+      15,
+      58
+    ],
+    "watershed_k_m_day": {
+      "Ksat_Dry": 8.821519716880426,
+      "Ksat_Wet": 20.358451536002928
+    },
+    "used_watershed_k": false,
+    "reason": "wet and dry catchment estimates lack a layer-specific match"
+  },
+  "calibration": {
+    "0601_0602_0603_0604": {
+      "active_targets": {
+        "nwis_wl": 122,
+        "nwi_wl": 4838,
+        "nhd_wl": 22562
+      },
+      "active_cells": 24275,
+      "in_transfer_area": {
+        "nhd_wl": 9
+      }
+    },
+    "0304_0305_0306": {
+      "active_targets": {
+        "nwis_wl": 350,
+        "nhd_wl": 17870,
+        "nwi_wl": 16993
+      },
+      "active_cells": 33055,
+      "in_transfer_area": {}
+    }
+  },
+  "scores": {
+    "single": {
+      "steady_head_m": 644.3152895667824,
+      "bias_m": -0.8982434351786424,
+      "rmse_m": 0.8982434351786424,
+      "vs_single_head_m": 0.0,
+      "active_vs_single": {
+        "active": 1695168,
+        "cells": 4156196,
+        "bias_m": 0.0,
+        "rmse_m": 0.0,
+        "max_abs_m": 0.0
+      },
+      "percent_discrepancy": [
+        -0.0,
+        -0.0
+      ],
+      "net_flux_m3_day": -0.065298
+    },
+    "fixed": {
+      "steady_head_m": 644.2176360923099,
+      "bias_m": -0.995896909651151,
+      "rmse_m": 0.995896909651151,
+      "vs_single_head_m": -0.0976534744725086,
+      "active_vs_single": {
+        "active": 1695168,
+        "cells": 4156196,
+        "bias_m": -3.473479917166909e-05,
+        "rmse_m": 0.0022998178143667962,
+        "max_abs_m": 0.36123835453668107
+      },
+      "percent_discrepancy": [
+        "-0.00",
+        "-0.00"
+      ],
+      "net_flux_m3_day": -0.065299
+    },
+    "platform": {
+      "steady_head_m": 644.3152895667824,
+      "bias_m": -0.8982434351786424,
+      "rmse_m": 0.8982434351786424,
+      "vs_single_head_m": 0.0,
+      "active_vs_single": {
+        "active": 1695168,
+        "cells": 4156196,
+        "bias_m": 0.0,
+        "rmse_m": 0.0,
+        "max_abs_m": 0.0
+      },
+      "percent_discrepancy": [
+        "-0.00",
+        "-0.00"
+      ],
+      "net_flux_m3_day": -0.065298
+    }
+  }
+}

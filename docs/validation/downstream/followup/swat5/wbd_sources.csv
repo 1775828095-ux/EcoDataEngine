@@ -1,0 +1,4 @@
+huc,file,url,sha256
+07020003,07020003.wbd.json,https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer/6/query?where=huc12+LIKE+%2707020003%25%27&outFields=huc12&returnGeometry=true&outSR=5070&f=json,1e5d1d07371fe7f04c1fa953986f98328bcd6774ab7a76fb0bd3fbcfc3db5547
+07130006,07130006.wbd.json,https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer/6/query?where=huc12+LIKE+%2707130006%25%27&outFields=huc12&returnGeometry=true&outSR=5070&f=json,22a2d756fe4df5ab36507bcba6c6306ae24cbef1c0cd3286e6e8692c1f1d07ec
+07130002,07130002.wbd.json,https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer/6/query?where=huc12+LIKE+%2707130002%25%27&outFields=huc12&returnGeometry=true&outSR=5070&f=json,13359d25ce970f1177eacf0345ce79704416bc7215618682d16e32bed334ebf6

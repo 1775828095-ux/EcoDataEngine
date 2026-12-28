@@ -1,0 +1,62 @@
+{
+  "2012": {
+    "raw": 275331,
+    "filtered": 61153,
+    "eligible_sites": 50,
+    "targets": 1,
+    "states": 1,
+    "donors": 2,
+    "max_radius_km": 58.684,
+    "paired_days": 311,
+    "excluded": 501,
+    "sha256": "1bf821445dbc73654eaccaf8cc5d9ae0464905e80913390a74583c4cb9a3c2c7"
+  },
+  "2011": {
+    "raw": 251767,
+    "filtered": 55405,
+    "eligible_sites": 44,
+    "targets": 0,
+    "states": 0,
+    "donors": 0,
+    "max_radius_km": null,
+    "paired_days": 0,
+    "excluded": 504,
+    "sha256": "cd08b23cc4db39ed6c74cc9898efba0742ae0d71497ad1d7df46e0f308214d6d"
+  },
+  "2010": {
+    "raw": 230028,
+    "filtered": 36380,
+    "eligible_sites": 27,
+    "targets": 0,
+    "states": 0,
+    "donors": 0,
+    "max_radius_km": null,
+    "paired_days": 0,
+    "excluded": 504,
+    "sha256": "d01e1b4e76ed963b0fdfc84722b2772a440561001a9145898e50daa48344346a"
+  },
+  "2009": {
+    "raw": 191009,
+    "filtered": 20087,
+    "eligible_sites": 9,
+    "targets": 0,
+    "states": 0,
+    "donors": 0,
+    "max_radius_km": null,
+    "paired_days": 0,
+    "excluded": 504,
+    "sha256": "5d41fc01218cb6cedc12d2f10657a10afe0c2257e64e24a8ce54eac3e7215a26"
+  },
+  "2008": {
+    "raw": 147108,
+    "filtered": 2428,
+    "eligible_sites": 0,
+    "targets": 0,
+    "states": 0,
+    "donors": 0,
+    "max_radius_km": null,
+    "paired_days": 0,
+    "excluded": 504,
+    "sha256": "a50ba0464534c1b8a681229f0ff07adc6a4e3ff716d8701d88d194bc52672cba"
+  }
+}

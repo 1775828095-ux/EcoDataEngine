@@ -17,6 +17,9 @@ from ecodata.core.exceptions import SchemaError
 from ecodata.models.adaptation import unit_transform
 
 MECHANISM = 'CB6r5_CF3_SIMPLE_NoEvap'
+# CAMx 7.40 CHEMPARAM files share the same 98 gas and 18 aerosol records.
+# The chemistry switches differ. Always retain the exact declared mechanism.
+VERIFIED_MECHANISMS = (MECHANISM, 'CB6r5_CF3_COMPLX')
 # Species identifiers, not physical values, from the v7.40 official CHEMPARAM.
 GASES = set('AACD ACET ALD2 ALDX BENZ BZO2 C2O3 CAT1 ACG2 ACG1 BCG2 BCG1 CO CRES CRO CRON CXO3 DMS ECH4 EPOX EPX2 ETH ETHA ETHY ETOH FACD FORM GLY GLYD H2O2 HCL HCO3 HIO3 HNO3 HO2 HOI HONO HPLD I I2 I2O2 INO3 INTR IO IOLE ISO2 ISOP ISPD ISPX IVOA IXOY KET MEO2 MEOH MEPX MGLY N2O5 NH3 NO NO2 NO3 NTR1 NTR2 O O1D O3 OH OIO OLE OPAN OPEN OPO3 PACD PAN PANX PAR PNA PRPA RO2 ROOH ROR SO2 SQT SULF SVOA TERP APIN TO2 TOL XLO2 XO2 XO2H XO2N XOPN XPAR XPRP XYL CGLY'.split())
 AEROSOLS = set('CCRS CPRM FCRS FPRM NA PCL PEC PH2O PNH4 PNO3 PSO4 HOA AOA2 AOA1 AOA0 BOA2 BOA1 BOA0'.split())
@@ -95,8 +98,8 @@ def export_gridded_emissions(frame, config):
         raise SchemaError('CAMx排放配置必须明确mode/version/mechanism/fields/species/grid/row_col_base/missing_values/time_basis/source')
     if config['mode'] != 'gridded_emissions' or config['version'] != 'CAMx-7.40':
         raise SchemaError('本入口仅支持CAMx-7.40 mode=gridded_emissions')
-    if config['mechanism'] != MECHANISM:
-        raise SchemaError('当前机制仅支持CB6r5_CF3_SIMPLE_NoEvap；其他机制需核对CHEMPARAM后适配')
+    if config['mechanism'] not in VERIFIED_MECHANISMS:
+        raise SchemaError('CAMx7.40 排放仅核对 CB6r5_CF3_SIMPLE_NoEvap 和 CB6r5_CF3_COMPLX 机制')
     if config['time_basis'] != 'interval_start_hourly':
         raise SchemaError('必须为interval_start_hourly：时间为每小时平均排放率区间起点，不将瞬时值或累计量冒充小时排放率')
     source = config['source']

@@ -3081,7 +3081,9 @@ class Executor:
 
                     tailored=affine_measured_fallback(records,key)
                     params['_training_replay_prefix'] = ({"actual_single_affine_then_measured_fallback":tailored}
-                        if tailored is not None else None if key==monthly_minimum_key else compile_prefix(records, key))
+                        if tailored is not None else None if key==monthly_minimum_key else compile_prefix(
+                            records, key, paired_station=len(self.context.sources)==1 and
+                            bool(self.context.sources[0].dataset.attrs.get('paired_station_id'))))
             if original_quantile and original_quantile[0]==key:
                 params[native_area_quantile.COMPILED]=original_quantile[1:]
             if c12_station_prior and c12_station_prior["a"]==key:

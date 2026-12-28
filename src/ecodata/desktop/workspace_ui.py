@@ -69,7 +69,7 @@ class SideDrawer(QFrame):
         opening = self.isHidden()
         self.trigger = trigger
         self.drawer_width = width
-        self.title.setText(title)
+        self.parentWidget().ui.text(self.title, title)
         self.pages.setCurrentWidget(panel)
         self.motion.stop()
         self.place()

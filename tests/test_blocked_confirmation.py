@@ -234,3 +234,28 @@ def test_blocked_objective_changes_actual_executor_ranking(tmp_path):
                 key=engine.intern(operation,['s0'],{});assert engine.execute(key,'functional_check')['status']=='ELIGIBLE_OUTPUT'
             assert engine.records[engine.best()['key']]['operation']==expected
         finally:engine.close()
+
+
+def test_station_choice_keeps_order_and_requires_block_evidence():
+    from ecodata.algorithms.field_mutation import _station_validation_choice
+    ref, ds = data()
+    evaluate = BlockedSearchValidation(ref, 't')
+
+    def row(key, errors):
+        x = ds.copy(deep=True)
+        x.t.values[:, 0, 0] += np.repeat(errors, 4)
+        return dict(key=key, origin='source_baseline' if key == 's0' else 'mutation',
+                    metrics=evaluate(x), quality=dict(status='PASS'))
+
+    first = row('lowest_mean', [0., 0., 4.])
+    second = row('stable', [2., 2., 2.])
+    third = row('stable2', [2.5, 2.5, 2.5])
+    source = row('s0', [3., 3., 3.])
+    assert first['metrics']['objective'] < second['metrics']['objective']
+    assert _station_validation_choice([first, second, third, source], first) is second
+    assert _station_validation_choice([second, third, source], second) is second
+    assert _station_validation_choice([first, source], first) is first
+    second['quality']['status'] = 'FAIL'
+    assert _station_validation_choice([first, second, third, source], first) is third
+    source['metrics']['block_support']['sufficient'] = False
+    assert _station_validation_choice([first, third, source], first) is first

@@ -1,0 +1,4 @@
+case,proposed_start_utc,hours,native_run,score,development_prior_hour_sites,development_sites,development_records,review_prior_hour_sites,review_sites,review_records,complete_held_sites,holdout_sites,holdout_records
+TX19-0515,2019-05-15T06:00:00+00:00,24,NOT_RUN,NOT_EVALUATED,32,34,22740,13,13,8736,6,8,188
+TX19-0712,2019-07-12T06:00:00+00:00,24,NOT_RUN,NOT_EVALUATED,34,34,23722,12,13,8411,8,9,214
+TX19-0907,2019-09-07T06:00:00+00:00,24,NOT_RUN,NOT_EVALUATED,34,34,23859,14,14,9681,1,9,208

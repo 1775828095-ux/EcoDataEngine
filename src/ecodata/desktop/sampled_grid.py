@@ -18,6 +18,7 @@ from ecodata.core.schemas import EcoDataBundle
 from ecodata.evaluation import blocked_confirmation as confirmation
 from ecodata.spatial.regridding import reconstruction_grid_input
 from . import recipe_trials
+from .grid_resume import checkpoint_root
 from .scan import local_member
 from .windowed_grid_recipe import BLOCK, held_grid
 
@@ -75,13 +76,17 @@ def _groups(panels, predictions, task, key, progress, geo=None):
     unique = days.unique().sort_values()
     if len(unique) < 6:
         return dict(verdict='UNAVAILABLE', development_days=len(unique))
+    from ecodata.algorithms.environment_features import discovery_frames, panel_positions, grid_signals
+    discover = discovery_frames(days, days >= unique[-len(unique)//3])
     rows, dates, truth = [], [], []
     preds = {k: [] for k in predictions}
     for i, (_, inputs, reference) in enumerate(panels):
         valid = np.flatnonzero(np.isfinite(reference))
         pos = valid[np.linspace(0, len(valid)-1, min(64,len(valid)), dtype=int)]
-        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs],
-            extra=geo(panels[i][0],reference.shape,pos) if geo else None))
+        pos = panel_positions(inputs, reference, pos, discover[i], task["quantity"], task.get("unit"))
+        extra = geo(panels[i][0],reference.shape,pos) if geo else {}
+        extra.update(grid_signals(*inputs, pos, task["quantity"], task.get("unit")))
+        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs], extra=extra))
         dates.extend([days[i]] * len(pos))
         truth.extend(reference.flat[pos])
         for name, values in predictions.items():
@@ -91,7 +96,8 @@ def _groups(panels, predictions, task, key, progress, geo=None):
         truth, dates.astype(str).tolist(), confirmation_mask=dates >= unique[-len(unique)//3],
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
         task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
-        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress)
+        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key,
+        review_unit=task.get("unit"), progress=progress)
 
 
 def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key):
@@ -251,6 +257,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
     if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
         graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
+                                 environment=dict(variable=task["quantity"], unit=task.get("unit")),
                                  mixes=grouping.get('group_optimization',{}).get('recipes',{}))
         scores['dynamic'] = []
         for name, inputs, truth in panels:
@@ -272,7 +279,8 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         name, inputs, truth = panel(sealed,index)
         return name, *score(predict(context(inputs),graphs[chosen],name),inputs,truth,sampling=True)
 
-    audit = recipe_trials.audit(len(sealed)*area,'withheld_time_and_spatial_block',trial,seed=seed)
+    audit = recipe_trials.audit(len(sealed)*area, 'withheld_time_and_spatial_block',
+                                trial, seed=seed, paired=True)
     checked = audit['sampled_scores']
     if not checked:
         raise ValueError('确认样本无有效参考')
@@ -286,8 +294,10 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     deployed = chosen if gate['recommended'] else 'primary_grid'
     status = 'BASELINE_RETAINED' if deployed == 'primary_grid' else 'PROXY_CONFIRMED'
     output = folder/'grid.nc'
+    cache = checkpoint_root(ref, frames, output)
     receipt = stream_frozen_graph(paths,variable,graphs[deployed],output,block_frames=frames,
-        model_constraints=constraints,registry=registry,progress=progress)
+        model_constraints=constraints, registry=registry if cache is None else None,
+        checkpoint_dir=cache, progress=progress)
     report = dict(task=task_id,status=status,deployed=deployed,selected=chosen,accuracy_established=False,
                   assignment_counts=receipt.get('assignment_counts',{}),
                   confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'])

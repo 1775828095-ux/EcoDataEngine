@@ -1,0 +1,6 @@
+cycle,role,status,new_process,new_real_wrf_pairs,adopted,default,oisst_last_modified
+20230417,paired_diagnostic,COMPLETE,0,1,False,original_GFS,2023-04-16T15:18:08+00:00
+20231017,paired_diagnostic,COMPLETE,0,1,False,original_GFS,2023-10-16T16:18:09+00:00
+20231117,paired_diagnostic,COMPLETE,0,1,False,original_GFS,2023-11-16T16:17:17+00:00
+20230517,new_weather_process,COMPLETE,1,5,False,original_GFS,2023-05-16T16:18:28+00:00
+20230817,new_weather_process,FAILED_OISST_VINTAGE,0,0,,,2023-08-22T18:16:35+00:00

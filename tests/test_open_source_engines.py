@@ -18,7 +18,28 @@ from ecodata.recognition import inspect_dataset, recognise_file
 from ecodata.task import ConversionTaskEngine
 
 
-from examples.open_source_integration.datasets import kriging_fixture
+def kriging_fixture():
+    """Synthetic spatial test only. No dependency on unshipped example directories."""
+    rng = np.random.default_rng(77)
+    axis = np.arange(31, dtype=float) * 1000
+    x, y = np.meshgrid(axis, axis)
+    terrain = 500 + 200 * np.sin(x / 3000) * np.cos(y / 2500)
+    truth = 30 - 0.03 * terrain + np.sin(y / 6500)
+    coords = {"x": axis, "y": axis}
+    crs = "EPSG:3857"
+    target = xr.Dataset({"PM25": (("y", "x"), 15 + np.sin(y / 6500), {"units": "ug/m3"})},
+                        coords=coords, attrs={"crs": crs})
+    dem = xr.Dataset({"elevation": (("y", "x"), terrain, {"units": "m"})},
+                     coords=coords, attrs={"crs": crs, "covariate_variables": "elevation"})
+    indices = rng.choice(truth.size, 80, replace=False)
+    stations = table_dataset(pd.DataFrame({
+        "station_id": [f"s{i}" for i in range(len(indices))],
+        "x": x.flat[indices], "y": y.flat[indices],
+        "PM25": truth.flat[indices] + rng.normal(0, 0.1, len(indices)),
+        "split": ["train"] * 60 + ["validation"] * 20, "qc_flag": "VALID",
+    }), crs=crs)
+    stations.PM25.attrs["units"] = "ug/m3"
+    return target, stations, dem, truth
 
 
 def test_cf_evidence_recognizes_nonstandard_coordinate_names():
@@ -193,9 +214,10 @@ def test_cf_checker_real_pass_and_fail():
 
 
 def test_cmaq_official_profile_real_reader():
-    path = Path(__file__).resolve().parents[1]/"examples/open_source_integration/cmaq_official/ic_profile_CB05.dat"
-    if not path.exists() or not CmaqIOAPIReader().python.exists():
-        pytest.skip("EPA 官方 profile 或 PseudoNetCDF 独立环境未配置")
+    path = Path(__file__).resolve().parents[1]/"examples/ai_round1/cmaq/reference_format_only/ic_profile_CB05_CMAQ5.0.2.dat"
+    assert path.is_file()
+    if not CmaqIOAPIReader().python.exists():
+        pytest.skip("PseudoNetCDF 独立环境未配置")
     report = CmaqIOAPIReader().inspect(path, format="icon_profile")
     assert report["attributes"]["NVARS"] > 0 and "VAR-LIST" in report["attributes"]
     assert "VGLVLS" in report["attributes"]

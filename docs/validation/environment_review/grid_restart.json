@@ -1,0 +1,50 @@
+{
+  "shape": [
+    2049,
+    257,
+    257
+  ],
+  "interrupted_exit": 73,
+  "partial_publication": false,
+  "slabs_saved": 100,
+  "intentionally_damaged": 1,
+  "recovered": {
+    "block_frames": 4,
+    "blocks": 513,
+    "assignment_counts": {
+      "a": 123423010,
+      "blend": 9231517,
+      "missing_input_fallback": 2679874
+    },
+    "input_file_bytes": 2165406646,
+    "sha256_numeric": "b8ae1e40be0f330107d568de9408679f5e74825367292874a34e4cf98a541767",
+    "values_read_back": 135334401,
+    "wall_seconds": 65.61450169999989,
+    "checkpoints": {
+      "task_sha256": "02c4066a246265d10aa26cd72ae6bce762c3384b59b392eaa02d0cf308c9e11f",
+      "input_sha256": [
+        "82be451ee958d51843324c0dbabe1c18a4c7b4c3a81a335396c2c1c1244d862c",
+        "f54dd3a2ee570720e8a2a6566f14c43b46b1cde511c72a38d9491b95182d1eed"
+      ],
+      "reused": 99,
+      "recomputed": 414,
+      "damaged": 1
+    },
+    "max_absolute_error": 5.684341886080802e-14,
+    "missing_primary": 1339938,
+    "missing_support": 1339936
+  },
+  "control": {
+    "block_frames": 1,
+    "blocks": 2049,
+    "assignment_counts": {
+      "missing_input_fallback": 2679874,
+      "a": 123423010,
+      "blend": 9231517
+    },
+    "input_file_bytes": 2165406646,
+    "sha256_numeric": "b8ae1e40be0f330107d568de9408679f5e74825367292874a34e4cf98a541767",
+    "values_read_back": 135334401,
+    "wall_seconds": 152.34657619999962
+  }
+}
