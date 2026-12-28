@@ -71,6 +71,10 @@ def group_trace(year, site, aqs, report):
     guard = report["freeze_review"].get("quiet_review", {})
     rescue = report["freeze_review"].get("contrast_rescue", {})
     routing = report.get("uniform_routing", {})
+    passed = [g for g in groups if g["reason"] in ("verified_safe_substitute", "local_gain_verified")]
+    freeze = report["freeze_review"]
+    partial = freeze.get("partial_extension", {})
+    repair = report["group_optimization"].get("repair_comparison", {})
     return dict(year=year, site=site, aqs=f"{aqs:09d}", feature=report["initial_partition"]["feature"],
                 route=routing.get("reason"), grouping_started=routing.get("launch_groups"),
                 uniform_candidate=routing.get("candidate"), risk_axis=routing.get("risk", {}).get("axis"),
@@ -87,7 +91,18 @@ def group_trace(year, site, aqs, report):
                 unverified=reasons["unverified_substitute"], pooled=reasons["pooled"],
                 local_uniform=sum(g["reason"] == "no_local_gain" for g in groups),
                 failed_validation=sum(g["reason"] == "local_validation_failed" for g in groups),
-                verified=sum(g["reason"] in ("verified_safe_substitute", "local_gain_verified") for g in groups),
+                verified=len(passed),
+                verified_background=sum(g["selected"] in background for g in passed),
+                verified_adjustment=sum(g["selected"] not in background for g in passed),
+                freeze_veto_count=len(freeze.get("local_vetoes", [])),
+                processed_veto=freeze.get("reason"),
+                substitute_rolled_back=sum(g["reason"] == "verified_safe_substitute"
+                                           for g in repair.get("attempted_groups", [])),
+                rescue_choice=rescue.get("choice"),
+                stable_tested=rescue.get("training_attempts", 0) + partial.get("training_attempts", 0),
+                stable_eligible=rescue.get("training_eligible", 0) + partial.get("training_eligible", 0),
+                stable_proposed=len(rescue.get("training_leaves", [])) + sum(
+                    bool(x.get("training_consensus")) for x in partial.get("candidates", [])),
                 optimized="|".join(sorted(chosen - background)),
                 frozen="|".join(sorted(leaves(report["frozen_tree"]) - background)),
                 confirmation="|".join(sorted(active)),

@@ -37,12 +37,16 @@ def read_monitor(file, year, targets, expected):
 
 
 def match(data, roster, year, site):
+    return match_period(data, roster, f"{year-1}-07-01", f"{year}-06-30", site)
+
+
+def match_period(data, roster, start, end, site):
     triples = roster.set_index("role").loc[["target","first","second"]]
     if triples.aqs.nunique()!=3:
         raise ValueError("Repeated donor")
     streams, monitors = [], []
     for role,r in triples.iterrows():
-        rows = data.loc[(data.aqs==r.aqs)&data.date.between(f"{year-1}-07-01",f"{year}-06-30")]
+        rows = data.loc[(data.aqs==r.aqs)&data.date.between(start, end)]
         rows = rows[~rows.duplicated(["POC","date"],keep=False)]
         by = rows.groupby("POC",sort=True)
         valid = by[["Latitude","Longitude","Method Name"]].nunique().eq(1).all(axis=1)

@@ -1,0 +1,17 @@
+version,outcome,stations
+old,dynamic_product,2
+old,dynamic_trial,1
+old,equivalent_prediction,1
+old,fixed_better,2
+old,no_control_win,14
+old,not_triggered,37
+old,one_active_id,17
+old,validation_pruned,30
+new,dynamic_product,2
+new,dynamic_trial,1
+new,equivalent_prediction,1
+new,fixed_better,2
+new,no_control_win,15
+new,not_triggered,37
+new,one_active_id,16
+new,validation_pruned,30

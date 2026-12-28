@@ -1,9 +1,11 @@
 """One discovery-only alternative for a collapsed paired PM2.5 policy."""
 
+from functools import lru_cache
+
 import numpy as np
 
 from .group_optimization import _local_risk
-from .pm25_local import BASE, PREFIX, RATIO, discovery_cuts, limit_shift, station_gain
+from .pm25_local import BASE, CORRECTION_SHARE, PREFIX, RATIO, discovery_cuts, limit_shift, station_gain
 
 
 def _quiet_cap(bg, truth, days, train, peak, ceiling):
@@ -55,6 +57,46 @@ def _regional_pairs(candidates, sides, train, truth):
             yield left, right, bool(i or j)
 
 
+def _daily_harm(values, background, truth, days):
+    """Count each discovery date once, even for multiple rows on a date."""
+    _, ids, counts = np.unique(days, return_inverse=True, return_counts=True)
+
+    def loss(candidate):
+        return np.sqrt(np.bincount(ids, weights=(candidate - truth)**2) / counts)
+
+    excess = np.maximum(0., loss(values) - loss(background))
+    size = max(1, int(np.ceil(.1 * len(excess))))
+    return int(np.count_nonzero(excess)), float(np.sort(excess)[-size:].mean())
+
+
+def _choose_contrast(reference, challenger, bg, truth, days, train, log):
+    """Compare pre-veto proposals without letting one search truncate the other."""
+    def describe(row):
+        (_, gain), feature, _, regions, methods, vectors, _, _ = row
+        pred = np.where(regions[0][train], vectors[0][train], vectors[1][train])
+        harm, tail = _daily_harm(pred, bg[train], truth[train], days[train])
+        return dict(feature=feature, methods=list(methods), stable_gain=gain,
+                    worse_dates=harm, tail=tail)
+
+    if reference is None:
+        log["choice"] = "alternate_only" if challenger is not None else "none"
+        return challenger
+    log["choice"] = "stable_reference"
+    if challenger is None:
+        return reference
+    prior, other = describe(reference), describe(challenger)
+    log.update(reference=prior, challenger=other)
+    # Require a strict improvement on at least one axis and none worse.
+    def quality(row):
+        return row["stable_gain"], -row["worse_dates"], -row["tail"]
+
+    a, b = quality(prior), quality(other)
+    if a != b and all(y >= x for x, y in zip(a, b)):
+        log["choice"] = "noninferior_alternate"
+        return challenger
+    return reference
+
+
 def contrast_rescue(features, predictions, calibration, truth, days, train, probes, valid, diagnostic,
                     budget, margin, wins, peak, audit, boundary_limit, log, *, retained=None):
     """Rank by discovery alone. Validation and diagnostic dates only have veto power."""
@@ -100,7 +142,22 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
             candidate = limit_shift(bg, values, guarded, live)
             if not np.array_equal(candidate[train], bounded[train]):
                 options.append((key, candidate, guarded))
-    log.update(limit=cap, keys=keys, cuts=0, supported=0, qualified=0, result="no_discovery_gain",
+    # This is an additional, training-only option. Offer it to unsupported
+    # leaves only. A working first choice cannot be displaced by a third fit.
+    source = "pm25.spatial_consensus"
+    has_reserve = bool(paired and source in keys and np.unique(calibration["direction_fit"][3]).size >= 30)
+
+    @lru_cache(maxsize=1)
+    def reserve():
+        # Only compute the extra coefficients when a region has no regular
+        # choice. The frame never grows with the number of attempted cuts.
+        stable = fit(*calibration["direction_fit"], retain_folds=True)
+        spec = dict(operation="pm25.quiet_limit", parents=[BASE, source, calibration["live"]],
+                    limit=cap, share=CORRECTION_SHARE, direction=stable, training_consensus=True)
+        return spec, limit_shift(bg, np.asarray(predictions[source][:], float), spec, live)
+
+    log.update(training_option=has_reserve, limit=cap, keys=keys, cuts=0,
+               supported=0, qualified=0, result="no_discovery_gain",
                discovery_dates=int(np.unique(days[train]).size), bounded_ranking=bool(paired),
                direction_variants=len(options)-len(keys))
 
@@ -113,7 +170,7 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
         return (station_gain(*args, margin, wins, {})
                 and _local_risk(*args, peak)["safe"])
 
-    def ranked_side(region, *, adaptive=True):
+    def ranked_side(region, *, adaptive=True, retry_training=False):
         sample = train & region
         halves = np.array_split(np.unique(days[sample]), 2)
         periods = [sample & np.isin(days, part) for part in halves]
@@ -149,13 +206,22 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
                                          live if "direction" in recipe else None)
                     adjusted.append((key, values, recipe))
                 rank(adjusted)
-        # A repeatable gain with limited daily harm takes precedence over
-        # larger pooled gains supported by only one exceptional date.
-        scores.sort(key=lambda row: (row[4] >= 0., row[0]), reverse=True)
+        if has_reserve and retry_training and not scores:
+            limit = _quiet_cap(bg, truth, days, sample, peak, cap)
+            if limit > 0.:
+                spec, values = reserve()
+                if limit < cap:
+                    spec = dict(spec, limit=limit)
+                    values = limit_shift(bg, np.asarray(predictions[source][:], float), spec, live)
+                rank([(source, values, spec)])
+                log["training_attempts"] = log.get("training_attempts", 0) + 1
+                if scores:
+                    log["training_eligible"] = log.get("training_eligible", 0) + 1
+        scores.sort(key=lambda row: row[0], reverse=True)
         return scores or [(0., BASE, bg, None, 0.)]
 
     def best_side(region):
-        return ranked_side(region)[0][:4]
+        return max(ranked_side(region, retry_training=True), key=lambda row: (row[4] >= 0., row[0]))[:4]
 
     if retained is not None:
         if model is None:
@@ -164,53 +230,70 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
         return _complete_partial(retained, features, predictions, bg, days, phases,
                                  supported, passes, best_side, audit, boundary_limit, log)
 
-    best = None
+    reference = challenger = None
     exposed = train | probes | valid | diagnostic
 
-    def search(*, adaptive, extra):
-        nonlocal best
+    def search(*, adaptive, extra, include_primary=True, retry_training=False):
+        nonlocal reference, challenger
         for feature, cut, left in discovery_cuts(features, train, exposed=exposed, extra=extra):
             log["cuts"] += 1
             regions = left, ~left
             if not all(supported(mask & side) for side in regions for mask in (train, valid, diagnostic)):
                 continue
             log["supported"] += 1
-            candidates = [ranked_side(r, adaptive=adaptive) for r in regions]
-            if not paired:
-                candidates = [pool[:1] for pool in candidates]
+            candidates = [ranked_side(r, adaptive=adaptive, retry_training=retry_training) for r in regions]
+            # Retain a separate first-choice search by weaker-half gain.
+            # An early runner-up must not preempt its extended feature pass.
+            primary = [pool[:1] for pool in candidates]
+            ranked = [sorted(pool, key=lambda v: v[4] >= 0., reverse=True)
+                      for pool in candidates] if paired else primary
             qualified = False
-            for low, high, retry in _regional_pairs(candidates, regions, train, truth):
-                a, ka, first, sa, lower = low
-                b, kb, second, sb, upper = high
-                rank = (min(lower, upper) >= 0., a + b)
-                if qualified and best is not None and rank <= best[0]:
+            for original, pools in ((True, primary), (False, ranked)):
+                if (original and not include_primary) or (not original and not paired):
                     continue
-                if not passes(np.where(left, first, second), train):
-                    continue
-                qualified = True
-                if best is None or rank > best[0]:
-                    best = rank, feature, float(cut), regions, (ka, kb), (first, second), (sa, sb)
-                    log.update(alternate_pair=retry, balanced_periods=bool(rank[0]))
-                if not retry and rank[0]:
-                    break
+                for low, high, retry in _regional_pairs(pools, regions, train, truth):
+                    a, ka, first, sa, lower = low
+                    b, kb, second, sb, upper = high
+                    rank = (min(lower, upper) >= 0., a + b)
+                    if not original and qualified and challenger is not None and rank <= challenger[0]:
+                        continue
+                    if not passes(np.where(left, first, second), train):
+                        continue
+                    qualified = True
+                    offer = rank, feature, float(cut), regions, (ka, kb), (first, second), (sa, sb), retry
+                    if original:
+                        if reference is None or rank[1] > reference[0][1]:
+                            reference = offer
+                    elif challenger is None or rank > challenger[0]:
+                        challenger = offer
+                    if not retry and rank[0]:
+                        break
             log["qualified"] += int(qualified)
 
     search(adaptive=False, extra=False)
-    if best is None and paired:
-        # No challenger yet. Retry before (never after) an independent veto.
+    if paired and (reference is None or challenger is None):
+        # Both searches can use the same extra cuts before any independent
+        # review. Never retry on a validation or diagnostic failure.
         first_count = log["cuts"]
-        search(adaptive=True, extra=False)
-        search(adaptive=True, extra=True)
+        expand = reference is None
+        search(adaptive=True, extra=False, include_primary=expand)
+        search(adaptive=True, extra=True, include_primary=expand)
         log["retry_cuts"] = log["cuts"] - first_count
+    if reference is None and challenger is None and has_reserve:
+        for extra in (False, True):
+            search(adaptive=True, extra=extra, include_primary=False, retry_training=True)
+    best = _choose_contrast(reference, challenger, bg, truth, days, train, log)
     if best is None:
         return None
 
-    _, feature, cut, regions, methods, vectors, specs = best
+    rank, feature, cut, regions, methods, vectors, specs, retry = best
+    log.update(alternate_pair=retry, balanced_periods=bool(rank[0]))
     log.update(feature=feature, threshold=cut, proposed=list(methods), vetoes={})
     log["leaf_limits"] = [spec["limit"] if spec else None for spec in specs]
     selected = list(methods)
     if not paired:
         vectors = [limit_shift(bg, vector, {"limit": cap}) for vector in vectors]
+    log["training_leaves"] = [i for i, spec in enumerate(specs) if spec and spec.get("training_consensus")]
     log["direction_leaves"] = [i for i, spec in enumerate(specs) if spec and "direction" in spec]
     checks = [("discovery", train)]
     if probes.any():
@@ -292,7 +375,7 @@ def _complete_partial(retained, features, predictions, bg, days, phases, support
         _, parent, values, spec = best_side(region)
         if parent == BASE or not ((values != bg) & inactive_rows & region).any():
             continue
-        detail = dict(leaf=i, parent=parent)
+        detail = dict(leaf=i, parent=parent, training_consensus=bool(spec.get("training_consensus")))
         log["candidates"].append(detail)
         # No runner-up after a veto. Do not credit extra probes as
         # replacement evidence for the original discovery sample.

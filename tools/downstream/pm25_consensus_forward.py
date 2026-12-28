@@ -37,6 +37,12 @@ def predictions(frame, n):
         results[arm] = np.clip(values[key], bg-limit, bg+limit)
     if not np.all((results["directional"] == results["original"]) | (results["directional"] == bg)):
         raise AssertionError("Unbounded change")
+    from ecodata.algorithms.pm25_direction import fit as fit_direction
+    model = fit_direction(x, donor, truth, days, retain_folds=True)
+    spec = dict(operation="pm25.quiet_limit", parents=[pm.BASE, key, "idw"],
+                direction=model, training_consensus=True, limit=limit, share=pm.CORRECTION_SHARE)
+    materialize(values, {"stable_move": spec}, ["stable_move"])
+    results["stable_move"] = values["stable_move"]
     return pd.DataFrame(results)
 
 
@@ -57,7 +63,7 @@ def collect(prior, extra, historical):
 def report(data):
     for label, table in (("both", data), ("30:45", data[data.start == 30]), ("45:60", data[data.start == 45])):
         error = abs(table.observed - table.background)
-        for arm in ("background", "original", "directional"):
+        for arm in ("background", "original", "directional", "stable_move"):
             other = abs(table.observed - table[arm])
             win, loss = other < error, other > error
             yield dict(window=label, arm=arm, sites=table.site.nunique(), n=len(table),

@@ -659,6 +659,13 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                     repair = True
                 if not repair:
                     trials = prior
+    if station_guard:
+        for entry in trials:
+            if entry["reason"] in ("verified_safe_substitute", "local_gain_verified"):
+                # A win against a risky uniform correction can mean that
+                # retaining the raw input was the best local decision.
+                entry["verified_choice"] = ("background" if entry["selected"] == base
+                                            else "non_background")
     selected = {entry["selected"] for entry in trials}
     # A retained blend can itself depend on an earlier local calibration.
     for key in reversed(recipes):

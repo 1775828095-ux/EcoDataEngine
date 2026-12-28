@@ -1213,7 +1213,8 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
             if all(item["passed"] for item in panels.values()):
                 audit["verified_root"] = selected
         audit.update(collapsed_from=tree.candidate_id, selected=selected,
-                     reason="local_veto" if protected else
+                     reason="local_veto" if protected and audit["local_vetoes"] else
+                            "prior_local_fallback" if protected else
                             "uniform_risk" if rain_local_search is not None and selected == base else
                             "uniform_verified" if selected == uniform else
                             "verified_safe_substitute" if selected != base else "uniform_risk")

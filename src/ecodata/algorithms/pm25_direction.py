@@ -29,7 +29,7 @@ def _predict(model, features):
     return beta[0] + beta[1] * x[:, 0] + beta[2] * x[:, 1]
 
 
-def fit(background, live, truth, days, *, training=None):
+def fit(background, live, truth, days, *, training=None, retain_folds=False):
     """Estimate signed residuals and typical errors on withheld date blocks."""
     if np.unique(days).size < 30:
         return None
@@ -45,10 +45,13 @@ def fit(background, live, truth, days, *, training=None):
     dates, ids = np.unique(days, return_inverse=True)
     features = np.column_stack([background, live - background])
     residual = truth - background
+    folds = []
     error = np.empty_like(residual, dtype=float)
     for part in np.array_split(dates, 3):
         held = np.isin(days, part)
         model = _fit(features[~held], residual[~held], days[~held])
+        if retain_folds:
+            folds.append(model)
         error[held] = residual[held] - _predict(model, features[held])
     # The central error band describes typical uncertainty, not a
     # probability of acceptance. The unchanged independent gates follow.
@@ -56,7 +59,33 @@ def fit(background, live, truth, days, *, training=None):
     model = _fit(features, residual, days)
     model.update(error=np.quantile(daily, [.2, .8]).tolist(), dates=len(dates),
                  typical_level=float(np.quantile(background, .75)))
+    if retain_folds:
+        model["folds"] = folds
     return model
+
+
+def stable_move(direction, background, live, consensus, cap, share):
+    """Bound the consensus by evidence shared by all three training subfits."""
+    folds = direction.get("folds")
+    errors = np.asarray(direction.get("error"), float)
+    if (not isinstance(folds, list) or len(folds) != 3 or not all(isinstance(f, dict) for f in folds)
+            or errors.shape != (2,) or not np.isfinite(errors).all() or errors[0] > errors[1]
+            or np.ndim(background) != 1):
+        raise ValueError("Invalid PM2.5 training folds")
+    gap = live - background
+    sign = np.sign(gap)
+    features = np.column_stack([background, gap])
+    fitted = sign * _predict(direction, features)
+    bound = fitted.copy()
+    for model in folds:
+        bound = np.minimum(bound, sign * _predict(model, features))
+    # A missing or conflicting consensus needs support from the signed
+    # residual band before it can move. Never exceed the spatial gap,
+    # the quiet limit, or the weakest fit's supported magnitude.
+    support = fitted + np.where(sign > 0, errors[0], -errors[1])
+    allowed = np.maximum(sign * (consensus - background), share * support)
+    magnitude = np.clip(np.minimum(np.minimum(allowed, bound), np.abs(gap)), 0., cap)
+    return background + sign * magnitude
 
 
 def sustained_agreement(training, background, live, days):

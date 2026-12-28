@@ -235,6 +235,8 @@ def limit_shift(base, prediction, recipe, live=None):
     if (not np.isfinite(cap) or cap < 0 or np.shape(base) != np.shape(prediction)
             or not np.isfinite([base, prediction]).all()):
         raise ValueError("Invalid PM2.5 quiet limit")
+    if recipe.get("training_consensus") and "direction" not in recipe:
+        raise ValueError("Missing PM2.5 training consensus")
     if "direction" in recipe and live is None:
         raise ValueError("Missing contemporaneous PM2.5 support")
     if live is not None:
@@ -243,6 +245,13 @@ def limit_shift(base, prediction, recipe, live=None):
                 or not np.isfinite(live).all()):
             raise ValueError("Invalid contemporaneous PM2.5 support")
         if "direction" in recipe:
+            if recipe.get("training_consensus"):
+                from .pm25_direction import stable_move
+                if (not isinstance(recipe["direction"], dict) or share != CORRECTION_SHARE
+                        or len(recipe.get("parents", ())) != 3
+                        or recipe["parents"][:2] != [BASE, "pm25.spatial_consensus"]):
+                    raise ValueError("Invalid PM2.5 training consensus")
+                return stable_move(recipe["direction"], base, live, prediction, cap, share)
             from .pm25_direction import apply as apply_direction
             return apply_direction(recipe["direction"], base, prediction, live, cap, share)
         evidence = np.sign(prediction-base) * (live-base)
