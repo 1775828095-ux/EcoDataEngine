@@ -1,6 +1,6 @@
 """Re-read archived Atlantic WRF +0/+3 h runs. No new native simulation or selection."""
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import tarfile
@@ -11,8 +11,10 @@ from netCDF4 import Dataset, chartostring
 
 if __package__:
     from . import wrf_archive as wa, wrf_baseline as baseline, wrf_update as update, wrf4_fetch
+    from .wrf_published_audit import validate_vintage
 else:
     import wrf_archive as wa, wrf_baseline as baseline, wrf_update as update, wrf4_fetch
+    from wrf_published_audit import validate_vintage
 
 ROOT = Path(__file__).resolve().parents[2]/"docs/validation/downstream"
 FOLLOW = ROOT/"followup"
@@ -73,10 +75,11 @@ def member(archive, name):
     return archive.extractfile(entry).read()
 
 
-def native(root, day, info):
+def native(root, day, info, *, base=None):
     start = datetime.strptime(day,"%Y%m%d")
     dates = [start,start+3*H]
-    base, = [root/s for s in ("wrf","wrf-expand","round3-wrf") if (root/s/day).is_dir()]
+    if base is None:
+        base, = [root/s for s in ("wrf","wrf-expand","round3-wrf") if (root/s/day).is_dir()]
     runs = {}
     for guest in info["guests"]:
         mode = guest["mode"]
@@ -109,8 +112,7 @@ def native(root, day, info):
     date = start-timedelta(days=16)
     source = base/"sst"/f"oisst-avhrr-v02r01.{date:%Y%m%d}.nc"
     pin = info["origin"]
-    require(wa.sha(source)==pin["sha256"] and datetime.fromisoformat(pin["server_last_modified"]) <
-            start.replace(tzinfo=timezone.utc), "Incorrect OISST vintage")
+    validate_vintage(day, pin, info["dates"], source)
     aux,ice = wa.lookup_day(source,date,first)
     x = first["SST"]
     ocean = ((first["LANDMASK"]==0)&(first["LAKEMASK"]==0)&(first["SEAICE"]==0)
@@ -160,11 +162,11 @@ def native(root, day, info):
     return outputs,receipts
 
 
-def extract(root,temp):
+def extract(root,temp, *, cases=None, base=None):
     temp.mkdir(exist_ok=True,parents=True)
     receipts = []
-    for day,info in roster().items():
-        frames,checks = native(root,day,info)
+    for day,info in (roster() if cases is None else cases).items():
+        frames,checks = native(root,day,info,base=base)
         np.savez_compressed(temp/f"{day}.npz",**{
             f"{a}_{i}_{k}":v for a,vals in frames.items() for i,frame in enumerate(vals)
             for k,v in frame.items()})
@@ -173,15 +175,15 @@ def extract(root,temp):
     pd.DataFrame(receipts).to_csv(temp/"verified.csv",index=False,lineterminator="\n")
 
 
-def weather(root,primary23,temp):
+def weather(root,primary23,temp, *, cases=None):
     """Restrict each annual input to pinned annual files, passed QC, nearest ±10 min."""
     sources = json.loads((FOLLOW/"sources.json").read_bytes())
     coastal = json.loads((FOLLOW/"wrf4/weather.json").read_bytes())
     latest = {x["key"]:x["source"]["sha256"] for x in json.loads((FOLLOW/"wrf3/weather.json").read_bytes())}
-    cases = roster()
+    cases = roster() if cases is None else cases
     selected = []
     for panel,stations in PANELS.items():
-        for year in (2023,2024):
+        for year in sorted({int(day[:4]) for day in cases}):
             for sid in stations:
                 name = f"GHCNh_{sid}_{year}.psv"
                 if panel=="coastal":
@@ -228,12 +230,11 @@ def historic_pairs():
     return stations,buoys
 
 
-def score(temp,out):
-    stations,buoys = historic_pairs()
+def evaluate(temp, cases, buoys):
     weather_data = json.loads((temp/"observations.json").read_bytes())
     lookup = {(day,h,sid):(datetime.fromisoformat(t),*rest) for _,day,h,sid,t,*rest in weather_data}
+    require(len(lookup) == len(weather_data), "Duplicate station records")
     rows,measures = [],[]
-    cases = roster()
     previous = None
     for day,info in cases.items():
         with np.load(temp/f"{day}.npz",allow_pickle=False) as cache:
@@ -273,7 +274,12 @@ def score(temp,out):
                     require(summary["paired"]>0,"No comparable stations")
                     measures.append(dict(cycle=day,lead=lead,panel=panel,arm=a,paired=summary["paired"],
                                          rmse_C=summary["rmse_C"],rmse_m_s=summary["rmse_m_s"],gap_days=gap))
-    actual = pd.DataFrame(rows)
+    return pd.DataFrame(rows), pd.DataFrame(measures)
+
+
+def score(temp,out):
+    stations,buoys = historic_pairs()
+    actual, metrics = evaluate(temp, roster(), buoys)
     idx = ["cycle","station","arm"]
     check = actual.query("lead==3").set_index(idx).sort_index()
     original = stations.set_index(idx).sort_index()
@@ -282,7 +288,6 @@ def score(temp,out):
         np.testing.assert_array_equal(check[key],original[key])
     for key in ("wrf_C","wrf_m_s","obs_C","obs_m_s","row","col","distance_km"):
         np.testing.assert_allclose(check[key],original[key],rtol=0,atol=1e-10)
-    metrics = pd.DataFrame(measures)
     totals = compare(metrics)
     out.mkdir(parents=True,exist_ok=True)
     (out/"verified.csv").write_bytes((temp/"verified.csv").read_bytes())
@@ -292,12 +297,21 @@ def score(temp,out):
     figure(metrics,actual,buoys,out)
 
 
-def compare(metrics):
+def compare(metrics, *, days=None):
+    days = set(roster() if days is None else days)
+    expected = {(day, lead, panel, arm) for day in days for lead in (0, 3)
+                for panel in (*PANELS, "buoy") if lead == 0 or panel != "buoy" for arm in ARMS}
+    keys = ["cycle", "lead", "panel", "arm"]
+    require(bool(days) and len(metrics) == len(expected)
+            and set(metrics[keys].itertuples(index=False, name=None)) == expected
+            and metrics.paired.gt(0).all()
+            and metrics.groupby(keys[:-1]).paired.nunique().eq(1).all(),
+            "Incomplete weather cohort or unequal observation counts")
     result = []
     for (lead,panel),data in metrics.groupby(["lead","panel"]):
         for unit in (("K",) if panel=="buoy" else ("C","m_s")):
             x = data.pivot(index="cycle",columns="arm",values="rmse_"+unit)
-            require(len(x)==30 and set(x.columns)==set(ARMS) and not x.isna().any().any(),"Incomplete weather cohort")
+            require(np.isfinite(x.to_numpy()).all() and x.ge(0).all().all(), "Incomplete weather cohort")
             for arm,ref in (("platform","single"),("platform","fixed"),("trial","single"),
                             ("trial","fixed"),("fixed","single")):
                 delta = (x[arm]-x[ref]).round(5)

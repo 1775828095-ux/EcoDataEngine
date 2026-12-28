@@ -9,6 +9,7 @@ import pandas as pd
 
 from ecodata.core.exceptions import SchemaError
 from ecodata.core.schemas import EcoDataBundle
+from ecodata.io.isd_sky import opaque_tenths
 
 
 def _bundle(frame, attrs):
@@ -100,7 +101,11 @@ class NOAAISDReader:
                     row['precipitation_'+key+'_hours']=extra.precipitation['hours']
                 if key=='GF1' and hasattr(extra,'sky_condition_observation'):
                     cloud=extra.sky_condition_observation.get('total_coverage')
-                    if cloud is not None:row['cloud_coverage']=cloud.get_numeric()
+                    if cloud is not None:
+                        value = cloud.get_numeric()
+                        row['cloud_coverage'] = value if value is not None and 0 <= value <= 8 else float('nan')
+                    opaque = opaque_tenths(line)
+                    row['opaque_cover'] = float('nan') if opaque is None else opaque
             rows.append(row)
         if not rows:raise SchemaError('NOAA ISD 没有可读取的原始记录')
         ds=_bundle(pd.DataFrame(rows),dict(reader_backend='ish-parser 0.0.25',data_role='forcing',time_zone='UTC',
@@ -113,5 +118,7 @@ class NOAAISDReader:
         for name in ds:
             if name.startswith('precipitation_AA') and not name.endswith('_quality_code'):
                 ds[name].attrs.update(units='h' if name.endswith('_hours') else 'mm',temporal_semantics='duration' if name.endswith('_hours') else 'accumulation')
-        if 'cloud_coverage' in ds:ds.cloud_coverage.attrs['units']='okta'
+        if 'cloud_coverage' in ds:ds.cloud_coverage.attrs.update(units='okta', source_field='GF1 total')
+        if 'opaque_cover' in ds:
+            ds.opaque_cover.attrs.update(units='tenths', source_field='GF1 opaque', missing_policy='no total substitution')
         return EcoDataBundle(ds)

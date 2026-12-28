@@ -99,7 +99,8 @@ def select(selection, confirmation, start):
     _check(confirmation,"independent_validation",cutoff)
     bg, aux, obs = selection
     future, held_aux, held_obs = confirmation
-    if set(obs.site.values) & set(held_obs.site.values) or obs.time.values.max() >= held_obs.time.values.min():
+    if (_site_ids(obs.site.values) & _site_ids(held_obs.site.values)
+            or obs.time.values.max() >= held_obs.time.values.min()):
         raise ValueError("overlap in selection and confirmation")
     trial = BlockedSearchValidation(obs,VAR,axes=AXES)
     held = BlockedReference(held_obs,VAR,axes=AXES)
@@ -118,18 +119,41 @@ def select(selection, confirmation, start):
                 comparator=comparator, checks=checks, selection={str(k):_compact(v) for k,v in scores.items()},
                 controls={k:_compact(v) for k,v in controls.items()}, confirmation=_compact(final),
                 selection_sites=obs.site.values.tolist(),confirmation_sites=held_obs.site.values.tolist(),
-                selection_days=obs.time.values.astype("datetime64[D]").astype(str).tolist(),
-                confirmation_days=held_obs.time.values.astype("datetime64[D]").astype(str).tolist(),
+                # Keep the original daily archive stable but retain sub-day UTC times.
+                selection_days=np.datetime_as_string(obs.time.values, unit="auto", timezone="UTC").tolist(),
+                confirmation_days=np.datetime_as_string(held_obs.time.values, unit="auto", timezone="UTC").tolist(),
                 evidence="pre-cycle historical buoy match only", upstream_independence_established=False,
                 downstream_observations_used=False, forecast_skill_established=False)
+
+
+def _site_ids(labels):
+    sites = pd.Index(labels)
+    ids = {str(site).strip() for site in sites}
+    if not ids or "" in ids or sites.hasnans or len(ids) != len(sites):
+        raise ValueError("missing or duplicate historical SST site")
+    return ids
+
+
+def _locked_period(decision, phase):
+    days = decision.get(phase + "_days")
+    if not isinstance(days, list) or not days or not all(isinstance(t, str) for t in days):
+        raise ValueError("missing historical SST times")
+    times = pd.to_datetime(days, format="ISO8601", utc=True)
+    if times.hasnans or not times.is_monotonic_increasing or times.has_duplicates:
+        raise ValueError("invalid historical SST times")
+    return times, _site_ids(decision.get(phase + "_sites", []))
 
 
 def apply_locked(frozen, cycle, primary, support, valid):
     """Only use reviews from this module, loaded by the locally pinned runner."""
     decision = dict(frozen)
     stamp = pd.Timestamp(cycle)
-    if stamp.tzinfo is None or pd.Timestamp(max(decision["confirmation_days"]),tz="UTC") >= stamp:
+    earlier, selected_sites = _locked_period(decision, "selection")
+    later, held_sites = _locked_period(decision, "confirmation")
+    if stamp.tzinfo is None or max(earlier[-1], later[-1]) >= stamp:
         raise ValueError("SST review uses future data")
+    if earlier[-1] >= later[0] or selected_sites & held_sites:
+        raise ValueError("overlap in selection and confirmation")
     if (decision["default"] not in ("platform_fusion","original_GFS")
             or set(decision["checks"]) != {"GFS",decision["comparator"]}
             or any(x["recommended"] != (x["status"]=="RECOMMENDED_WITHIN_OBSERVED_WINDOWS")

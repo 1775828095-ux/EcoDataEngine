@@ -108,13 +108,7 @@ def surface_row(row):
     t, dew = int(row[87:92])/10, int(row[93:98])/10
     ceiling = int(row[70:75])
     ceiling = 999 if ceiling == 22000 else round(ceiling/30.48)
-    sky = re.search(r"GF1(\d\d)\d\d(\d)", row)
-    if row[4:27] == "72528014733198310150600" and sky and sky[0]=="GF199009":
-        cover = 9999
-    elif sky and sky[2] in "15" and int(sky[1]) <= 8:
-        cover = round(10*int(sky[1])/8)
-    else:
-        raise ValueError("Unresolved cloud cover")
+    cover = met.opaque_cover(row)
     if ffo:
         if row[104] != "1" or int(row[46:51]) != 251:
             raise ValueError("FFO sea-level pressure or altitude changed")
@@ -132,9 +126,9 @@ def surface_row(row):
     # over a rounded zero gauge value. PMCH deposition is disabled in all arms.
     wx = {int(v) for v in re.findall(r"MW[1-9](\d\d)[15]",row)}
     gauge = re.search(r"AA[1-4]01(\d{4})\d[15]",row)
-    if not wx <= {0,1,2,3,5,10,11,15,17,21,25,44,45,61,80,81,95}:
+    if not wx <= {0,1,2,3,5,7,10,11,15,17,21,25,42,44,45,61,80,81,91,95}:
         raise ValueError("Unexpected weather")
-    if wx & {61,80,81} or (gauge and 0 < int(gauge[1]) < 9999):
+    if wx & {61,80,81,91} or (gauge and 0 < int(gauge[1]) < 9999):
         precip = 1
     elif wx or (gauge and int(gauge[1]) == 0):
         precip = 0
@@ -175,6 +169,13 @@ RECORDS = (
 )
 
 
+# Additional 00/12 UTC launch records for the second day at station 72425.
+FOLLOWING = (
+    "041af106f0c1aae763e8ec0cf55cab35452af534360af2f3de7ca5bbade06673",
+    "750f4667a558bab270ab15db12d51a302a017997b498cc4540177cdb012a8a74",
+)
+
+
 def upper(cache, work, event, supplemental):
     if event.number == 2:
         return prior.upper(cache, work, event)
@@ -199,7 +200,7 @@ def upper(cache, work, event, supplemental):
                 rows = [stream.readline() for _ in range(int(head[32:36]))]
                 if head[7:12] != code.encode() or day != len(stamps):
                     raise ValueError("Displaced station or duplicate sounding")
-                if code == "72425" and arl.sha(head+b"".join(rows)) != RECORDS[day]:
+                if code == "72425" and arl.sha(head+b"".join(rows)) != (RECORDS + FOLLOWING)[day]:
                     raise ValueError("Source profile changed")
                 coords.add((int(head[55:62])/10000,int(head[63:71])/10000))
                 stamp = event.sondes[day]

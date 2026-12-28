@@ -1,0 +1,30 @@
+{
+  "example_selected_overlap": [],
+  "basins": [
+    {
+      "huc": "07120001",
+      "project_sha256": "edf1d48ed2358f0cd8ba7238dac5bcb425a066640a6aa5b34901356961eb46f1",
+      "count": 19,
+      "unique_comids": 18,
+      "renumbered": 12,
+      "example_target": "05520500",
+      "shared_sites": []
+    },
+    {
+      "huc": "07120002",
+      "project_sha256": "6acf9e75e2990499a32d5a4d664cd9e4e20a9267053de3cadd3b0dbd2d138a33",
+      "count": 11,
+      "unique_comids": 11,
+      "renumbered": 11,
+      "example_target": "05526000",
+      "shared_sites": [
+        {
+          "site": "05525000",
+          "comid": "13454484",
+          "nam": "1163",
+          "example": "1187"
+        }
+      ]
+    }
+  ]
+}

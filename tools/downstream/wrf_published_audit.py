@@ -9,10 +9,10 @@ import math
 from pathlib import Path
 
 if __package__:
-    from . import wrf_expansion as plan
+    from . import wrf_expansion as plan, wrf_asof as asof
     from .wrf_archive import SITES
 else:
-    import wrf_expansion as plan
+    import wrf_expansion as plan, wrf_asof as asof
     from wrf_archive import SITES
 
 ARMS = ("single", "fixed", "platform", "trial")
@@ -37,11 +37,34 @@ def rmse(rows, model, truth):
     return Decimal(f"{value:.5f}")
 
 
+def validate_vintage(day, origin, dates, source=None):
+    """Recheck producer chronology, not just an early server timestamp."""
+    issue = datetime.strptime(day, "%Y%m%d").replace(tzinfo=timezone.utc)
+    stamp = issue - timedelta(days=asof.LAG_DAYS)
+    expected = asof.SOURCE + f"{stamp:%Y%m}/oisst-avhrr-v02r01.{stamp:%Y%m%d}.nc"
+    # Early W23 trials recorded dates at the top level, without a screening status.
+    require(origin.get("status", "ACCEPTED") == "ACCEPTED" and origin.get("source") == expected,
+            f"{day}: rejected or misdated OISST")
+    canonical = asof.check_times(dates, issue)
+    if "dates" in origin:
+        require(asof.check_times(origin["dates"], issue) == canonical, f"{day}: inconsistent OISST dates")
+    server = datetime.fromisoformat(origin.get("server_last_modified") or "")
+    require(server.tzinfo and datetime.fromisoformat(canonical["date_modified"]) <= server < issue,
+            f"{day}: late or inconsistent OISST server revision")
+    if source is not None:
+        require(source.name == expected.rsplit("/", 1)[1] and source.stat().st_size == origin["bytes"]
+                and plan.digest(source) == origin["sha256"], f"{day}: unexpected OISST file")
+        with asof.Dataset(source) as ds:
+            actual = asof.check_times({k: getattr(ds, k, None) for k in asof.TIMES}, issue)
+            require(actual == canonical and ds["ice"].dimensions == ds["sst"].dimensions,
+                    f"{day}: OISST metadata differs from receipt")
+    return int((issue - server).total_seconds())
+
+
 def validate_cycle(day, info, pairs, water, metrics):
     start = datetime.strptime(day, "%Y%m%d")
-    require(info["cycle"] == day and info["origin"]["server_last_modified"]
-            and datetime.fromisoformat(info["origin"]["server_last_modified"])
-            < start.replace(tzinfo=timezone.utc), f"{day}: late SST")
+    require(info["cycle"] == day, f"{day}: wrong cycle")
+    validate_vintage(day, info["origin"], info["dates"])
     require(set(info["cases"]) == set(ARMS), f"{day}: missing native arm")
     require(len(water) == len({w["station"] for w in water}) == info["buoy_count"],
             f"{day}: invalid buoy coverage")

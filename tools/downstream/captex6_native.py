@@ -28,19 +28,23 @@ def coords(name, ident, lon, lat):
     return f"'{name:4s}'   {ident:6d}   {x/1000:10.3f} {y/1000:10.3f}    0"
 
 
+def opaque_cover(row):
+    from ecodata.io.isd_sky import opaque_tenths
+    value = opaque_tenths(row)
+    return 9999 if value is None else value
+
+
 def surface_value(row):
     ffo = row[4:15] == "74570013840"
-    cloud = re.search(r"GF1(\d\d)\d\d([15])", row)
     pressure = re.search(r"MA1\d{6}(\d{5})[15]", row)
     weather = re.search(r"MW1(\d\d)", row)
     if (row[63] + row[69] + row[92] + row[98] != ("1111" if ffo else "5555") or row[75] not in "145"
-            or not (cloud and (pressure or ffo) and weather) or weather[1] not in {"00", "02", "05"}):
+            or not ((pressure or ffo) and weather) or weather[1] not in {"00", "02", "05"}):
         raise ValueError("Surface flags or omitted precipitation")
     wd = int(row[60:63])
     ws = int(row[65:69])/10
     ceiling = int(row[70:75])
     ceiling = 999 if ceiling == 22000 else round(ceiling/30.48)
-    fraction = int(cloud[1])
     t, dew = int(row[87:92])/10, int(row[93:98])/10
     if ffo:
         # FFO reports sea-level rather than station pressure. Invert the barometric reduction.
@@ -51,11 +55,11 @@ def surface_value(row):
         p = int(pressure[1])/10
     if row[64] in {"C", "9"} and ws == 0 and wd == 999:
         wd = 0
-    if not (0 <= wd <= 360 and 0 <= ws < 80 and fraction <= 8 and ceiling <= 999
+    if not (0 <= wd <= 360 and 0 <= ws < 80 and ceiling <= 999
             and -80 < dew <= t < 60 and 800 <= p <= 1060):
         raise ValueError("Invalid ISD observation")
     rh = round(100*math.exp(17.67*dew/(dew+243.5)-17.67*t/(t+243.5)))
-    return f"{ws:.3f} {wd:.1f} {ceiling} {round(10*fraction/8)} {t+273.15:.3f} {rh} {p:.3f} 0"
+    return f"{ws:.3f} {wd:.1f} {ceiling} {opaque_cover(row)} {t+273.15:.3f} {rh} {p:.3f} 0"
 
 
 def surf(cache, output, isc):
@@ -273,7 +277,7 @@ def archive_forcing(source, target):
     target.write_text(text, encoding="ascii", newline="\n")
 
 
-def run(reference, inputs, cache, prior, output, evidence):
+def run(reference, inputs, cache, prior, output, evidence, *, workers=3):
     from concurrent.futures import ThreadPoolExecutor
     import json
     import shutil
@@ -319,7 +323,7 @@ def run(reference, inputs, cache, prior, output, evidence):
                     calmet_warnings=[s.strip() for s in log.splitlines() if "reset to " in s],
                     met_end=log.split("LAST DAY/HOUR PROCESSED:")[-1].split("End of run")[0].strip())
 
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(workers) as pool:
         runs=list(pool.map(solve, CASES))
     for field in ("CMET.INP", "CPUF.INP", "GEO1KM.DAT", *(f"U{k}.DAT" for k in UPPER)):
         if len({r["sha256"][field] for r in runs}) != 1:

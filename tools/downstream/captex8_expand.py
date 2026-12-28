@@ -75,28 +75,22 @@ def surface_row(row):
     t, dew = int(row[87:92])/10, int(row[93:98])/10
     ceiling = int(row[70:75])
     ceiling = 999 if ceiling == 22000 else round(ceiling/30.48)
-    sky = re.search(r"GF1(\d\d)\d\d(\d)", row)
-    if sky and sky[0] in {"GF199009","GF199999"}:
-        cover = 9999
-    elif sky and sky[2] in "15" and int(sky[1]) <= 8:
-        cover = round(10*int(sky[1])/8)
-    else:
-        raise ValueError("Unresolved cloud cover")
+    cover = met.opaque_cover(row)
     ma = re.search(r"MA1\d{6}(\d{5})[15]", row)
-    if not ma:
-        raise ValueError("Missing station pressure")
-    p = int(ma[1])/10
+    # Keep the station-pressure field missing if MA1 is absent. The mandatory
+    # pressure in the ISD header is at sea level and is not interchangeable.
+    p = int(ma[1])/10 if ma else None
     if not (0 <= wind <= 360 and 0 <= speed < 80 and 0 <= ceiling <= 999
-            and -80 < dew <= t < 60 and 800 <= p <= 1060):
+            and -80 < dew <= t < 60 and (p is None or 800 <= p <= 1060)):
         raise ValueError("Invalid surface observations")
     humidity = round(100*math.exp(17.67*dew/(dew+243.5)-17.67*t/(t+243.5)))
     # SURF IPCODE is a type, not the amount. A report of rain takes precedence
     # over a rounded zero gauge value. PMCH deposition is disabled in all arms.
     wx = {int(v) for v in re.findall(r"MW[1-9](\d\d)[15]",row)}
     gauge = re.search(r"AA[1-4]01(\d{4})\d[15]",row)
-    if not wx <= {0,1,2,3,5,10,11,15,17,20,21,25,26,44,45,51,60,61,68,80,81,85,95}:
+    if not wx <= {0,1,2,3,5,10,11,15,17,20,21,25,26,44,45,51,60,61,68,71,80,81,85,95}:
         raise ValueError("Unexpected weather")
-    if wx & {68,85}:
+    if wx & {68,71,85}:
         # No wet deposition. Retain the missing code for frozen/mixed weather.
         precip = 9999
     elif wx & {51,60,61,80,81} or (gauge and 0 < int(gauge[1]) < 9999):
@@ -105,7 +99,7 @@ def surface_row(row):
         precip = 0
     else:
         precip = 9999
-    return f"{speed:.3f} {wind:.1f} {ceiling} {cover} {t+273.15:.3f} {humidity} {p:.3f} {precip}"
+    return f"{speed:.3f} {wind:.1f} {ceiling} {cover} {t+273.15:.3f} {humidity} {p if p is not None else 9999:.3f} {precip}"
 
 
 def reports(cache, event, extra):

@@ -1,5 +1,5 @@
 """WRF platform delivery uses the full existing review, regardless of weather scores."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 import numpy as np
@@ -200,3 +200,30 @@ def test_history_inputs_and_new_cycles_are_disjoint():
     assert not days.intersection(history.TRIALS)
     assert len({r["key"] for r in record["inventory"] if r["key"] in history.SITES}) == 45
     assert "platform" in wrf_portable.SETUP.split("tar -xf /dev/vdc")[0]
+
+
+def test_review_freeze_cannot_shift_a_late_observation_to_midnight():
+    held = tuple(a.assign_coords(time=a.time + np.timedelta64(12, "h")) for a in group(True))
+    frozen = platform.select(group(), held, DATE)
+    issue = datetime(2022, 11, 9, 12, tzinfo=timezone.utc)
+    for too_early in (issue - timedelta(minutes=1), issue):
+        with pytest.raises(ValueError, match="future"):
+            platform.apply_locked(frozen, too_early, *native())
+    # The same frozen rule remains usable after the last independent observation.
+    result, _ = platform.apply_locked(frozen, issue + timedelta(minutes=1), *native())
+    assert result.tolist() == [[291., 295.]]
+
+
+@pytest.mark.parametrize("change", ["reused_site", "reused_day", "future_day", "missing_time"])
+def test_frozen_historical_partitions_are_checked_again_before_delivery(change):
+    frozen = reviewed.locked_decision()["decision"]
+    if change == "reused_site":
+        frozen["selection_sites"][0] = frozen["confirmation_sites"][0]
+    if change == "reused_day":
+        frozen["selection_days"][-1] = frozen["confirmation_days"][0]
+    if change == "future_day":
+        frozen["selection_days"][-1] = "2025-01-01"
+    if change == "missing_time":
+        frozen["confirmation_days"][0] = "NaT"
+    with pytest.raises(ValueError):
+        platform.apply_locked(frozen, DATE, *native())

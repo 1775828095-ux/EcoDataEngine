@@ -1,0 +1,13 @@
+role,arm,reference,metric,scored,missing,improved,unchanged,worse,mean_delta
+new_weather_process,platform,single,rmse_K,8,0,0,8,0,0.0000000
+new_weather_process,platform,single,rmse_C,8,0,0,8,0,0.0000000
+new_weather_process,platform,single,rmse_m_s,8,0,0,8,0,0.0000000
+new_weather_process,platform,fixed,rmse_K,8,0,7,0,1,-0.4380988
+new_weather_process,platform,fixed,rmse_C,8,0,5,0,3,-0.0080788
+new_weather_process,platform,fixed,rmse_m_s,8,0,5,0,3,-0.0038325
+new_weather_process,trial,single,rmse_K,8,0,2,0,6,0.1278038
+new_weather_process,trial,single,rmse_C,8,0,4,0,4,0.0004675
+new_weather_process,trial,single,rmse_m_s,8,0,3,0,5,0.0032425
+new_weather_process,trial,fixed,rmse_K,8,0,7,0,1,-0.3102950
+new_weather_process,trial,fixed,rmse_C,8,0,7,0,1,-0.0076112
+new_weather_process,trial,fixed,rmse_m_s,8,0,4,0,4,-0.0005900

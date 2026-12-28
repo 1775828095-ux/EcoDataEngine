@@ -72,20 +72,10 @@ def surface_value(row, donors):
     if any(int(v) for v in re.findall(r"AA[1-4]\d{2}(\d{4})",row)):
         raise ValueError("Nonzero precipitation in fog report")
     ffo = row[4:15] == "74570013840"
-    cloud = re.search(r"GF1(\d\d)\d\d[15]", row)
     pressure = re.search(r"MA1\d{6}(\d{5})[15]",row)
     if (row[63]+row[69]+row[92]+row[98] != ("1111" if ffo else "5555")
-            or row[75] not in "145" or not cloud or not (pressure or ffo)):
+            or row[75] not in "145" or not (pressure or ffo)):
         raise ValueError("Invalid mist observation")
-    fraction = int(cloud[1])
-    if fraction == 10:
-        # Partial obscuration is not a fraction. Only use the two agreeing
-        # same-hour reports from CVG and CMH during this warm-up interval.
-        if (not ffo or not "198310021000" <= row[15:27] <= "198310021400"
-                or [r[4:15] for r in donors] != ["72421093814", "72428014821"]
-                or any(r[15:27] != row[15:27] or "GF100005" not in r for r in donors)):
-            raise ValueError("Unsupported cloud amount")
-        fraction = int(re.search(r"GF1(\d\d)", donors[0])[1])
     wd, ws = int(row[60:63]), int(row[65:69])/10
     if row[64] in {"C", "9"} and ws == 0 and wd == 999:
         wd = 0
@@ -98,11 +88,11 @@ def surface_value(row, donors):
         p = int(row[99:104])/10 * math.exp(-9.81*251/(287.05*(t+273.15+0.00325*251)))
     else:
         p = int(pressure[1])/10
-    if not (0 <= wd <= 360 and 0 <= ws < 80 and fraction <= 8 and ceiling <= 999
+    if not (0 <= wd <= 360 and 0 <= ws < 80 and ceiling <= 999
             and -80 < dew <= t < 60 and 800 <= p <= 1060):
         raise ValueError("Out-of-range fog observation")
     rh = round(100*math.exp(17.67*dew/(dew+243.5)-17.67*t/(t+243.5)))
-    return f"{ws:.3f} {wd:.1f} {ceiling} {round(10*fraction/8)} {t+273.15:.3f} {rh} {p:.3f} 0"
+    return f"{ws:.3f} {wd:.1f} {ceiling} {c.opaque_cover(row)} {t+273.15:.3f} {rh} {p:.3f} 0"
 
 
 def reports(cache, event):
@@ -179,8 +169,14 @@ def surf(folder, name, fields, station, event):
     for i, date in enumerate(event.clock):
         lines.extend([date.strftime("%Y %j %H"), first[i], *(v[i] for v in station[1:])])
     old = (ROOT/"captex6"/name/"SURF.txt").read_text(encoding="ascii").splitlines()
-    if event.number == 1 and lines[5:len(old)] != old[5:]:
-        raise ValueError(f"Input drift over original 13 hours ({name})")
+    if event.number == 1:
+        # Only the fourth station field changed in the corrected 13-hour input.
+        for i, (new, previous) in enumerate(zip(lines[5:len(old)], old[5:], strict=True), 5):
+            a, b = new.split(), previous.split()
+            if i >= 10 and (i-10) % 6 and len(a) == len(b) == 8:
+                a[3] = b[3]
+            if a != b:
+                raise ValueError(f"Input drift over original 13 hours ({name}, line {i+1})")
     (folder/"SURF.DAT").write_text("\n".join(lines)+"\n", encoding="ascii")
 
 
@@ -288,7 +284,7 @@ def controls(ref, output, sites, sondes, receptors, terrain, event):
     (output/"CPUF.INP").write_text(puff, encoding="ascii")
 
 
-def concentrations(log, count, event):
+def concentrations(log, count, event, *, hours=HOURS):
     if "! METFM = 1 !" not in log or not re.search(r"CALMET\.DAT\s+7\s+CMET\.DAT", log):
         raise ValueError("Missing CALMET meteorology")
     rows = []
@@ -308,7 +304,7 @@ def concentrations(log, count, event):
                 raise ValueError("Invalid concentration or receiver")
             values.append(float(value)*1000.)
         rows.append(values)
-    if len(rows) != HOURS:
+    if hours not in (12, HOURS) or len(rows) != hours or event.end-event.start != hours*HOUR:
         raise ValueError("Incomplete receptor output")
     return np.asarray(rows)
 
@@ -335,15 +331,23 @@ def stats(rows):
                 rmse=float(np.sqrt(np.mean(error**2))), mae=float(np.mean(np.abs(error))))
 
 
-def review(name, rows):
+def review(name, rows, *, corrected=False):
     with (ROOT/"captex6"/name/"paired.csv").open(encoding="utf8") as f:
         old = {(r["station"],r["start_utc"],int(r["hours"])): (float(r["measured_pg_m3"]),float(r["model_pg_m3"]))
                for r in csv.DictReader(f)}
+    if corrected:
+        with (ROOT/"captex17"/"short.csv").open(encoding="utf8") as f:
+            ref = {(r["station"],r["start_utc"],int(r["hours"])): (float(r["measured_pg_m3"]),float(r[name]))
+                   for r in csv.DictReader(f)}
+        if old.keys() != ref.keys() or any(old[k][0] != ref[k][0] for k in old):
+            raise ValueError("Corrected run must retain original measurements")
+        old = ref
     additional, original = [], []
     for r in rows:
         key = (r["station"], r["start_utc"], r["hours"])
         if key in old:
-            if (r["measured_pg_m3"],r["model_pg_m3"]) != old.pop(key):
+            observed, estimate = old.pop(key)
+            if r["measured_pg_m3"] != observed or r["model_pg_m3"] != estimate:
                 raise ValueError("Changed original observation or estimate: "+str(key))
             original.append(r)
         else:
@@ -385,7 +389,7 @@ def run(ref, inputs, cache, work, proof, number):
         dst.mkdir()
         native.write_csv(dst/"paired.csv", rows)
         c.archive_forcing(folder/"SURF.DAT", dst/"SURF.txt")
-        audit = review(case, rows) if number == 1 else dict(full=stats(rows))
+        audit = review(case, rows, corrected=True) if number == 1 else dict(full=stats(rows))
         files = {p.name.upper():native.arl.sha(p.read_bytes()) for p in sorted(folder.iterdir())
                  if p.suffix.lower() in {".dat", ".con", ".inp", ".exe"}}
         return dict(case=case, sha256=files, sections=audit,

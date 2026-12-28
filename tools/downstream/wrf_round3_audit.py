@@ -58,13 +58,14 @@ def selections(directory):
     return complete
 
 
-def verify_native(day, info, directory):
+def verify_native(day, info, directory, *, protocol_hash=source.PROTOCOL_HASH, templates=None):
     origins = load(directory/"origins.json")
     stations = load(directory/"weather.json")
-    templates = load(directory/"templates.json")
+    if templates is None:
+        templates = load(directory/"templates.json")
     require(info["role"]=="new_weather_process" and info["cycle"]==day and
             info["origin"]==origins[day] and info["dates"]==origins[day]["dates"] and
-            info["expansion_protocol_sha256"]==source.PROTOCOL_HASH and
+            info["expansion_protocol_sha256"]==protocol_hash and
             info["protocol_sha256"]==run.OLD.digest(run.OLD.DOC/"trial_protocol.md") and
             info["decision_sha256"]==run.LOCK_HASH, "wrong cycle, input receipt or decision")
     require(info["gfs_fraction"]==0.75 and info["adopted"] is False and info["default"]=="original_GFS",
@@ -197,7 +198,7 @@ def equal_rows(directory, stem, expected):
             f"changed published {stem}")
 
 
-def buoy_ledger(root, day, info, inventory, matched):
+def buoy_ledger(root, day, info, inventory, matched, *, archive=None):
     """Explain all 45 possible buoy matches against the REAL land/ice support."""
     import tarfile
     import numpy as np
@@ -223,7 +224,7 @@ def buoy_ledger(root, day, info, inventory, matched):
         site = row["key"]
         reason = "missing_archive"
         if row["status"] == "AVAILABLE":
-            lon,lat,obs,offset = source.history.buoy(root/"verification"/(site+".nc"),[start])
+            lon,lat,obs,offset = source.history.buoy((archive or root)/"verification"/(site+".nc"),[start])
             point = nearest(frame,lon,lat)
             if point is None:
                 reason = "distance"

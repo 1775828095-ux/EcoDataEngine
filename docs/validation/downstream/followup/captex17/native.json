@@ -1,0 +1,3140 @@
+[
+  {
+    "inputs": {
+      "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+      "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+      "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+      "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+      "745700-13840-1983.gz": "6cec694a26128ff49e98be97ed4d0e65a356aa4c8d46d905056e5d4a6b85aa7b",
+      "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+      "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+      "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+      "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+      "USM00074570-data.txt.zip": "cdb6e25673e3b8f1bc2373b028c512a463c83a2f5f3138c3c38b8e670ec6b674"
+    },
+    "awrf": {
+      "1983-09-18T17:00:00Z": "84ab763913844425df105ab6d7990136ff8cb9d76b1050f5ebc48014fa64ce29",
+      "1983-09-18T18:00:00Z": "791bbda457185e4afb3c1fd2f25d2be976f19ab4490d784fbf9e80d8b3731afe",
+      "1983-09-18T19:00:00Z": "acc8bf3a117c06008080926a892e43b113449903c1191a1df0c706c08d4bb0eb",
+      "1983-09-18T20:00:00Z": "2d731475721f51107aec7583c401831607bc2ccf29976ccda9939134b3e4e1ae",
+      "1983-09-18T21:00:00Z": "830ba582a9651a65806bad5f82d5f026404227f4d0014161f29c4efb7d2d4c4f",
+      "1983-09-18T22:00:00Z": "8a51ff34a733da888bbf932a76734b91de696729ca87216e19e8eceb09d70a7e",
+      "1983-09-18T23:00:00Z": "5790006dd03ee5376b19dd14184a02c6329eeedfd508efbc26eced830506f0c4",
+      "1983-09-19T00:00:00Z": "bcb36890aaac6f9ead87bb49f73d764d4e4f52485f0877487c495120abe2e1f6",
+      "1983-09-19T01:00:00Z": "56975519b5eec00ae860f1a72f0a0da47c6463fc7e8cae73178476b4d5b57106",
+      "1983-09-19T02:00:00Z": "63c20cc5563533c75c3ea9d7a4b7b7e9a29b36d1ab9d98cf743973efa779b710",
+      "1983-09-19T03:00:00Z": "7a3e0275a1c831c0e22e92cea7b5a328a5b255771aaebc3aa070411b01ce319c",
+      "1983-09-19T04:00:00Z": "f19dd6159df4c3e5b11d0ae9e1c316175606376e878dc61546f8847a640ecd46",
+      "1983-09-19T05:00:00Z": "19f639877848cba0f67ab81d0873693ab77bb2d94e204776694dbb9d42d6c90d",
+      "1983-09-19T06:00:00Z": "6f21a24b779a88b7df78190f37008f30c1ac63546bd8696a8d88550dc86349b2",
+      "1983-09-19T07:00:00Z": "b1fbebd94c76ca057a9b9474fab889bea5ad5084a93e67d208e27c3ce0d5c070",
+      "1983-09-19T08:00:00Z": "58a93a61cd8cc41efb5f48d76dac418efd35a700a5c16f79307acea38ae81974",
+      "1983-09-19T09:00:00Z": "39f8b180da02cbab7c632c0e53ace9447bbd21aa9186b98fc4c5b3baf3adf3d7",
+      "1983-09-19T10:00:00Z": "da3b80aa94ea852fcc112a218b5291d51694c2d4bedb53d1c6cc228094c0bb80",
+      "1983-09-19T11:00:00Z": "1997cac706f969b647915e9cfab181a7ff2744cb7a99568d42574185c5d37b48",
+      "1983-09-19T12:00:00Z": "1104224bb82ea8a43cd0dcc5ca7d292e9d141c4bc99a44fa891d490c243d12cc",
+      "1983-09-19T13:00:00Z": "592d6135caec2a2b0cac4d1be2db640942f62d80dd1b320ee36834cb47422a60",
+      "1983-09-19T14:00:00Z": "45630f461c85d5efab256c1dd3a26cbbc0bf9ea760fc92e31267c911d6587877",
+      "1983-09-19T15:00:00Z": "abb9c0dc7b1073dd42c317b729b237a6d77f41dae165e5039ab93511416ec27b",
+      "1983-09-19T16:00:00Z": "f0f6966df260819a9379f0c844ac8930d101de773996919c6e18d16570e93b80",
+      "1983-09-19T17:00:00Z": "e2f1a3be3342124ec82318e1ce256378af53dcb352870aaf5613e12d9baee186",
+      "1983-09-19T18:00:00Z": "c10d12b8e6dd5c58f7bf475a0d7d6782105a8c95e1f2cac0a206d42e0bf83e85",
+      "1983-09-19T19:00:00Z": "33a1166cae548106afe6b902edc9ee671e26ec404fbb0dfc7d0d6a3ae50d9a91",
+      "1983-09-19T20:00:00Z": "c82f4f60aee94975f680727544fee106d6b4da36546cd350bc67bfa692a46d10",
+      "1983-09-19T21:00:00Z": "c2b9e9b84abbae4a7d98e678e65852b5500ad02e0c016ace42e1d5165c8ecd64",
+      "1983-09-19T22:00:00Z": "3e51d6e495e9ef0ba111b4292b35a756a187ebb7ce24bcedd0adc5af05037004",
+      "1983-09-19T23:00:00Z": "55a8709406e206452200c1af3dbb66627ec4d6190f5304805ea7be79c23586d7",
+      "1983-09-20T00:00:00Z": "20ad1f4697a7e7b86cd6629eb80bc99c1f83c78cb7feae7dd21d66a1781e3a5e",
+      "1983-09-20T01:00:00Z": "a58a174f114a6eac4ef0f392e970fc293f05f6a5719af0852879c45a86dbf332",
+      "1983-09-20T02:00:00Z": "b6837e0a584d4fcfb9a47981b7a3fa06cbafae4ffdd0d6392753ec577b4d8b36",
+      "1983-09-20T03:00:00Z": "7c3147925d37320d8e2dd8619c9b0e20ef8c999f05d79de2c0d4b511810d7a56",
+      "1983-09-20T04:00:00Z": "62d679683aaabcafa07988d37e21a734c4d7780b1589ac0b71507c487046e5a1",
+      "1983-09-20T05:00:00Z": "0460db81223925abcce779fe7f3059d6618c7e53797df6a95971545c5eb5f4b8",
+      "1983-09-20T06:00:00Z": "7fdf7233ca8989f551486a5a509020aaca70d89b9610bd1b9ee26d7c5238ba67",
+      "1983-09-20T07:00:00Z": "4cde36ea86b927461ce69a2304b5a9bb6d0e6a655b92807ec8c773403db4d706",
+      "1983-09-20T08:00:00Z": "a5c6be5ac093502cfe583683ba9e2d79147dc57c709ad064219e3a06b4a7584e",
+      "1983-09-20T09:00:00Z": "020dd4491f98cdfb0c79e637be94a233f21155c2cee2677fed066438bb104e01",
+      "1983-09-20T10:00:00Z": "96636fe578b34abc52d473d11d4dbc7870f8b11c6d8332d4cefdf86754793b5e",
+      "1983-09-20T11:00:00Z": "cb75754647e6761a4fc4da250263e4b6fc006b550213ef3098f924fc6348b1ae",
+      "1983-09-20T12:00:00Z": "7da986d48efb1fa755fbefa45a59e898eeeef1bca3aef6571676508d00d3a9cb",
+      "1983-09-20T13:00:00Z": "0db4a69708d952c3e3c9e24098d6cb4930fb0642e11f23e7291dd4c980d0eac5",
+      "1983-09-20T14:00:00Z": "8071440aa780f327559a5235c18faffb935a8d9a154938e0beee489691d199ea",
+      "1983-09-20T15:00:00Z": "ab57f25e3c863ba01c40cdb8f9c5fa678f7487fb02d897dd12250eccc88f88d7",
+      "1983-09-20T16:00:00Z": "362a423cc8b233d87b643f351ace67d5dfea6cabb84a6d8cb7e1aa808563158c",
+      "1983-09-20T17:00:00Z": "e451041ee5e72d53a6bac4519418d524e242a11ef7c956fc2e56aae993e0d872"
+    },
+    "levels": [
+      16,
+      21,
+      14,
+      20,
+      9,
+      14,
+      11,
+      8,
+      20,
+      13,
+      16,
+      9,
+      14,
+      7,
+      17,
+      14,
+      14,
+      12,
+      20,
+      12,
+      14
+    ],
+    "release": 1,
+    "starts": "1983-09-18T17:00:00Z",
+    "end": "1983-09-20T17:00:00Z",
+    "nominal_kg": 208,
+    "observations": "d55fabe53cb2c7ace5a652be5bd4cad326f80f1aa3497a0c6c25f5e230d4c13f",
+    "policy": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+    "sites": {
+      "10": [
+        -73.8,
+        44.9
+      ],
+      "102": [
+        -71.43,
+        41.73
+      ],
+      "106": [
+        -71.3,
+        44.27
+      ],
+      "107": [
+        -71.18,
+        44.4
+      ],
+      "108": [
+        -72.2,
+        44.93
+      ],
+      "152": [
+        -72.58,
+        46.07
+      ],
+      "2": [
+        -72.37,
+        41.1
+      ],
+      "302": [
+        -80.42,
+        39.65
+      ],
+      "306": [
+        -80.63,
+        40.38
+      ],
+      "308": [
+        -80.75,
+        40.77
+      ],
+      "310": [
+        -81.43,
+        40.92
+      ],
+      "312": [
+        -81.15,
+        41.3
+      ],
+      "314": [
+        -81.87,
+        41.42
+      ],
+      "316": [
+        -82.22,
+        41.3
+      ],
+      "318": [
+        -82.62,
+        41.27
+      ],
+      "320": [
+        -83.12,
+        41.33
+      ],
+      "4": [
+        -72.3,
+        41.95
+      ],
+      "402": [
+        -79.08,
+        40.0
+      ],
+      "404": [
+        -79.15,
+        40.43
+      ],
+      "408": [
+        -79.43,
+        41.2
+      ],
+      "410": [
+        -79.7,
+        41.63
+      ],
+      "412": [
+        -80.18,
+        42.08
+      ],
+      "452": [
+        -80.5,
+        42.6
+      ],
+      "454": [
+        -81.15,
+        42.67
+      ],
+      "456": [
+        -82.35,
+        42.7
+      ],
+      "502": [
+        -78.25,
+        40.2
+      ],
+      "504": [
+        -78.23,
+        40.67
+      ],
+      "508": [
+        -78.63,
+        41.8
+      ],
+      "510": [
+        -78.8,
+        42.25
+      ],
+      "512": [
+        -78.93,
+        42.48
+      ],
+      "52": [
+        -74.0,
+        45.98
+      ],
+      "552": [
+        -79.4,
+        43.18
+      ],
+      "554": [
+        -79.92,
+        43.52
+      ],
+      "556": [
+        -80.75,
+        43.98
+      ],
+      "6": [
+        -72.8,
+        43.03
+      ],
+      "602": [
+        -76.75,
+        39.92
+      ],
+      "606": [
+        -76.92,
+        41.25
+      ],
+      "608": [
+        -77.57,
+        41.98
+      ],
+      "612": [
+        -78.03,
+        42.88
+      ],
+      "614": [
+        -78.18,
+        43.03
+      ],
+      "652": [
+        -78.67,
+        43.92
+      ],
+      "654": [
+        -79.53,
+        44.62
+      ],
+      "702": [
+        -75.93,
+        40.37
+      ],
+      "703": [
+        -74.67,
+        40.78
+      ],
+      "704": [
+        -75.9,
+        41.02
+      ],
+      "706": [
+        -75.87,
+        41.83
+      ],
+      "708": [
+        -76.45,
+        42.45
+      ],
+      "710": [
+        -76.83,
+        43.07
+      ],
+      "752": [
+        -77.22,
+        43.98
+      ],
+      "753": [
+        -77.15,
+        44.68
+      ],
+      "754": [
+        -77.78,
+        44.28
+      ],
+      "8": [
+        -73.22,
+        43.95
+      ],
+      "802": [
+        -74.7,
+        39.93
+      ],
+      "804": [
+        -74.6,
+        40.9
+      ],
+      "806": [
+        -74.8,
+        41.63
+      ],
+      "807": [
+        -74.97,
+        42.08
+      ],
+      "809": [
+        -75.12,
+        42.92
+      ],
+      "811": [
+        -75.52,
+        43.58
+      ],
+      "812": [
+        -76.02,
+        44.0
+      ],
+      "852": [
+        -76.03,
+        44.48
+      ],
+      "853": [
+        -75.63,
+        45.0
+      ],
+      "854": [
+        -77.2,
+        45.6
+      ],
+      "902": [
+        -73.52,
+        40.67
+      ],
+      "904": [
+        -73.8,
+        41.27
+      ],
+      "908": [
+        -74.2,
+        43.05
+      ],
+      "910": [
+        -74.1,
+        43.97
+      ],
+      "912": [
+        -75.0,
+        44.8
+      ],
+      "952": [
+        -75.52,
+        45.55
+      ]
+    },
+    "upper": [
+      "74570",
+      "72520",
+      "72528"
+    ],
+    "surface": [
+      "745700-13840",
+      "724210-93814",
+      "724280-14821",
+      "725200-94823",
+      "725280-14733"
+    ],
+    "hours": 48,
+    "runs": [
+      {
+        "name": "grid",
+        "release_kg": 208.00001016000002,
+        "restart_kg": 0,
+        "met_sha256": "ecf5dd8a6a941cc7a316d4156a774fa3b7c53ce99c2263c5e3be62f06c156b48",
+        "restart_sha256": "725626c19afe1a3e020e80ea1b157c76823d1074b0cd5e8f074379a298834900",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "ecf5dd8a6a941cc7a316d4156a774fa3b7c53ce99c2263c5e3be62f06c156b48",
+          "first/CMET.INP": "839536fa731c0fd908b38efa5b7ccdafb4085bbec71186c686ea8d52a09150a5",
+          "first/cmet.lst": "836558757afabb8fe150728a2010ce5273a5b9ad4a5792af8c22903fe1c2b543",
+          "first/CONT.DAT": "725626c19afe1a3e020e80ea1b157c76823d1074b0cd5e8f074379a298834900",
+          "first/CPUF.CON": "6fe6187ee1cdb67f57a1639938c2627e79cf2508f1ab1bfe24aa5149679f89a6",
+          "first/CPUF.INP": "ca0e7aa106377603e39dda3f35d0c6bdce4dab61984e4c7e32fa4b989426c6fd",
+          "first/CPUF.LST": "3d6826ec24003ddcb8f42d9fa27d5ad3d5b7103a179815c1b62983e4018ba6e9",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "b600b57fe4315fa1ebb0d60862437c0417ed25c317c505856e0750eef53ec285",
+          "first/qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f",
+          "first/SURF.DAT": "7a4a41dedc309bd8c2fa19a9681dcd506421ad4c9962af95d3d906114dd275f1",
+          "first/U72520.DAT": "2f302fa0f668b289c354bc580ef7588f83011fdd5ddec8baf35fecac3e327c26",
+          "first/U72528.DAT": "97706036aa41a737b7298f6cceaa67be00e30b449e33bf69d4b3e9fdc25d93ce",
+          "first/U74570.DAT": "1c5d896d80523f6f09df1f70e8cfcb95689a90d5818bb02c35fe43c43b01564e",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "ecf5dd8a6a941cc7a316d4156a774fa3b7c53ce99c2263c5e3be62f06c156b48",
+          "second/CONT.DAT": "725626c19afe1a3e020e80ea1b157c76823d1074b0cd5e8f074379a298834900",
+          "second/CPUF.CON": "f571c44c7ced48962bb77db24db521ee6950175dbd8a65a36fcfa096d41accc3",
+          "second/CPUF.INP": "3c44d8e7fb51ac78be17b548a12c7ab17e51c95a72bd36de1b9e8336dfde18e6",
+          "second/CPUF.LST": "8138441084d05d6a090c790a758b611819f8a99f09b9822c7b56053377de7807",
+          "second/qarecd.dat": "b600b57fe4315fa1ebb0d60862437c0417ed25c317c505856e0750eef53ec285",
+          "second/qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f"
+        },
+        "sky": {
+          "changed_icc": 144,
+          "missing_icc": 37,
+          "original_rows": 185
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 182,
+          "sha256": {
+            "SURF.DAT": "83b0bd7e092846d714ffb2860e2ea8b01250ef96ebe97026934109d3d924d1cc",
+            "CMET.INP": "839536fa731c0fd908b38efa5b7ccdafb4085bbec71186c686ea8d52a09150a5",
+            "CPUF.INP": "ca0e7aa106377603e39dda3f35d0c6bdce4dab61984e4c7e32fa4b989426c6fd",
+            "CMET.DAT": "6ae3e9fca0e8de7d423af5a8c721f6640de98c79af7117294f1ab7f539234d98",
+            "CPUF.LST": "bab61fc001c3d7232e7d2b74c88a781ba5e9f80e12270a8e31f0bfa013ac8bd5"
+          }
+        }
+      },
+      {
+        "name": "blend",
+        "release_kg": 208.00001016000002,
+        "restart_kg": 0,
+        "met_sha256": "93144b619d0a109ec752d8b6a134dd489845360208609448cbd7c9d88765a3b4",
+        "restart_sha256": "5e800774616f5a43f9e96df321ff0fc9289a2d4d85a0223fe2592b0afc3ed085",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "93144b619d0a109ec752d8b6a134dd489845360208609448cbd7c9d88765a3b4",
+          "first/CMET.INP": "839536fa731c0fd908b38efa5b7ccdafb4085bbec71186c686ea8d52a09150a5",
+          "first/cmet.lst": "f1a4ab5767ca400e130af2855d748af05cc0be15ca7838f02aeacc890b352b73",
+          "first/CONT.DAT": "5e800774616f5a43f9e96df321ff0fc9289a2d4d85a0223fe2592b0afc3ed085",
+          "first/CPUF.CON": "1bfb4ce568afdb5418a97b20a3412fe756c2b386279170e633da1ac4052cd441",
+          "first/CPUF.INP": "ca0e7aa106377603e39dda3f35d0c6bdce4dab61984e4c7e32fa4b989426c6fd",
+          "first/CPUF.LST": "77fe302f7dfecf63146137e8037af50016bea37f971edb2c61aee5d6c53d3b5a",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "b600b57fe4315fa1ebb0d60862437c0417ed25c317c505856e0750eef53ec285",
+          "first/qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f",
+          "first/SURF.DAT": "b81ea3e7f67c37fdc9d4ddb815579cd715d66c50d50a0cb10625e1842b7fb42e",
+          "first/U72520.DAT": "2f302fa0f668b289c354bc580ef7588f83011fdd5ddec8baf35fecac3e327c26",
+          "first/U72528.DAT": "97706036aa41a737b7298f6cceaa67be00e30b449e33bf69d4b3e9fdc25d93ce",
+          "first/U74570.DAT": "1c5d896d80523f6f09df1f70e8cfcb95689a90d5818bb02c35fe43c43b01564e",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "93144b619d0a109ec752d8b6a134dd489845360208609448cbd7c9d88765a3b4",
+          "second/CONT.DAT": "5e800774616f5a43f9e96df321ff0fc9289a2d4d85a0223fe2592b0afc3ed085",
+          "second/CPUF.CON": "914c785a4b4021aa89cf9a64f9de2657168fddbc735f904256ecc550643c69f8",
+          "second/CPUF.INP": "3c44d8e7fb51ac78be17b548a12c7ab17e51c95a72bd36de1b9e8336dfde18e6",
+          "second/CPUF.LST": "f962c22ab0b90c538541e910b0496d9e9f9d155cef303416830eb9a819b47c71",
+          "second/qarecd.dat": "b600b57fe4315fa1ebb0d60862437c0417ed25c317c505856e0750eef53ec285",
+          "second/qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f"
+        },
+        "sky": {
+          "changed_icc": 144,
+          "missing_icc": 37,
+          "original_rows": 185
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 182,
+          "sha256": {
+            "SURF.DAT": "25f3fdf0179d29a1aeb56680a1e310ed906ab1cc3f23ae6b51eec89b3b847076",
+            "CMET.INP": "839536fa731c0fd908b38efa5b7ccdafb4085bbec71186c686ea8d52a09150a5",
+            "CPUF.INP": "ca0e7aa106377603e39dda3f35d0c6bdce4dab61984e4c7e32fa4b989426c6fd",
+            "CMET.DAT": "9252ec0173048186a8b4bc49acf45722ba9f347e7e7b3b27e827c653655b803e",
+            "CPUF.LST": "76993c42b67b0e30012a4de61628df136a4a68a8b15171ec036b6b3d9169743b"
+          }
+        }
+      },
+      {
+        "name": "reviewed",
+        "release_kg": 208.00001016000002,
+        "restart_kg": 0,
+        "met_sha256": "e7dc6ffbd43edcc15cd9237c2beca7f5cc6db8e1a03044faec0ca0ddd42ba470",
+        "restart_sha256": "099fdf7740eb6e751e52812001930b0dab4c7e962790a32887d670bbafc32b6f",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "e7dc6ffbd43edcc15cd9237c2beca7f5cc6db8e1a03044faec0ca0ddd42ba470",
+          "first/CMET.INP": "839536fa731c0fd908b38efa5b7ccdafb4085bbec71186c686ea8d52a09150a5",
+          "first/cmet.lst": "4fbbde9390cea66de24d3d0f3b156f20a0320862e5b3df5747378c981fb59c8b",
+          "first/CONT.DAT": "099fdf7740eb6e751e52812001930b0dab4c7e962790a32887d670bbafc32b6f",
+          "first/CPUF.CON": "da580509424f5c54b726e20bce79582d59240aa04de6633dd5bf7d170228888f",
+          "first/CPUF.INP": "ca0e7aa106377603e39dda3f35d0c6bdce4dab61984e4c7e32fa4b989426c6fd",
+          "first/CPUF.LST": "15a764f65a255f991fdf7fe01a295a52c5e0bfa0ac9527f46b6252061fa8a904",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "b600b57fe4315fa1ebb0d60862437c0417ed25c317c505856e0750eef53ec285",
+          "first/qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f",
+          "first/SURF.DAT": "404e46789e6f2bbcf92b5d0feca87a9cd60be1ce533187f233ebed5900844f37",
+          "first/U72520.DAT": "2f302fa0f668b289c354bc580ef7588f83011fdd5ddec8baf35fecac3e327c26",
+          "first/U72528.DAT": "97706036aa41a737b7298f6cceaa67be00e30b449e33bf69d4b3e9fdc25d93ce",
+          "first/U74570.DAT": "1c5d896d80523f6f09df1f70e8cfcb95689a90d5818bb02c35fe43c43b01564e",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "e7dc6ffbd43edcc15cd9237c2beca7f5cc6db8e1a03044faec0ca0ddd42ba470",
+          "second/CONT.DAT": "099fdf7740eb6e751e52812001930b0dab4c7e962790a32887d670bbafc32b6f",
+          "second/CPUF.CON": "5a417ea78712270fef4339e256dfc529066e25a1d694fc1042a5393c0ef8b05a",
+          "second/CPUF.INP": "3c44d8e7fb51ac78be17b548a12c7ab17e51c95a72bd36de1b9e8336dfde18e6",
+          "second/CPUF.LST": "d7833a4c0482d1585a5c47ff05acf1b41021a3cc8832961b704ca74d7b5def3b",
+          "second/qarecd.dat": "b600b57fe4315fa1ebb0d60862437c0417ed25c317c505856e0750eef53ec285",
+          "second/qavols.dat": "03368a9018a86a12f729b52594d7d88f7bb091fcbacd0ad2ba81a3d57b20e11f"
+        },
+        "sky": {
+          "changed_icc": 144,
+          "missing_icc": 37,
+          "original_rows": 185
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 182,
+          "sha256": {
+            "SURF.DAT": "187493330389181dcd4124a20b4b74cbf8e0def4a5bf29cbf0060a26eea76d47",
+            "CMET.INP": "839536fa731c0fd908b38efa5b7ccdafb4085bbec71186c686ea8d52a09150a5",
+            "CPUF.INP": "ca0e7aa106377603e39dda3f35d0c6bdce4dab61984e4c7e32fa4b989426c6fd",
+            "CMET.DAT": "2c5aa7a55a4f27aec210ea57b3d86b11e79677dff8b2ee505810ea2c1ec158dd",
+            "CPUF.LST": "7506ef19247a89f611011e85c8cdcbc6c905c87726a67732f732a13d3c3f2c6a"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "inputs": {
+      "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+      "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+      "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+      "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+      "745700-13840-1983.gz": "6cec694a26128ff49e98be97ed4d0e65a356aa4c8d46d905056e5d4a6b85aa7b",
+      "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+      "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+      "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+      "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+      "USM00074570-data.txt.zip": "cdb6e25673e3b8f1bc2373b028c512a463c83a2f5f3138c3c38b8e670ec6b674"
+    },
+    "awrf": {
+      "1983-09-25T17:00:00Z": "659bc3b491e2a338f7ee1bc6fee9a71a3029500ad535a433b5a952f233f4319b",
+      "1983-09-25T18:00:00Z": "c5b4df77180ce95d42c5bbd399d59384852a04054496c9214a38c2435e681c26",
+      "1983-09-25T19:00:00Z": "b6235b9022adb111d811660969619a992d0adc09f26aedd2da7c2c2546660c40",
+      "1983-09-25T20:00:00Z": "2b20327cf66757b79fcec6df89489f96a8cfb5a3eea4509eb31f16ff7d85aa15",
+      "1983-09-25T21:00:00Z": "9fb51af659eecd0a225656a1ccd76658b5502e3951aa5d57f16b2ab8575fd5c9",
+      "1983-09-25T22:00:00Z": "9577fae6591794a0a1322c926471de4074207cf8881c520fe1e47b83e83a742b",
+      "1983-09-25T23:00:00Z": "72cdc0e14fcf34ad324a82fc4d375cd09b3bfe30c8fc047e282636283e7f173f",
+      "1983-09-26T00:00:00Z": "6b2f83826d9d07783dfcfa86169888c46883d0a8bfc9c96bb698c661c3b52406",
+      "1983-09-26T01:00:00Z": "55671fe9e866db37ce8f3fdb496826d78798caab1446f92fbbd65c231043c1ea",
+      "1983-09-26T02:00:00Z": "f8a81a88ec56384cc7056a7a45e58e378f20e3150aaa1b380add2d21e40f3580",
+      "1983-09-26T03:00:00Z": "45d65cba7b4421c0de3b0d190fc2887f997fecca19bb9eb8536a938547077db4",
+      "1983-09-26T04:00:00Z": "1dc3cdfee60a9903763c54b6450f2647de62eb446b7c8e6809b7cd077bbdbdda",
+      "1983-09-26T05:00:00Z": "50ca68fe3c72224a267c7ab11a319c0409597e67ac598b5b32c238f5561403a5",
+      "1983-09-26T06:00:00Z": "06345a858d1fde3024d9827845ffd5e66bfd74c42d8890d924c406c599e3647c",
+      "1983-09-26T07:00:00Z": "df999315ddacdda460008a1607173c6db7e00e26cf091e0fd0f75a4aa13f7b92",
+      "1983-09-26T08:00:00Z": "91817467096a71a97911638a91afff2d8c6101d9740884fab20ca1f7ca87352a",
+      "1983-09-26T09:00:00Z": "d905af9bc01ad52cabb19e0425551ebec3621432f5300f1fd259922a645c9d82",
+      "1983-09-26T10:00:00Z": "91ce390b0933a731b5a5396fefa5986ca4c715fd018b5ac1590f22c703f98136",
+      "1983-09-26T11:00:00Z": "c56c106782ae2b87778b6aa77d7a923bc84e7d6c22b4e47708f265ac1613869e",
+      "1983-09-26T12:00:00Z": "da915617a48f724b720bfd23eab5485090faa6bd159647f814d67cf82f0a55f6",
+      "1983-09-26T13:00:00Z": "74c57e5bca2d0cf6b6e2c3ff70aebd0d0f9977d9eb575baa60a5eba3b754219a",
+      "1983-09-26T14:00:00Z": "a63f9ef4a7a0ece5805df74515d44ed546aaa6d9154a64fe1dfb70b8fa6be1f3",
+      "1983-09-26T15:00:00Z": "c9e2c5cfa294ce7b7ae9817be9cfbe510a80c945d1ccad09a44e81f102b1dd8f",
+      "1983-09-26T16:00:00Z": "69cac60175cb1f901cb05e2ef0d45c2e49f4e902bbb52d9a6312493496501774",
+      "1983-09-26T17:00:00Z": "c398ee9a4822b4242d2d4f21be68c7d26039e57d76ab802fa1ef59c848a3d044",
+      "1983-09-26T18:00:00Z": "532a0e17f3676fcea163e143f07d7562e7fca6def709d5c7def9104ba97c4c36",
+      "1983-09-26T19:00:00Z": "4bb01d4bb2644b3e479e8bcf412f79b59c1bba2be172ec402868ad6b2d53b4db",
+      "1983-09-26T20:00:00Z": "41d93e9649277498a84faca74f72cc920867547b9a9159ee9f91f874f65dcc4d",
+      "1983-09-26T21:00:00Z": "f38efe62b7bb162842e260cc8f7257b594de34f4f4aff1da3450767b51fd5fb0",
+      "1983-09-26T22:00:00Z": "5901f50b540e896134e8ee7487d0b4e6a862e409bfe2ab3b57aa0b0d4929b024",
+      "1983-09-26T23:00:00Z": "6a76877c3d99eba4c533e7a9ee54b3dbec94eea9527962d2878371c2222cf919",
+      "1983-09-27T00:00:00Z": "9ea28cba13bc5587047c57c1e819c0be6987b8cd698c17b9bce871fd2cd3eac0",
+      "1983-09-27T01:00:00Z": "69167e9905527b98a94b73a16cf5c5f3b255978c93d6ec56a0a578c62c98e3e0",
+      "1983-09-27T02:00:00Z": "328d9cfdb94f40d88094ca38e13208d3f1197ac829c0dc3fe8ac79651c39b649",
+      "1983-09-27T03:00:00Z": "1fb857497aa48fcd6ef1eb48e199f165068aafa0da1b1b777b89956800247780",
+      "1983-09-27T04:00:00Z": "4fbbd3694b5e096313977a2ca37f502b21d780df425860aefd7513097f5bacdd",
+      "1983-09-27T05:00:00Z": "fe6eea06c70ec7889338d073ee5307b567baa8f8b9179c6d3fa0e761bc3148b2",
+      "1983-09-27T06:00:00Z": "1b6b152586bd52515a7f4aa6306601ae3aa6d72ed2ab0cf379d4b3f5f4c6129f",
+      "1983-09-27T07:00:00Z": "d8501992644b86fe6f86ce038b4478d7d64467bcb65f3f7725f1bec74ff150ce",
+      "1983-09-27T08:00:00Z": "294e8415f12193e5aece4a4705836d512cfbd8e6264f4b18d64423950bdf40a5",
+      "1983-09-27T09:00:00Z": "1ec8c7235afbdbaab71059d9d3a490f1926de2cd25bd9e3f854fb8198f9e136a",
+      "1983-09-27T10:00:00Z": "47c8fe1f79f6435113d623f35dcbf3f6c36a57d65d947ce7441b9109f41cb8de",
+      "1983-09-27T11:00:00Z": "b8a69dd714306b1d109981c3966193ef4077eac9dc405a10f1105b65801cfde2",
+      "1983-09-27T12:00:00Z": "dedb48dddc87aeb2026b7ad040689fdd991724bee3afea510731315b62378d3f",
+      "1983-09-27T13:00:00Z": "413e32a5f6ac46fb19af4a9cd7a68169803f37aa02296bf2bcc68278c75a2669",
+      "1983-09-27T14:00:00Z": "1ff163ba61255ea19f128229fa3e9e2f6b828e71df72d2a2b397e3caf84474f7",
+      "1983-09-27T15:00:00Z": "94b918ba3ac8330efd18d5168ca2adcc4748f45c91313d38dae151e09a4b72a4",
+      "1983-09-27T16:00:00Z": "75b97be9eb3d23cede4f1c064a80528d065573720978797af56a1bd9adfe7344",
+      "1983-09-27T17:00:00Z": "6057b9640e9eff51b82c128805735cdb4b6829a3cba75e7953412e006d6992d0"
+    },
+    "levels": [
+      12,
+      14,
+      14,
+      19,
+      10,
+      11,
+      5,
+      11,
+      13,
+      13,
+      15,
+      12,
+      9,
+      12,
+      10,
+      12,
+      14,
+      13,
+      15,
+      13,
+      16
+    ],
+    "release": 2,
+    "starts": "1983-09-25T17:05:00Z",
+    "end": "1983-09-27T17:00:00Z",
+    "nominal_kg": 201,
+    "observations": "4522ab72353de41d9e49361c348b1dfcd71a6db079e42a08b3be2f803ffe1a59",
+    "policy": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+    "sites": {
+      "10": [
+        -73.8,
+        44.9
+      ],
+      "102": [
+        -71.43,
+        41.73
+      ],
+      "107": [
+        -71.18,
+        44.4
+      ],
+      "108": [
+        -72.2,
+        44.93
+      ],
+      "152": [
+        -72.58,
+        46.07
+      ],
+      "2": [
+        -72.37,
+        41.1
+      ],
+      "306": [
+        -80.63,
+        40.38
+      ],
+      "308": [
+        -80.75,
+        40.77
+      ],
+      "310": [
+        -81.43,
+        40.92
+      ],
+      "312": [
+        -81.15,
+        41.3
+      ],
+      "314": [
+        -81.87,
+        41.42
+      ],
+      "316": [
+        -82.22,
+        41.3
+      ],
+      "318": [
+        -82.62,
+        41.27
+      ],
+      "320": [
+        -83.12,
+        41.33
+      ],
+      "402": [
+        -79.08,
+        40.0
+      ],
+      "404": [
+        -79.15,
+        40.43
+      ],
+      "406": [
+        -79.53,
+        40.82
+      ],
+      "408": [
+        -79.43,
+        41.2
+      ],
+      "410": [
+        -79.7,
+        41.63
+      ],
+      "412": [
+        -80.18,
+        42.08
+      ],
+      "452": [
+        -80.5,
+        42.6
+      ],
+      "454": [
+        -81.15,
+        42.67
+      ],
+      "456": [
+        -82.35,
+        42.7
+      ],
+      "502": [
+        -78.25,
+        40.2
+      ],
+      "504": [
+        -78.23,
+        40.67
+      ],
+      "508": [
+        -78.63,
+        41.8
+      ],
+      "510": [
+        -78.8,
+        42.25
+      ],
+      "512": [
+        -78.93,
+        42.48
+      ],
+      "52": [
+        -74.0,
+        45.98
+      ],
+      "552": [
+        -79.4,
+        43.18
+      ],
+      "554": [
+        -79.92,
+        43.52
+      ],
+      "556": [
+        -80.75,
+        43.98
+      ],
+      "6": [
+        -72.8,
+        43.03
+      ],
+      "602": [
+        -76.75,
+        39.92
+      ],
+      "604": [
+        -77.13,
+        40.48
+      ],
+      "608": [
+        -77.57,
+        41.98
+      ],
+      "612": [
+        -78.03,
+        42.88
+      ],
+      "614": [
+        -78.18,
+        43.03
+      ],
+      "652": [
+        -78.67,
+        43.92
+      ],
+      "653": [
+        -78.37,
+        44.23
+      ],
+      "654": [
+        -79.53,
+        44.62
+      ],
+      "702": [
+        -75.93,
+        40.37
+      ],
+      "703": [
+        -74.67,
+        40.78
+      ],
+      "704": [
+        -75.9,
+        41.02
+      ],
+      "706": [
+        -75.87,
+        41.83
+      ],
+      "708": [
+        -76.45,
+        42.45
+      ],
+      "710": [
+        -76.83,
+        43.07
+      ],
+      "752": [
+        -77.22,
+        43.98
+      ],
+      "753": [
+        -77.15,
+        44.68
+      ],
+      "754": [
+        -77.78,
+        44.28
+      ],
+      "8": [
+        -73.22,
+        43.95
+      ],
+      "802": [
+        -74.7,
+        39.93
+      ],
+      "803": [
+        -74.8,
+        40.45
+      ],
+      "804": [
+        -74.6,
+        40.9
+      ],
+      "805": [
+        -74.67,
+        41.3
+      ],
+      "806": [
+        -74.8,
+        41.63
+      ],
+      "807": [
+        -74.97,
+        42.08
+      ],
+      "808": [
+        -75.07,
+        42.47
+      ],
+      "810": [
+        -75.4,
+        43.23
+      ],
+      "811": [
+        -75.52,
+        43.58
+      ],
+      "812": [
+        -76.02,
+        44.0
+      ],
+      "852": [
+        -76.03,
+        44.48
+      ],
+      "902": [
+        -73.52,
+        40.67
+      ],
+      "904": [
+        -73.8,
+        41.27
+      ],
+      "908": [
+        -74.2,
+        43.05
+      ],
+      "910": [
+        -74.1,
+        43.97
+      ],
+      "912": [
+        -75.0,
+        44.8
+      ],
+      "952": [
+        -75.52,
+        45.55
+      ]
+    },
+    "upper": [
+      "74570",
+      "72520",
+      "72528"
+    ],
+    "surface": [
+      "745700-13840",
+      "724210-93814",
+      "724280-14821",
+      "725200-94823",
+      "725280-14733"
+    ],
+    "hours": 48,
+    "runs": [
+      {
+        "name": "grid",
+        "release_kg": 200.99999556000003,
+        "restart_kg": 0,
+        "met_sha256": "155a5df742ef763e7f6bdeb32a9595636ba84b81f2a7e97dd0ff27f0892a18b8",
+        "restart_sha256": "d03421553763d4c3d8b2c1269edf534670870d6e0017ca1bd59eea1309b06f51",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "155a5df742ef763e7f6bdeb32a9595636ba84b81f2a7e97dd0ff27f0892a18b8",
+          "first/CMET.INP": "0572ce882cdbe6002b3f6f2ca4a6e911099509aa82193a93b351a2271ca26a0e",
+          "first/cmet.lst": "e9ba5d071b3de71771d9e5e73be9c56987c3f59cc498b48c3d6a783d29c3e08a",
+          "first/CONT.DAT": "d03421553763d4c3d8b2c1269edf534670870d6e0017ca1bd59eea1309b06f51",
+          "first/CPUF.CON": "b8d44eb4964201b4307afea2c6557c9d55d820d6e807f06cbfa4f8fd85cd4816",
+          "first/CPUF.INP": "74c754d964e40836c122281e50e704374311b9e47767982a42564796cbe46066",
+          "first/CPUF.LST": "78dafedc7661456e5f20c24a90059b3deafcad353102bea2da8b0cbc25eaef5e",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "44930dbab8b7f0bd1202c05b9b76154365b8851dfe519b80846e6d56fbec970c",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "1f99568e31d8976008fd1815556a5d7981b59b79367dbe161ccd1d9c01818970",
+          "first/U72520.DAT": "f681a0b3885751ffebaa834cb1d517bc4b7f3f51034ce0cb454563cf24714a1d",
+          "first/U72528.DAT": "a06aac3729b3e8f7106192569092303fa41ad30c8bd5179917e6ae3048e61560",
+          "first/U74570.DAT": "4b2d095302243183dc916656edf1049bbfec77ef86122cfdfd3bed276a0f9086",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "155a5df742ef763e7f6bdeb32a9595636ba84b81f2a7e97dd0ff27f0892a18b8",
+          "second/CONT.DAT": "d03421553763d4c3d8b2c1269edf534670870d6e0017ca1bd59eea1309b06f51",
+          "second/CPUF.CON": "65dff983fef520e97bb4f2bcf30eb7432f43febd777f2bd78f46d006bfca0fe2",
+          "second/CPUF.INP": "f7614ed3c0da75b6a24f34c273760917aab638604d661f8489ff7e47a60f7cbd",
+          "second/CPUF.LST": "9d60c915f99511e729107b39aa9b46270db3b6a7ae6204869bb9bc8ab4e81e39",
+          "second/qarecd.dat": "44930dbab8b7f0bd1202c05b9b76154365b8851dfe519b80846e6d56fbec970c",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 86,
+          "missing_icc": 37,
+          "original_rows": 185
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 127,
+          "sha256": {
+            "SURF.DAT": "8460d3fadfcde6778d42e2146dbbf248126403023d8ad460ed38d0da90f7aa5e",
+            "CMET.INP": "0572ce882cdbe6002b3f6f2ca4a6e911099509aa82193a93b351a2271ca26a0e",
+            "CPUF.INP": "74c754d964e40836c122281e50e704374311b9e47767982a42564796cbe46066",
+            "CMET.DAT": "95aab36c1eb8103024c2591ddc0f207e3b16f86710fe8cf05a18e20aedcaa89e",
+            "CPUF.LST": "04fd516971581a2ef74dbfacc7dadd6cf6d1c38aa6516c622a02ba1df6968b7e"
+          }
+        }
+      },
+      {
+        "name": "blend",
+        "release_kg": 200.99999556000003,
+        "restart_kg": 0,
+        "met_sha256": "1f29dd6cf3e779c44d63fe3fde51b69056502940116f62b6b3f0e50fd4a33e19",
+        "restart_sha256": "a74a09617d9f590c23afd7437804ff5a92bd246618c8910587c196439482b34b",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "1f29dd6cf3e779c44d63fe3fde51b69056502940116f62b6b3f0e50fd4a33e19",
+          "first/CMET.INP": "0572ce882cdbe6002b3f6f2ca4a6e911099509aa82193a93b351a2271ca26a0e",
+          "first/cmet.lst": "a164da16d335709410b8ee6b1d395fa86582f4548ad8833ea375504fe5f2a83e",
+          "first/CONT.DAT": "a74a09617d9f590c23afd7437804ff5a92bd246618c8910587c196439482b34b",
+          "first/CPUF.CON": "4e21ceddd0e20252006cfdadde57582ec0a4f5f2d34c47e77c4b88c546152fab",
+          "first/CPUF.INP": "74c754d964e40836c122281e50e704374311b9e47767982a42564796cbe46066",
+          "first/CPUF.LST": "2fa18fb36b645a4e3b2ab01dec630bbfd4fa4a12e89db203bb320f0b0e5acac5",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "44930dbab8b7f0bd1202c05b9b76154365b8851dfe519b80846e6d56fbec970c",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "fc7b75031c93240b2f3424f11e45583400d0b8655059db6b868308b3764c2555",
+          "first/U72520.DAT": "f681a0b3885751ffebaa834cb1d517bc4b7f3f51034ce0cb454563cf24714a1d",
+          "first/U72528.DAT": "a06aac3729b3e8f7106192569092303fa41ad30c8bd5179917e6ae3048e61560",
+          "first/U74570.DAT": "4b2d095302243183dc916656edf1049bbfec77ef86122cfdfd3bed276a0f9086",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "1f29dd6cf3e779c44d63fe3fde51b69056502940116f62b6b3f0e50fd4a33e19",
+          "second/CONT.DAT": "a74a09617d9f590c23afd7437804ff5a92bd246618c8910587c196439482b34b",
+          "second/CPUF.CON": "a6d77c03ea0e06bc3fa9e3995749fac290b663cf73d426d5fe72544e8d253d35",
+          "second/CPUF.INP": "f7614ed3c0da75b6a24f34c273760917aab638604d661f8489ff7e47a60f7cbd",
+          "second/CPUF.LST": "1e682ee1a7b5cb04d8017e22ff7b2093865f39dc6d685f469c0b4d9d12e2bcee",
+          "second/qarecd.dat": "44930dbab8b7f0bd1202c05b9b76154365b8851dfe519b80846e6d56fbec970c",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 86,
+          "missing_icc": 37,
+          "original_rows": 185
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 127,
+          "sha256": {
+            "SURF.DAT": "e240c098e2a3e3f55813d885f1ea6506c739c7efc12df8833a714aad316369a4",
+            "CMET.INP": "0572ce882cdbe6002b3f6f2ca4a6e911099509aa82193a93b351a2271ca26a0e",
+            "CPUF.INP": "74c754d964e40836c122281e50e704374311b9e47767982a42564796cbe46066",
+            "CMET.DAT": "2ef8057b62926380f29a6e0f1c394dc9f9ff1960024abd412921ca9a809f3257",
+            "CPUF.LST": "c9b9e04b572d59e5fe83a0cb7274d610b09009a02c49c44920dab56207ffc5e1"
+          }
+        }
+      },
+      {
+        "name": "reviewed",
+        "release_kg": 200.99999556000003,
+        "restart_kg": 0,
+        "met_sha256": "a132a181d655ad1eb28130c62c8931a5fb5eb14bb27030c8bafcd9e8601a3cac",
+        "restart_sha256": "80d3a701c40534a235c875df513f52df35d070684a806aced0fd0c4ba707ec50",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "a132a181d655ad1eb28130c62c8931a5fb5eb14bb27030c8bafcd9e8601a3cac",
+          "first/CMET.INP": "0572ce882cdbe6002b3f6f2ca4a6e911099509aa82193a93b351a2271ca26a0e",
+          "first/cmet.lst": "8af442e93db54b79baa20a80ba9af5a3d4b3f2108458334746d3e0d76f6c16fa",
+          "first/CONT.DAT": "80d3a701c40534a235c875df513f52df35d070684a806aced0fd0c4ba707ec50",
+          "first/CPUF.CON": "68287c66322d78ba227bd22bf65f7fe31fb5bdea65655c299b4ad0248eea950e",
+          "first/CPUF.INP": "74c754d964e40836c122281e50e704374311b9e47767982a42564796cbe46066",
+          "first/CPUF.LST": "221bd736b9c5022b75d4e360395f3d78bf017452c580b7b2f950eda982456e43",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "44930dbab8b7f0bd1202c05b9b76154365b8851dfe519b80846e6d56fbec970c",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "d0cae68d8ac9ef23ef5920fe244a210908a370df38ced731db7172c460cdbe26",
+          "first/U72520.DAT": "f681a0b3885751ffebaa834cb1d517bc4b7f3f51034ce0cb454563cf24714a1d",
+          "first/U72528.DAT": "a06aac3729b3e8f7106192569092303fa41ad30c8bd5179917e6ae3048e61560",
+          "first/U74570.DAT": "4b2d095302243183dc916656edf1049bbfec77ef86122cfdfd3bed276a0f9086",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "a132a181d655ad1eb28130c62c8931a5fb5eb14bb27030c8bafcd9e8601a3cac",
+          "second/CONT.DAT": "80d3a701c40534a235c875df513f52df35d070684a806aced0fd0c4ba707ec50",
+          "second/CPUF.CON": "e9af64a823a54b91a5f37f7c0437c6e634a1b4357387adddd295be864768722b",
+          "second/CPUF.INP": "f7614ed3c0da75b6a24f34c273760917aab638604d661f8489ff7e47a60f7cbd",
+          "second/CPUF.LST": "70262fad00ec4e8d72dea13b4db8dc91b8b667f94b6cafe53ce64d06d3a99812",
+          "second/qarecd.dat": "44930dbab8b7f0bd1202c05b9b76154365b8851dfe519b80846e6d56fbec970c",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 86,
+          "missing_icc": 37,
+          "original_rows": 185
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 127,
+          "sha256": {
+            "SURF.DAT": "c915e8e5e4a6fbc149c120934a37e2c9af95f25feabe950841b5274bb2e584b7",
+            "CMET.INP": "0572ce882cdbe6002b3f6f2ca4a6e911099509aa82193a93b351a2271ca26a0e",
+            "CPUF.INP": "74c754d964e40836c122281e50e704374311b9e47767982a42564796cbe46066",
+            "CMET.DAT": "c4a0fa412505ad686ccc4199c573608f466e38e8ebd34d485cafce0cd518bba4",
+            "CPUF.LST": "11b4988c2da935aeeabc9ef3b7e00920be7a80f6d029ba937e3bb91ff0139245"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "inputs": {
+      "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+      "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+      "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+      "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+      "745700-13840-1983.gz": "6cec694a26128ff49e98be97ed4d0e65a356aa4c8d46d905056e5d4a6b85aa7b",
+      "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+      "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+      "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+      "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+      "USM00074570-data.txt.zip": "cdb6e25673e3b8f1bc2373b028c512a463c83a2f5f3138c3c38b8e670ec6b674"
+    },
+    "awrf": {
+      "1983-10-02T19:00:00Z": "172f6fddb87c531b7813998dc874944c51166ceaf4eb8f285dd92b08de06381c",
+      "1983-10-02T20:00:00Z": "504a51e72894afb0cf2a8eeb08e5e587595205a138af373aa5dd997e2237b728",
+      "1983-10-02T21:00:00Z": "c56de2c57b0c9af0453aacc22b5ed1f34a85ed0fc8924d11898de917ab016d0e",
+      "1983-10-02T22:00:00Z": "eab16fe3f98b827d094c9e9ed25b3d84769148a7721798f57dc03cec2f0d171e",
+      "1983-10-02T23:00:00Z": "3beb0ca274b3914373e6be7a4d6bc2ac6bee9032bb01c1d471d51af64f5c2581",
+      "1983-10-03T00:00:00Z": "29919079766b2c2924d0dcae072d19de1fbf75e33a181fb100fd831d4a3dcb34",
+      "1983-10-03T01:00:00Z": "b62b7f2b39857974eda90495562975a414484998e621c9c2c434e5647e397474",
+      "1983-10-03T02:00:00Z": "87f943c79ef76bf8cfe47c1b7781e7a082db6e6fea437ff5b0b05588ff35d4bd",
+      "1983-10-03T03:00:00Z": "cc7b0305fd644aff30bf8c21417c6102c6b94fa88758a8b42a32c267916510f6",
+      "1983-10-03T04:00:00Z": "d7fd364454bd0235dfa25c4d56a77cd4ff2768d1c65737d77093e3896601b9a5",
+      "1983-10-03T05:00:00Z": "9280b561617c9d0fed6ea3dfc54c092ac0db4e7e262d1a6bbcd584a036b7b2af",
+      "1983-10-03T06:00:00Z": "2635dfdabbe4f060274f7d9aa3111360bb75ad85813a058c9865b15dfab19ca4",
+      "1983-10-03T07:00:00Z": "5908b2b3f4c392c5b0b4ec9cbba271a3aee6ae4f8286c66bd4fecdc47428c4ad",
+      "1983-10-03T08:00:00Z": "5ec52f78a2c78b808ca3ba2a630b87476a22ec45d4dfa4b9091798649d98ab1b",
+      "1983-10-03T09:00:00Z": "0b07d4f801a805b427f5925b47757557c7c76a584f2d0eb55d9719fd135fca71",
+      "1983-10-03T10:00:00Z": "4599ff755c88e1447096ebd7ab33b422750ce122e85f454d0ea5c8f3beebdfe8",
+      "1983-10-03T11:00:00Z": "704cbeb51f3a0e7f8eba4688b8b1a98665565c89a68cc28050a8da355253da8e",
+      "1983-10-03T12:00:00Z": "c8079e40806825903b0a00816d7c21092ebf08d10ff51ef51a7e824e70489b32",
+      "1983-10-03T13:00:00Z": "10df5138f4807a86b98a10ef45a86a0a2c1b50fa247303f8fb3928f6099cd7b5",
+      "1983-10-03T14:00:00Z": "4324ca3f3ff275da3d0ddc5ec7769f52bba07c6d89712b7f0a1d8c336b1d25f7",
+      "1983-10-03T15:00:00Z": "c9eafb7519c5b8eb412fbedee6814f765f07597ec1eaaafa0935fbca3f1c4121",
+      "1983-10-03T16:00:00Z": "1f5b48125c7a15b320a8ebf3afcda983a9e9844c585e32c9b10a4a699a85e09e",
+      "1983-10-03T17:00:00Z": "d23735e7fea221f2e3097268a733130c0c7c730fcf5c8049a4a4e29203ef80a5",
+      "1983-10-03T18:00:00Z": "3501a8e3a13c3a031eba0cb0d96b186273fbb0e4f87bf87ba9ae582f6466694b",
+      "1983-10-03T19:00:00Z": "f6d6b111c2b87195ac4f54801a9744dd8c2dcebe9eeccf86a6eb97c5987be2b6",
+      "1983-10-03T20:00:00Z": "d7d590d9f18b169df18fdba4133e1b234e3c958000c847fd3e2cbcf98769dbd3",
+      "1983-10-03T21:00:00Z": "4ed785ceff0733e7c6b1e39ada88c534a4b6a36840d92890349ba04a6c137545",
+      "1983-10-03T22:00:00Z": "5310d8d12c14b502852804a6500cd0478b5bcb389d4430130b8c3e5720b023ce",
+      "1983-10-03T23:00:00Z": "f02876fdc9def80d6224654619dd6202c0fac92d8c9cc08aeb32c5ad814fd68c",
+      "1983-10-04T00:00:00Z": "fd56361b4e1f390677451709d020f310283bac68c24d7f2c618dbf76cba6fdd1",
+      "1983-10-04T01:00:00Z": "7aaea37e91da3041ba8f625a303abf43ab828ed10a691e0786f7900b9f534ea3",
+      "1983-10-04T02:00:00Z": "1bf8095ea1e3c1e04d26b25031bb9f3a4ec107fd32b22ea51b400f48d09ecb4e",
+      "1983-10-04T03:00:00Z": "86c31b4e11338765759d7fabdb1660379886e30cc8385dbb6b9dae8177354db9",
+      "1983-10-04T04:00:00Z": "ee50448e27fe7827a8591aab0bd02e22ce2381649cc6301f2a1d7e495aea88b1",
+      "1983-10-04T05:00:00Z": "2ea6ae74931df7c56523764326d943c88012a426809b779516c05b942753a251",
+      "1983-10-04T06:00:00Z": "985663e929e0a9b4b98bdf849dfe529aabc8db4d28241381aa329774222a831a",
+      "1983-10-04T07:00:00Z": "0ef7f77e7d7a2e6354eca19bcb7f764c666441229edd395bbd75551d7f7e7bca",
+      "1983-10-04T08:00:00Z": "2ea422fab51b765767c7ed8dc9dfc2f001d6d563e9668f3c61c8a1f1e50b046c",
+      "1983-10-04T09:00:00Z": "ccc306c1775193d27436b1c9851c0587125324c4eafe9331d5af0953126696c0",
+      "1983-10-04T10:00:00Z": "8fc115d1f2508995dcc5c34d6e283a48bf8f127988c76d694df40ed97a1ccb8a",
+      "1983-10-04T11:00:00Z": "8c43a84b41ced188681020b0b89f5182a44c5d5bf00a3bce5136d8ddc6f8d54d",
+      "1983-10-04T12:00:00Z": "bbfdcbbf73d88636974e34565de9168cf581aa4a49ed20be44237e7c1a481796",
+      "1983-10-04T13:00:00Z": "da65e7db387a5d880b769e0d5fb65ba9d204d62a1783930ecf1c3b92a73ab105",
+      "1983-10-04T14:00:00Z": "ed4298f748ea6314ce89da1e285c5c29f3d22836c81e73c8a0b005bea79579fc",
+      "1983-10-04T15:00:00Z": "453b58df787e5d64ce24b5c4c3a0a8551167aeea0bc52f0b3c819c4728901579",
+      "1983-10-04T16:00:00Z": "5492924f2b2b3b78594bdc82b1d541ee49e4b4c895b594d70e39de098c4eafd1",
+      "1983-10-04T17:00:00Z": "a32be8c36790095d5bb3d63abb737386da0e1dffcf085fa724f23d57958813f8",
+      "1983-10-04T18:00:00Z": "d65d4536a21ace173175bd60bc310e37c3e35e9e29953fc659a6dfcde1efc559",
+      "1983-10-04T19:00:00Z": "c6ccc9c03c2c49a2d284e4f59f029818ae9bb1c199d6f24e377f6d4038635e68"
+    },
+    "levels": [
+      26,
+      18,
+      16,
+      12,
+      11,
+      17,
+      15,
+      13,
+      16,
+      17,
+      14,
+      13,
+      10,
+      12,
+      14,
+      13,
+      13,
+      16,
+      15,
+      16,
+      13
+    ],
+    "release": 3,
+    "starts": "1983-10-02T19:00:00Z",
+    "end": "1983-10-04T19:00:00Z",
+    "nominal_kg": 201,
+    "observations": "72cb19edfb50896da9b48727e8bd90d50ddead4a52ad118108886cadb21b78b0",
+    "policy": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+    "sites": {
+      "10": [
+        -73.8,
+        44.9
+      ],
+      "102": [
+        -71.43,
+        41.73
+      ],
+      "106": [
+        -71.3,
+        44.27
+      ],
+      "107": [
+        -71.18,
+        44.4
+      ],
+      "108": [
+        -72.2,
+        44.93
+      ],
+      "152": [
+        -72.58,
+        46.07
+      ],
+      "2": [
+        -72.37,
+        41.1
+      ],
+      "306": [
+        -80.63,
+        40.38
+      ],
+      "308": [
+        -80.75,
+        40.77
+      ],
+      "310": [
+        -81.43,
+        40.92
+      ],
+      "312": [
+        -81.15,
+        41.3
+      ],
+      "314": [
+        -81.87,
+        41.42
+      ],
+      "316": [
+        -82.22,
+        41.3
+      ],
+      "318": [
+        -82.62,
+        41.27
+      ],
+      "320": [
+        -83.12,
+        41.33
+      ],
+      "4": [
+        -72.3,
+        41.95
+      ],
+      "402": [
+        -79.08,
+        40.0
+      ],
+      "404": [
+        -79.15,
+        40.43
+      ],
+      "406": [
+        -79.53,
+        40.82
+      ],
+      "408": [
+        -79.43,
+        41.2
+      ],
+      "410": [
+        -79.7,
+        41.63
+      ],
+      "412": [
+        -80.18,
+        42.08
+      ],
+      "452": [
+        -80.5,
+        42.6
+      ],
+      "454": [
+        -81.15,
+        42.67
+      ],
+      "456": [
+        -82.35,
+        42.7
+      ],
+      "502": [
+        -78.25,
+        40.2
+      ],
+      "504": [
+        -78.23,
+        40.67
+      ],
+      "508": [
+        -78.63,
+        41.8
+      ],
+      "510": [
+        -78.8,
+        42.25
+      ],
+      "512": [
+        -78.93,
+        42.48
+      ],
+      "52": [
+        -74.0,
+        45.98
+      ],
+      "552": [
+        -79.4,
+        43.18
+      ],
+      "554": [
+        -79.92,
+        43.52
+      ],
+      "556": [
+        -80.75,
+        43.98
+      ],
+      "6": [
+        -72.8,
+        43.03
+      ],
+      "602": [
+        -76.75,
+        39.92
+      ],
+      "604": [
+        -77.13,
+        40.48
+      ],
+      "606": [
+        -76.92,
+        41.25
+      ],
+      "608": [
+        -77.57,
+        41.98
+      ],
+      "612": [
+        -78.03,
+        42.88
+      ],
+      "614": [
+        -78.18,
+        43.03
+      ],
+      "652": [
+        -78.67,
+        43.92
+      ],
+      "653": [
+        -78.37,
+        44.23
+      ],
+      "654": [
+        -79.53,
+        44.62
+      ],
+      "702": [
+        -75.93,
+        40.37
+      ],
+      "703": [
+        -74.67,
+        40.78
+      ],
+      "704": [
+        -75.9,
+        41.02
+      ],
+      "706": [
+        -75.87,
+        41.83
+      ],
+      "708": [
+        -76.45,
+        42.45
+      ],
+      "710": [
+        -76.83,
+        43.07
+      ],
+      "752": [
+        -77.22,
+        43.98
+      ],
+      "753": [
+        -77.15,
+        44.68
+      ],
+      "754": [
+        -77.78,
+        44.28
+      ],
+      "8": [
+        -73.22,
+        43.95
+      ],
+      "802": [
+        -74.7,
+        39.93
+      ],
+      "804": [
+        -74.6,
+        40.9
+      ],
+      "805": [
+        -74.67,
+        41.3
+      ],
+      "807": [
+        -74.97,
+        42.08
+      ],
+      "808": [
+        -75.07,
+        42.47
+      ],
+      "809": [
+        -75.12,
+        42.92
+      ],
+      "810": [
+        -75.4,
+        43.23
+      ],
+      "811": [
+        -75.52,
+        43.58
+      ],
+      "852": [
+        -76.03,
+        44.48
+      ],
+      "902": [
+        -73.52,
+        40.67
+      ],
+      "904": [
+        -73.8,
+        41.27
+      ],
+      "908": [
+        -74.2,
+        43.05
+      ],
+      "910": [
+        -74.1,
+        43.97
+      ],
+      "912": [
+        -75.0,
+        44.8
+      ],
+      "952": [
+        -75.52,
+        45.55
+      ]
+    },
+    "upper": [
+      "74570",
+      "72520",
+      "72528"
+    ],
+    "surface": [
+      "745700-13840",
+      "724210-93814",
+      "724280-14821",
+      "725200-94823",
+      "725280-14733"
+    ],
+    "hours": 48,
+    "runs": [
+      {
+        "name": "grid",
+        "release_kg": 200.99999556000003,
+        "restart_kg": 0,
+        "met_sha256": "aa86680b470b82ad5a3a76941e4ed32dd34f86d4f8b449e238e09d0f407f2614",
+        "restart_sha256": "57da43af7bf28db2ffa9ad900ee411964a1313e93c99ac74c919cb4ec4f9a4f6",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "aa86680b470b82ad5a3a76941e4ed32dd34f86d4f8b449e238e09d0f407f2614",
+          "first/CMET.INP": "b7789ac29701d1c7a25b2742403b5090ae91a73104a9ed859ae586e96644d495",
+          "first/cmet.lst": "d3f38f1324b5ea40856971733adcc0fff5ad61d17449fad086e2bd162893e423",
+          "first/CONT.DAT": "57da43af7bf28db2ffa9ad900ee411964a1313e93c99ac74c919cb4ec4f9a4f6",
+          "first/CPUF.CON": "2b7da32762a53bedf98206c3c4e125f9f58edfcfec683788ffc38ed6a2f1054f",
+          "first/CPUF.INP": "751660b1a471e1f928b49c37a8882da76760d223cd2b5c0769146a95e981b8cb",
+          "first/CPUF.LST": "f60fa8d0455b721ab195f8b37c3891e07c0476f8894d2cc9630ccc21f13af03d",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "ad53fde5c5952af0b7e6eb59e335b00d4d2cd9a987f17a71d03824633461b08d",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "65bf51fbac36da7ddfe6cfdf7d5e8936206e9f88c501eaaca812044b002b3a87",
+          "first/U72520.DAT": "da5e453736c322bee51f1de6d7c46206f0f77df12ec0265685f42d05c1b342fb",
+          "first/U72528.DAT": "ca094a801b1bc1b5142729700407781a6c01bfa3878b9b17a3cf9cba63fc0bf8",
+          "first/U74570.DAT": "84a51fa1736c614b1e359ea057890cf524422913d913487af3d8b55e09809c1f",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "aa86680b470b82ad5a3a76941e4ed32dd34f86d4f8b449e238e09d0f407f2614",
+          "second/CONT.DAT": "57da43af7bf28db2ffa9ad900ee411964a1313e93c99ac74c919cb4ec4f9a4f6",
+          "second/CPUF.CON": "647d4efc6547a527c3878fe665654f11630f76ce589960d3e86a8cbebd69e737",
+          "second/CPUF.INP": "6f20053ef4a115516ed964ad8d69025534631d081a27144ca55ebc4ac3914c02",
+          "second/CPUF.LST": "9551b39ba3445bc9b55c5f3e72b6de3ca54279fdb13923e50d72e50740a699c2",
+          "second/qarecd.dat": "ad53fde5c5952af0b7e6eb59e335b00d4d2cd9a987f17a71d03824633461b08d",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 108,
+          "missing_icc": 39,
+          "original_rows": 195
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 147,
+          "sha256": {
+            "SURF.DAT": "d0fc0f54291145ac8546f5151c095f8e9a86bfc516e309dba5a2b661c1db4305",
+            "CMET.INP": "b7789ac29701d1c7a25b2742403b5090ae91a73104a9ed859ae586e96644d495",
+            "CPUF.INP": "751660b1a471e1f928b49c37a8882da76760d223cd2b5c0769146a95e981b8cb",
+            "CMET.DAT": "0f848f66c6db1ad2d3fa2f4db6d067bca59b669003a9359201a64ef0e70d715b",
+            "CPUF.LST": "d6ad3109b0d33b7a4057558a56f771e4783ff47ce7f138438a606375d72abcf0"
+          }
+        }
+      },
+      {
+        "name": "blend",
+        "release_kg": 200.99999556000003,
+        "restart_kg": 0,
+        "met_sha256": "11735fbd4554bd3a87f83cbbfa09f443d658f5e29c8ea11c4026ae5cedea16d7",
+        "restart_sha256": "6baea73f7f7d4a1a80661095a8cf83f2124721ecb7c4529e4fb56f913460216e",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "11735fbd4554bd3a87f83cbbfa09f443d658f5e29c8ea11c4026ae5cedea16d7",
+          "first/CMET.INP": "b7789ac29701d1c7a25b2742403b5090ae91a73104a9ed859ae586e96644d495",
+          "first/cmet.lst": "a08ab6720df9a6afa369ddd8e21c00246c0dd985666d88c3dcbea16dcd585283",
+          "first/CONT.DAT": "6baea73f7f7d4a1a80661095a8cf83f2124721ecb7c4529e4fb56f913460216e",
+          "first/CPUF.CON": "be734e76a11fd285068c1e6d51c514ab05cf6fe8f45b499be8d8d59ef98246b4",
+          "first/CPUF.INP": "751660b1a471e1f928b49c37a8882da76760d223cd2b5c0769146a95e981b8cb",
+          "first/CPUF.LST": "ec26c9edbedb9592524866a003282487a17c89c72e9b212a67a83aa9dd1e00ac",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "ad53fde5c5952af0b7e6eb59e335b00d4d2cd9a987f17a71d03824633461b08d",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "4835d7a0bc7cfd13a315025adbf59b0df55148bd446a474f230eac893b225222",
+          "first/U72520.DAT": "da5e453736c322bee51f1de6d7c46206f0f77df12ec0265685f42d05c1b342fb",
+          "first/U72528.DAT": "ca094a801b1bc1b5142729700407781a6c01bfa3878b9b17a3cf9cba63fc0bf8",
+          "first/U74570.DAT": "84a51fa1736c614b1e359ea057890cf524422913d913487af3d8b55e09809c1f",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "11735fbd4554bd3a87f83cbbfa09f443d658f5e29c8ea11c4026ae5cedea16d7",
+          "second/CONT.DAT": "6baea73f7f7d4a1a80661095a8cf83f2124721ecb7c4529e4fb56f913460216e",
+          "second/CPUF.CON": "39ca25ce23ae6b3a7f6327b26d3f0b346ce271eacbb69f3255bb3daeb61183af",
+          "second/CPUF.INP": "6f20053ef4a115516ed964ad8d69025534631d081a27144ca55ebc4ac3914c02",
+          "second/CPUF.LST": "faf02fe7f3d5953e9bcc92782fd8fd2325a383baa33be66ff49490450854b8fa",
+          "second/qarecd.dat": "ad53fde5c5952af0b7e6eb59e335b00d4d2cd9a987f17a71d03824633461b08d",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 108,
+          "missing_icc": 39,
+          "original_rows": 195
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 147,
+          "sha256": {
+            "SURF.DAT": "384607c3c84ad8d270d6ff724565bef0d15409dee8ad9239aef5a98b833e168e",
+            "CMET.INP": "b7789ac29701d1c7a25b2742403b5090ae91a73104a9ed859ae586e96644d495",
+            "CPUF.INP": "751660b1a471e1f928b49c37a8882da76760d223cd2b5c0769146a95e981b8cb",
+            "CMET.DAT": "dca9f8f13b30b8a2ea54ed98c16368a2d66c5e04bb3089e88860ceec165f5934",
+            "CPUF.LST": "cedbe54709c36e452bf39589c8b7b9023c859c124a2dc91447b4bbc8723769f7"
+          }
+        }
+      },
+      {
+        "name": "reviewed",
+        "release_kg": 200.99999556000003,
+        "restart_kg": 0,
+        "met_sha256": "5067c8b0e4a1dedcc463e97ff82baea1d3a42ab6ddf87ab3a29d2e463cddc9c8",
+        "restart_sha256": "d45b4db6de92723fc112f80b22c566a45cf83350dae8656d6db1a5c8f05a39fa",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "5067c8b0e4a1dedcc463e97ff82baea1d3a42ab6ddf87ab3a29d2e463cddc9c8",
+          "first/CMET.INP": "b7789ac29701d1c7a25b2742403b5090ae91a73104a9ed859ae586e96644d495",
+          "first/cmet.lst": "dfb82f031789e89aec2d294b46d8a963908df35b139fb13d27071e3a776186af",
+          "first/CONT.DAT": "d45b4db6de92723fc112f80b22c566a45cf83350dae8656d6db1a5c8f05a39fa",
+          "first/CPUF.CON": "b13d790e9c0c723fbe0e776ffba87ac6b69d4bdec6296f3085acf86016c74f98",
+          "first/CPUF.INP": "751660b1a471e1f928b49c37a8882da76760d223cd2b5c0769146a95e981b8cb",
+          "first/CPUF.LST": "0b92e91a9662fff8c91e441138b9d3139b230e2d3dac025e38e3d95c2ae1d343",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "ad53fde5c5952af0b7e6eb59e335b00d4d2cd9a987f17a71d03824633461b08d",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "63870a17c784144a8169247fcdd1668b4dda19800e34dc7a8bbf33dafab5acc8",
+          "first/U72520.DAT": "da5e453736c322bee51f1de6d7c46206f0f77df12ec0265685f42d05c1b342fb",
+          "first/U72528.DAT": "ca094a801b1bc1b5142729700407781a6c01bfa3878b9b17a3cf9cba63fc0bf8",
+          "first/U74570.DAT": "84a51fa1736c614b1e359ea057890cf524422913d913487af3d8b55e09809c1f",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "5067c8b0e4a1dedcc463e97ff82baea1d3a42ab6ddf87ab3a29d2e463cddc9c8",
+          "second/CONT.DAT": "d45b4db6de92723fc112f80b22c566a45cf83350dae8656d6db1a5c8f05a39fa",
+          "second/CPUF.CON": "621cfa7bba659d5e78ad6472b95bc7406f20c7a260f7f9ce22eaff26274d3caf",
+          "second/CPUF.INP": "6f20053ef4a115516ed964ad8d69025534631d081a27144ca55ebc4ac3914c02",
+          "second/CPUF.LST": "d6ebb33cf4ad8eeadb970462f9e58f3731faa8405b7f8faf334c0958e67193fd",
+          "second/qarecd.dat": "ad53fde5c5952af0b7e6eb59e335b00d4d2cd9a987f17a71d03824633461b08d",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 108,
+          "missing_icc": 39,
+          "original_rows": 195
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 147,
+          "sha256": {
+            "SURF.DAT": "6d0689f667d47ae9db7d574ce16d7c7766145c0c45d5508ce4f259a814868d46",
+            "CMET.INP": "b7789ac29701d1c7a25b2742403b5090ae91a73104a9ed859ae586e96644d495",
+            "CPUF.INP": "751660b1a471e1f928b49c37a8882da76760d223cd2b5c0769146a95e981b8cb",
+            "CMET.DAT": "cf5490e3990b78ac1d1be84e293b3cd45786c5db9d675adf8c3cc5bd67543516",
+            "CPUF.LST": "2079b247ff62af5e96d605e3d04ed2eab4a4e08e01d4dd21c6a7479870c78e33"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "inputs": {
+      "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+      "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+      "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+      "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+      "745700-13840-1983.gz": "6cec694a26128ff49e98be97ed4d0e65a356aa4c8d46d905056e5d4a6b85aa7b",
+      "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+      "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+      "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+      "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+      "USM00072425-data.txt.zip": "a844a043e2baf10196b48f16d7cc8438fb1ef8b240f1e5f0b5f2696ffbf51d71"
+    },
+    "awrf": {
+      "1983-10-14T16:00:00Z": "6fd4c7854799b00b2002397fedd46148e044d5baf97f6e07489e861b04cfa110",
+      "1983-10-14T17:00:00Z": "2058af79c23f8e4fc3511d0af8ccfb91522ae4e962480868827adaa2a1b13226",
+      "1983-10-14T18:00:00Z": "aacdd7ba5172cea16a4c65dca6c5206421c15d156c88f3a0dd7f18a20be24b7d",
+      "1983-10-14T19:00:00Z": "bc874a99ef90fcbeb620e08ab0213dddbc1c32bfd9140be6653532f3eb7dd0e2",
+      "1983-10-14T20:00:00Z": "c492dacdd92dc9a109f263e94c7eafbc57a925425d5cbb734056b4efdfe9f23e",
+      "1983-10-14T21:00:00Z": "bae6253dd050b0ce90d8debe235d4c95cee762dd6e04eed9365bfe934e4f8d93",
+      "1983-10-14T22:00:00Z": "65d6f6c4af09f97862e45e1d0e2f4a5d41919ffb2b4f99d3dcee5271e0d5e7a9",
+      "1983-10-14T23:00:00Z": "8496b137abf79b6392869aedebf2002c192262a88419433edf52aa64f2df04ac",
+      "1983-10-15T00:00:00Z": "1ee861c8576ca405ad4c8bb3c12fed28a2bd2b40cedac4eea94a879d4191d4a0",
+      "1983-10-15T01:00:00Z": "2eba9053865af46cf3787b44d5b54830c66fa651911354ae1dfd9314a57cbf77",
+      "1983-10-15T02:00:00Z": "a6ed7050eba962c441ecb09de34c27f4a77d6bd16ebd42bdeef22f18809e3b7d",
+      "1983-10-15T03:00:00Z": "dec669664eac04b14a2d3e27369eecb71217766defe1d00c38259e79b69ffe3d",
+      "1983-10-15T04:00:00Z": "ea073e5577e22a11e73af32668842c91560fbba8bcbb4fad79e973da67bcd5c7",
+      "1983-10-15T05:00:00Z": "f54944fefd7601747291c6ca758f1e97e5d41ebf5ef31c0a73a6d1b12c534dfa",
+      "1983-10-15T06:00:00Z": "63026747e5d24756d234af49227f9b038f0ca81349fd766dc6ab45687c2cca4e",
+      "1983-10-15T07:00:00Z": "3551df8071eda0f07eb71a0010d8582a5de08f8634dd8ccb5f0dd9337e468656",
+      "1983-10-15T08:00:00Z": "f3fa007bde64679aefde3da74530d2aa264696558648bc01d2d191132a3ce30b",
+      "1983-10-15T09:00:00Z": "63f74d2f392331b382921a6620f11344e1e5d87f3141ffc79f643cc813c96821",
+      "1983-10-15T10:00:00Z": "5a4f5d0b6902c617b7eb8f30391be84307e8d79b584e0ee64df19c32830ae8bb",
+      "1983-10-15T11:00:00Z": "9754383ba1a04c88474181e0ff223c3cdf69566e832f18fabf135b13bd45d64e",
+      "1983-10-15T12:00:00Z": "4735eb87149ddb3d8811c350fe7f779d6b2206b1f36a6946306251dff8672a8e",
+      "1983-10-15T13:00:00Z": "98245ad1003249991846f13c78c2e894686d1603ecf215209c65944db1c5b01d",
+      "1983-10-15T14:00:00Z": "512ab82cfd0caa43e39931e1dd5ae715ce9602e39af64f812673ee3beec544ea",
+      "1983-10-15T15:00:00Z": "93f838e3e8d3758480aade7543df766b4a8d9d748d8848a28e11e86480ec1902",
+      "1983-10-15T16:00:00Z": "98314216d1e142fb3c1a23131c97d8f2adefdd06ae0249d854b9ed6088bfa901",
+      "1983-10-15T17:00:00Z": "9f72816ef82a3e853a8e2fa1d4b999f54bc8dc5834728819f90a2557ea2e7fed",
+      "1983-10-15T18:00:00Z": "87baeccdac4d547d8d2c70c83511e382091dd8046b5a0c235c5b412c67bc6b9c",
+      "1983-10-15T19:00:00Z": "a96482c164c625a004c188e1ea9e8b11e0f8704508b71e1d45254a3741030151",
+      "1983-10-15T20:00:00Z": "3017b244c0ff151f71cbc4b1dcfe2131fe4e0388b6bfeb575be4dc32bac49628",
+      "1983-10-15T21:00:00Z": "369792ae109ef95a53eb4999050c7fdf5611a0c9973da411a0e0f4d367e776a7",
+      "1983-10-15T22:00:00Z": "fadf4bcbec1eeacbaa546a38ff5339063c642d2da0708592ea6298408c7995d9",
+      "1983-10-15T23:00:00Z": "fb1a9d2ab4d47613b8d33d4ce34c139bb850f369a104405570f4d1e16393ed6f",
+      "1983-10-16T00:00:00Z": "86cf67b53e2d7caa127b52578715a2a7f43f0c2e5b2417f6e8b742b425232ab5",
+      "1983-10-16T01:00:00Z": "e3947a67a9a92420d4c49a249b2694deb4051bce314e4b6385f03a54c9cc4da9",
+      "1983-10-16T02:00:00Z": "4d46459a65837fb7847a1deef8c1ab46f3808c12702fe07ca3236f720b256765",
+      "1983-10-16T03:00:00Z": "01d1ae7f37257d3849cd2f06172fca91efa69043d855916fee707899403ade25",
+      "1983-10-16T04:00:00Z": "eca39841034a1c83e50bb73627c7106b5d27c6c8846a196551c311ec8b6345ff",
+      "1983-10-16T05:00:00Z": "fc6ee9352f70ff3b6b39a7f96b25b5541eb91cf3779d026965e7a319189c32a9",
+      "1983-10-16T06:00:00Z": "ce42c27e2e8862d58f82450e76ee98fbab0c9e25c480bfd5ff8ac49edb29ebeb",
+      "1983-10-16T07:00:00Z": "c12f3ae38762f6bbedc242b325789f8cdc8582ed4592c04a2c4dea55702ad6d7",
+      "1983-10-16T08:00:00Z": "4f5ecc7a7a44af101f5ec09409c5b56ff6e3ffa7ce588a090c1fdb3c94cb3580",
+      "1983-10-16T09:00:00Z": "880ec2a9d485052d39f79ab9c1e3a404606e3bcf91665f8fa9c51f10cf410289",
+      "1983-10-16T10:00:00Z": "b157df79384d267e488c5d9beaf0d82a9b9271c89dd72619265b904cbd13fb23",
+      "1983-10-16T11:00:00Z": "9ba58545b8941c56036e84e83c4084e0023a92de9522a6916bf475d096bc4baa",
+      "1983-10-16T12:00:00Z": "5911089936d40688e6ade2d19b9c7e80279dd358cb9a52afb5afcdf3be782317",
+      "1983-10-16T13:00:00Z": "4470cd2d0759524a779150810978eadf793c674dd55d3fee67be6a925b1b18f3",
+      "1983-10-16T14:00:00Z": "06f49e3c14d487108eace3101f66d22ec64efd834ce689325168c2fe934c4125",
+      "1983-10-16T15:00:00Z": "abd300be3172fe74c7153b0f0542f1d23159fcc4c0f2c2cf7ca4328ec2fa8557",
+      "1983-10-16T16:00:00Z": "378201bb09c97bc8f90b5063e8d9f2c226914a34bd6fa75241d77b10e2f0bd2c"
+    },
+    "levels": [
+      16,
+      20,
+      12,
+      13,
+      13,
+      13,
+      11,
+      13,
+      14,
+      9,
+      10,
+      15,
+      8,
+      10,
+      8,
+      18,
+      14,
+      12,
+      14,
+      18,
+      12
+    ],
+    "release": 4,
+    "starts": "1983-10-14T16:00:00Z",
+    "end": "1983-10-16T16:00:00Z",
+    "nominal_kg": 199,
+    "observations": "7d7460551bf78599f3bfd65d1e50823a13eac70febfa8875a49baa48edce87d8",
+    "policy": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+    "sites": {
+      "10": [
+        -73.8,
+        44.9
+      ],
+      "102": [
+        -71.43,
+        41.73
+      ],
+      "104": [
+        -71.17,
+        42.7
+      ],
+      "106": [
+        -71.3,
+        44.27
+      ],
+      "108": [
+        -72.2,
+        44.93
+      ],
+      "2": [
+        -72.37,
+        41.1
+      ],
+      "306": [
+        -80.63,
+        40.38
+      ],
+      "308": [
+        -80.75,
+        40.77
+      ],
+      "310": [
+        -81.43,
+        40.92
+      ],
+      "312": [
+        -81.15,
+        41.3
+      ],
+      "314": [
+        -81.87,
+        41.42
+      ],
+      "318": [
+        -82.62,
+        41.27
+      ],
+      "320": [
+        -83.12,
+        41.33
+      ],
+      "4": [
+        -72.3,
+        41.95
+      ],
+      "404": [
+        -79.15,
+        40.43
+      ],
+      "406": [
+        -79.53,
+        40.82
+      ],
+      "412": [
+        -80.18,
+        42.08
+      ],
+      "454": [
+        -81.15,
+        42.67
+      ],
+      "456": [
+        -82.35,
+        42.7
+      ],
+      "502": [
+        -78.25,
+        40.2
+      ],
+      "504": [
+        -78.23,
+        40.67
+      ],
+      "506": [
+        -78.48,
+        41.3
+      ],
+      "508": [
+        -78.63,
+        41.8
+      ],
+      "510": [
+        -78.8,
+        42.25
+      ],
+      "512": [
+        -78.93,
+        42.48
+      ],
+      "52": [
+        -74.0,
+        45.98
+      ],
+      "554": [
+        -79.92,
+        43.52
+      ],
+      "556": [
+        -80.75,
+        43.98
+      ],
+      "6": [
+        -72.8,
+        43.03
+      ],
+      "602": [
+        -76.75,
+        39.92
+      ],
+      "604": [
+        -77.13,
+        40.48
+      ],
+      "606": [
+        -76.92,
+        41.25
+      ],
+      "608": [
+        -77.57,
+        41.98
+      ],
+      "612": [
+        -78.03,
+        42.88
+      ],
+      "614": [
+        -78.18,
+        43.03
+      ],
+      "652": [
+        -78.67,
+        43.92
+      ],
+      "654": [
+        -79.53,
+        44.62
+      ],
+      "702": [
+        -75.93,
+        40.37
+      ],
+      "703": [
+        -74.67,
+        40.78
+      ],
+      "706": [
+        -75.87,
+        41.83
+      ],
+      "708": [
+        -76.45,
+        42.45
+      ],
+      "710": [
+        -76.83,
+        43.07
+      ],
+      "752": [
+        -77.22,
+        43.98
+      ],
+      "753": [
+        -77.15,
+        44.68
+      ],
+      "754": [
+        -77.78,
+        44.28
+      ],
+      "756": [
+        -78.72,
+        44.93
+      ],
+      "802": [
+        -74.7,
+        39.93
+      ],
+      "803": [
+        -74.8,
+        40.45
+      ],
+      "804": [
+        -74.6,
+        40.9
+      ],
+      "805": [
+        -74.67,
+        41.3
+      ],
+      "806": [
+        -74.8,
+        41.63
+      ],
+      "807": [
+        -74.97,
+        42.08
+      ],
+      "809": [
+        -75.12,
+        42.92
+      ],
+      "810": [
+        -75.4,
+        43.23
+      ],
+      "811": [
+        -75.52,
+        43.58
+      ],
+      "852": [
+        -76.03,
+        44.48
+      ],
+      "902": [
+        -73.52,
+        40.67
+      ],
+      "903": [
+        -73.97,
+        40.85
+      ],
+      "904": [
+        -73.8,
+        41.27
+      ],
+      "908": [
+        -74.2,
+        43.05
+      ],
+      "910": [
+        -74.1,
+        43.97
+      ],
+      "912": [
+        -75.0,
+        44.8
+      ],
+      "952": [
+        -75.52,
+        45.55
+      ]
+    },
+    "upper": [
+      "72425",
+      "72520",
+      "72528"
+    ],
+    "surface": [
+      "745700-13840",
+      "724210-93814",
+      "724280-14821",
+      "725200-94823",
+      "725280-14733"
+    ],
+    "hours": 48,
+    "runs": [
+      {
+        "name": "grid",
+        "release_kg": 199.00000296,
+        "restart_kg": 0,
+        "met_sha256": "1bd102c1845635c1c17f4df474694ce369a80636b8ea99c295399853d0981fb2",
+        "restart_sha256": "287f5a5daa90ba7faf63b8299ee1d6bdfd53f82813231fcd1270390790cf448b",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "1bd102c1845635c1c17f4df474694ce369a80636b8ea99c295399853d0981fb2",
+          "first/CMET.INP": "35b979c6f382f973aab2222497c1262ca80f01ac6d9410bfb18c9dd93cd3e9f0",
+          "first/cmet.lst": "8150e325e69e61226d3ebdccbd44d6908d6fadcc693022805f60d7701daa69a0",
+          "first/CONT.DAT": "287f5a5daa90ba7faf63b8299ee1d6bdfd53f82813231fcd1270390790cf448b",
+          "first/CPUF.CON": "a77d5e9ebf4c316533c6cca83c5d626b434f7dd89a4371c54a470b6567742840",
+          "first/CPUF.INP": "b51aed14094376c97648cca271867f74ed1b6b2562070de086f113c2406243a8",
+          "first/CPUF.LST": "86061e95a75144778a4bdff4ee3196312c5ca0dec21f3bd6181cc5c4d045a01b",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "e66749103374de7be82f712d0dea1533d1f8e3c3675b37f2cd2a207c3d3fc9a3",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "ab168886a64243d0454e0ec00f996763b74131fda9e54af02607b66be3a141c9",
+          "first/U72425.DAT": "d5069fcfb4c16d1941850e371bfabfef14cd06feeacb768debda56c32b47455c",
+          "first/U72520.DAT": "01cf5952ce3e9c733bfe55c7362177ef8fa8d8ed24f10d2bf9a4ec0d82eedde2",
+          "first/U72528.DAT": "94f44e542506fca24635a37a98cd7a9eaae132c14695f38d8239f35457ca088a",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "1bd102c1845635c1c17f4df474694ce369a80636b8ea99c295399853d0981fb2",
+          "second/CONT.DAT": "287f5a5daa90ba7faf63b8299ee1d6bdfd53f82813231fcd1270390790cf448b",
+          "second/CPUF.CON": "7a164b6c541d7fb1e9ee216c61421dce9661ed37cb12cbc37267858ec9ab6907",
+          "second/CPUF.INP": "a9d2fe1c1d1909e19753c780cd2c55ea2c87f374ba6cf4b1529ced98ef6b0d89",
+          "second/CPUF.LST": "c80676309999a144faab55858b9a61c78af47edcdbe18799be506c2dae517c3c",
+          "second/qarecd.dat": "e66749103374de7be82f712d0dea1533d1f8e3c3675b37f2cd2a207c3d3fc9a3",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 38,
+          "missing_icc": 37,
+          "original_rows": 180
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 189,
+          "sha256": {
+            "SURF.DAT": "53a554e1e95993468db80f194650c58bf6594784ef1dd0a588d4802c55a5493b",
+            "CMET.INP": "35b979c6f382f973aab2222497c1262ca80f01ac6d9410bfb18c9dd93cd3e9f0",
+            "CPUF.INP": "b51aed14094376c97648cca271867f74ed1b6b2562070de086f113c2406243a8",
+            "CMET.DAT": "32d5bb3cddfe9bfcce63369c7b5a4c7d0321eee27f6567438727f175c13023a1",
+            "CPUF.LST": "f6369835b2c2775ec1858f48aeff9804ddd5f4c3c0a50c1dcfce7803fd6ea538"
+          }
+        }
+      },
+      {
+        "name": "blend",
+        "release_kg": 199.00000296,
+        "restart_kg": 0,
+        "met_sha256": "ab2fd07d7e87f385af339af40fc1b9c4e70a0c26a226b40fa78a5f08a5fad46e",
+        "restart_sha256": "660c7a186964c1459df5b52fec6bd4babf3bd714a133918824a1b9cb01a394da",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "ab2fd07d7e87f385af339af40fc1b9c4e70a0c26a226b40fa78a5f08a5fad46e",
+          "first/CMET.INP": "35b979c6f382f973aab2222497c1262ca80f01ac6d9410bfb18c9dd93cd3e9f0",
+          "first/cmet.lst": "46080e6164f38b729f0cc0cb23ee97b3339dc4456cfd44c6f4ec1bf90b49d68f",
+          "first/CONT.DAT": "660c7a186964c1459df5b52fec6bd4babf3bd714a133918824a1b9cb01a394da",
+          "first/CPUF.CON": "97fd56f2e0ed0254560e23b3987c020b2ad69cb1952507a844303062c30d5996",
+          "first/CPUF.INP": "b51aed14094376c97648cca271867f74ed1b6b2562070de086f113c2406243a8",
+          "first/CPUF.LST": "d168c4174848b8e0e4c3472d004ee790a30a86f7091782a94bad3ffc363af6ea",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "e66749103374de7be82f712d0dea1533d1f8e3c3675b37f2cd2a207c3d3fc9a3",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "495ee707b7b708b030dd71b63ee8e1f5563bb39444a159905da151df3e4e629f",
+          "first/U72425.DAT": "d5069fcfb4c16d1941850e371bfabfef14cd06feeacb768debda56c32b47455c",
+          "first/U72520.DAT": "01cf5952ce3e9c733bfe55c7362177ef8fa8d8ed24f10d2bf9a4ec0d82eedde2",
+          "first/U72528.DAT": "94f44e542506fca24635a37a98cd7a9eaae132c14695f38d8239f35457ca088a",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "ab2fd07d7e87f385af339af40fc1b9c4e70a0c26a226b40fa78a5f08a5fad46e",
+          "second/CONT.DAT": "660c7a186964c1459df5b52fec6bd4babf3bd714a133918824a1b9cb01a394da",
+          "second/CPUF.CON": "d9291db3c103e52d6302cc7cef4b447b3a906b992cdec06de9c5ca383e88d151",
+          "second/CPUF.INP": "a9d2fe1c1d1909e19753c780cd2c55ea2c87f374ba6cf4b1529ced98ef6b0d89",
+          "second/CPUF.LST": "f6d050138730095b23e2b429c01da48b183ade97e37bd38c6e12fef9d7a4d0e9",
+          "second/qarecd.dat": "e66749103374de7be82f712d0dea1533d1f8e3c3675b37f2cd2a207c3d3fc9a3",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 38,
+          "missing_icc": 37,
+          "original_rows": 180
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 189,
+          "sha256": {
+            "SURF.DAT": "5c564aee404aadfb26c8bf23681f161d37d275e54ef230cf1599ecb442b6eb75",
+            "CMET.INP": "35b979c6f382f973aab2222497c1262ca80f01ac6d9410bfb18c9dd93cd3e9f0",
+            "CPUF.INP": "b51aed14094376c97648cca271867f74ed1b6b2562070de086f113c2406243a8",
+            "CMET.DAT": "11d230147b9294c9db42ca255e8f2ad505ad6fedc8fba20975c752e5660881a7",
+            "CPUF.LST": "9e629069cd2bd16054cb8c5d1a9c7babc849eb77763cc1e0c5e74706366f5edc"
+          }
+        }
+      },
+      {
+        "name": "reviewed",
+        "release_kg": 199.00000296,
+        "restart_kg": 0,
+        "met_sha256": "6f72c6241b2dc6ff5ca78e6ef12f08e23022c16192570c2df1ba3278964b7f5b",
+        "restart_sha256": "4e9f5346516899f4df3c4fe264ac54e4823a5907c66874430027472dc9a79cdb",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "6f72c6241b2dc6ff5ca78e6ef12f08e23022c16192570c2df1ba3278964b7f5b",
+          "first/CMET.INP": "35b979c6f382f973aab2222497c1262ca80f01ac6d9410bfb18c9dd93cd3e9f0",
+          "first/cmet.lst": "ded764264c665f774e47fc9d8fd3f28203ae379f606e561513cabda5e3fc243c",
+          "first/CONT.DAT": "4e9f5346516899f4df3c4fe264ac54e4823a5907c66874430027472dc9a79cdb",
+          "first/CPUF.CON": "771aaeaa23402738b713c2d832d2d02367308e399aedde5a5af1dee9cd99c2d9",
+          "first/CPUF.INP": "b51aed14094376c97648cca271867f74ed1b6b2562070de086f113c2406243a8",
+          "first/CPUF.LST": "800414cabb9eed78a66d7dbf67ed261c68d1bedcf09010090c657a22dd3750b3",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "e66749103374de7be82f712d0dea1533d1f8e3c3675b37f2cd2a207c3d3fc9a3",
+          "first/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+          "first/SURF.DAT": "582b33045b68a292b7b3aca850f87b882873225b55d111e966544c724bbbfcd0",
+          "first/U72425.DAT": "d5069fcfb4c16d1941850e371bfabfef14cd06feeacb768debda56c32b47455c",
+          "first/U72520.DAT": "01cf5952ce3e9c733bfe55c7362177ef8fa8d8ed24f10d2bf9a4ec0d82eedde2",
+          "first/U72528.DAT": "94f44e542506fca24635a37a98cd7a9eaae132c14695f38d8239f35457ca088a",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "6f72c6241b2dc6ff5ca78e6ef12f08e23022c16192570c2df1ba3278964b7f5b",
+          "second/CONT.DAT": "4e9f5346516899f4df3c4fe264ac54e4823a5907c66874430027472dc9a79cdb",
+          "second/CPUF.CON": "c87f020f08a3649f8d321255462671cd32ce13c6cdb9c51afb3108bfdcbcbc2d",
+          "second/CPUF.INP": "a9d2fe1c1d1909e19753c780cd2c55ea2c87f374ba6cf4b1529ced98ef6b0d89",
+          "second/CPUF.LST": "614ce0116d19a0c47a973ea1948f172a83a1aaf287c6983c5cb0377a9e5eb14b",
+          "second/qarecd.dat": "e66749103374de7be82f712d0dea1533d1f8e3c3675b37f2cd2a207c3d3fc9a3",
+          "second/qavols.dat": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e"
+        },
+        "sky": {
+          "changed_icc": 38,
+          "missing_icc": 37,
+          "original_rows": 180
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 189,
+          "sha256": {
+            "SURF.DAT": "210c9bec80c1d73fb20e1b36f81eb729352cc3137739272e0f6299eff1bb5b50",
+            "CMET.INP": "35b979c6f382f973aab2222497c1262ca80f01ac6d9410bfb18c9dd93cd3e9f0",
+            "CPUF.INP": "b51aed14094376c97648cca271867f74ed1b6b2562070de086f113c2406243a8",
+            "CMET.DAT": "d92798e690b9ff702fbd1e84080bb61e3a03487760810558e55c865523694eac",
+            "CPUF.LST": "988888c4b27655bf1328093787782f7b1438b4e93f3dfac7b09c81fcc0d40be5"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "inputs": {
+      "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+      "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+      "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+      "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+      "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+      "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+      "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+      "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+      "USM00072734-data.txt.zip": "d3e948caccf5664842fb8a2dae305f5b660a8d0ee5773e30ad5070b4f7b640a6",
+      "717300-99999-1983.gz": "8cafc7f5881383981500a6562fc36d443c9ea878af8bda141d3fa64a7e744776"
+    },
+    "awrf": {
+      "1983-10-26T03:00:00Z": "f75ec69a06d1ff6dabc607c4a49e3724e9d78a00be6503f80d035413a8d23c3d",
+      "1983-10-26T04:00:00Z": "f21515a057e571ced3a687a420ee48909f32f0abe60ed7c8959915542b9d2a7a",
+      "1983-10-26T05:00:00Z": "d5a7987940060c64f0c426037d6181f26ae93b133c002d471f9b9b0822d4ce57",
+      "1983-10-26T06:00:00Z": "32393a109c666c5832eb2a6ecb3f22f0e3454dc78778af840ad2ca1f8b2d7ce5",
+      "1983-10-26T07:00:00Z": "1f41cd5a57f0714d337237149bd8130dcb0e3a82f310e543aaed32135986b27c",
+      "1983-10-26T08:00:00Z": "d3be6a31b1d263818e9e988e588089ac9490f0020d96975c898efe223429134b",
+      "1983-10-26T09:00:00Z": "ecc599c03dcfa9fbcf1b2464c21cc80360b6859942e2b2095c7dffa185644be6",
+      "1983-10-26T10:00:00Z": "40511da7c172dd103dc7e2a6be0c336ecd75b8716d78b8058b31c93b1cc75346",
+      "1983-10-26T11:00:00Z": "c5a0232c0048d4b64ed2127627ae2115ee6052e5c77b6f374811e8474d1556e2",
+      "1983-10-26T12:00:00Z": "0f8829eeffc638046fa1c1d9591b3656061820cf2d8530c6ddda4343de379d7f",
+      "1983-10-26T13:00:00Z": "569c2e94235d6ff8e8900b1c8e3fbdd27df334d7b3555aef9db3809233bc9afa",
+      "1983-10-26T14:00:00Z": "4215b66dab23cd131c38debf23e701b71db04b451855c5f1abdad6176a5d9299",
+      "1983-10-26T15:00:00Z": "6a2e63bf2c34b61fad12988bfed60c13c872e83f28a635f883cc6ae19b0c89f4",
+      "1983-10-26T16:00:00Z": "550decae3fd4d36ec9d8b87929673653a1580dc90f096ea2de49304c48d0404d",
+      "1983-10-26T17:00:00Z": "3b9eae4b74ab7cff8c67b251324b4c22da17dea2eff2a6255c860632fba3b503",
+      "1983-10-26T18:00:00Z": "f0b74c0df8ad30ac00b2b2a4b0828dca32e2309050492b416eaaff9ecb2ebfc8",
+      "1983-10-26T19:00:00Z": "0f12e854b515bdf2b1e0734930bb62694b237fa1d1c50300fe336e1b96fc3355",
+      "1983-10-26T20:00:00Z": "1f0b2050247f6daef96bbeedccbb019f52e5e083fea92baaaad674e87af567ae",
+      "1983-10-26T21:00:00Z": "530337e590615c295e63e0eff87aeac86f28aa31332dded983e93b3bf3e1e5d7",
+      "1983-10-26T22:00:00Z": "69e365620033684a4c1f134b7f5a189bf13b01ee1fd6813504072424ec5e3a94",
+      "1983-10-26T23:00:00Z": "3cd1b09f85883220ceac047379edce2dd49d0a25b7b163f9c93cf96d3eacf369",
+      "1983-10-27T00:00:00Z": "9f17569a2fe8c4ac703350e6f850d685322bff84508bf2e1307d40ce9e85ad3e",
+      "1983-10-27T01:00:00Z": "f56a72808c4b24db5f16c13404196cb4e74dc194b48252ee156ee896f736f028",
+      "1983-10-27T02:00:00Z": "24e9a8e9b940310d0abd4d2d09924854088ca6c77d9b08280a142aca06b4de45",
+      "1983-10-27T03:00:00Z": "6af78ac0f2a7c9513e395af7d31b2c948136369f42679bf35e3fa57879af7768",
+      "1983-10-27T04:00:00Z": "7c5193a7ce214fb93d59dc76bc816c1e47ffa92c3864191e455d6cac881d5526",
+      "1983-10-27T05:00:00Z": "2498d1ea273394f16e099c3eef2f5a280c20338118e42e93743ff2388220e3e0",
+      "1983-10-27T06:00:00Z": "08c8d5c808a946e5e03443dfe2fc2e7bf597774e2982d09534e73dd8f0e813aa",
+      "1983-10-27T07:00:00Z": "2556f03d9041bda593d98913bf00d143ab230204e2657eaa0b1ec31df31b0481",
+      "1983-10-27T08:00:00Z": "98e7d708684377c6c826013b40533c6408ca5ddf93a4393a862e42d8bdf8e595",
+      "1983-10-27T09:00:00Z": "bd6ac5d48ca58117b67aeee23c4eac7587b0c518ec5886f24f9cfa6871bc2063",
+      "1983-10-27T10:00:00Z": "cdb2633ba9c9d7fa1b2cc9c29cc25c8839ba77aea9ea801a76f78e1217bd0d86",
+      "1983-10-27T11:00:00Z": "77a1109c7ea8201143b9faf38ea3badf577a1dc4b6b16f96bda214edfd2aa87e",
+      "1983-10-27T12:00:00Z": "0811caed57651e5157f472e7a243fa906680ada2d3f03532347f338200ea05c8",
+      "1983-10-27T13:00:00Z": "28026d56883a03bdb4cbd7b6266cdd748d6e18f0caa96fda0eab771491359f9b",
+      "1983-10-27T14:00:00Z": "6df4d72b361c6d54df40ffd1ac216dbee3941f7ae4879a8eccafdb5c4a978b54",
+      "1983-10-27T15:00:00Z": "f92a5a0642c9ade03be0ae75f3dcf5e757016cbe5c1003ed4bb4d6cad9960fe4",
+      "1983-10-27T16:00:00Z": "18ee03ebe3824bfb4852fdb7387a302fae4fd46879bcbddac7492f8076d7adb4",
+      "1983-10-27T17:00:00Z": "f6db8065d61479cafd2f826dcb3960a9aea7d25f15e54feb452ea5c64e420663",
+      "1983-10-27T18:00:00Z": "464cc168487599f8736efb60ba0a66f7393cc77a30b79a476e41849cbed43cad",
+      "1983-10-27T19:00:00Z": "746fc011c1dd4e12671c74c77517d41b4dbb157ec92bf05a68ec81932b68ae38",
+      "1983-10-27T20:00:00Z": "2109618c4cf4cabafe9cfe7bd595713c7d07c3cb633577af1acfc365e11fed17",
+      "1983-10-27T21:00:00Z": "d05b1bbffa3417d246e93ef18f181f08355d81bd2fe368da21ce73b9bca4b7d5",
+      "1983-10-27T22:00:00Z": "5714bcab57406ebb25b62e595f74c37d7d3f1e483855999b9865d6b0b46438a3",
+      "1983-10-27T23:00:00Z": "2dc734bfd1470a8b7e3ac7a2f74942fc9f5c12122133fa6580ec4fdf92bdf313",
+      "1983-10-28T00:00:00Z": "5a412e8ae4eec599eb23fb1abebc51414d12367c1395b6e81c9309b07b85d721",
+      "1983-10-28T01:00:00Z": "dc8e777139b75f6f6be0f570edef5089cc95ce936912bd28ed6315aae3aac10c",
+      "1983-10-28T02:00:00Z": "a6deefed4f536faaf0eba1fe14d4fbb46bb3f33f6372c487bee763b42d41f85f",
+      "1983-10-28T03:00:00Z": "fa82d6a7ec8d7e6a9ca5c07f178b0b9f2544cc07e277289264dda4d4b25f1325"
+    },
+    "levels": [
+      11,
+      13,
+      10,
+      11,
+      17,
+      22,
+      11,
+      13,
+      13,
+      14,
+      17,
+      12,
+      19,
+      12,
+      13,
+      16,
+      18,
+      12,
+      15,
+      14,
+      13,
+      16,
+      14,
+      12,
+      21,
+      11,
+      14
+    ],
+    "release": 5,
+    "starts": "1983-10-26T03:45:00Z",
+    "end": "1983-10-28T03:00:00Z",
+    "nominal_kg": 180,
+    "observations": "ff222e191c7ff5438f245ccfae649984cdc8776645c90754bd1e096b0973c4f9",
+    "policy": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+    "sites": {
+      "10": [
+        -73.8,
+        44.9
+      ],
+      "102": [
+        -71.43,
+        41.73
+      ],
+      "104": [
+        -71.17,
+        42.7
+      ],
+      "106": [
+        -71.3,
+        44.27
+      ],
+      "107": [
+        -71.18,
+        44.4
+      ],
+      "108": [
+        -72.2,
+        44.93
+      ],
+      "2": [
+        -72.37,
+        41.1
+      ],
+      "4": [
+        -72.3,
+        41.95
+      ],
+      "404": [
+        -79.15,
+        40.43
+      ],
+      "406": [
+        -79.53,
+        40.82
+      ],
+      "408": [
+        -79.43,
+        41.2
+      ],
+      "412": [
+        -80.18,
+        42.08
+      ],
+      "454": [
+        -81.15,
+        42.67
+      ],
+      "502": [
+        -78.25,
+        40.2
+      ],
+      "504": [
+        -78.23,
+        40.67
+      ],
+      "506": [
+        -78.48,
+        41.3
+      ],
+      "508": [
+        -78.63,
+        41.8
+      ],
+      "510": [
+        -78.8,
+        42.25
+      ],
+      "52": [
+        -74.0,
+        45.98
+      ],
+      "554": [
+        -79.92,
+        43.52
+      ],
+      "556": [
+        -80.75,
+        43.98
+      ],
+      "602": [
+        -76.75,
+        39.92
+      ],
+      "606": [
+        -76.92,
+        41.25
+      ],
+      "608": [
+        -77.57,
+        41.98
+      ],
+      "610": [
+        -77.57,
+        42.42
+      ],
+      "614": [
+        -78.18,
+        43.03
+      ],
+      "652": [
+        -78.67,
+        43.92
+      ],
+      "653": [
+        -78.37,
+        44.23
+      ],
+      "654": [
+        -79.53,
+        44.62
+      ],
+      "702": [
+        -75.93,
+        40.37
+      ],
+      "703": [
+        -74.67,
+        40.78
+      ],
+      "704": [
+        -75.9,
+        41.02
+      ],
+      "706": [
+        -75.87,
+        41.83
+      ],
+      "708": [
+        -76.45,
+        42.45
+      ],
+      "710": [
+        -76.83,
+        43.07
+      ],
+      "752": [
+        -77.22,
+        43.98
+      ],
+      "753": [
+        -77.15,
+        44.68
+      ],
+      "754": [
+        -77.78,
+        44.28
+      ],
+      "756": [
+        -78.72,
+        44.93
+      ],
+      "802": [
+        -74.7,
+        39.93
+      ],
+      "803": [
+        -74.8,
+        40.45
+      ],
+      "804": [
+        -74.6,
+        40.9
+      ],
+      "805": [
+        -74.67,
+        41.3
+      ],
+      "806": [
+        -74.8,
+        41.63
+      ],
+      "807": [
+        -74.97,
+        42.08
+      ],
+      "808": [
+        -75.07,
+        42.47
+      ],
+      "809": [
+        -75.12,
+        42.92
+      ],
+      "810": [
+        -75.4,
+        43.23
+      ],
+      "811": [
+        -75.52,
+        43.58
+      ],
+      "852": [
+        -76.03,
+        44.48
+      ],
+      "902": [
+        -73.52,
+        40.67
+      ],
+      "904": [
+        -73.8,
+        41.27
+      ],
+      "908": [
+        -74.2,
+        43.05
+      ],
+      "910": [
+        -74.1,
+        43.97
+      ],
+      "912": [
+        -75.0,
+        44.8
+      ],
+      "952": [
+        -75.52,
+        45.55
+      ]
+    },
+    "upper": [
+      "72734",
+      "72520",
+      "72528"
+    ],
+    "surface": [
+      "717300-99999",
+      "724210-93814",
+      "724280-14821",
+      "725200-94823",
+      "725280-14733"
+    ],
+    "hours": 48,
+    "runs": [
+      {
+        "name": "grid",
+        "release_kg": 179.9999928,
+        "restart_kg": 0,
+        "met_sha256": "48dfc3c2123727bb3e45e4067fb2c0f64fcf41a062933d5dafc07033490906b9",
+        "restart_sha256": "9d588d2dd81033ea3797487930978aeca459caa3520ac93c992035238eb5b33d",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "48dfc3c2123727bb3e45e4067fb2c0f64fcf41a062933d5dafc07033490906b9",
+          "first/CMET.INP": "3ed64348f871f8acf281a741531a851ee64f9ee16a9fe095a2326bbad3d0d8c9",
+          "first/cmet.lst": "746d157cff418f5fb3df7dbdb45323a887aaee719d2e85babc1147776549cb53",
+          "first/CONT.DAT": "9d588d2dd81033ea3797487930978aeca459caa3520ac93c992035238eb5b33d",
+          "first/CPUF.CON": "6fe4cc3e103415ee3399027a4cb69c2ae20d459bbbd86712c14db73a50c9c9fe",
+          "first/CPUF.INP": "d36893d4ee64927d4a47d3c71f19290e427cc42e8766212efe2de96a1238debb",
+          "first/CPUF.LST": "8da2e57b0b31df04e412e081ae25e3d31c80aaec1f172a6216542f6b3741cc87",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+          "first/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+          "first/SURF.DAT": "56381041929f31dbafa9c94190f67f58ba487392bed54f7a7bbc5db41c14f528",
+          "first/U72520.DAT": "a7c343f3beb4f11c1394f37f41170b89581d01241bf8c77fa28d4aaa36200433",
+          "first/U72528.DAT": "5c01ef92543f7c4be28941292dedd9ad7e482ee107e909133ac7b22e4d916525",
+          "first/U72734.DAT": "9187665f628b7372726b6793f7fdb2c9b377ca3d7c1f19779ba418d2d5568bea",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "48dfc3c2123727bb3e45e4067fb2c0f64fcf41a062933d5dafc07033490906b9",
+          "second/CONT.DAT": "9d588d2dd81033ea3797487930978aeca459caa3520ac93c992035238eb5b33d",
+          "second/CPUF.CON": "dee4a902da3276e5dc3b65a3c26c884ea9c9f8a79a1390810774f7ce6c1e53cc",
+          "second/CPUF.INP": "a68144c5c0e73a4da0ba7e839f56a2c6cbe3c2995c7ecbfee8cf2c90be69e4ef",
+          "second/CPUF.LST": "25dfb8c159a6a36372dfa628e6c8954731387d781c7b2dfc3961a263466a752c",
+          "second/qarecd.dat": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+          "second/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2"
+        },
+        "sky": {
+          "changed_icc": 76,
+          "missing_icc": 47,
+          "original_rows": 235
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 100,
+          "sha256": {
+            "SURF.DAT": "48be9141abe57710fb679bab6725e546facc92d16fca5e744db3cbb72ee63662",
+            "CMET.INP": "3ed64348f871f8acf281a741531a851ee64f9ee16a9fe095a2326bbad3d0d8c9",
+            "CPUF.INP": "d36893d4ee64927d4a47d3c71f19290e427cc42e8766212efe2de96a1238debb",
+            "CMET.DAT": "32b17c40200a10b8916030e54b16b8da3db53d71b04010ed38e2eabf4e1ce036",
+            "CPUF.LST": "ef1cb737c1fdf9cf67be2a186eee5e0d25c45c994f23d2e380ceb22ec3fd27d3"
+          }
+        }
+      },
+      {
+        "name": "blend",
+        "release_kg": 179.9999928,
+        "restart_kg": 0,
+        "met_sha256": "1790d33ec6a538990e7565a65bf6a7e6b808f3abf099e0937097eaeddbe9d66a",
+        "restart_sha256": "b2b3fb78b6643b7d0589038600872206a1bfc8cc4778816ae0d94257b85f4196",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "1790d33ec6a538990e7565a65bf6a7e6b808f3abf099e0937097eaeddbe9d66a",
+          "first/CMET.INP": "3ed64348f871f8acf281a741531a851ee64f9ee16a9fe095a2326bbad3d0d8c9",
+          "first/cmet.lst": "6302dbf09c02c17c98b078cc831124a8a39e9f542132304993554a61d7a83503",
+          "first/CONT.DAT": "b2b3fb78b6643b7d0589038600872206a1bfc8cc4778816ae0d94257b85f4196",
+          "first/CPUF.CON": "d44b44f89df1f34a50a4717abd68719b88482a1ad274331b00c3b1723b63affe",
+          "first/CPUF.INP": "d36893d4ee64927d4a47d3c71f19290e427cc42e8766212efe2de96a1238debb",
+          "first/CPUF.LST": "d9b447494d3ea93b32e8c6ddca69b3893e765c335046d65b009db8a2d33b2e12",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+          "first/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+          "first/SURF.DAT": "4b8275cb29c5b94232acf746e032285bcf5ccba69a9eabdeb330afe66bda025f",
+          "first/U72520.DAT": "a7c343f3beb4f11c1394f37f41170b89581d01241bf8c77fa28d4aaa36200433",
+          "first/U72528.DAT": "5c01ef92543f7c4be28941292dedd9ad7e482ee107e909133ac7b22e4d916525",
+          "first/U72734.DAT": "9187665f628b7372726b6793f7fdb2c9b377ca3d7c1f19779ba418d2d5568bea",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "1790d33ec6a538990e7565a65bf6a7e6b808f3abf099e0937097eaeddbe9d66a",
+          "second/CONT.DAT": "b2b3fb78b6643b7d0589038600872206a1bfc8cc4778816ae0d94257b85f4196",
+          "second/CPUF.CON": "ae494a4948527b0489ad6a5e2457fe4e658c0751c4003005a0d52784c8248a2a",
+          "second/CPUF.INP": "a68144c5c0e73a4da0ba7e839f56a2c6cbe3c2995c7ecbfee8cf2c90be69e4ef",
+          "second/CPUF.LST": "7573fcd60c2831c71d37af2b04c1e19a6563c9ec03eee82bb5fc8194215b6189",
+          "second/qarecd.dat": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+          "second/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2"
+        },
+        "sky": {
+          "changed_icc": 76,
+          "missing_icc": 47,
+          "original_rows": 235
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 100,
+          "sha256": {
+            "SURF.DAT": "eb01d61416b6003af86778d95ba36b32b047078f4d98f3aa9adfaf8b64750a08",
+            "CMET.INP": "3ed64348f871f8acf281a741531a851ee64f9ee16a9fe095a2326bbad3d0d8c9",
+            "CPUF.INP": "d36893d4ee64927d4a47d3c71f19290e427cc42e8766212efe2de96a1238debb",
+            "CMET.DAT": "380e9974ea02bd3608e56e4d8a63b7730557f1fbdc59ba29cdbbe0e23756c367",
+            "CPUF.LST": "c87fffa87eee8213506f2469ba5b905e86636fbe1229ac7fb2dca85d5f22446e"
+          }
+        }
+      },
+      {
+        "name": "reviewed",
+        "release_kg": 179.9999928,
+        "restart_kg": 0,
+        "met_sha256": "6d51804f33e0a9c78bf8ced2d25a54e822477b1bcca16c1ac0789b604cc79319",
+        "restart_sha256": "9f5e92ec5dc99185b46f26eda9a0d391f93e0d8faec9d4f7435f52110a009b2a",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "6d51804f33e0a9c78bf8ced2d25a54e822477b1bcca16c1ac0789b604cc79319",
+          "first/CMET.INP": "3ed64348f871f8acf281a741531a851ee64f9ee16a9fe095a2326bbad3d0d8c9",
+          "first/cmet.lst": "9f8d12b7fb3558ee37b7dfa2cf39f5f5b801cae08207cde5a406e4187546cadb",
+          "first/CONT.DAT": "9f5e92ec5dc99185b46f26eda9a0d391f93e0d8faec9d4f7435f52110a009b2a",
+          "first/CPUF.CON": "727690be795ed6dbec37b04535197fd7b5783d4eb8aafc0c36704349c8b9bdc7",
+          "first/CPUF.INP": "d36893d4ee64927d4a47d3c71f19290e427cc42e8766212efe2de96a1238debb",
+          "first/CPUF.LST": "8a891f7b79f928d3f5e53474af6a5210085ff66c0b44def1a4ff75a7ee2b1876",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+          "first/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+          "first/SURF.DAT": "08bc15570481fb58b9c8c79cfb8b8ef80b50f25242017fcc430a578e027d9ee7",
+          "first/U72520.DAT": "a7c343f3beb4f11c1394f37f41170b89581d01241bf8c77fa28d4aaa36200433",
+          "first/U72528.DAT": "5c01ef92543f7c4be28941292dedd9ad7e482ee107e909133ac7b22e4d916525",
+          "first/U72734.DAT": "9187665f628b7372726b6793f7fdb2c9b377ca3d7c1f19779ba418d2d5568bea",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "6d51804f33e0a9c78bf8ced2d25a54e822477b1bcca16c1ac0789b604cc79319",
+          "second/CONT.DAT": "9f5e92ec5dc99185b46f26eda9a0d391f93e0d8faec9d4f7435f52110a009b2a",
+          "second/CPUF.CON": "a988ea7a72fc1988b1af4bafac1a9ed582c4ae33e8f2a85a5568e95c9dce234e",
+          "second/CPUF.INP": "a68144c5c0e73a4da0ba7e839f56a2c6cbe3c2995c7ecbfee8cf2c90be69e4ef",
+          "second/CPUF.LST": "12b5569c3eec31fd0a065750c7923074baa8f154f0e9fb1e63624cc994f7cfe0",
+          "second/qarecd.dat": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+          "second/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2"
+        },
+        "sky": {
+          "changed_icc": 76,
+          "missing_icc": 47,
+          "original_rows": 235
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 100,
+          "sha256": {
+            "SURF.DAT": "c3b90cb9a5239074cec9d5f37bc249db04ebc1259eac274ec210ee3d4fa71ed6",
+            "CMET.INP": "3ed64348f871f8acf281a741531a851ee64f9ee16a9fe095a2326bbad3d0d8c9",
+            "CPUF.INP": "d36893d4ee64927d4a47d3c71f19290e427cc42e8766212efe2de96a1238debb",
+            "CMET.DAT": "1d331991598c6de72971534bc1ceedd229a64d079a7e41c688fc204f49ae94df",
+            "CPUF.LST": "2354bca20c4438afaf374153edcf161519a31faa38b9959c1cee4d3383a6c53a"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "inputs": {
+      "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+      "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+      "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+      "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+      "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+      "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+      "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+      "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+      "USM00072734-data.txt.zip": "d3e948caccf5664842fb8a2dae305f5b660a8d0ee5773e30ad5070b4f7b640a6",
+      "717300-99999-1983.gz": "8cafc7f5881383981500a6562fc36d443c9ea878af8bda141d3fa64a7e744776"
+    },
+    "awrf": {
+      "1983-10-29T06:00:00Z": "8b021e0ec893533899a4be7181263218f923b47fe271879de23a37266f98db63",
+      "1983-10-29T07:00:00Z": "2d3b190ee74f0d00122d385df69600a187a6ec2a4ff0a1195b9d916003115f4f",
+      "1983-10-29T08:00:00Z": "a2d8643d7d2b55e2a03ee30a36fba5deaab3ac3faa2086241b092ffc9dc8d22a",
+      "1983-10-29T09:00:00Z": "fccccb23786badfcb53491a1e4d6c898120a081bcfbf2c3a04eba73551e4ba60",
+      "1983-10-29T10:00:00Z": "27e3a841bd9f5a8d798726e8a48f34f2aa5299c548c55cf1719e5ab2d3bed99a",
+      "1983-10-29T11:00:00Z": "c91236c8eaf5f80ccc27b0ad5be397b7c0a47324611c6f102b6a4572d91bb485",
+      "1983-10-29T12:00:00Z": "ebe5863cfc3361499bedf44e10dba80cb851b332fb2beca296ef570d087bc9e3",
+      "1983-10-29T13:00:00Z": "7d8345be0f3b77f50f14139dde008eb22b4f94f25dc018919b4f1bd984f571c4",
+      "1983-10-29T14:00:00Z": "8c692885793a21f9ae71618d237882c99feb2c89f2f039a469f37624fe78c7e5",
+      "1983-10-29T15:00:00Z": "6a95f64fe33f5a7ee6245c91592719bf585f3d5e61091a175180c6062959604e",
+      "1983-10-29T16:00:00Z": "3be1054ec9239a30141aea9256265d6dc6614c96a4c2d79be3a4973849cf816f",
+      "1983-10-29T17:00:00Z": "8d94346430729c0374a7e1ae5d23af7579ec44232e5a3d0d6d4b3b79918a8e27",
+      "1983-10-29T18:00:00Z": "0138c58e845d34b278c1d76b9cdf5cfbc3efabdf4798403602b3c71044d542c4",
+      "1983-10-29T19:00:00Z": "9cfb4ffa6b2dfafc3cbf78690df078ac79934d6bd633b706438d75af720ab120",
+      "1983-10-29T20:00:00Z": "ccc53c30dc6a988cef985b20a3f66c186ccb28df566780be7b38c087bf1dd1be",
+      "1983-10-29T21:00:00Z": "c0f4ad79a4766aac6d2534144d168933663d638c8723fdac3889ecb9d89d46ef",
+      "1983-10-29T22:00:00Z": "349a6f86872a8739ce509c3a695699fad504eb0c9c554ff7ea046a452c3da480",
+      "1983-10-29T23:00:00Z": "49780832a8e365050b8662f0c4fec003c236aea7904b78e46394d411e65956af",
+      "1983-10-30T00:00:00Z": "ff8530b261c9a8b6e9952ae9afa650af0b85e825e944f3f46b698a72c4d5f7a8",
+      "1983-10-30T01:00:00Z": "fbae401d233b7e729f38ad246ee5b5a94ef562727ce45696cb52b535a9f93ea7",
+      "1983-10-30T02:00:00Z": "ac0a959aa0c000bc19f489f6db1d008c23716aba5fdfced77dedf710633ced7b",
+      "1983-10-30T03:00:00Z": "4714b478ea56fb5c7e1cb9faea48effd52bf9c317b4a50e744e7431b77484264",
+      "1983-10-30T04:00:00Z": "ef2ecef08514b2b8e3ce641c47672ae84e331d0a86e0e85e43bd861eae3cccb0",
+      "1983-10-30T05:00:00Z": "4452283e74e3fb7cd8a351a1f9c0167844d621374d3fc56e6e8fc315a9e91cc1",
+      "1983-10-30T06:00:00Z": "58aeb58350a3a70c2dcf88db31db3a1a710e37e224a5985b0450bc9914135b82",
+      "1983-10-30T07:00:00Z": "93e1864beaaf2f2788abc80b0a7c7309b7542fe4b335d3522db8e24e62361365",
+      "1983-10-30T08:00:00Z": "63ef630698ddbeb956a7d86d565e691b22a7799ee6dafcbeff622c73cd376e44",
+      "1983-10-30T09:00:00Z": "1d0ade846e675705cb9b07819ab6af1c3cca3833cd964b9f804ac42cdc7dd135",
+      "1983-10-30T10:00:00Z": "1bc421ce9295ab213ac71de18aac0064119706264f726b65122d5643c5b199cf",
+      "1983-10-30T11:00:00Z": "1f426b3da9621a4e9e6aeaab9648cb0ea5e3de837ee18cdb6b5f330cdd575d61",
+      "1983-10-30T12:00:00Z": "c56305043f390fa0996a0da72d1265bce50cc44bc1df878cb93bdedcae3c9685",
+      "1983-10-30T13:00:00Z": "7a867f1281d91950905c9cfdd008e967d7ca2694bf7e932277eba2c178705a06",
+      "1983-10-30T14:00:00Z": "18adbd0131bfc214a74f01ee66092acfea0ae5f2faa7c471d716c2ea3349ec99",
+      "1983-10-30T15:00:00Z": "6d091715c900a0074f3dba4608e8f57adaf2049737bb76681ce73d3a826d3cd0",
+      "1983-10-30T16:00:00Z": "d0df36aab0776906bba6cd287df46252748ce7fd6fbb61292948e55081eb3be6",
+      "1983-10-30T17:00:00Z": "207d1fc98c08c73315839f960f483dffc6c8515553c63c2b59783712b7b7fe9c",
+      "1983-10-30T18:00:00Z": "d4e5ed5f83ff2c9483f7e019663241fe74788f6b14db83bf1cc15e3de0a26198",
+      "1983-10-30T19:00:00Z": "3bba7e5880b4ab779fe57aaf7d183f9095495562118c9e56d0395749b190bbe8",
+      "1983-10-30T20:00:00Z": "b22ef8545189038a12fc8b675fc0cd11fc1d3f89239e477435715a98e800b512",
+      "1983-10-30T21:00:00Z": "3d750737c3ef0ffcfe236795ee237e7258d6beba1bd850f139dea1cb448e5c74",
+      "1983-10-30T22:00:00Z": "3aafafad71d5f9aee232c5274d56e0b7bf320fc505c17f2c071a1d58eb7e69a0",
+      "1983-10-30T23:00:00Z": "0aff410ab4b6a2c06fd9144aba1a46676017de374c8b6c99bbb1b96a288e2406",
+      "1983-10-31T00:00:00Z": "2e64b0a38e66929b2922960ead9a15b81a9663d433f0b84f07a8d4e8c739270c",
+      "1983-10-31T01:00:00Z": "32e9ab1847a0cc1af112f72a59550012685958a6adf7705b0c1dc587a223c7cc",
+      "1983-10-31T02:00:00Z": "a4a3a09b5c999a47e05b4860f71168f5449db94ffe46ecab193f690d3f36ec26",
+      "1983-10-31T03:00:00Z": "65c061a35854b465b72cc698bee7f4e541f48ce84e7c656c75e09db73ea8ce85",
+      "1983-10-31T04:00:00Z": "e123ef679da71c937c8ebe476c76ef1b185671d2247a8881baeb05094ce10d73",
+      "1983-10-31T05:00:00Z": "3675aef3156221d6be735c099ea24ded80a7d23d3f52dc865b6fe0152f01b5f7",
+      "1983-10-31T06:00:00Z": "9261ef6f7c265801194601869c8381f6817917a62d712ac2e5b10bc38dd7dc5c"
+    },
+    "levels": [
+      11,
+      13,
+      13,
+      16,
+      18,
+      23,
+      17,
+      17,
+      12,
+      16,
+      18,
+      12,
+      16,
+      14,
+      16,
+      14,
+      24,
+      15,
+      21,
+      11,
+      14,
+      11,
+      11,
+      14,
+      15,
+      17,
+      9
+    ],
+    "release": 7,
+    "starts": "1983-10-29T06:00:00Z",
+    "end": "1983-10-31T06:00:00Z",
+    "nominal_kg": 183,
+    "observations": "41f6ec2e1c0624a59997226f1cd351edba47c200eb6e65f6bbf683d1a6170625",
+    "policy": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+    "sites": {
+      "102": [
+        -71.43,
+        41.73
+      ],
+      "104": [
+        -71.17,
+        42.7
+      ],
+      "106": [
+        -71.3,
+        44.27
+      ],
+      "107": [
+        -71.18,
+        44.4
+      ],
+      "108": [
+        -72.2,
+        44.93
+      ],
+      "2": [
+        -72.37,
+        41.1
+      ],
+      "306": [
+        -80.63,
+        40.38
+      ],
+      "308": [
+        -80.75,
+        40.77
+      ],
+      "310": [
+        -81.43,
+        40.92
+      ],
+      "312": [
+        -81.15,
+        41.3
+      ],
+      "314": [
+        -81.87,
+        41.42
+      ],
+      "318": [
+        -82.62,
+        41.27
+      ],
+      "320": [
+        -83.12,
+        41.33
+      ],
+      "4": [
+        -72.3,
+        41.95
+      ],
+      "404": [
+        -79.15,
+        40.43
+      ],
+      "412": [
+        -80.18,
+        42.08
+      ],
+      "454": [
+        -81.15,
+        42.67
+      ],
+      "456": [
+        -82.35,
+        42.7
+      ],
+      "502": [
+        -78.25,
+        40.2
+      ],
+      "504": [
+        -78.23,
+        40.67
+      ],
+      "506": [
+        -78.48,
+        41.3
+      ],
+      "508": [
+        -78.63,
+        41.8
+      ],
+      "510": [
+        -78.8,
+        42.25
+      ],
+      "52": [
+        -74.0,
+        45.98
+      ],
+      "552": [
+        -79.4,
+        43.18
+      ],
+      "554": [
+        -79.92,
+        43.52
+      ],
+      "556": [
+        -80.75,
+        43.98
+      ],
+      "602": [
+        -76.75,
+        39.92
+      ],
+      "606": [
+        -76.92,
+        41.25
+      ],
+      "608": [
+        -77.57,
+        41.98
+      ],
+      "614": [
+        -78.18,
+        43.03
+      ],
+      "652": [
+        -78.67,
+        43.92
+      ],
+      "653": [
+        -78.37,
+        44.23
+      ],
+      "654": [
+        -79.53,
+        44.62
+      ],
+      "702": [
+        -75.93,
+        40.37
+      ],
+      "703": [
+        -74.67,
+        40.78
+      ],
+      "704": [
+        -75.9,
+        41.02
+      ],
+      "706": [
+        -75.87,
+        41.83
+      ],
+      "708": [
+        -76.45,
+        42.45
+      ],
+      "710": [
+        -76.83,
+        43.07
+      ],
+      "753": [
+        -77.15,
+        44.68
+      ],
+      "754": [
+        -77.78,
+        44.28
+      ],
+      "802": [
+        -74.7,
+        39.93
+      ],
+      "803": [
+        -74.8,
+        40.45
+      ],
+      "804": [
+        -74.6,
+        40.9
+      ],
+      "805": [
+        -74.67,
+        41.3
+      ],
+      "806": [
+        -74.8,
+        41.63
+      ],
+      "807": [
+        -74.97,
+        42.08
+      ],
+      "808": [
+        -75.07,
+        42.47
+      ],
+      "810": [
+        -75.4,
+        43.23
+      ],
+      "852": [
+        -76.03,
+        44.48
+      ],
+      "902": [
+        -73.52,
+        40.67
+      ],
+      "904": [
+        -73.8,
+        41.27
+      ],
+      "908": [
+        -74.2,
+        43.05
+      ],
+      "910": [
+        -74.1,
+        43.97
+      ],
+      "912": [
+        -75.0,
+        44.8
+      ],
+      "952": [
+        -75.52,
+        45.55
+      ]
+    },
+    "upper": [
+      "72734",
+      "72520",
+      "72528"
+    ],
+    "surface": [
+      "717300-99999",
+      "724210-93814",
+      "724280-14821",
+      "725200-94823",
+      "725280-14733"
+    ],
+    "hours": 48,
+    "runs": [
+      {
+        "name": "grid",
+        "release_kg": 183.00000275999997,
+        "restart_kg": 0,
+        "met_sha256": "d114031a6f0a2102c2ad3eaaec4d9a52c431bcd8e9e0cdc5d936b97fe38e22d7",
+        "restart_sha256": "0a995823d6aa4d0ace2f14d076f9afb67aa51dca94098ebcd8fa3c587d0f874c",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "d114031a6f0a2102c2ad3eaaec4d9a52c431bcd8e9e0cdc5d936b97fe38e22d7",
+          "first/CMET.INP": "c5915a6b188d9b1cae43bd9d62d6947c6e42eb2da789f0600e4c89539fcc980c",
+          "first/cmet.lst": "71f9332c85c4d451e660dd8dee01d68bbe50d4d06c91c593cd6e7c4387f812ae",
+          "first/CONT.DAT": "0a995823d6aa4d0ace2f14d076f9afb67aa51dca94098ebcd8fa3c587d0f874c",
+          "first/CPUF.CON": "b9c18d9e8a3421ef91d581dfe315485c63d17cc5149b0aff81f5fa569c4fad5e",
+          "first/CPUF.INP": "441093f216d236edb0cb177ea2986d30ece32dbc22d628500f91a42f5ec642dd",
+          "first/CPUF.LST": "8b1fab8ec9615501c02babf0ab452c0da8eb28fb48ff64d78485355cbd35fd46",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "ccf446371702e40b0a5a119bb69723ae160e849f51786e99d3f680029056ee6b",
+          "first/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+          "first/SURF.DAT": "2e401021725c689a641d4454b175e36176490dd1abaa0cdf54abe993b78606f6",
+          "first/U72520.DAT": "1a3d3f7b504fe9cb91996d19773fecd3f8a26ac415232d2dd53cdf5583fc787f",
+          "first/U72528.DAT": "173be4f28164b124d8b31e2a902fb39882aa843fd1368ed88e68966bd99736f9",
+          "first/U72734.DAT": "46006b4d3dbcd5e7ea3b511be144bc55c6b41012da94d0d1b42d1907ca92351d",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "d114031a6f0a2102c2ad3eaaec4d9a52c431bcd8e9e0cdc5d936b97fe38e22d7",
+          "second/CONT.DAT": "0a995823d6aa4d0ace2f14d076f9afb67aa51dca94098ebcd8fa3c587d0f874c",
+          "second/CPUF.CON": "a39c995e37911805e76dee36a0abc70274a4245c018bd8bc09b543f5f8daf815",
+          "second/CPUF.INP": "c5876946b92e4bd6d54a990a54473ea27a303527871915293dcddbd0f3af6c3c",
+          "second/CPUF.LST": "3e93fd58af7e2de7fc41e3a01a6c9dd72391574405230be69515f7f3fad6be3f",
+          "second/qarecd.dat": "ccf446371702e40b0a5a119bb69723ae160e849f51786e99d3f680029056ee6b",
+          "second/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2"
+        },
+        "sky": {
+          "changed_icc": 115,
+          "missing_icc": 52,
+          "original_rows": 250
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 231,
+          "sha256": {
+            "SURF.DAT": "989def43e865fb8ebf46546e4c782a6160643fbf923af11a4430cb2a8402f917",
+            "CMET.INP": "c5915a6b188d9b1cae43bd9d62d6947c6e42eb2da789f0600e4c89539fcc980c",
+            "CPUF.INP": "441093f216d236edb0cb177ea2986d30ece32dbc22d628500f91a42f5ec642dd",
+            "CMET.DAT": "bdec8925e6b97d5b12571719ff20350d7c59d0581d722ccceae7574910438ff1",
+            "CPUF.LST": "35af3e532ad41f4d87a9a1f3b4a7ffa5e1e58233dce96bed38fcdb86671d73de"
+          }
+        }
+      },
+      {
+        "name": "blend",
+        "release_kg": 183.00000275999997,
+        "restart_kg": 0,
+        "met_sha256": "e91251fe77e0f48ab2f27b19c1344efbf877aefd13c85839c8b17f0ab42bff47",
+        "restart_sha256": "b5853115dadcdfb1d1aef1c8c796bb7e3494bcfd35a322981bb6144786517ebf",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "e91251fe77e0f48ab2f27b19c1344efbf877aefd13c85839c8b17f0ab42bff47",
+          "first/CMET.INP": "c5915a6b188d9b1cae43bd9d62d6947c6e42eb2da789f0600e4c89539fcc980c",
+          "first/cmet.lst": "74cd4448a76adf19d9540555c426eda59fe6052b6f823570eb730f821478f669",
+          "first/CONT.DAT": "b5853115dadcdfb1d1aef1c8c796bb7e3494bcfd35a322981bb6144786517ebf",
+          "first/CPUF.CON": "9760e9334524ba057df061d70705526978b182564c12cb28b1c94c9c6d925f92",
+          "first/CPUF.INP": "441093f216d236edb0cb177ea2986d30ece32dbc22d628500f91a42f5ec642dd",
+          "first/CPUF.LST": "81b82badb2ab9f92c8531df220a871fd5a57c19af674c9f7d8b036f97edb040c",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "ccf446371702e40b0a5a119bb69723ae160e849f51786e99d3f680029056ee6b",
+          "first/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+          "first/SURF.DAT": "497b70faa91a8cb32c5ea0a1dc76035a382488f8772a495c091fa8718d4eb68e",
+          "first/U72520.DAT": "1a3d3f7b504fe9cb91996d19773fecd3f8a26ac415232d2dd53cdf5583fc787f",
+          "first/U72528.DAT": "173be4f28164b124d8b31e2a902fb39882aa843fd1368ed88e68966bd99736f9",
+          "first/U72734.DAT": "46006b4d3dbcd5e7ea3b511be144bc55c6b41012da94d0d1b42d1907ca92351d",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "e91251fe77e0f48ab2f27b19c1344efbf877aefd13c85839c8b17f0ab42bff47",
+          "second/CONT.DAT": "b5853115dadcdfb1d1aef1c8c796bb7e3494bcfd35a322981bb6144786517ebf",
+          "second/CPUF.CON": "a53988e9ffd95b3f23a14d9de1a2e51e1a1b4a6f85ead2e70ba48996edb817c1",
+          "second/CPUF.INP": "c5876946b92e4bd6d54a990a54473ea27a303527871915293dcddbd0f3af6c3c",
+          "second/CPUF.LST": "50d9bd70ef685127f9c0ef27afb3225954dffb35c73e4dfd09fdc9e4d32c64d7",
+          "second/qarecd.dat": "ccf446371702e40b0a5a119bb69723ae160e849f51786e99d3f680029056ee6b",
+          "second/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2"
+        },
+        "sky": {
+          "changed_icc": 115,
+          "missing_icc": 52,
+          "original_rows": 250
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 231,
+          "sha256": {
+            "SURF.DAT": "3f41293339fb39d83cccb1c4965393eb9ab1033aea729022dbdd67a2f6198394",
+            "CMET.INP": "c5915a6b188d9b1cae43bd9d62d6947c6e42eb2da789f0600e4c89539fcc980c",
+            "CPUF.INP": "441093f216d236edb0cb177ea2986d30ece32dbc22d628500f91a42f5ec642dd",
+            "CMET.DAT": "e7ab58c19d26ccb9487c957b6c20958fafb9deb37e1a6dfc9bccc28b080761dc",
+            "CPUF.LST": "0ca823a1024b5b556acf34dc64c8fe8b679747fb970005908e448bdae6a4492a"
+          }
+        }
+      },
+      {
+        "name": "reviewed",
+        "release_kg": 183.00000275999997,
+        "restart_kg": 0,
+        "met_sha256": "27bbf5cef178e6a15e76ecbbf2961c36789e6b8a8178cdd621fd95ec66361bae",
+        "restart_sha256": "4a6ace842925e487e66bba80ddfa5dab551cdc4f7099e3311949d887ae173e24",
+        "sha256": {
+          "first/calmet.exe": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+          "first/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "first/cmet.dat": "27bbf5cef178e6a15e76ecbbf2961c36789e6b8a8178cdd621fd95ec66361bae",
+          "first/CMET.INP": "c5915a6b188d9b1cae43bd9d62d6947c6e42eb2da789f0600e4c89539fcc980c",
+          "first/cmet.lst": "a756c715142d2ab36d4ff3a941619f067cfefc09d698882b51f1ba15b7af7f57",
+          "first/CONT.DAT": "4a6ace842925e487e66bba80ddfa5dab551cdc4f7099e3311949d887ae173e24",
+          "first/CPUF.CON": "108bf70973a01bfbe6bb44a53f74702df6ed7f67ea1b7642d19cff32c24f7324",
+          "first/CPUF.INP": "441093f216d236edb0cb177ea2986d30ece32dbc22d628500f91a42f5ec642dd",
+          "first/CPUF.LST": "bdda83c669fd25ed16b5215f0fa076e8cb1e836654f473d7305c8950f388732d",
+          "first/GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+          "first/qarecd.dat": "ccf446371702e40b0a5a119bb69723ae160e849f51786e99d3f680029056ee6b",
+          "first/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+          "first/SURF.DAT": "2887b928a4af58924671ce1aced7820808c72bb4606a8ec9a6335d0ebc1e56b7",
+          "first/U72520.DAT": "1a3d3f7b504fe9cb91996d19773fecd3f8a26ac415232d2dd53cdf5583fc787f",
+          "first/U72528.DAT": "173be4f28164b124d8b31e2a902fb39882aa843fd1368ed88e68966bd99736f9",
+          "first/U72734.DAT": "46006b4d3dbcd5e7ea3b511be144bc55c6b41012da94d0d1b42d1907ca92351d",
+          "second/calpuff.exe": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+          "second/CMET.DAT": "27bbf5cef178e6a15e76ecbbf2961c36789e6b8a8178cdd621fd95ec66361bae",
+          "second/CONT.DAT": "4a6ace842925e487e66bba80ddfa5dab551cdc4f7099e3311949d887ae173e24",
+          "second/CPUF.CON": "b4621ea48a8696e9756a12b1cd1cf5f6d50fd1cb1ecc0f417bafd0bcebbf650b",
+          "second/CPUF.INP": "c5876946b92e4bd6d54a990a54473ea27a303527871915293dcddbd0f3af6c3c",
+          "second/CPUF.LST": "489f09ab69f198293764070632ddc90a8dbd5688275d5c07e7252d66d1cddcfb",
+          "second/qarecd.dat": "ccf446371702e40b0a5a119bb69723ae160e849f51786e99d3f680029056ee6b",
+          "second/qavols.dat": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2"
+        },
+        "sky": {
+          "changed_icc": 115,
+          "missing_icc": 52,
+          "original_rows": 250
+        },
+        "warnings": [
+          "BIAS(1) reset to -1. to be consistent with",
+          "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+        ],
+        "prior_cloud": {
+          "pairs": 231,
+          "sha256": {
+            "SURF.DAT": "9d03304e5521ec025dab5c2b6a815bc810ada8eaaca09e7b9a577c7e538dd59e",
+            "CMET.INP": "c5915a6b188d9b1cae43bd9d62d6947c6e42eb2da789f0600e4c89539fcc980c",
+            "CPUF.INP": "441093f216d236edb0cb177ea2986d30ece32dbc22d628500f91a42f5ec642dd",
+            "CMET.DAT": "59ca6fe316f4a5a6155b5f8fff964ff1f69f0242bf116d5bb8a4fb990e6a3970",
+            "CPUF.LST": "6d627ca25e0a0ba45b916569de75f172e327245c04c5cb1d96866d8c24195e61"
+          }
+        }
+      }
+    ]
+  }
+]
