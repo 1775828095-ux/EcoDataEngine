@@ -1,0 +1,236 @@
+{
+  "source": {
+    "date": "2026-12-29T22:17:00+08:00",
+    "branch": "91adc5020558c261ed68761019fd15cb6454c17d",
+    "teammate": "0af8ad1f4c2f173f445803e17ce2fa5f54ef681d",
+    "label": "guarded",
+    "all_modules": "6e3186b11ae81fc5da820fb346e3e22995454dfc795b262c861ce3b60cc9479b",
+    "candidate_files": 812,
+    "roster": "21709b86afc90bf8202c82253fbe3f7de0d0630f2facfc2b1788b84f50a22e3a",
+    "policy": "stable",
+    "admission": "unchanged",
+    "comparison": "background and default policy, fixed uniform, dynamic and local fallback studies",
+    "note": "Freeze one final source tree before evaluating the 30 withheld new target stations. No optimization on those results."
+  },
+  "algorithm_sha256": {
+    "guarded": {
+      "src\\ecodata\\algorithms\\dynamic_regime_selection.py": "d8fada4780499e5ed5fbe687d219d0584e20016a6048e84293b960a20a16eeff",
+      "src\\ecodata\\algorithms\\group_optimization.py": "5e08480956da1ceb72704539686f226ce72709fc73035d060d77146c9a5a3646",
+      "src\\ecodata\\algorithms\\pm25_fallback.py": "c72ae4274cddc2a7a190f00fb9ced8f201ecf658744cb6d6d4592d5504564c85",
+      "src\\ecodata\\algorithms\\pm25_local.py": "9999a0da8f767e6fad429305e894e39c850598ece02cf71e3d23304d18daf1c6",
+      "src\\ecodata\\desktop\\paired_regimes.py": "6883a164d9a06ea8aded8bd583883594ad27b85b1003b5f08e356835514f376b"
+    },
+    "final22": {
+      "src\\ecodata\\algorithms\\dynamic_regime_selection.py": "f8f7f6f2c35e7cc1ee7c0f8d946d22de1dadbc58d79e79ac1f1a83ba725ad0b5",
+      "src\\ecodata\\algorithms\\group_optimization.py": "5e08480956da1ceb72704539686f226ce72709fc73035d060d77146c9a5a3646",
+      "src\\ecodata\\algorithms\\pm25_fallback.py": "c72ae4274cddc2a7a190f00fb9ced8f201ecf658744cb6d6d4592d5504564c85",
+      "src\\ecodata\\algorithms\\pm25_local.py": "9999a0da8f767e6fad429305e894e39c850598ece02cf71e3d23304d18daf1c6",
+      "src\\ecodata\\desktop\\paired_regimes.py": "6883a164d9a06ea8aded8bd583883594ad27b85b1003b5f08e356835514f376b"
+    },
+    "release22": {
+      "src\\ecodata\\algorithms\\dynamic_regime_selection.py": "f8f7f6f2c35e7cc1ee7c0f8d946d22de1dadbc58d79e79ac1f1a83ba725ad0b5",
+      "src\\ecodata\\algorithms\\group_optimization.py": "780c5b9a74c1844506b793d8e06e0b2949cf3524caf5585f19192dc6bbd4f2fa",
+      "src\\ecodata\\algorithms\\pm25_fallback.py": "c72ae4274cddc2a7a190f00fb9ced8f201ecf658744cb6d6d4592d5504564c85",
+      "src\\ecodata\\algorithms\\pm25_local.py": "9999a0da8f767e6fad429305e894e39c850598ece02cf71e3d23304d18daf1c6",
+      "src\\ecodata\\desktop\\paired_regimes.py": "6883a164d9a06ea8aded8bd583883594ad27b85b1003b5f08e356835514f376b"
+    }
+  },
+  "unchanged_outcomes": {
+    "final22-audited22": 30,
+    "release22-results22": 367,
+    "release22-network22": 62,
+    "release22-audited22": 30
+  },
+  "pm10": {
+    "original": {
+      "before": {
+        "stations": 63,
+        "days": 3780,
+        "products": 4,
+        "changed": 234,
+        "loss": 45,
+        "highloss": 8,
+        "severe": 0,
+        "improved": 4,
+        "worsened": 0,
+        "rmse": 12.759978
+      },
+      "after": {
+        "stations": 63,
+        "days": 3780,
+        "products": 5,
+        "changed": 259,
+        "loss": 44,
+        "highloss": 7,
+        "severe": 0,
+        "improved": 5,
+        "worsened": 0,
+        "rmse": 12.753911
+      },
+      "deep_checks": 19,
+      "repaired": 6,
+      "approved": 2,
+      "trial": 1
+    },
+    "shift": {
+      "before": {
+        "stations": 49,
+        "days": 2940,
+        "products": 4,
+        "changed": 239,
+        "loss": 23,
+        "highloss": 21,
+        "severe": 0,
+        "improved": 3,
+        "worsened": 1,
+        "rmse": 19.998176
+      },
+      "after": {
+        "stations": 49,
+        "days": 2940,
+        "products": 4,
+        "changed": 239,
+        "loss": 22,
+        "highloss": 20,
+        "severe": 0,
+        "improved": 3,
+        "worsened": 1,
+        "rmse": 19.972727
+      },
+      "deep_checks": 16,
+      "repaired": 3,
+      "approved": 2,
+      "trial": 1
+    }
+  },
+  "grid_reconstruction": {
+    "arm": "GFS primary, WRF secondary, same UTC 03:00 valid time",
+    "scope": "same-model-family reconstruction diagnostic only, no station-based skill claim",
+    "samples_per_cycle": 64,
+    "inner_discovery": 12,
+    "inner_validation": 10,
+    "held_dates": 8,
+    "paired_values_sha256": "8e4bb60143490bbb012ab48fdccf28e6deb4686a606836808121a948b22b8b38",
+    "readback_scope": "NetCDF copies of diagnostic controls only, not approved products",
+    "checks": {
+      "T2": {
+        "unit": "K",
+        "decisions": [
+          "primary_grid",
+          "primary_grid"
+        ],
+        "current_routing": "no_uniform_gain",
+        "proxy": {
+          "primary_grid": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.4562417607964352,
+            "mae": 0.2646412691101432
+          },
+          "secondary_grid": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 1.1903730201941576,
+            "mae": 0.8207015766821435
+          },
+          "weighted_75": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.5167835098146121,
+            "mae": 0.3316467914867056
+          },
+          "frozen_diagnostic": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.4562417607964352,
+            "mae": 0.2646412691101432
+          }
+        },
+        "controls_match_exactly": true,
+        "max_arithmetic_difference": 5.684341886080802e-14
+      },
+      "PSFC": {
+        "unit": "Pa",
+        "decisions": [
+          "primary_grid",
+          "primary_grid"
+        ],
+        "current_routing": "no_uniform_gain",
+        "proxy": {
+          "primary_grid": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 313.31768230493924,
+            "mae": 102.44459342956543
+          },
+          "secondary_grid": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 348.73561828950545,
+            "mae": 126.18398645830442
+          },
+          "weighted_75": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 320.41180113137307,
+            "mae": 105.38424857786583
+          },
+          "frozen_diagnostic": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 313.31768230493924,
+            "mae": 102.44459342956543
+          }
+        },
+        "controls_match_exactly": true,
+        "max_arithmetic_difference": 1.4551915228366852e-11
+      },
+      "WIND": {
+        "unit": "m/s",
+        "decisions": [
+          "primary_grid",
+          "primary_grid"
+        ],
+        "current_routing": "no_uniform_gain",
+        "proxy": {
+          "primary_grid": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.4877950908956315,
+            "mae": 0.3004854503989491
+          },
+          "secondary_grid": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.9631827018001835,
+            "mae": 0.6716937045372272
+          },
+          "weighted_75": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.5521313960577334,
+            "mae": 0.3482347723566136
+          },
+          "frozen_diagnostic": {
+            "count": 512,
+            "coverage": 1.0,
+            "rmse": 0.4877950908956315,
+            "mae": 0.3004854503989491
+          }
+        },
+        "controls_match_exactly": true,
+        "max_arithmetic_difference": 3.552713678800501e-15
+      }
+    },
+    "diagnostic_readback_values": 829440
+  },
+  "synthetic_grid": {
+    "shas_equal": true,
+    "assignments_equal": true,
+    "values": 268435456,
+    "max_error_vs_oracle": 2.2737367544323206e-13,
+    "restart_equal": true,
+    "numeric_sha256": "3d6991282191a8acb579d24f30f18f44b833bb08b42a76deec0b2a56660de968",
+    "reused_chunks": 99
+  }
+}

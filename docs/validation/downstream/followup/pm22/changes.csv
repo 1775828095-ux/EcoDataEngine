@@ -1,0 +1,13 @@
+window,aqs,panel,year,before_product,after_product,before_verdict,after_verdict,before_rmse,after_rmse,before_high,after_high,before_ordinary,after_ordinary,before_severe,after_severe,methods
+back1_270370470,270370470,back1,2020,0,1,KEEP_GLOBAL_DEFAULT,DYNAMIC_VALIDATED,1.34257216,1.32237753,0,0,0,5,0,0,original_background=31|pm25_rescue/pm25.robust/idw=29
+pm25main_410390059,410390059,pm25main,2023,1,1,DYNAMIC_VALIDATED,DYNAMIC_VALIDATED,5.49724391,5.50567114,0,0,1,1,0,0,original_background=3|pm25_local_1/pm25.robust/supported_ratio=21|pm25_quiet/pm25.robust/bias.prior_series_ratio=36
+seasonal_2025_12_120570113,120570113,seasonal,2025,0,1,FIXED_STRATUM_BETTER,DYNAMIC_VALIDATED,1.8964001,1.82100717,0,0,0,7,0,0,original_background=8|pm25_conflict/pm25.robust/bias.prior_series_ratio=12|pm25_quiet/pm25.robust/source_affine=40
+seasonal_2025_12_420110011,420110011,seasonal,2025,0,1,GROUP_AUDIT_FAILED,DYNAMIC_VALIDATED,1.52626996,1.49951262,0,3,0,7,0,0,original_background=27|pm25.robust/idw=33
+stress_2011_06_240313001,240313001,stress,2011,0,1,KEEP_GLOBAL_DEFAULT,UNIFORM_VALIDATED,2.4431537,2.41352378,0,0,0,1,0,0,pm25_quiet/pm25.robust/idw=60
+stress_2014_09_300490026,300490026,stress,2014,1,1,DYNAMIC_VALIDATED,DYNAMIC_VALIDATED,3.13091485,3.2309897,0,0,0,0,0,0,original_background=43|pm25_conflict/pm25.robust/bias.prior_series_ratio=17
+stress_2015_12_500070014,500070014,stress,2015,1,1,DYNAMIC_VALIDATED,DYNAMIC_VALIDATED,4.00444622,3.89732193,0,0,1,1,0,0,original_background=2|pm25.robust/station.bias.holdout=8|pm25_conflict/pm25.robust/bias.prior_series_ratio=50
+stress_2018_12_300490026,300490026,stress,2018,1,0,DYNAMIC_VALIDATED,GROUP_REPAIR_FAILED,8.04039422,8.23809242,0,0,1,0,0,0,original_background=60
+stress_2019_12_300490026,300490026,stress,2019,0,1,FIXED_STRATUM_BETTER,DYNAMIC_VALIDATED,7.95035639,7.01667651,0,0,0,0,0,0,original_background=10|pm25_conflict/pm25.robust/bias.prior_series_ratio=50
+stress_2023_03_311770002,311770002,stress,2023,1,1,DYNAMIC_VALIDATED,DYNAMIC_VALIDATED,1.5288492,1.53003326,1,1,0,1,1,1,original_background=28|station_repair_1=32
+stress_2024_03_060110007,060110007,stress,2024,1,1,DYNAMIC_VALIDATED,DYNAMIC_VALIDATED,5.34647766,5.38238008,0,0,0,0,0,0,original_background=17|pm25.robust/bias.prior_series_ratio=43
+stress_2024_12_300630024,300630024,stress,2024,1,0,DYNAMIC_VALIDATED,GROUP_AUDIT_FAILED,2.41223133,2.53426518,0,0,0,0,0,0,original_background=60
