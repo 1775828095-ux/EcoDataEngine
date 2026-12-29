@@ -73,6 +73,13 @@ def _pm_replay_inputs(report, features, predictions, clock):
         if name in features and not np.array_equal(restored[name], features[name]):
             raise ValueError(f"Inconsistent PM2.5 replay feature: {name}")
     # JSON key order is not the dependency order of nested blends.
+    from ecodata.algorithms.pm25_direction import DONOR_CONSENSUS
+    for name, spec in recipes.items():
+        if name == DONOR_CONSENSUS or spec.get("operation") == DONOR_CONSENSUS:
+            live = state.get("verified_idw_source")
+            if (not live or live not in parents or name != DONOR_CONSENSUS
+                    or spec.get("operation") != name or spec["parents"] != [base, live]):
+                raise ValueError("Inconsistent PM2.5 donor recipe")
     pending = set(recipes)
     while pending:
         ready = [k for k in pending if set(recipes[k]["parents"]).issubset(raw)]

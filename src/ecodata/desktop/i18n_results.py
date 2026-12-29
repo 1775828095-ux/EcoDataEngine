@@ -215,6 +215,7 @@ PHRASES: dict[str, str] = {
     "PM2.5 稳健局部订正": "Robust local PM2.5 adjustment",
     "PM10 稳健局部订正": "Robust local PM10 adjustment",
     "PM10 空间订正限幅": "Bounded PM10 spatial adjustment",
+    "PM2.5 分时段核验的邻站融合": "PM2.5 neighbor fusion checked across time blocks",
     "平稳时段订正保护": "Quiet-period adjustment limit",
     "历史偏差与邻站同向的 IDW 订正": "IDW correction aligned with the historical bias",
     "邻站支持的历史比例订正": "Historical ratio correction supported by nearby stations",

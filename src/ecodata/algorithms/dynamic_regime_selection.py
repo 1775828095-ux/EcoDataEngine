@@ -1575,6 +1575,12 @@ def run_dynamic_regime_workflow(
                       and station_controls is not None and base == "original_background")
     diagnostic = np.zeros(n, dtype=bool)
     if station_search:
+        if station_calibration and station_calibration.get("direction_fit") is not None:
+            live = station_calibration.get("live")
+            if np.intersect1d(station_calibration["direction_fit"][3], blocks[conf_mask]).size:
+                raise ValueError("Station training and confirmation dates overlap")
+            if live not in station_controls or not np.array_equal(station_controls[live], station_calibration["series"]):
+                raise ValueError("Mismatched station donor and comparator")
         dates = np.unique(blocks[val_mask])
         count = len(dates) // 3
         if count >= max(budget.min_leaf_samples, budget.min_independent_units):
@@ -1846,6 +1852,7 @@ def run_dynamic_regime_workflow(
             pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=key,
                                      reason="station_recovery")
     repair_report = None
+    prepared_quiet = None
     # A recovered spatial blend is still a frozen candidate. Give it the
     # same diagnostic veto and repair path before opening confirmation.
     if (station_search and diagnostic.any()
@@ -1904,6 +1911,21 @@ def run_dynamic_regime_workflow(
                 reason=primary.get("reason"), affected_groups=len(changes))
             if retain_recovery:
                 freeze_review["repair_screen"]["retained_for_confirmation"] = pruned_tree.candidate_id
+            if (activate and uniform_only and station_calibration
+                    and station_calibration.get("paired_training") and station_calibration.get("live")
+                    and backup.condition is None and backup.candidate_id == base
+                    and freeze_review.get("verified_root") == pruned_tree.candidate_id):
+                # Before withdrawing a uniform predictor, check the bounded
+                # version of that same predictor. Never retry a runner-up.
+                from .pm25_local import bounded_uniform_recovery
+                prepared_quiet = bounded_uniform_recovery(
+                    pruned_tree, X_obs, predictions, visible, blocks, disc_mask, val_mask,
+                    probes & ~disc_mask, diagnostic, station_calibration, budget,
+                    local_peak_limit, min_relative_gain, min_block_win_fraction,
+                    station_audit, freeze_review["repair_screen"])
+                if prepared_quiet is not None:
+                    activate = False
+                    freeze_review["repair_screen"]["activated"] = False
             if activate:
                 repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
                                      original_tree=pruned_tree.model_dump(), changes=changes,
@@ -1915,7 +1937,7 @@ def run_dynamic_regime_workflow(
                 local["recipes"].update(new_recipes)
     if station_search and station_calibration and diagnostic.any():
         from .pm25_local import guard_quiet_periods
-        safe_policy, detail = guard_quiet_periods(
+        safe_policy, detail = prepared_quiet or guard_quiet_periods(
             pruned_tree, X_obs, predictions, np.where(conf_mask, np.nan, y_arr), blocks, disc_mask,
             station_calibration, local_peak_limit, min_relative_gain, min_block_win_fraction,
             budget, val_mask, probes & ~disc_mask, uniform_only=uniform_only,
@@ -1984,6 +2006,37 @@ def run_dynamic_regime_workflow(
                                      original_fingerprint=conf_fp, previous=repair_report)
                 freeze_review.pop("verified_root", None)
                 pruned_tree, predictions = tree, pool
+    # Evaluate a single, training-based uniform IDW challenger independently.
+    # This is before any confirmation support/labels are used. The original
+    # global and fixed predictors are left intact, including the raw IDW.
+    if (station_search and diagnostic.any() and station_calibration
+            and station_calibration.get("paired_training") and station_calibration.get("live")
+            and station_calibration.get("direction_fit") is not None and automatic_routing
+            and automatic_routing.get("launch_groups") and not freeze_review.get("verified_root")
+            and not freeze_review.get("local_vetoes")):
+        from .pm25_direction import DONOR_CONSENSUS, uniform_challenge
+        log = freeze_review["donor_screen"] = {}
+        exposed = disc_mask | probes | val_mask | diagnostic
+        incumbent, _, _ = _policy_predictions(pruned_tree, X_obs, predictions, exposed)
+        option = uniform_challenge(
+            X_obs, predictions[base], incumbent, np.where(exposed, y_arr, np.nan), blocks,
+            disc_mask, probes & ~disc_mask, val_mask, diagnostic, station_calibration,
+            budget, min_relative_gain, min_block_win_fraction, local_peak_limit,
+            station_audit, original_partition, log)
+        if option is not None:
+            key = DONOR_CONSENSUS
+            values, recipe = option
+            if key in predictions or key in controls or key in local["recipes"]:
+                raise ValueError("Ambiguous PM2.5 donor consensus")
+            predictions = {**predictions, key: values}
+            local["recipes"][key] = recipe
+            repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
+                                 original_tree=pruned_tree.model_dump(), previous=repair_report,
+                                 changes=[dict(leaf=0, selected=key, group=pruned_tree.node_id)],
+                                 original_fingerprint=conf_fp)
+            freeze_review["verified_root"] = key
+            pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=key,
+                                     reason="verified_donor_consensus")
     if station_search and pruned_tree.condition is None and pruned_tree.candidate_id != base:
         key = pruned_tree.candidate_id
         vetoes = _uniform_region_vetoes(

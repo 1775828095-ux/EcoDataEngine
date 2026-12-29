@@ -29,6 +29,11 @@ def materialize(values, recipes, needed):
     for key in needed:
         if key in recipes:
             recipe = recipes[key]
+            if recipe.get("operation") == "pm25.donor_consensus":
+                from .pm25_direction import donor_consensus
+                a, b = recipe["parents"]
+                values[key] = donor_consensus(values[a], values[b], recipe)
+                continue
             if recipe.get("operation") == "pm25.quiet_limit":
                 from .pm25_local import limit_shift
                 a, b, *live = recipe["parents"]

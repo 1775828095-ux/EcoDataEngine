@@ -170,6 +170,8 @@ def apply(model, background, prediction, live, cap, share):
     else:
         raise ValueError("Invalid PM2.5 direction budget")
     matching = direction * gap > 0
+    if model.get("require_live_agreement"):
+        support = np.where(matching, support, 0.)
     limit = np.where(matching, np.maximum(cap, room), cap)
     # A historical ratio can make a large move even when the two donors
     # practically coincide. At low concentrations, let only a measured,
@@ -211,3 +213,98 @@ def apply(model, background, prediction, live, cap, share):
         limit = np.where(conflict & np.isin(direction, veto), 0., limit)
     amount = np.minimum(np.abs(prediction - background), limit)
     return np.where(support > 0, background + direction * amount, background)
+
+
+DONOR_CONSENSUS = "pm25.donor_consensus"
+
+
+def donor_consensus(background, live, recipe):
+    """Limit the IDW displacement to the skill shared by all temporal fits."""
+    bg, donor = (np.asarray(a, float) for a in (background, live))
+    model, limit = recipe["model"], recipe["limit"]
+    folds, errors = model["folds"], np.asarray(model["error"], float)
+    if (not isinstance(folds, list) or len(folds) != 3 or errors.shape != (2,) or not np.isfinite(errors).all()
+            or errors[0] > errors[1] or not np.isfinite(limit) or limit <= 0
+            or bg.ndim != 1 or donor.shape != bg.shape or not np.isfinite([bg, donor]).all()
+            or np.any(bg < 0) or np.any(donor < 0)):
+        raise ValueError("Invalid PM2.5 donor consensus")
+    gap = donor - bg
+    sign = np.sign(gap)
+    features = np.column_stack([bg, gap])
+    support = np.minimum.reduce([sign * _predict(fold, features) for fold in folds])
+    # Deduct out-of-fold uncertainty, even when the training bias would
+    # otherwise expand a move. Neither a disagreement nor a tie may move.
+    noise = np.maximum(0., np.where(sign > 0, -errors[0], errors[1]))
+    step = np.minimum(np.abs(gap), np.clip(support - noise, 0., limit))
+    floor = recipe["gap_floor"]
+    if not np.isfinite(floor) or floor < 0:
+        raise ValueError("Invalid PM2.5 disagreement floor")
+    return np.where(np.abs(gap) > floor, bg + sign * step, bg)
+
+
+def uniform_challenge(features, background, incumbent, truth, days, train, probes, valid,
+                      diagnostic, calibration, budget, margin, wins, peak, audit, partition, log):
+    """One discovery nomination, with vetoes only on each subsequent panel."""
+    from .dynamic_regime_selection import _uniform_region_vetoes
+    from .group_optimization import _local_risk
+    from .pm25_fallback import _period_balance, _quiet_cap
+    from .pm25_local import BASE, check_station_panels, station_gain, review_correction
+    from .pm25_routing import uniform_first
+
+    training = calibration["direction_fit"]
+    check_station_panels(days, train, probes, valid, diagnostic=diagnostic, training=training)
+    log["result"] = "insufficient_support"
+    if not all(m.sum() >= budget.min_leaf_samples and np.unique(days[m]).size >= budget.min_independent_units
+               for m in (train, valid, diagnostic)):
+        return None
+    model = fit(*training, retain_folds=True)
+    limit = _quiet_cap(background, truth, days, train, peak, calibration["limit"])
+    if model is None or not np.isfinite(limit) or limit <= 0:
+        return None
+    live = calibration["series"]
+    gap = live[train] - background[train]
+    recipe = dict(operation=DONOR_CONSENSUS, parents=[BASE, calibration["live"]],
+                  limit=limit, model=model, gap_floor=0.)
+    # Estimate disagreement noise on all wrong-way donor dates, including
+    # the days on which the fitted model already chose to abstain.
+    wrong = gap * (truth[train] - background[train]) <= 0
+    if wrong.any():
+        recipe["gap_floor"] = float(np.quantile(np.abs(gap[wrong]), .9))
+    values = donor_consensus(background, live, recipe)
+    # An earlier local search may have dropped these correlated axes.
+    # The new uniform policy must still face both original contrast slices.
+    panel = features.loc[train].assign(pm25_source_delta=gap, pm25_source_gap=np.abs(gap))
+    choice = uniform_first(panel, {BASE: background[train], DONOR_CONSENSUS: values[train]},
+                           truth[train], days[train], BASE, budget, margin, wins, peak)
+    log.update(result="development_risk", screen=choice, gap_floor=recipe["gap_floor"], limit=limit)
+    if choice["candidate"] != DONOR_CONSENSUS:
+        return None
+    if not _period_balance(values[train], background[train], truth[train], days[train]) > 0:
+        log["result"] = "unstable_daily_gain"
+        return None
+    for name, mask in (("development", train), ("validation", valid), ("diagnostic", diagnostic)):
+        evidence = log[name] = {}
+        args = values[mask], background[mask], truth[mask], days[mask]
+        risk_mask = mask | probes if name == "development" else mask
+        risk = _local_risk(values[risk_mask], background[risk_mask], truth[risk_mask], days[risk_mask], peak)
+        error = np.sqrt(np.mean((incumbent[mask] - truth[mask])**2))
+        evidence.update(risk=risk, incumbent_rmse=float(error))
+        if (not risk["safe"] or not station_gain(*args, margin, wins, evidence)
+                or evidence["validation_rmse"] >= error
+                or (name != "diagnostic" and not station_gain(
+                    values[mask], incumbent[mask], truth[mask], days[mask],
+                    margin, wins, evidence.setdefault("against_incumbent", {})))):
+            log["result"] = name + "_veto"
+            return None
+    vetoes = _uniform_region_vetoes(partition, features, values, background, truth, days,
+                                    train, valid, probes, budget, peak, DONOR_CONSENSUS)
+    if vetoes:
+        log.update(result="regional_veto", vetoes=vetoes)
+        return None
+    shift = review_correction(background[diagnostic], values[diagnostic], truth[diagnostic],
+                              days[diagnostic], peak)
+    if not shift["passed"] or audit(values, diagnostic)["status"] != "checked":
+        log["result"] = "diagnostic_risk"
+        return None
+    log["result"] = "frozen"
+    return values, recipe

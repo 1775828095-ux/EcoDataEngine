@@ -274,6 +274,46 @@ def check_station_panels(days, discovery, probes, validation, *, diagnostic=None
             seen.update(dates)
 
 
+def bounded_uniform_recovery(tree, features, predictions, truth, blocks, discovery, validation,
+                             probes, diagnostic, calibration, budget, peak, margin, wins, audit, log):
+    """Challenge a withdrawal with the frozen candidate after quiet-period protection."""
+    from .group_optimization import _local_risk
+    bank = dict(predictions)
+    prepared, detail = guard_quiet_periods(
+        tree, features, bank, truth, blocks, discovery, calibration, peak,
+        margin, wins, budget, validation, probes, uniform_only=True)
+    log["bounded_uniform_safe"] = False
+    if not prepared or prepared[0].candidate_id == BASE:
+        return None
+    guarded, recipes, _ = prepared
+    key = guarded.candidate_id
+    spec = recipes[key]
+    if "direction" not in spec or spec["parents"] != [BASE, tree.candidate_id, calibration["live"]]:
+        return None
+    bg, donor = predictions[BASE], calibration["series"]
+    # If even the protected adjustment contradicts the spatial signal
+    # during discovery, retain the withdrawal. Apply the same veto at use.
+    move = bank[key][discovery] - bg[discovery]
+    if np.any(move * (donor[discovery] - bg[discovery]) < 0):
+        log["bounded_disagreement"] = True
+        return None
+    spec["direction"]["require_live_agreement"] = True
+    values = limit_shift(bg, predictions[tree.candidate_id][:], spec, donor)
+    for phase, mask in (("development", discovery), ("validation", validation), ("diagnostic", diagnostic)):
+        risk = mask | probes if phase == "development" else mask
+        if not _local_risk(values[risk], bg[risk], truth[risk], blocks[risk], peak)["safe"]:
+            return None
+        if not station_gain(values[mask], bg[mask], truth[mask], blocks[mask], margin, wins, {}):
+            return None
+    if (not review_correction(bg[diagnostic], values[diagnostic], truth[diagnostic],
+                              blocks[diagnostic], peak)["passed"]
+            or audit(values, diagnostic)["status"] != "checked"):
+        return None
+    predictions[key] = values
+    log["bounded_uniform_safe"] = True
+    return prepared, detail
+
+
 def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, calibration, peak, margin, wins,
                         budget, validation, probes, *, uniform_only=False, upstream=None):
     """Challenge the selected policy on quiet dates, without reranking the tree."""

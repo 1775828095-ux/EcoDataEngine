@@ -41,6 +41,7 @@ def plan_name(steps, family=None):
                   "pm25.robust": "PM2.5 稳健局部订正",
                   "pm10.robust": "PM10 稳健局部订正",
                   "pm25.robust/spatial_clip": "PM10 空间订正限幅",
+                  "pm25.donor_consensus": "PM2.5 分时段核验的邻站融合",
                   "pm25.quiet_limit": "平稳时段订正保护",
                   "pm25.robust/supported_idw": "历史偏差与邻站同向的 IDW 订正",
                   "pm25.robust/supported_ratio": "邻站支持的历史比例订正",

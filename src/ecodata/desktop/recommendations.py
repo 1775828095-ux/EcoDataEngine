@@ -2252,7 +2252,7 @@ def recommend_regime_plan(
                 a, b, *live = spec["parents"]
                 frozen[key] = limit_shift(frozen[a], frozen[b][:], spec, *(frozen[k] for k in live))
                 continue
-            if spec.get("operation") == "pm25.agreement":
+            if spec.get("operation") in ("pm25.agreement", "pm25.donor_consensus"):
                 from ecodata.algorithms.group_optimization import materialize
                 materialize(frozen, {key: spec}, [key])
                 continue
