@@ -23,9 +23,9 @@ BASE = Path(__file__).resolve().parents[2] / "docs/validation/downstream/followu
 ROLES = ("target", "first", "second")
 
 
-def cases():
-    raw = (BASE / "windows.csv").read_bytes()
-    spec = json.loads((BASE / "inputs.json").read_bytes())
+def cases(base=BASE):
+    raw = (base / "windows.csv").read_bytes()
+    spec = json.loads((base / "inputs.json").read_bytes())
     if sha256(raw).hexdigest() != spec["roster"]:
         raise ValueError("The comparison roster changed")
     rows = list(csv.DictReader(raw.decode("utf8").splitlines()))
@@ -67,7 +67,8 @@ def rebuild(source, cache, rows, expected):
         start = end + pd.Timedelta(days=1) - pd.DateOffset(years=1)
         # The external roster was sorted after pairing. Keep the original
         # within-batch identifier in the frame, not its output position.
-        frame, why = match_period(data, sites, start, end, int(row["input_station"]))
+        frame, why = match_period(data, sites, start, end, int(row["input_station"]),
+                                  donor_layout=row.get("donor_layout"))
         if frame is None:
             raise ValueError(f"{row['key']}: {why}")
         raw = frame.to_csv(index=False, lineterminator="\n").encode()
@@ -112,7 +113,9 @@ def evaluate(row, frame):
     err = np.abs(pred - actual)
     delta = err - base
     severe = delta > .2 * np.maximum(base, np.sqrt(np.mean(base**2)))
-    return dict(key=row["key"], product=bool(info["product"]), verdict=info["verdict"],
+    extra = {} if row["category"] in {"seasonal", "stress", "fresh"} else dict(
+        idw_days=int(info["idw_changed"]), three_way=info["three_way"])
+    return dict(key=row["key"], product=bool(info["product"]), verdict=info["verdict"], **extra,
                 trial=bool(info["trial"]), checked=int(info["checked_rows"]),
                 confirm=info["key"], output=sha256(np.asarray(pred, dtype="<f8").tobytes()).hexdigest(),
                 background_sse=float(base @ base), sse=float(err @ err), sae=float(err.sum()),
@@ -126,12 +129,13 @@ def main():
     parser.add_argument("--source", type=Path, help="Cleaned yearly CSV folder. Omit if cached.")
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--panel", choices=["seasonal", "stress", "fresh"], required=True)
+    batches = ("pm25main", "pm25mid", "pm25reserve", "back1", "earlier", "back3", "older", "back5", "back6")
+    parser.add_argument("--panel", choices=["seasonal", "stress", "fresh", *batches], required=True)
     parser.add_argument("--window", help="Single window key within this panel")
     args = parser.parse_args()
     if os.getenv("ECODATA_PM25_STUDY_POLICY") != "stable" or os.getenv("ECODATA_DS_MAX_CALLS") != "0":
         parser.error("Requires stable offline protocol")
-    rows, expected = cases()
+    rows, expected = cases(BASE.with_name("pm24") if args.panel in batches else BASE)
     rows = [r for r in rows if r["category"] == args.panel and
             (not args.window or r["key"] == args.window)]
     if not rows:

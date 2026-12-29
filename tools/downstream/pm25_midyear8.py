@@ -40,7 +40,7 @@ def match(data, roster, year, site):
     return match_period(data, roster, f"{year-1}-07-01", f"{year}-06-30", site)
 
 
-def match_period(data, roster, start, end, site):
+def match_period(data, roster, start, end, site, *, donor_layout=None):
     triples = roster.set_index("role").loc[["target","first","second"]]
     if triples.aqs.nunique()!=3:
         raise ValueError("Repeated donor")
@@ -71,9 +71,16 @@ def match_period(data, roster, start, end, site):
         raise ValueError("Donor order or distance changed")
     weights = km**-2
     truth, raw, other = table.to_numpy().T
+    donors = table.iloc[:,1:].to_numpy()
+    if donor_layout is not None:
+        # The original pivot may be row- or column-major. Preserve its
+        # multiplication order for bitwise reproduction of the pinned IDW.
+        if donor_layout not in ("C", "F"):
+            raise ValueError("Unknown donor array order")
+        donors = np.asarray(donors, order=donor_layout)
     frame = pd.DataFrame(dict(station=str(site),grid_time=table.index,observed=truth,background=raw,
         latitude=triples.iloc[0].latitude, longitude=triples.iloc[0].longitude,
-        idw=table.iloc[:,1:].to_numpy()@(weights/weights.sum()),disagreement=np.abs(raw-other)))
+        idw=donors@(weights/weights.sum()),disagreement=np.abs(raw-other)))
     frame.attrs.update(pollutant="PM25",sites=[(int(r.aqs),(r.latitude,r.longitude)) for r in triples.itertuples()])
     return frame, "|".join(monitors)
 
