@@ -96,12 +96,31 @@ def _group(name):
     return (sorted(matched)[0] if matched else "unclassified"), None
 
 
-def _members(upload, *, expand_archives=True):
-    name, content = _normalise(upload.name), upload.getvalue()
+def ensure_scan_memory(size, retained=0):
+    """Only the generic fallback retains byte payloads plus downstream copies."""
+    import psutil
+    available = psutil.virtual_memory().available
+    if size < 0 or 3 * size + retained > available:
+        raise ValueError("当前资料未匹配可用的流式工程适配器，预计内存不足。"
+                         f"本步数据{size}字节，已保留{retained}字节，可用内存{available}字节。")
+
+
+def _members(upload, *, expand_archives=True, retained=0):
+    name = _normalise(upload.name)
+    local = getattr(upload, "path", None)
     if PurePosixPath(name).suffix.casefold() != ".zip" or not expand_archives:
+        if local is not None:
+            ensure_scan_memory(Path(local).stat().st_size, retained)
+            content = Path(local).read_bytes()
+        else:
+            content = upload.getvalue()
+            ensure_scan_memory(len(content), retained)
         return [(name, content, None)]
     members = []
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    source = Path(local) if local is not None else io.BytesIO(upload.getvalue())
+    with zipfile.ZipFile(source) as archive:
+        # Budget the decompressed bytes before any member is read.
+        ensure_scan_memory(sum(i.file_size for i in archive.infolist() if not i.is_dir()), retained)
         for info in archive.infolist():
             if info.is_dir():
                 continue
@@ -116,9 +135,10 @@ def _members(upload, *, expand_archives=True):
 def scan_model_uploads(uploads, *, classify_wasp=False, expand_archives=True, include_all=False):
     """Expand model folders/ZIPs, filter unsafe files and deduplicate content."""
     result, seen = UploadScan(), {}
+    retained = 0
     for upload in uploads or []:
         try:
-            members = _members(upload, expand_archives=expand_archives)
+            members = _members(upload, expand_archives=expand_archives, retained=retained)
         except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
             result.ignored.append({"file": upload.name, "reason": f"ZIP无法读取：{exc}"})
             continue
@@ -147,6 +167,7 @@ def scan_model_uploads(uploads, *, classify_wasp=False, expand_archives=True, in
                 continue
             seen[identity] = name
             result.files.append((name, content))
+            retained += len(content)
             result.accepted.append({"file": name, "group": group, "size": len(content), "sha256": digest})
     return result
 

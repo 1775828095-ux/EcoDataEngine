@@ -137,14 +137,15 @@ def _paired_idw_support(rows, clock, background, estimate):
         return False
 
 
-def _pm_confirmation_route(selection, *, require_stable_gain):
-    """Reserve exactly one default route using only the incumbent's development panel."""
+def _pm_confirmation_route(selection, *, require_stable_gain, selection_response=None):
+    """Reserve one paired default using only the incumbent's development panel."""
     required = {"aggregate_gain", "sufficient", "stable_gain", "local_risk"}
     if not selection or not required.issubset(selection):
         return "incumbent"
     risk = selection["local_risk"]["status"]
     if (not selection["aggregate_gain"] or not selection["sufficient"]
             or (require_stable_gain and not selection["stable_gain"])
+            or (selection_response or {}).get("passed") is False
             or risk in {"LIMIT_EXCEEDED", "UNASSESSED_TOLERANCE"}):
         return "group"
     return "incumbent"
@@ -469,9 +470,14 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
     # The desktop mutation search also evaluates the same test dates. A
     # failed confirmation must not unlock a second chance on these dates.
     route = None
-    if is_particulate(variable) and station.get("evaluation_protocol") == "blocked_confirmation_v1":
+    if station.get("evaluation_protocol") == "blocked_confirmation_v1":
+        incumbent = station.get("recommendation_review") or {}
+        # The occurrence test has its own selection and confirmation records.
+        # Only the former may reserve the dates for a different rain policy.
+        response = ((incumbent.get("precipitation_response") or {}).get("selection")
+                    if amount(variable, semantics) else None)
         route = _pm_confirmation_route(
-            (station.get("recommendation_review") or {}).get("selection"),
+            incumbent.get("selection"), selection_response=response,
             require_stable_gain=not (request.get("accept_declared_block_risk") is True
                                      and request.get("review_risk_limits")))
     allow_root = (route == "group" if route else

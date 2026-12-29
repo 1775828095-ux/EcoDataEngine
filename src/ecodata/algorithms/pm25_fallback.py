@@ -5,7 +5,8 @@ from functools import lru_cache
 import numpy as np
 
 from .group_optimization import _local_risk
-from .pm25_local import BASE, CORRECTION_SHARE, PREFIX, RATIO, discovery_cuts, limit_shift, station_gain
+from .pm25_local import (BASE, CORRECTION_SHARE, PREFIX, RATIO, check_station_panels,
+                         discovery_cuts, limit_shift, station_gain)
 
 
 def _quiet_cap(bg, truth, days, train, peak, ceiling):
@@ -35,24 +36,57 @@ def _period_balance(values, base, truth, days):
     return float((gain.sum() - gain.max()) / (len(gain) - 1) - tail.mean())
 
 
-def _regional_pairs(candidates, sides, train, truth):
+def _regional_pairs(candidates, sides, train, truth, *, predictions=None, live=None):
     """Enumerate genuine alternatives, never manufacture a split by using
     a runner-up dominated on both sides by one of the proposed methods.
     """
+    def wins_at_same_limit(own, other, rows):
+        # A direction guard may only act outside its assigned region.
+        # Isolate its effect by replaying the competing policy at each
+        # region's own cap. Never refit or inspect held dates.
+        if predictions is None or live is None or "limit" not in own[3]:
+            return False
+        control = dict(other[3], limit=own[3]["limit"])
+        alternate = limit_shift(
+            predictions[BASE][rows], np.asarray(predictions[own[1]][rows], float), control,
+            live[rows] if "direction" in control else None)
+        values = own[2][rows]
+        if np.allclose(values, alternate, rtol=1e-14, atol=1e-14):
+            return False
+        return np.mean((values - truth[rows])**2) < np.mean((alternate - truth[rows])**2)
+
     for i, left in enumerate(candidates[0]):
         for j, right in enumerate(candidates[1]):
             if left[1] == right[1]:
-                continue
+                # An extra, fitted direction check changes the algorithm,
+                # even when the two paths start at the same estimator.
+                # A new name or a different numeric cap is not enough.
+                a, b = left[3] or {}, right[3] or {}
+                if (left[1] == BASE or not a or not b or
+                        ("direction" in a, bool(a.get("training_consensus"))) ==
+                        ("direction" in b, bool(b.get("training_consensus")))):
+                    continue
             first, second = left[2], right[2]
             if any(np.array_equal(first[side & train], second[side & train]) for side in sides):
                 continue
-            if i or j:
-                # Only retry for a genuinely complementary pair. Retaining
-                # background on an unsupported side is a safety decision.
+            comparisons = ((left, right, sides[0] & train), (right, left, sides[1] & train))
+            if i or j or left[1] == right[1]:
+                # A runner-up or a second policy on the same estimator
+                # must win its own region. Retaining the input remains a
+                # safety decision rather than an extra fitted method.
                 if any(own[1] != BASE and np.mean((own[2][m] - truth[m])**2) >=
                        np.mean((other[2][m] - truth[m])**2)
-                       for own, other, m in ((left, right, sides[0] & train),
-                                             (right, left, sides[1] & train))):
+                       for own, other, m in comparisons):
+                    continue
+                if (left[1] == right[1] and left[3].get("limit") != right[3].get("limit")
+                        and not all(wins_at_same_limit(*item) for item in comparisons)):
+                    continue
+            elif left[1] != BASE and right[1] != BASE:
+                # First choices may legitimately trade pooled RMSE for
+                # fewer harmful days. Reject only pointwise domination:
+                # there must be at least one real benefit on each side.
+                if any(not np.any(np.abs(own[2][m] - truth[m]) < np.abs(other[2][m] - truth[m]))
+                       for own, other, m in comparisons):
                     continue
             yield left, right, bool(i or j)
 
@@ -105,6 +139,8 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
     phases = (train, probes, valid, diagnostic)
     if np.any(np.sum(phases, axis=0) > 1):
         raise ValueError("Overlapping station rescue panels")
+    check_station_panels(days, train, probes, valid, diagnostic=diagnostic,
+                         training=calibration.get("direction_fit"))
     if budget.max_depth < 1 or not all(m.any() for m in (train, valid, diagnostic)):
         return None
     bg = np.asarray(predictions[BASE], float)
@@ -230,11 +266,11 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
         return _complete_partial(retained, features, predictions, bg, days, phases,
                                  supported, passes, best_side, audit, boundary_limit, log)
 
-    reference = challenger = None
+    reference = challenger = related = None
     exposed = train | probes | valid | diagnostic
 
     def search(*, adaptive, extra, include_primary=True, retry_training=False):
-        nonlocal reference, challenger
+        nonlocal reference, challenger, related
         for feature, cut, left in discovery_cuts(features, train, exposed=exposed, extra=extra):
             log["cuts"] += 1
             regions = left, ~left
@@ -251,7 +287,8 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
             for original, pools in ((True, primary), (False, ranked)):
                 if (original and not include_primary) or (not original and not paired):
                     continue
-                for low, high, retry in _regional_pairs(pools, regions, train, truth):
+                for low, high, retry in _regional_pairs(
+                        pools, regions, train, truth, predictions=predictions, live=live):
                     a, ka, first, sa, lower = low
                     b, kb, second, sb, upper = high
                     rank = (min(lower, upper) >= 0., a + b)
@@ -259,8 +296,14 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
                         continue
                     if not passes(np.where(left, first, second), train):
                         continue
-                    qualified = True
                     offer = rank, feature, float(cut), regions, (ka, kb), (first, second), (sa, sb), retry
+                    if ka == kb:
+                        # A shared parent is only a reserve. Do not truncate
+                        # either search for distinct complementary parents.
+                        if related is None or rank > related[0]:
+                            related = offer
+                        continue
+                    qualified = True
                     if original:
                         if reference is None or rank[1] > reference[0][1]:
                             reference = offer
@@ -284,7 +327,10 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
             search(adaptive=True, extra=extra, include_primary=False, retry_training=True)
     best = _choose_contrast(reference, challenger, bg, truth, days, train, log)
     if best is None:
-        return None
+        if related is None:
+            return None
+        log["choice"] = "distinct_direction_policies"
+        best = related
 
     rank, feature, cut, regions, methods, vectors, specs, retry = best
     log.update(alternate_pair=retry, balanced_periods=bool(rank[0]))
@@ -313,7 +359,7 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
                 selected[n] = BASE
                 break
     log.update(selected=list(selected), result="leaf_veto")
-    if selected[0] == selected[1]:
+    if selected == [BASE, BASE]:
         return None
     left, right = (bg if key == BASE else v for key, v in zip(selected, vectors))
     if any(np.array_equal(left[side & train], right[side & train]) for side in regions):
@@ -321,7 +367,11 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
         return None
     result = np.where(regions[0], left, right)
     labels = np.where(regions[0], "contrast_L", "contrast_R")
+    shared = selected[0] == selected[1]
     for label, mask in (("discovery", train), ("validation", valid), ("diagnostic", diagnostic)):
+        if shared and any(np.array_equal(result[mask], single[mask]) for single in (left, right)):
+            log["result"] = label + "_uniform_equivalent"
+            return None
         boundary = audit_boundary_jumps(features, result, labels, bg, mask,
                                         max_boundary_jump_ratio=boundary_limit)
         if (not passes(result, mask) or boundary["excessive"] or
@@ -331,7 +381,7 @@ def contrast_rescue(features, predictions, calibration, truth, days, train, prob
     recipes = {}
     for i, parent in enumerate(selected):
         if parent != BASE:
-            key = "pm25_rescue/" + parent
+            key = "pm25_rescue/" + (f"{i}/" if shared else "") + parent
             recipes[key] = specs[i]
             selected[i] = key
     children = [RegimeNode(node_id="contrast_" + side, candidate_id=key, reason="contrast_rescue")
@@ -369,6 +419,11 @@ def _complete_partial(retained, features, predictions, bg, days, phases, support
     log["result"] = "no_supported_substitute"
     for i, (leaf, region) in enumerate(_discovery_leaves(tree, features, exposed)):
         if leaf.candidate_id != BASE or not (region & inactive_rows).any():
+            continue
+        # An explicit veto or a verified background win has already
+        # resolved this region. Only a genuinely unassigned side is open.
+        if leaf.reason == "local_baseline_fallback":
+            log.setdefault("protected_leaves", []).append(leaf.node_id)
             continue
         if not all(supported(region & m) for m in (train, valid, diagnostic)):
             continue

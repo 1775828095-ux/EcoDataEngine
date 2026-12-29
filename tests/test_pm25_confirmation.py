@@ -75,3 +75,78 @@ def test_incumbent_eligibility_is_decided_only_by_development():
                  dict(local_risk={"status": "LIMIT_EXCEEDED"})):
         assert route(dict(selection, **case), require_stable_gain=True) == "group"
     assert route(dict(selection, stable_gain=False), require_stable_gain=False) == "incumbent"
+
+
+def test_recovered_pm10_blend_can_be_repaired_before_confirmation(monkeypatch):
+    t = np.arange(200)
+    background = np.full(len(t), 10.)
+    guarded = {pm.BASE: background, pm.PREFIX + pm.RATIO: background + .1}
+    controls = {pm.BASE: background, pm.RATIO: background + .6}
+    spatial = background + .04
+    recovered = "station_recovered_blend"
+    original = pm.repair_groups
+    seen = []
+
+    def observe(tree, features, predictions, recipes, truth, blocks, fit, probes, val, diagnostic,
+                *args, **kwargs):
+        assert tree.candidate_id == recovered and np.isnan(truth[t >= 140]).all()
+        assert not any((fit | probes | val | diagnostic) & (t >= 140))
+        seen.append(diagnostic.copy())
+        return original(tree, features, predictions, recipes, truth, blocks, fit, probes,
+                        val, diagnostic, *args, **kwargs)
+
+    monkeypatch.setattr(pm, "repair_groups", observe)
+
+    def run(truth):
+        return recommend_regime_plan(
+            pd.DataFrame({"pollutant_level": background}), guarded.copy(), truth, t,
+            variable="PM10", task_id="paired_fusion", fixed_strata=t // 90,
+            confirmation_mask=t >= 140, baseline_id=pm.BASE, review_unit="ug/m3",
+            refine_groups=True, allow_verified_root=True, station_controls=controls,
+            station_repairs={pm.SPATIAL_CLIP: spatial})
+
+    truth = background + 1.
+    clean = run(truth)
+    assert seen and seen[0].any()
+    assert clean["frozen_tree"]["candidate_id"] == recovered
+    truth[seen[0]] = 9.99
+    repair = run(truth)
+    assert repair["station_repair"]["original_tree"]["candidate_id"] == recovered
+    assert recovered in repair["group_optimization"]["recipes"]
+    truth[t >= 140] = 10.
+    veto = run(truth)
+    assert all(np.array_equal(mask, seen[0]) for mask in seen)
+    assert repair["confirmation_fingerprint"] == veto["confirmation_fingerprint"]
+    assert repair["frozen_tree"] == veto["frozen_tree"]
+    assert repair["group_optimization"]["recipes"] == veto["group_optimization"]["recipes"]
+    assert veto["verdict"] not in ("UNIFORM_VALIDATED", "DYNAMIC_VALIDATED")
+
+
+def test_spatial_recovery_keeps_both_parents_when_diagnostic_prefers_agreement():
+    t = np.arange(200)
+    base = np.full(len(t), 10.)
+    # The neighbor and historical correction disagree on every tenth day.
+    opposing = t % 10 == 0
+    controls = {pm.BASE: base, "idw": np.where(opposing, base-.5, base+.5), pm.RATIO: base+.6}
+    anchor = np.where(opposing, base-.05, base+.05)
+
+    def run(y):
+        guarded = {pm.BASE: base, pm.PREFIX+"idw": np.where(opposing, base-.1, base+.1),
+                   pm.PREFIX+pm.RATIO: base+.15}
+        return recommend_regime_plan(
+            pd.DataFrame(dict(pollutant_level=base)), guarded, y, t, variable="PM10",
+            task_id="paired_fusion", fixed_strata=t//90, confirmation_mask=t >= 140,
+            baseline_id=pm.BASE, review_unit="ug/m3", refine_groups=True,
+            station_controls=controls, station_repairs={pm.SPATIAL_CLIP: anchor})
+
+    y = np.where(opposing, base, base+1.)
+    accepted = run(y)
+    assert accepted["verdict"] == "UNIFORM_VALIDATED"
+    recipes = accepted["group_optimization"]["recipes"]
+    assert recipes["station_recovered_blend"]["weight"] == .5
+    assert recipes[accepted["frozen_tree"]["candidate_id"]]["operation"] == "pm25.agreement"
+    rejected = run(np.where(t >= 140, base, y))
+    assert rejected["verdict"] != "UNIFORM_VALIDATED"
+    assert accepted["frozen_tree"] == rejected["frozen_tree"]
+    assert accepted["confirmation_fingerprint"] == rejected["confirmation_fingerprint"]
+    assert recipes == rejected["group_optimization"]["recipes"]

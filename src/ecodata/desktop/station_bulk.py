@@ -571,7 +571,10 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
     keep_missing = fixed and any(FILL in recipe for recipe in task["recipes"])
 
     def collect(result, prefix):
-        files.extend((prefix+name, raw) for name, raw in result["files"] if name != CSV_NAME)
+        from .gap_comparison import prefix_delivery_files
+
+        staged = [item for item in result["files"] if item[0] != CSV_NAME]
+        files.extend(prefix_delivery_files(staged, prefix))
         artifacts.extend(dict(item, name=prefix+item["name"]) for item in result["local"]["artifacts"])
         native.extend(result.get("native_updates", ()))
 
@@ -781,8 +784,9 @@ def run(scan, task_id, task, folder, model_id, progress, methods, request, *, fi
                 detail['reference_basis'] = 'DEVELOPMENT_ONLY'
                 result['files'] = [(name, raw) for name, raw in result['files'] if not name.endswith('-exploratory-candidate.nc')]
             prefix = "" if i == 0 else f"search-{i+1}-"
-            if entry.get("group_delivery"):
-                entry["group_delivery"]["default_file"] = prefix + entry["group_delivery"]["default_file"]
+            if prefix:
+                from .gap_comparison import rename_station_artifacts
+                detail["mutation_search"] = rename_station_artifacts(entry, lambda name: prefix + name)
             collect(result, prefix)
             search_statuses.append(result["mutation_status"])
             records[key].update(**candidate_scores(entry), search_status=entry.get("status"), search_reason=entry.get("error", ""),

@@ -1805,7 +1805,7 @@ def recommend_regime_plan(
     rain_local_search=None,
     rain_state=None,
     graph_trials=None,
-    allow_verified_root=False,
+    allow_verified_root=True,
     station_controls=None,
     station_repairs=None,
     station_calibration=None,
@@ -2207,9 +2207,14 @@ def recommend_regime_plan(
     # multi-leaf policy cannot switch to a different model after confirmation.
     paired_root = (allow_verified_root and task_id == "paired_fusion" and refine_groups
                    and not respect_explicit_leaves and rain_local_search is None and review_unit is not None)
-    if paired_root:
+    # Both workflows verify the single surviving leaf on development and
+    # validation before opening confirmation. Never select a new leaf here.
+    grid_root = (allow_verified_root and task_id == "windowed_grid_fusion" and refine_groups
+                 and not respect_explicit_leaves and rain_local_search is None
+                 and station_controls is None and review_unit is not None)
+    if paired_root or grid_root:
         report["frozen_uniform_candidate"] = report["freeze_review"].get("verified_root")
-    uniform = ((rain_local_search is not None or paired_root) and report["verdict"] == "PRUNED_TO_GLOBAL"
+    uniform = ((rain_local_search is not None or paired_root or grid_root) and report["verdict"] == "PRUNED_TO_GLOBAL"
                and report.get("frozen_uniform_candidate") not in (None, base)
                and report["frozen_tree"]["candidate_id"] == report["frozen_uniform_candidate"]
                and report["frozen_tree"].get("condition") is None)

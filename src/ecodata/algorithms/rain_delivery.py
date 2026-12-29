@@ -6,6 +6,38 @@ from .group_optimization import _improves, _rain_ranking
 from .rain_risk import local_risk
 
 
+def quarter_policy_tree(policy):
+    """Replay a frozen quarter policy with the month feature on native grid slabs."""
+    from .dynamic_regime_selection import RegimeCondition, RegimeNode
+
+    if policy["kind"] != "fixed" or not policy.get("strata") or not policy.get("default"):
+        raise ValueError("Expected a frozen quarterly policy and a fallback")
+    default = policy["default"]
+    calendar = RegimeNode(node_id="quarter_default", candidate_id=default)
+    for label, candidate in sorted(policy["strata"].items()):
+        if label not in {"1", "2", "3", "4"} or not candidate:
+            raise ValueError("Grid strata must be frozen quarter identifiers")
+        end = 3 * int(label)
+        calendar = RegimeNode(node_id="quarter_" + label,
+            condition=RegimeCondition(feature="month", op="in", threshold=[end-2, end-1, end]),
+            left=RegimeNode(node_id="selected_" + label, candidate_id=candidate), right=calendar)
+
+    def apply_guard(node):
+        # A region veto always wins. Elsewhere the calendar, not the old leaf,
+        # chooses the candidate, matching assign_policy on the review panel.
+        if node.condition is None:
+            if not node.candidate_id:
+                raise ValueError("Missing candidate on a frozen guard leaf")
+            return node if node.candidate_id == default else calendar
+        if node.left is None or node.right is None:
+            raise ValueError("Incomplete regional guard")
+        return node.model_copy(update=dict(left=apply_guard(node.left), right=apply_guard(node.right)))
+
+    if "region_guard" in policy:
+        return apply_guard(RegimeNode(**policy["region_guard"]))
+    return calendar
+
+
 def assign_policy(policy, features, predictions, strata, mask=None):
     """The same observable-only router serves discovery, audit, export and later batches."""
     from .dynamic_regime_selection import RegimeNode

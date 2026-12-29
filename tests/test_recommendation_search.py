@@ -109,7 +109,10 @@ def test_page_and_toolkit_forward_same_scoped_recipes(tmp_path,monkeypatch):
     service.run_original_workbench(scan,'swat_plus',tmp_path/'toolkit',recommendations=rows)
     app=QApplication.instance() or QApplication([])
     window=Window();window.scan=scan;window.decision_model='swat_plus';window.selected_recommendations=rows
-    monkeypatch.setattr(window,'work',lambda fn,callback:fn(lambda _:None))
+    def run_synchronously(fn, callback, *, experiment_model):
+        assert experiment_model == 'swat_plus'
+        return fn(lambda _: None)
+    monkeypatch.setattr(window, 'work', run_synchronously)
     window.execute_original()
     assert len(requests)==2 and requests[0]==requests[1]
     assert requests[0]['recommended_recipes'][0]['steps']==['spatial.blend']

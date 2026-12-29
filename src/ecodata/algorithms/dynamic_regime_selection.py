@@ -657,10 +657,18 @@ def prune_honest_tree(
     rollback_base: str | None = None,
     protect_station_groups: bool = False,
     rain_local_search=None,
+    discovery_mask: np.ndarray | None = None,
+    discovery_probes: np.ndarray | None = None,
+    local_peak_limit: float | None = None,
+    original_partition: RegimeNode | None = None,
 ) -> tuple[RegimeNode, list[dict[str, Any]]]:
     """Bottom-up Athey & Imbens (2016) honest pruning on disjoint validation blocks."""
     blocks = np.asarray(block_ids, dtype=object)
     pruned_log: list[dict[str, Any]] = []
+    discovery = np.zeros_like(validation_mask) if discovery_mask is None else discovery_mask
+    probes = np.zeros_like(validation_mask) if discovery_probes is None else discovery_probes & ~discovery
+    if ((discovery | probes) & validation_mask).any():
+        raise ValueError("Discovery and validation rows must be disjoint when pruning")
 
     def has_rollback(node):
         if node.condition is None:
@@ -677,12 +685,69 @@ def prune_honest_tree(
             return {node.candidate_id}
         return distinct_leaf_candidates(node.left) | distinct_leaf_candidates(node.right)
 
-    def prune_node(node: RegimeNode, mask: np.ndarray) -> RegimeNode:
+    def safe_substitute(original, children, scope, detail):
+        """Extension to another region needs evidence there, before confirmation."""
+        from .group_optimization import _improves, _local_risk
+        from .uniform_routing import PEAK_LIMIT
+
+        keys = sorted({leaf.candidate_id for child in children
+                       for leaf, _ in _discovery_leaves(child, X_obs, scope)
+                       if leaf.reason == "verified_safe_substitute"
+                       and leaf.candidate_id != rollback_base and leaf.candidate_id in predictions})
+        if not keys:
+            return None
+        limit = PEAK_LIMIT if local_peak_limit is None else local_peak_limit
+        baseline = predictions[rollback_base]
+        fit, check = scope & discovery, scope & validation_mask
+        # Without a development panel, use a fixed deterministic priority.
+        # This only proposes a leaf; the final root review is still mandatory.
+        key = keys[0]
+        if discovery_mask is not None:
+            key, _ = _best_candidate_on_mask(predictions, y_true, fit, keys)
+        detail["candidate"] = key
+        values = predictions[key]
+        # Verify the *original* regions, not just the surviving leaves after
+        # merges. A safe average may conceal an unsafe change in a quiet region.
+        panels = [("validation", check)]
+        if discovery_mask is not None:
+            panels.insert(0, ("development", fit))
+        for name, panel in panels:
+            for leaf, region in _discovery_leaves(original, X_obs, panel):
+                if (region.sum() < budget.min_leaf_samples
+                        or np.unique(blocks[region]).size < budget.min_independent_units):
+                    detail.update(veto="insufficient_support", phase=name, region=leaf.node_id)
+                    return None
+                risk = _local_risk(values[region], baseline[region], y_true[region], blocks[region],
+                                   limit, rain_local_search=rain_local_search)
+                if not risk["safe"]:
+                    detail.update(veto="regional_risk", phase=name, region=leaf.node_id)
+                    return None
+            if discovery_mask is not None:
+                gain = {}
+                if not _improves(values[panel], baseline[panel], y_true[panel], blocks[panel],
+                                 min_relative_gain, min_block_win_fraction, gain):
+                    detail.update(veto="insufficient_gain", phase=name)
+                    return None
+            elif _metrics_from_errors(values, y_true, panel)["RMSE"] >= _metrics_from_errors(
+                    baseline, y_true, panel)["RMSE"]:
+                detail.update(veto="no_net_gain", phase=name)
+                return None
+        # Probes may veto, but cannot supply missing support or change ranking.
+        if (scope & probes).any():
+            for leaf, region in _discovery_leaves(original, X_obs, fit | (scope & probes)):
+                if region.any() and not _local_risk(values[region], baseline[region], y_true[region],
+                                                   blocks[region], limit, rain_local_search=rain_local_search)["safe"]:
+                    detail.update(veto="probe_risk", region=leaf.node_id)
+                    return None
+        return key
+
+    def prune_node(node: RegimeNode, partition: RegimeNode, scope: np.ndarray) -> RegimeNode:
         if node.condition is None:
             return node
+        mask = scope & validation_mask
         go_left = evaluate_condition(X_obs, node.condition)
-        left_pruned = prune_node(node.left, mask & go_left)
-        right_pruned = prune_node(node.right, mask & (~go_left))
+        left_pruned = prune_node(node.left, partition.left, scope & go_left)
+        right_pruned = prune_node(node.right, partition.right, scope & (~go_left))
 
         parent_id = node.candidate_id or next(iter(distinct_leaf_candidates(left_pruned)))
         repaired = rollback_base is not None and (has_repair(left_pruned) or has_repair(right_pruned))
@@ -693,8 +758,17 @@ def prune_honest_tree(
 
         def collapse(why: str, details: dict[str, Any] | None = None) -> RegimeNode:
             pruned_log.append({"node_id": node.node_id, "reason": why, "details": details or {}})
-            # Keep the veto visible if a higher ancestor also collapses.
+            # Keep a real veto visible at every ancestor. Do not rank a
+            # different predictor on validation when the first one fails.
             if repaired:
+                if not (has_rollback(left_pruned) or has_rollback(right_pruned)):
+                    audit = {}
+                    selected = safe_substitute(partition, (left_pruned, right_pruned), scope, audit)
+                    if audit:
+                        pruned_log[-1]["details"]["substitute_review"] = audit
+                    if selected is not None:
+                        return RegimeNode(node_id=node.node_id, candidate_id=selected,
+                                          reason="verified_safe_substitute")
                 return RegimeNode(node_id=node.node_id, candidate_id=rollback_base, reason="local_baseline_fallback")
             return RegimeNode(
                 node_id=node.node_id,
@@ -756,10 +830,17 @@ def prune_honest_tree(
         split_pred, routed, split_leaves = _policy_predictions(cand_tree, X_obs, predictions, mask)
         parent_pred = predictions[parent_id]
         contrast = mask
-        if (rain_local_search is not None or protect_station_groups) and parent_id == rollback_base:
-            # Unchanged rows contribute neither artificial block wins nor
-            # dilution of a supported sibling's gain. Audit all boundaries below.
-            contrast = mask & (routed != rollback_base)
+        if ((protect_station_groups or rain_local_search is not None)
+                and rollback_base is not None):
+            changed = mask & (routed != parent_id)
+            # A true rollback has no effect on the other dates. When
+            # challenging an active uniform correction, only remove
+            # unchanged rows if every independent block is still present.
+            # Do not discard entire quiet periods to justify a new split.
+            if (parent_id == rollback_base or
+                    (protect_station_groups and np.unique(blocks[changed]).size == np.unique(blocks[mask]).size)):
+                contrast = changed
+        if not np.array_equal(contrast, mask):
             if (contrast.sum() < budget.min_leaf_samples
                     or np.unique(blocks[contrast]).size < budget.min_independent_units):
                 return collapse("insufficient_independent_units", {"changed_samples": int(contrast.sum())})
@@ -780,13 +861,15 @@ def prune_honest_tree(
 
         # Check block-level repeatability across independent validation blocks.
         if protect_station_groups and not np.array_equal(contrast, mask):
-            # Removing unchanged blocks from the win count must not relax the
-            # pooled coverage and relative-gain requirements.
+            # The original gain threshold applies to the supported affected
+            # region above. Unchanged parent rows cannot undo that gain,
+            # but the entire validation panel still needs strict improvement.
             pooled = _metrics_from_errors(split_pred, y_true, mask)
             original = _metrics_from_errors(parent_pred, y_true, mask)
             if min(pooled["count"], original["count"]) != mask.sum():
                 return collapse("incomplete_validation_coverage")
-            if pooled["RMSE"] > original["RMSE"] * (1 - min_relative_gain):
+            if not (math.isfinite(pooled["RMSE"]) and math.isfinite(original["RMSE"])
+                    and pooled["RMSE"] < original["RMSE"]):
                 return collapse("unrepeatable_honest_gain", {"scope": "all_validation"})
         block_wins = 0
         evaluated_blocks = 0
@@ -821,7 +904,7 @@ def prune_honest_tree(
 
         return cand_tree
 
-    return prune_node(tree, validation_mask), pruned_log
+    return prune_node(tree, original_partition or tree, validation_mask | discovery | probes), pruned_log
 
 
 def fit_fixed_stratum_policy(
@@ -1119,9 +1202,47 @@ def refine_proposed_groups(tree, features, predictions, truth, blocks, mask, bud
     return visit(tree, mask, 0, 0), log
 
 
+def _restrict_station_regions(tree, features, blocks, confirmation, base, budget):
+    """Require support on each terminal path before looking at any reference labels."""
+    result = tree.model_copy(deep=True)
+    missing = []
+    for index, (leaf, region) in enumerate(_discovery_leaves(result, features, confirmation)):
+        if leaf.candidate_id == base:
+            continue
+        count, units = int(region.sum()), int(np.unique(blocks[region]).size)
+        if count < budget.min_leaf_samples or units < budget.min_independent_units:
+            missing.append(dict(leaf=index, group=leaf.node_id, candidate=leaf.candidate_id,
+                                rows=count, independent_units=units))
+            leaf.candidate_id, leaf.reason = base, "unconfirmed_region"
+    return (result if missing else tree), missing
+
+
+def _uniform_region_vetoes(partition, features, values, baseline, truth, blocks, discovery,
+                           validation, probes, budget, peak_limit, candidate):
+    """A pooled win cannot erase a demonstrated risk in an original region."""
+    from .group_optimization import _local_risk
+
+    vetoes = []
+    if partition is None or partition.condition is None:
+        return vetoes
+    for i, (leaf, region) in enumerate(_discovery_leaves(partition, features, discovery | validation | probes)):
+        evidence = {}
+        for name, panel in (("development", discovery), ("validation", validation)):
+            support = region & panel
+            if (support.sum() < budget.min_leaf_samples
+                    or np.unique(blocks[support]).size < budget.min_independent_units):
+                continue
+            mask = region & (panel | probes) if name == "development" else support
+            evidence[name] = _local_risk(values[mask], baseline[mask], truth[mask], blocks[mask], peak_limit)
+        if any(not check["safe"] for check in evidence.values()):
+            vetoes.append(dict(leaf=i, group=leaf.node_id, candidate=candidate, evidence=evidence))
+    return vetoes
+
+
 def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, probes,
                          base, uniform, peak_limit, budget, pruning, *,
-                         rain_local_search=None, candidate_order=None, protect_station_groups=False):
+                         rain_local_search=None, candidate_order=None, protect_station_groups=False,
+                         original_partition=None, pending_station_screen=False):
     """Veto unresolved local harm before opening confirmation, including after pruning."""
     from .group_optimization import _local_risk
 
@@ -1173,7 +1294,10 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
             tree, entries = prune_honest_tree(tree, X, preds, truth, blocks, validation,
                                                budget=budget, rollback_base=base,
                                                rain_local_search=rain_local_search,
-                                               protect_station_groups=protect_station_groups, **pruning)
+                                               protect_station_groups=protect_station_groups,
+                                               discovery_mask=discovery, discovery_probes=probes,
+                                               local_peak_limit=peak_limit, original_partition=original_partition,
+                                               **pruning)
             audit["repruned"] = entries
     if tree.condition is None:
         # Never resurrect a rejected local parent, even if it wins globally.
@@ -1197,6 +1321,15 @@ def _guard_frozen_groups(tree, X, preds, truth, blocks, discovery, validation, p
             audit["substitute_review"] = review
             fallback = tree.candidate_id if safe(review) else base
         selected = base if protected else fallback
+        # Pending station corrections still face the same regional check on
+        # the exact predictor proposed for delivery, before confirmation.
+        if selected != base and rain_local_search is None and not pending_station_screen:
+            vetoes = _uniform_region_vetoes(
+                original_partition, X, preds[selected], preds[base], truth, blocks, discovery,
+                validation, probes, budget, peak_limit, selected)
+            if vetoes:
+                audit["local_vetoes"].extend(vetoes)
+                protected, selected = True, base
         audit["fallback"] = selected
         if rain_local_search is None and selected != base:
             # Only a genuine root can be considered. Its pooled risk checks
@@ -1470,9 +1603,16 @@ def run_dynamic_regime_workflow(
             from .pm25_local import pool_sparse_siblings
             fitted_tree, pooled = pool_sparse_siblings(
                 fitted_tree, X_obs, blocks, disc_mask, val_mask, budget)
-            if pooled:
-                fitted_tree = fit_discovery_leaf_candidates(
-                    fitted_tree, X_obs, predictions, y_arr, disc_mask, candidate_order, baseline_id=base)
+        # No fitted offsets are needed to count support. Do not move a
+        # split requested by a user, or one with graph trials already bound.
+        support_adjustments = []
+        if station_search and station_calibration is not None and graph_trials is None:
+            from .pm25_local import balance_terminal_support
+            fitted_tree, support_adjustments = balance_terminal_support(
+                fitted_tree, X_obs, blocks, disc_mask, val_mask, budget)
+        if pooled or support_adjustments:
+            fitted_tree = fit_discovery_leaf_candidates(
+                fitted_tree, X_obs, predictions, y_arr, disc_mask, candidate_order, baseline_id=base)
         if rain_local_search is not None:
             # Capture original support before a rollback or prune can merge
             # a problematic region into another. Never rank local trial IDs.
@@ -1493,6 +1633,8 @@ def run_dynamic_regime_workflow(
                                         protect_station_groups=protect_station_groups,
                                         station_specialists=station_specialists,
                                         station_anchors=(station_calibration or {}).get("anchors") if station_search else None)
+            if support_adjustments:
+                local["support_adjustments"] = support_adjustments
             for entry in local["groups"]:
                 for key in entry.get("trial_keys", ()):
                     supplied_predictions[key] = predictions[key]
@@ -1514,6 +1656,7 @@ def run_dynamic_regime_workflow(
         rollback_base=rollback_base,
         protect_station_groups=protect_station_groups,
         rain_local_search=rain_local_search,
+        discovery_mask=disc_mask, discovery_probes=probes, local_peak_limit=local_peak_limit,
     )
 
     # A comparator tree would itself start a second grouping search.
@@ -1583,6 +1726,7 @@ def run_dynamic_regime_workflow(
         baseline_id=base,
     )
     # 3. Policy: Frozen Pruned Dynamic Regime Policy.
+    original_partition = fitted_tree
     if (fallback_to_honest_sklearn_on_collapse and not pooled and not local["groups"]
             and sklearn_pruned is not None and sklearn_pruned.condition is not None):
         # Strict validation-only comparison (never inspect conf_mask for selection).
@@ -1595,6 +1739,7 @@ def run_dynamic_regime_workflow(
             use_rescue = math.isfinite(r_sk) and (not math.isfinite(r_ds) or r_sk < 0.90 * r_ds)
         if use_rescue:
             pruned_tree = sklearn_pruned
+            original_partition = sklearn_tree_fitted
             proposer_origin = f"{proposer_origin}->sklearn_honest_rescue"
     # Check the final partition before opening the confirmation set, including a rescued tree.
     stability = []
@@ -1641,10 +1786,17 @@ def run_dynamic_regime_workflow(
                 min_relative_gain=min_relative_gain,min_block_win_fraction=min_block_win_fraction,
                 max_boundary_jump_ratio=max_boundary_jump_ratio,prune_on_boundary_jump=prune_on_boundary_jump,
                 rollback_base=rollback_base, rain_local_search=rain_local_search,
-                protect_station_groups=protect_station_groups)
+                protect_station_groups=protect_station_groups,
+                discovery_mask=disc_mask, discovery_probes=probes, local_peak_limit=local_peak_limit,
+                original_partition=original_partition)
             pruned_log.extend(extra_log)
     freeze_review = {}
     ungated_tree = pruned_tree
+    from .pm25_local import SPATIAL_CLIP, recover_station
+    # A clipped spatial blend is proposed only when the original PM10
+    # root is ineligible. Review the raw root first so its failure can
+    # trigger that predeclared repair. The blend must pass again below.
+    spatial_recovery = bool(station_search and station_repairs and SPATIAL_CLIP in station_repairs)
     if independent_groups and not respect_explicit_leaves and local_peak_limit is not None:
         pruning = dict(min_relative_gain=min_relative_gain, min_block_win_fraction=min_block_win_fraction,
                        max_boundary_jump_ratio=max_boundary_jump_ratio,
@@ -1654,7 +1806,8 @@ def run_dynamic_regime_workflow(
             probes & ~disc_mask, base, local_uniform, local_peak_limit, budget, pruning,
             rain_local_search=rain_local_search,
             candidate_order=frozen_keys if uniform_only and rain_local_search is not None else candidate_order,
-            protect_station_groups=protect_station_groups)
+            protect_station_groups=protect_station_groups, original_partition=original_partition,
+            pending_station_screen=station_search and not spatial_recovery)
         pruned_log.extend(freeze_review.get("repruned", []))
     # No confirmation observations, including the decision to use a
     # substitute, may affect the frozen configuration.
@@ -1675,9 +1828,7 @@ def run_dynamic_regime_workflow(
                                          reason="uniform_revalidated")
     # Prefer a bounded spatial blend to a bare ratio or an unverified tree.
     # The regional tree remains available if no such correction qualifies.
-    from .pm25_local import SPATIAL_CLIP, recover_station
-    if (station_search and station_repairs and SPATIAL_CLIP in station_repairs
-            and freeze_review.get("verified_root") in (None, "pm25.robust/bias.prior_series_ratio")):
+    if (spatial_recovery and freeze_review.get("verified_root") in (None, "pm25.robust/bias.prior_series_ratio")):
         from .group_optimization import Blend
         choices = {**predictions, **station_repairs}
         source, checks = recover_station(
@@ -1695,7 +1846,9 @@ def run_dynamic_regime_workflow(
             pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=key,
                                      reason="station_recovery")
     repair_report = None
-    if (station_search and diagnostic.any() and pruned_tree.reason != "station_recovery"
+    # A recovered spatial blend is still a frozen candidate. Give it the
+    # same diagnostic veto and repair path before opening confirmation.
+    if (station_search and diagnostic.any()
             and (pruned_tree.condition is not None or freeze_review.get("verified_root"))):
         from .pm25_local import repair_groups, moderate_shift, correction_guard
         alternatives, new_recipes = dict(predictions), {}
@@ -1719,6 +1872,13 @@ def run_dynamic_regime_workflow(
             primary = station_audit(incumbent, diagnostic)
             severe = any(item["local_risk"]["severe_blocks"] for item in changes)
             activate = bool(changes) and (severe or collapsed or primary["status"] == "failed")
+            # A failed search for a substitute is not a veto of a verified
+            # spatial blend. Keep it frozen for the normal independent audit
+            # unless it breached the local peak limit.
+            retain_recovery = (activate and not severe and pruned_tree.reason == "station_recovery"
+                               and backup.condition is None and backup.candidate_id == base)
+            if retain_recovery:
+                activate = False
             if (not activate and damped and primary["status"] == "checked"
                     and not correction_guard(predictions[base][diagnostic], incumbent[diagnostic],
                                              visible[diagnostic], local_peak_limit)["passed"]):
@@ -1742,6 +1902,8 @@ def run_dynamic_regime_workflow(
             freeze_review["repair_screen"] = dict(
                 activated=activate, severe=severe, collapsed=collapsed, primary_status=primary["status"],
                 reason=primary.get("reason"), affected_groups=len(changes))
+            if retain_recovery:
+                freeze_review["repair_screen"]["retained_for_confirmation"] = pruned_tree.candidate_id
             if activate:
                 repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
                                      original_tree=pruned_tree.model_dump(), changes=changes,
@@ -1822,24 +1984,40 @@ def run_dynamic_regime_workflow(
                                      original_fingerprint=conf_fp, previous=repair_report)
                 freeze_review.pop("verified_root", None)
                 pruned_tree, predictions = tree, pool
+    if station_search and pruned_tree.condition is None and pruned_tree.candidate_id != base:
+        key = pruned_tree.candidate_id
+        vetoes = _uniform_region_vetoes(
+            original_partition, X_obs, predictions[key], predictions[base], y_arr, blocks,
+            disc_mask, val_mask, probes & ~disc_mask, budget, local_peak_limit, key)
+        freeze_review["regional_screen"] = dict(candidate=key, passed=not vetoes)
+        if vetoes:
+            freeze_review["local_vetoes"].extend(vetoes)
+            freeze_review.pop("verified_root", None)
+            freeze_review.update(selected=base, fallback=base, reason="local_veto")
+            screen = freeze_review.get("repair_screen", {})
+            if "retained_for_confirmation" in screen:
+                screen["withdrawn_after_region_check"] = screen.pop("retained_for_confirmation")
+            pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=base,
+                                     reason="local_baseline_fallback")
     if station_search:
         freeze_review["diagnostic_dates"] = [str(x) for x in np.unique(blocks[diagnostic])]
-    # If only one non-baseline algorithm reaches confirmation, unobserved
-    # algorithms may not be deployed into other regions. Keep the original
-    # feature boundaries and recheck this restricted policy on both panels.
-    if station_audit is not None and protect_station_groups and pruned_tree.condition is not None:
-        routed, _ = assign_tree_candidates(pruned_tree, X_obs, mask=conf_mask)
-        keys = set(routed[conf_mask])
-        if len(keys) == 1 and base not in keys:
-            pruned_tree = pruned_tree.model_copy(deep=True)
-            for leaf, _ in _discovery_leaves(pruned_tree, X_obs, conf_mask):
-                if leaf.candidate_id not in keys and leaf.candidate_id != base:
-                    leaf.candidate_id = base
-                    leaf.reason = "unconfirmed_region"
-            freeze_review["restricted_to"] = next(iter(keys))
+    # Use only the predeclared inputs here. Even leaves sharing an algorithm
+    # or a display name must have their own confirmation support.
+    restricted = []
+    if (station_audit is not None and protect_station_groups and pruned_tree.condition is not None
+            and independent_groups and not respect_explicit_leaves):
+        pruned_tree, restricted = _restrict_station_regions(
+            pruned_tree, X_obs, blocks, conf_mask, base, budget)
+        if restricted:
+            freeze_review["restricted_leaves"] = restricted
+            if repair_report:
+                withdrawn = {item["leaf"] for item in restricted}
+                repair_report["changes"] = [
+                    dict(item, selected=base, withdrawal="unconfirmed_region")
+                    if item["leaf"] in withdrawn else item for item in repair_report["changes"]]
     # Compare a guarded PM2.5 tree to the actual fallback before opening
     # confirmation. Raw benchmark policies are not deliverable alternatives.
-    if (station_controls is not None and protect_station_groups and freeze_review
+    if ((station_controls is not None or restricted) and protect_station_groups and freeze_review
             and rain_local_search is None and (pruned_tree.condition is not None or repair_report)):
         from .pm25_local import station_gain
         checks = {}
@@ -1855,8 +2033,14 @@ def run_dynamic_regime_workflow(
             detail["boundary"] = boundary
             checks[phase] = detail
         freeze_review["station_gain"] = checks
-        if repair_report and not all(x["passed"] for x in checks.values()):
+        if (repair_report or restricted) and not all(x["passed"] for x in checks.values()):
             freeze_review.pop("verified_root", None)
+            if restricted:
+                # The smaller policy was not safe on the original dates.
+                # Do not nominate a different candidate with this holdout.
+                freeze_review["restriction_failed"] = True
+                pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=base,
+                                         reason="unconfirmed_region")
     # Rain retains the single predictor selected before confirmation.
     frozen_uniform = (pruned_tree.candidate_id if rain_local_search is not None
                       and pruned_tree.condition is None and pruned_tree.candidate_id != base else None)

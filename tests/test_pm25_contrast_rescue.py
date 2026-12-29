@@ -160,6 +160,11 @@ def test_partial_extension_only_fills_an_inactive_side_and_preserves_veto(interl
     assert data["log"]["inactive_rows"] == int((low & data["train"]).sum())
     data["truth"][100:] = np.nan
     assert contrast_rescue(**data, retained=retained)[0] == updated
+    vetoed = retained.model_copy(deep=True)
+    vetoed.left.reason = "local_baseline_fallback"
+    assert contrast_rescue(**data, retained=vetoed) is None
+    assert data["log"]["protected_leaves"] == ["low"]
+    assert not data["log"]["candidates"]
     data["truth"][low & data["valid"]] = x[low & data["valid"]]
     assert contrast_rescue(**data, retained=retained) is None
     assert data["log"]["candidates"][0]["veto"] == "validation"
@@ -175,3 +180,43 @@ def test_single_veto_cannot_leave_a_numerically_uniform_policy():
     data["truth"][41:70:2] -= 2.
     assert contrast_rescue(**data) is None
     assert data["log"]["result"] == "identical_after_limit"
+
+
+def test_same_estimator_can_keep_a_real_direction_guard_on_only_one_side(monkeypatch):
+    from ecodata.algorithms import pm25_fallback as fallback
+    data = panel()
+    days = data["days"]
+    low = days % 4 < 2
+    bg = np.where(low, 10., 20.)
+    gap = np.where(days % 2, -.15, .15)
+    data["features"] = pd.DataFrame({"background": bg})
+    data["predictions"] = {BASE: bg, PREFIX+"idw": bg + gap}
+    data["truth"] = bg + np.where(low, np.sign(gap), 1.)
+    data["calibration"].update(
+        series=bg+gap, paired_training=True,
+        direction_fit=(bg[:60], (bg+gap)[:60], bg[:60]+1., days[:60]-60))
+    monkeypatch.setattr(fallback, "discovery_cuts", lambda *a, **kw: [("background", 15., low)])
+    tree, _, changes, recipes = contrast_rescue(**data)
+    assert data["log"]["choice"] == "distinct_direction_policies"
+    assert tree.left.candidate_id != tree.right.candidate_id
+    assert len(recipes) == len(changes) == 2
+    assert sum("direction" in spec for spec in recipes.values()) == 1
+    replay = {**data["predictions"], "idw": bg + gap}
+    materialize(replay, recipes, list(recipes))
+    np.testing.assert_allclose(replay[tree.left.candidate_id], bg + gap)
+    np.testing.assert_allclose(replay[tree.right.candidate_id], bg + np.maximum(gap, 0.))
+    data["truth"][-20:] = np.nan
+    second, _, _, after = contrast_rescue(**data)
+    assert second == tree and after == recipes
+
+@pytest.mark.parametrize("source", ["fit", "development", "validation"])
+def test_same_date_in_different_rows_cannot_support_diagnostic_review(source):
+    data = panel()
+    days = data["days"]
+    if source == "fit":
+        bg = data["predictions"][BASE]
+        data["calibration"]["direction_fit"] = (bg[:30], bg[:30], bg[:30], days[70:100])
+    else:
+        days[70:100] = days[:30] if source == "development" else days[40:70]
+    with pytest.raises(ValueError, match="dates overlap"):
+        contrast_rescue(**data)

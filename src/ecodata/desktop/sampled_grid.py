@@ -20,7 +20,7 @@ from ecodata.spatial.regridding import reconstruction_grid_input
 from . import recipe_trials
 from .grid_resume import checkpoint_root
 from .scan import local_member
-from .windowed_grid_recipe import BLOCK, disabled_group_review, held_grid
+from .windowed_grid_recipe import BLOCK, disabled_group_review, grid_delivery_tree, held_grid
 
 
 def _graph(index, nonnegative, share=None):
@@ -101,7 +101,17 @@ def _groups(panels, predictions, task, key, progress, geo=None):
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
         task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
         task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key,
-        review_unit=task.get("unit"), progress=progress)
+        allow_verified_root=True, review_unit=task.get("unit"), progress=progress)
+
+
+def _reviewed_graph(grouping, graphs, task):
+    """Existing uniform branches are already ranked. Only add a new frozen composite."""
+    tree = grid_delivery_tree(grouping)
+    if tree is None or (tree.condition is None and tree.candidate_id in graphs):
+        return None
+    return dict(graphs["primary_grid"], regime=tree.model_dump(), branches=dict(graphs), grid_features=True,
+                environment=dict(variable=task["quantity"], unit=task.get("unit")),
+                mixes=grouping.get("group_optimization", {}).get("recipes", {}))
 
 
 def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key):
@@ -260,23 +270,25 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         action = feedback(uniform)
     try:
         grouping = _groups(panels,predictions,task,regime_key,progress,geo)
+        composite = _reviewed_graph(grouping, graphs, task)
     except (ValueError,KeyError,OSError) as exc:
         grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
+        composite = None
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
     if initial_review['action'] == 'global_search':
         grouping['before_uniform_restart'] = initial_review
     route = grouping.get('uniform_routing', {})
-    if grouping.get('verdict') == 'DYNAMIC_VALIDATED' and route.get('launch_groups', True):
-        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
-                                 environment=dict(variable=task["quantity"], unit=task.get("unit")),
-                                 mixes=grouping.get('group_optimization',{}).get('recipes',{}))
-        scores['dynamic'] = []
+    # Use the same ranking and independent outer dates as every graph.
+    if composite is not None:
+        key = grouping["verdict"].removesuffix("_VALIDATED").lower()
+        graphs[key] = composite
+        scores[key] = []
         for name, inputs, truth in panels:
-            values = predict(context(inputs),graphs['dynamic'],name)
+            values = predict(context(inputs),graphs[key],name)
             metrics, reason = score(values,inputs,truth)
             if not metrics:
                 raise ValueError(reason)
-            scores['dynamic'].append(dict(unit=name,**metrics))
+            scores[key].append(dict(unit=name,**metrics))
     ranking = {k:float(np.mean([s['candidate']['RMSE'] for s in rows])) for k,rows in scores.items()}
     chosen = min(ranking,key=ranking.get)
     freeze = dict(seed=seed,development_units=[p[0] for p in panels],graphs=graphs,

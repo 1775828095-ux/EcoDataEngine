@@ -576,7 +576,15 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
             return keep_global("no_local_gain")
         if not improves(preds[best][val], preds[global_id][val], val, entry):
             return keep_global("local_validation_failed")
-        return choose(best,"local_gain_verified")
+        selected = choose(best, "local_gain_verified")
+        if station_guard and best == base and global_id != base:
+            # A supported background win is an intentional local veto. Keep
+            # its evidence distinct from a forced fallback for sparse data.
+            evidence = {}
+            if improves(preds[base][train], preds[global_id][train], train, evidence):
+                entry["verified_background_win"] = evidence
+                return selected.model_copy(update=dict(reason="local_baseline_fallback"))
+        return selected
 
     chosen = visit(tree,discovery,validation,probes)
     comparison = {}
@@ -640,9 +648,18 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                     # No graph is re-ranked or fitted on validation here.
                     veto_only, repair, trials = True, True, []
                     fallback = visit(chosen, discovery, validation, probes)
-                    output, _, _ = _policy_predictions(fallback, features, preds, validation)
+                    output, keys, _ = _policy_predictions(fallback, features, preds, validation)
                     review = risk_on(output[validation], validation)
                     gain = improves(output[validation], baseline, validation, review)
+                    # A vetoed region has exactly the baseline error. Keep the
+                    # original margin, support and win tests on the remaining
+                    # region and require strict improvement across the panel.
+                    active = validation & (keys != base)
+                    if not gain and review["safe"] and supported(active) and np.any(validation & ~active):
+                        local = risk_on(output[active], active)
+                        gain = (local["safe"] and improves(output[active], preds[base][active], active, local)
+                                and review["validation_rmse"] < review["comparator_rmse"])
+                        review["active_gain"] = dict(rows=int(active.sum()), passed=bool(gain), **local)
                     repair = bool(review["safe"] and (gain or all(t["selected"] == base for t in trials)))
                     comparison["rollback_review"] = review
                     if repair:

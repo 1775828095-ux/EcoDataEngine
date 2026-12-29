@@ -261,11 +261,25 @@ def limit_shift(base, prediction, recipe, live=None):
     return np.clip(prediction, base - cap, base + cap)
 
 
+def check_station_panels(days, discovery, probes, validation, *, diagnostic=None, training=None):
+    """Probes may share discovery dates, never validation or diagnostic dates."""
+    if np.any(discovery & probes):
+        raise ValueError("Station recovery panels overlap")
+    seen = set() if training is None else set(training[3])
+    for mask in (discovery | probes, validation, diagnostic):
+        if mask is not None:
+            dates = set(days[mask])
+            if not seen.isdisjoint(dates):
+                raise ValueError("Station development and review dates overlap")
+            seen.update(dates)
+
+
 def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, calibration, peak, margin, wins,
                         budget, validation, probes, *, uniform_only=False, upstream=None):
     """Challenge the selected policy on quiet dates, without reranking the tree."""
     from .dynamic_regime_selection import _discovery_leaves, _policy_predictions
     from .group_optimization import _local_risk
+    check_station_panels(blocks, discovery, probes, validation, training=calibration.get("direction_fit"))
     output, _, _ = _policy_predictions(tree, features, predictions, discovery)
     baseline = predictions[BASE]
     current, background = output[discovery], baseline[discovery]
@@ -420,6 +434,117 @@ def guard_quiet_periods(tree, features, predictions, truth, blocks, discovery, c
         changes.append(dict(group=leaf.node_id, leaf=index, original=source, selected=key))
         leaf.candidate_id, leaf.reason = key, "quiet_limit_verified"
     return ((result, recipes, changes) if changes else None), detail
+
+
+def balance_terminal_support(tree, features, blocks, discovery, validation, budget):
+    """Move a sparse terminal cut once without redefining either development group."""
+    import pandas as pd
+
+    from .dynamic_regime_selection import evaluate_condition
+
+    if np.any(discovery & validation) or np.intersect1d(blocks[discovery], blocks[validation]).size:
+        raise ValueError("Station discovery and validation dates must be separate")
+    changes = []
+
+    def enough(rows):
+        return (rows.sum() >= budget.min_leaf_samples and
+                np.unique(blocks[rows]).size >= budget.min_independent_units)
+
+    def supported_cuts(values, panel, cuts, side, original=None):
+        # Count rows and distinct blocks on both sides of all cuts without
+        # allocating a rows-by-cuts matrix. A date may occur on both sides.
+        x = values[panel]
+        _, ids = np.unique(blocks[panel], return_inverse=True)
+        first = np.full(ids.max()+1, np.inf)
+        last = np.full_like(first, -np.inf)
+        np.minimum.at(first, ids, x)
+        np.maximum.at(last, ids, x)
+        x.sort()
+        first.sort()
+        last.sort()
+        n = np.searchsorted(x, cuts, side=side)
+        low = np.searchsorted(first, cuts, side=side)
+        high = len(last) - np.searchsorted(last, cuts, side=side)
+        supported = ((np.minimum(n, len(x)-n) >= budget.min_leaf_samples) &
+                     (np.minimum(low, high) >= budget.min_independent_units))
+        if original is not None:
+            # Moving one numeric cut makes each old/new pair nested. Keep at
+            # least half of each original development group and never add
+            # more rows or distinct dates than the receiving group had.
+            old_n = np.searchsorted(x, original, side=side)
+            old_low = np.searchsorted(first, original, side=side)
+            old_high = len(last) - np.searchsorted(last, original, side=side)
+            for previous, revised in ((old_n, n), (len(x)-old_n, len(x)-n),
+                                      (old_low, low), (old_high, high)):
+                supported &= (2 * revised >= previous) & (revised <= 2 * previous)
+        return supported
+
+    def visit(node, scope, path):
+        c = node.condition
+        if c is None or not scope.any() or c.feature not in features:
+            return node
+        # Never convert sealed rows, even when their contents are malformed.
+        # A missing parent condition cannot count as a right-child observation.
+        indices = np.flatnonzero(scope)
+        column = features[c.feature].iloc[indices]
+        numeric = c.op in ("<", "<=", ">", ">=")
+        if numeric:
+            column = pd.to_numeric(column, errors="coerce")
+        if pd.api.types.is_numeric_dtype(column):
+            valid = np.isfinite(column.to_numpy(dtype=float, na_value=np.nan))
+        else:
+            valid = column.notna().to_numpy()
+        scope = scope.copy()
+        scope[indices] = valid
+        column = column.iloc[valid]
+
+        def route(condition):
+            result = np.zeros_like(scope)
+            result[scope] = evaluate_condition({c.feature: column}, condition)
+            return result
+
+        side = route(c)
+        left, right = scope & side, scope & ~side
+        if node.left.condition is not None or node.right.condition is not None:
+            return node.model_copy(update=dict(left=visit(node.left, left, path+"L"),
+                                               right=visit(node.right, right, path+"R")))
+        if (not numeric or c.feature in {"month", "hour", "quarter"}
+                or not enough(left & discovery) or not enough(right & discovery)
+                or enough(left & validation) == enough(right & validation)):
+            return node
+        values = np.full(len(scope), np.nan)
+        values[scope] = column.to_numpy(dtype=float)
+        unique = np.unique(values[scope & discovery])
+        cuts = unique[:-1] / 2 + unique[1:] / 2
+        # Only strict midpoints of adjacent discovery values can be proposed.
+        eligible = (unique[:-1] < cuts) & (cuts < unique[1:])
+        search = "left" if c.op in ("<", ">=") else "right"
+        eligible &= supported_cuts(values, discovery & scope, cuts, search, c.threshold)
+        eligible &= supported_cuts(values, validation & scope, cuts, search)
+        if not np.any(eligible):
+            return node
+        choices = cuts[eligible]
+        threshold = float(choices[np.argmin(np.abs(choices - c.threshold))])
+        updated = c.model_copy(update=dict(threshold=threshold))
+        new_side = route(updated)
+
+        def counts(mask, split):
+            return [int((scope & mask & s).sum()) for s in (split, ~split)]
+
+        def units(mask, split):
+            return [int(np.unique(blocks[scope & mask & s]).size) for s in (split, ~split)]
+
+        changes.append(dict(group=node.node_id, path=path, feature=c.feature, op=c.op,
+                            before=c.threshold, after=threshold,
+                            previous_discovery=counts(discovery, side), discovery=counts(discovery, new_side),
+                            previous_validation=counts(validation, side), validation=counts(validation, new_side),
+                            previous_discovery_blocks=units(discovery, side),
+                            discovery_blocks=units(discovery, new_side),
+                            previous_validation_blocks=units(validation, side),
+                            validation_blocks=units(validation, new_side)))
+        return node.model_copy(update=dict(condition=updated))
+
+    return visit(tree, discovery | validation, "root"), changes
 
 
 def pool_sparse_siblings(tree, features, blocks, discovery, validation, budget):
@@ -863,8 +988,7 @@ def recover_station(tree, features, predictions, order, truth, blocks, discovery
     from .dynamic_regime_selection import _discovery_leaves
     from .group_optimization import _local_risk
 
-    if np.any(discovery & validation) or np.any(probes & (discovery | validation)):
-        raise ValueError("Station recovery panels overlap")
+    check_station_panels(blocks, discovery, probes, validation)
     for mask in (discovery, validation):
         if mask.sum() < budget.min_leaf_samples or np.unique(blocks[mask]).size < budget.min_independent_units:
             return None, {}

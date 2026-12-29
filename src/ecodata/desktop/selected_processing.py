@@ -148,7 +148,8 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
                             input_runtime_checks=runtime_report))
         for key, value in (result.get("grid_searches") or result.get("batch_searches") or {}).items():
             searches[key] = dict(value,backend=route or "station_search")
-        files.extend((prefix+name,raw) for name,raw in result["files"])
+        from .gap_comparison import prefix_delivery_files
+        files.extend(prefix_delivery_files(result["files"], prefix))
         if "grid_product" in result:
             product = result["grid_product"]
             grid_products[prefix + product.name] = product
@@ -221,7 +222,12 @@ def _run(scan, tasks, folder, progress=None, *, model_id=None,api_key=None,mock=
         if isinstance(raw_rep, list):
             for entry in raw_rep:
                 if isinstance(entry, dict) and isinstance(entry.get("group_review"), dict) and entry["group_review"].get("three_way_confirmation"):
-                    result["dynamic_regime_report"] = entry["group_review"]
+                    review = entry["group_review"]
+                    if review.get("reference_basis") == "reduced_scale_grid_proxy":
+                        # Names are final only after conversion and task prefixes.
+                        review = dict(review, group_product=entry.get("group_product"),
+                                      default_product=entry.get("default_product"))
+                    result["dynamic_regime_report"] = review
                     break
         if "dynamic_regime_report" in result:
             break

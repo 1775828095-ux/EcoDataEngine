@@ -425,7 +425,40 @@ def disabled_group_review(task, key):
     if task.get("enable_dynamic_regime", True) is False or key is False:
         return dict(verdict="DISABLED", uniform_routing=dict(
             candidate=None, launch_groups=False, reason="disabled_by_user"))
+    if task.get("action", "fusion") != "fusion":
+        return dict(verdict="UNAVAILABLE", uniform_routing=dict(
+            candidate=None, launch_groups=False, reason="not_grid_fusion"))
     return None
+
+
+def grid_delivery_tree(report):
+    """Render only the policy cleared by the embedded grid review."""
+    from ecodata.algorithms.dynamic_regime_selection import RegimeNode
+    from ecodata.algorithms.rain_delivery import quarter_policy_tree
+
+    kind = {"UNIFORM_VALIDATED": "uniform", "DYNAMIC_VALIDATED": "dynamic",
+            "FIXED_VALIDATED": "fixed"}.get(report.get("verdict"))
+    if not kind or report.get("task", "windowed_grid_fusion") != "windowed_grid_fusion":
+        return None
+    if "batch_review" in report and (report.get("batch_review") or {}).get("status") != "checked":
+        return None
+    if kind != "uniform" and not report.get("uniform_routing", {}).get("launch_groups", True):
+        return None
+    policy = report.get("delivery_policy")
+    if policy is not None and policy["kind"] != kind:
+        raise ValueError("复核结论和冻结交付策略不一致")
+    if kind == "fixed":
+        # The three-way research comparator is not a deployable fixed policy.
+        return quarter_policy_tree(policy) if policy is not None else None
+    if kind == "dynamic":
+        return RegimeNode(**(policy["tree"] if policy else report["frozen_tree"]))
+    if policy:
+        return RegimeNode(node_id="uniform", candidate_id=policy["default"])
+    tree = RegimeNode(**report["frozen_tree"])
+    if (tree.condition is not None or not tree.candidate_id
+            or tree.candidate_id != report.get("frozen_uniform_candidate", tree.candidate_id)):
+        raise ValueError("统一方案与已确认的单叶不一致")
+    return tree
 
 
 def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *,
@@ -507,16 +540,15 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
         candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
         task_goal="在共同网格上恢复原始产品空间结构，评价为缩尺度重建代理误差",
-        refine_groups=True, api_key=api_key, progress=progress, review_unit=task["unit"])
+        refine_groups=True, allow_verified_root=True, api_key=api_key, progress=progress, review_unit=task["unit"])
     report["reference_basis"] = "reduced_scale_grid_proxy"
     report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
     report["available_frames"] = len(times)
     report["candidate_graphs"] = candidates
-    if (report["verdict"] != "DYNAMIC_VALIDATED" or
-            not report.get("uniform_routing", {}).get("launch_groups", True)):
+    tree = grid_delivery_tree(report)
+    if tree is None or template is None:
         return report, None
-    from ecodata.algorithms.dynamic_regime_selection import RegimeNode, assign_tree_candidates
-    tree = RegimeNode(**report["frozen_tree"])
+    from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
     from ecodata.algorithms.group_optimization import materialize
     mixes = report.get("group_optimization",{}).get("recipes",{})
     counts = {}
@@ -705,6 +737,7 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                     deployment=all_frames(), steps=steps)
                 if grouped is not None:
                     grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
+                    review["group_delivery_status"] = "COMPARISON_ONLY"
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review

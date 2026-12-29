@@ -829,6 +829,31 @@ def _uniform_summary(regime, routing):
                 performed=True, steps=["regime.uniform_review"], reason=reason)
 
 
+def _grid_proxy_summary(review, files):
+    """A proxy artifact is separate from the default and from observation-based skill."""
+    verdict = review["verdict"]
+    label = {"UNIFORM_VALIDATED": "统一方案通过网格重建复核",
+             "FIXED_VALIDATED": "固定分层方案通过网格重建复核",
+             "DYNAMIC_VALIDATED": "动态分组方案通过网格重建复核"}.get(verdict, "网格重建复核未选出增强方案")
+    reason = f"{label}（{verdict}）。该复核仅检验网格重建能力，未验证独立实测精度。"
+    if files.get("default_product"):
+        reason += f"默认文件 {files['default_product']}。"
+    if files.get("group_product"):
+        reason += f"对照文件 {files['group_product']}。对照文件未替换默认文件。"
+    else:
+        reason += "未记录网格对照文件。"
+    scores = review.get("three_way_confirmation") or {}
+    for key, name in (("global_best", "全局"), ("fixed_stratum", "固定分层"),
+                      ("dynamic_regime", "冻结方案")):
+        rmse = (scores.get(key) or {}).get("RMSE")
+        if isinstance(rmse, (int, float)) and isfinite(rmse):
+            reason += f"{name} RMSE={rmse:.4g}。"
+    direct = (review.get("uniform_routing") or {}).get("launch_groups") is False
+    return dict(task=files.get("task") or review.get("task", "windowed_grid_fusion"),
+                title="网格重建复核 · 代理评价", reason=reason, performed=True, proxy=True,
+                steps=["regime.uniform_review" if direct else "regime.dynamic_partition"])
+
+
 def selection_summaries(items, failures, recommendations, *, result=None):
     """Summarize recorded outcomes without treating AI recommendations as winners."""
     from .recommendations import recipe_name
@@ -849,7 +874,24 @@ def selection_summaries(items, failures, recommendations, *, result=None):
     result=result or {}
     regime=result.get('dynamic_regime_report')
     routing = regime.get('uniform_routing') if isinstance(regime, dict) else None
-    if isinstance(routing, dict) and routing.get("launch_groups") is False and regime.get("verdict"):
+    grid_rows = []
+    for item in result.get("original_report") or ():
+        if not isinstance(item, dict):
+            continue
+        entries = item.get("report", [item])
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            review = entry.get("group_review") if isinstance(entry, dict) else None
+            if (isinstance(review, dict) and review.get("verdict")
+                    and review.get("reference_basis") == "reduced_scale_grid_proxy"):
+                grid_rows.append(_grid_proxy_summary(review, entry))
+    summaries.extend(grid_rows)
+    if (isinstance(regime, dict) and regime.get("verdict")
+            and regime.get("reference_basis") == "reduced_scale_grid_proxy"):
+        if not grid_rows:
+            summaries.append(_grid_proxy_summary(regime, regime))
+    elif isinstance(routing, dict) and routing.get("launch_groups") is False and regime.get("verdict"):
         summaries.append(_uniform_summary(regime, routing))
     elif isinstance(regime, dict) and regime.get('verdict'):
         three_way=regime.get('three_way_confirmation') or {}
