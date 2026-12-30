@@ -917,6 +917,8 @@ def repair_groups(tree, features, predictions, recipes, truth, blocks, fit, prob
         train, valid = region & fit, region & validation
         entry = dict(group=leaf.node_id, leaf=index, original=original, local_risk=local,
                      diagnostic_blocks=int(np.unique(blocks[check]).size), trials=[])
+        if screening:
+            entry["branch_audit"] = {k: screening[k] for k in ("status", "reason") if k in screening}
         log.append(entry)
         best = None
         supported = all(mask.sum() >= budget.min_leaf_samples and

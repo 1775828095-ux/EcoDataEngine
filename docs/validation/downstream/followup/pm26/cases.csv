@@ -1,0 +1,22 @@
+key,method,leaves,stage,reason,evidence
+back3_270370470,bias.xsdba_qdm,1,validation_pruning,insufficient_independent_units,两个子组分别有 0 和 15 个验证块，每组至少需 2 个
+back1_340190001,bias.xsdba_eqm,1,validation_pruning,unrepeatable_honest_gain,拆分后误差仅降 0.482%，低于 1%
+pm25main_060010009,bias.prior_series_affine,1,validation_pruning,unrepeatable_honest_gain,拆分后误差仅降 0.316%，低于 1%
+pm25mid_470931013,bias.prior_series_affine,1,validation_pruning,unrepeatable_honest_gain,拆分后误差仅降 0.686%，低于 1%
+back5_420750100,bias.prior_series_affine,1,diagnostic_repair,rmse_above_background,7 天的 RMSE 比背景高 0.1903
+earlier_080130003,bias.xsdba_dqm,1,diagnostic_repair,rmse_above_background,13 天的 RMSE 比背景高 0.0413
+pm25main_340170008,bias.prior_series_ratio,1,diagnostic_repair,rmse_above_background,6 天的 RMSE 比背景高 0.0464
+back1_410290029,bias.xsdba_dqm,1,diagnostic_repair,severe_blocks,21 天中有 6 天严重退化
+back3_420590002,bias.prior_series_affine,1,diagnostic_repair,severe_blocks,6 天中有 2 天严重退化
+pm25main_170313103,bias.prior_series_affine,1,diagnostic_repair,severe_blocks,7 天中有 4 天严重退化
+pm25main_261630015,bias.xsdba_dqm,1,diagnostic_repair,severe_blocks,3 天中有 2 天严重退化
+pm25main_210430500,bias.prior_series_affine,1,diagnostic_repair,已发现局部超限，尾部不足两个完整单元，保留基准。,16 天的 RMSE 降 0.1716，但出现局部超限，尾部样本不足
+pm25main_230010011,bias.prior_series_affine,1,diagnostic_repair,已发现局部超限，尾部不足两个完整单元，保留基准。,11 天的 RMSE 降 0.2327，但出现局部超限，尾部样本不足
+pm25mid_510360002,bias.xsdba_dqm,1,diagnostic_repair,已发现局部超限，尾部不足两个完整单元，保留基准。,6 天的 RMSE 降 0.0561，但出现局部超限，尾部样本不足
+pm25reserve_060833001,bias.xsdba_eqm,1,diagnostic_repair,已发现局部超限，尾部不足两个完整单元，保留基准。,4 天的 RMSE 降 0.0632，但出现局部超限，尾部样本不足
+pm25reserve_080690009,bias.xsdba_qdm,1,diagnostic_repair,已发现局部超限，尾部不足两个完整单元，保留基准。,4 天的 RMSE 降 0.0903，但出现局部超限，尾部样本不足
+pm25reserve_420070008,bias.prior_series_affine,1,confirmation_support,unconfirmed_region,该组仅覆盖 2 天，至少需 6 天
+pm25main_060650009,bias.xsdba_eqm,3,confirmation_comparison,boundary_excessive,分组 RMSE 5.5476，优于统一方案 5.9544，但边界跳变比 2.789 超过 2。另两组只覆盖 1 天和 3 天
+older_240313001,bias.prior_series_affine,3,confirmation_comparison,worse_than_uniform,分组 RMSE 3.9956，高于统一方案 1.9337。另一个分支此前已因尾部样本不足退出
+older_550790010,bias.xsdba_qdm,2,confirmation_comparison,worse_than_uniform,分组 RMSE 2.3132，高于统一方案 1.5437
+earlier_180050008,bias.xsdba_dqm,1,confirmation_batch,paired_tail_failed,分组 RMSE 2.0091，优于统一方案 2.0417。三方对照通过，尾部风险复核失败

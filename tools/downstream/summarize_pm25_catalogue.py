@@ -74,9 +74,11 @@ def summarize(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--reference", type=Path, default=BASE / "delivery.csv",
+                        help="Reference delivery.csv for the same station windows and holdouts")
     parser.add_argument("panels", nargs="+", type=Path)
     args = parser.parse_args()
-    prior = list(rows(BASE / "delivery.csv"))
+    prior = list(rows(args.reference))
     data = list(join(prior, (r for path in args.panels for r in rows(path))))
     groups = {r["panel"]: [] for r in rows(BASE / "summary.csv") if r["version"] == "after"}
     for row in data:
@@ -84,6 +86,11 @@ def main():
         groups["all9"].append(row)
         if row["cohort28"] == "1":
             groups["subset28"].append(row)
+    # Fix the cohort before looking at current results. Windows that no
+    # longer select a local graph must stay in this comparison.
+    selected = {r["key"] for r in prior if int(r.get("local_graphs", 0)) > 0}
+    if selected:
+        groups["prior_local"] = [r for r in data if r["key"] in selected]
     summary = [dict(panel=k, **summarize(v)) for k, v in groups.items() if v]
     args.out.mkdir(parents=True, exist_ok=True)
     write(args.out / "delivery.csv", data)

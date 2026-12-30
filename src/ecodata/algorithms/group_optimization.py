@@ -475,34 +475,57 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
         # Rank replacements on discovery only. An unsafe graph may still
         # contribute to a blend if the resulting prediction passes the guard.
         screen = train | extra
-        if station_guard and station_anchors is not None and not repair:
+        periods = []
+        if station_guard and station_anchors is not None:
+            dates = np.unique(blocks[train])
+            if len(dates) >= 2 * budget.min_independent_units:
+                periods = [train & np.isin(blocks, part) for part in np.array_split(dates, 2)]
+
+        def repeated(values, reference):
+            return all(np.mean((values[m] - truth[m])**2) < np.mean((preds[reference][m] - truth[m])**2)
+                       for m in periods)
+
+        if periods and not repair:
             # The minimum pooled RMSE may be unsafe or owe its lead to
             # just one episode. Recover a repeatable alternative on the
             # original discovery rows BEFORE the one validation veto.
-            dates = np.unique(blocks[train])
-            if len(dates) >= 2 * budget.min_independent_units:
-                halves = [train & np.isin(blocks, part) for part in np.array_split(dates, 2)]
-                def eligible(key):
-                    if key == global_id:
-                        return risk_on(preds[key][screen], screen)["safe"]
-                    return (improves(preds[key][train], preds[global_id][train], train, {})
-                            and risk_on(preds[key][screen], screen)["safe"]
-                            and all(np.mean((preds[key][m] - truth[m])**2) <
-                                    np.mean((preds[global_id][m] - truth[m])**2) for m in halves))
+            def eligible(key):
+                if key == global_id:
+                    return risk_on(preds[key][screen], screen)["safe"]
+                return (improves(preds[key][train], preds[global_id][train], train, {})
+                        and risk_on(preds[key][screen], screen)["safe"]
+                        and repeated(preds[key], global_id))
 
-                hint = node.candidate_id
-                if hint != best and hint in original and best in original and eligible(hint):
-                    # Recheck the proposed pair even after a sample expansion.
-                    entry["discovery_replacement"] = dict(raw=best, chosen=hint, reason="screened_pair")
-                    best = hint
-                elif not eligible(best):
-                    ranked = sorted(leaf_keys, key=lambda k: scores[k]["RMSE"])
-                    replacement = next((k for k in ranked if k != best and k != global_id
-                                        and eligible(k)), None)
-                    if replacement is not None:
-                        entry["discovery_replacement"] = dict(raw=best, chosen=replacement,
-                                                              reason="safe_repeatable")
-                        best = replacement
+            hint = node.candidate_id
+            if hint != best and hint in original and best in original and eligible(hint):
+                # Recheck the proposed pair even after a sample expansion.
+                entry["discovery_replacement"] = dict(raw=best, chosen=hint, reason="screened_pair")
+                best = hint
+            elif not eligible(best):
+                ranked = sorted(leaf_keys, key=lambda k: scores[k]["RMSE"])
+                replacement = next((k for k in ranked if k != best and k != global_id
+                                    and eligible(k)), None)
+                if replacement is not None:
+                    entry["discovery_replacement"] = dict(raw=best, chosen=replacement,
+                                                          reason="safe_repeatable")
+                    best = replacement
+                else:
+                    # In a risky region the uniform route itself may be
+                    # unsafe. Require repeatability against the raw fallback
+                    # there, plus the original pooled win over both controls.
+                    # Only independently screened registered offers have
+                    # a source-relative fit on both halves of this very leaf.
+                    scoped = any(t.get("leaf_review", {}).get("candidate") == best
+                                 for t in entry.get("graph_trials", ()))
+                    source_win = (scoped and best not in (base, global_id) and not eligible(global_id)
+                                  and risk_on(preds[best][screen], screen)["safe"]
+                                  and repeated(preds[best], base)
+                                  and all(improves(preds[best][train], preds[k][train], train, {})
+                                          for k in (base, global_id)))
+                    choice = best if source_win else global_id
+                    reason = "stable_against_source" if source_win else "no_repeatable_local"
+                    entry["discovery_replacement"] = dict(raw=best, chosen=choice, reason=reason)
+                    best = choice
         if rain and repair:
             # Freeze a safe replacement before testing it on validation. A large
             # average improvement does not erase a material spike in this region.
@@ -517,12 +540,14 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 entry["screened_out"] = best
             best = min(ranks, key=ranks.get) if ranks else base
             entry["alternative"] = best
-        elif not safe(best, screen) or best == entry.get("replaces"):
+        elif (not safe(best, screen) or best == entry.get("replaces")
+              or (repair and best != base and not repeated(preds[best], base))):
             entry["screened_out"] = best
             ranked = sorted(leaf_keys, key=lambda k: scores[k]["RMSE"])
             # A discovery winner can first fail in validation. Do not simply
             # re-submit it, or use validation scores to rank the alternatives.
-            best = next(k for k in ranked if k != entry["replaces"] and safe(k, screen))
+            best = next(k for k in ranked if k != entry["replaces"] and safe(k, screen)
+                        and (k == base or repeated(preds[k], base)))
             entry["alternative"] = best
         incumbent = scores[best]["RMSE"]
         loss = scores[global_id]["RMSE"]
@@ -582,6 +607,18 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                         if not risk_on(screened, screen)["safe"]:
                             entry["rounds"][-1]["rejected"] = "local_peak_or_rmse_failed"
                             continue
+                    if periods:
+                        proposal = Blend(preds[anchor], preds[other], w)
+                        reference = base if repair else global_id
+                        if not repeated(proposal, reference):
+                            # An unsafe first pass is already subject to mandatory
+                            # local repair. Keep that rejected proposal as the
+                            # comparator, rather than substituting the uniform
+                            # route and making its replacement easier to approve.
+                            if repair or risk_on(proposal[screen], screen)["safe"]:
+                                entry["rounds"][-1]["rejected"] = "nonrepeatable_discovery_gain"
+                                continue
+                            entry["rounds"][-1]["requires_repair"] = True
                     prefix = "local_repair" if repair else "leaf_blend"
                     best = f"{prefix}_{len(trials)}_{len(entry['rounds'])}"
                     if best in preds:
