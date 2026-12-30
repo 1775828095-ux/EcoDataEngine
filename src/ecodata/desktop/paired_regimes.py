@@ -446,6 +446,9 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                 repair_sources[key] = predictions[key][eligible]
             if trials is not None:
                 trials.result_prefix = pm25_local.PREFIX
+                # Keep the original station comparators fixed. On verified
+                # PM2.5 intervals, extra graphs belong to their proposing leaf.
+                trials.local_only = bool(semantics == "mean" and pm_state.get("local_specialists"))
 
                 def include_controls(extra):
                     # Global discovery retries only. Leaf trials stay local.

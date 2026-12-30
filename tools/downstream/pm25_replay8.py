@@ -34,6 +34,36 @@ def reserve(prior, extra, historical):
         yield year, frames, info
 
 
+def catalogue_trace(report):
+    """Count graph use by stage. Trial IDs by themselves are not a delivered method."""
+    local = report["group_optimization"]
+    recipes = local["recipes"]
+    graphs = report.get("candidate_graphs", {})
+
+    def sources(keys):
+        expanded = set()
+        stack = list(keys)
+        while stack:
+            key = stack.pop()
+            if key not in expanded:
+                expanded.add(key)
+                stack.extend(recipes.get(key, {}).get("parents", []))
+        return {key.removeprefix("pm25.robust/") for key in expanded} & graphs.keys()
+
+    groups = local["groups"]
+    tests = [t for g in groups for t in g.get("graph_trials", [])]
+    choices = sources(g["selected"] for g in groups)
+    active = sources(report["active_candidates_on_confirmation"])
+    used = sources(k for k, count in report.get("deployed_candidate_counts", {}).items() if count > 0)
+    independent = local["repair_comparison"].get("independent_review", {})
+    return dict(graphs=len(graphs), trial_groups=sum(bool(g.get("graph_trials")) for g in groups),
+                graph_attempts=len(tests), scored=sum(t["status"] == "SCORED" for t in tests),
+                eligible=sum(t.get("leaf_review", {}).get("reason") == "eligible" for t in tests),
+                local_graphs=len(choices), confirmed_graphs=len(active), delivered_graphs=len(used),
+                retained_groups=len(independent.get("indices", [])) if independent.get("passed") else 0,
+                graph_methods="|".join(sorted({node["algorithm"] for k in active for node in graphs[k]["nodes"]})))
+
+
 def group_trace(year, site, aqs, report):
     """Trace attrition without treating an ID in a tree as an actual delivery."""
     from collections import Counter
@@ -51,11 +81,16 @@ def group_trace(year, site, aqs, report):
         spec = recipes.get(key)
         if spec is None:
             method_id = key.removeprefix("pm25.robust/")
+            graph = report.get("candidate_graphs", {}).get(method_id)
+            if graph:
+                routes = report.get("graph_support", {}).get(method_id, {}).get("routes", [])
+                actual = routes[0].get("graph") if len(routes) == 1 else None
+                return "+".join(node["algorithm"] for node in (actual or graph)["nodes"])
             return {"supported_idw": "idw", "supported_ratio": "bias.prior_series_ratio"}.get(method_id, method_id)
         if spec["operation"] == "pm25.quiet_limit":
             # Limiting the shift does not create a distinct method.
             return method(spec["parents"][1])
-        if key.startswith(("pm25_pooled/", "pm25_local_")) and spec["operation"] == "spatial.blend":
+        if key.startswith(("pm25_pooled/", "pm25_local_", "pm25_graph_blend_")) and spec["operation"] == "spatial.blend":
             return method(spec["parents"][1])
         parents = sorted(method(p) for p in spec["parents"])
         return spec["operation"] + "(" + ",".join(parents) + ")"
@@ -118,7 +153,7 @@ def group_trace(year, site, aqs, report):
                 interval_blocked=bool(report.get("graph_trials_unavailable")))
 
 
-def local_trace(frame, report, product, station, folder):
+def local_trace(frame, report, product, station, folder, *, raw_predictors=None):
     """Read back the artifact and decompose the frozen errors. No fitting or selection."""
     import xarray as xr
     from ecodata.algorithms.paired_station_search import correction_coefficients
@@ -129,6 +164,15 @@ def local_trace(frame, report, product, station, folder):
     base = frame.background.to_numpy()
     inputs = {"original_background": base, "idw": frame.idw.to_numpy(),
               RATIO: base * correction_coefficients(frame.iloc[:60])[1]}
+    # Reuse only the raw graph inferences from the two separate application
+    # blocks. Independently rebuild the station controls from the fitting prefix.
+    for key in report.get("candidate_graphs", {}):
+        if raw_predictors is None or key not in raw_predictors:
+            raise ValueError(f"Missing replay for station graph {key}")
+        values = raw_predictors[key]
+        if np.shape(values) != base.shape or not np.array_equal(values[:60], base[:60]):
+            raise ValueError("Station graph replay differs on the training prefix")
+        inputs[key] = values
     features = paired_regimes.observable_features(frame.drop(columns="observed"), clock, base, "PM25", "ug/m3")
     policy = {k: report[k] for k in ("pm25_state", "frozen_tree", "pollutant_candidate_contrast") if k in report}
     policy["group_optimization"] = {"recipes": report["group_optimization"]["recipes"]}
@@ -173,7 +217,7 @@ def local_trace(frame, report, product, station, folder):
                         idw_impact=int((np.abs(values[-60:]-ablated[-60:]) > 1e-6).sum()), steps="|".join(steps))
 
 
-def verify_seal(frame, report):
+def verify_seal(frame, report, *, site_table=None):
     """Perturb only the confirmation labels. A verdict may change but the proposal may not."""
     changed = frame.copy()
     changed.loc[changed.index[-120:-60], "observed"] = np.linspace(5., 50., 60)
@@ -183,7 +227,8 @@ def verify_seal(frame, report):
     def proposal(item):
         return (item.get("uniform_routing"), item["frozen_tree"], item["pm25_state"],
                 item["group_optimization"]["recipes"],
-                item["freeze_review"].get("contrast_rescue", {}), item["confirmation_fingerprint"])
+                item["freeze_review"].get("contrast_rescue", {}), item["confirmation_fingerprint"],
+                item.get("candidate_graphs"), item.get("graph_support"))
 
     def capture(*args, **kwargs):
         other, artifact = original(*args, **kwargs)
@@ -191,7 +236,7 @@ def verify_seal(frame, report):
         return other, artifact
 
     with patch.object(paired_regimes, "evaluate", capture):
-        evaluate_arm([changed], "auto", "combined")
+        evaluate_arm([changed], "auto", "combined", site_table=site_table)
     if checked != [proposal(report)]:
         raise ValueError("Confirmation labels changed the pre-confirmation proposal")
 

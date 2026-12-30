@@ -69,7 +69,7 @@ def _check_tree_control(row):
         raise ValueError("Non-tree proposal in decision-tree control")
 
 
-def evaluate_arm(frames, mode, arm, *, trace=None):
+def evaluate_arm(frames, mode, arm, *, trace=None, site_table=None, replay_trace=None):
     actions, sample_sizes = Counter(), []
     substitute, rollback = ARMS.get(arm, (True, True))
     implementation = go.optimize if substitute and rollback else partial(
@@ -108,7 +108,8 @@ def evaluate_arm(frames, mode, arm, *, trace=None):
             # The explicit tree control must bypass both optional proposal paths.
             from ecodata.algorithms import pm25_local
             patches.enter_context(patch.object(pm25_local, "propose_split", lambda *a, **kw: None))
-        rows = [evaluate(frame, difference=arm == "contrast", trace=trace) for frame in frames]
+        rows = [evaluate(frame, difference=arm == "contrast", trace=trace, site_table=site_table,
+                         replay_trace=replay_trace) for frame in frames]
     if mode == "tree":
         for row in rows:
             _check_tree_control(row)
@@ -123,7 +124,9 @@ def evaluate_arm(frames, mode, arm, *, trace=None):
                    fit=sum(r["fit_rows"] for r in rows), repairs=sum(r["repaired"] for r in rows),
                    trial_files=sum(r["trial"] for r in rows), products=sum(r["product"] for r in rows))
     for key in ("base", "idw", "uniform", "candidate", "confirmation", "default_rule"):
-        summary[key] = pooled(rows, key)
+        # Do not silently shrink the comparison cohort when a frozen graph
+        # fails the nonnegative check on the independent future block.
+        summary[key] = None if key == "uniform" and any(r[key] is None for r in rows) else pooled(rows, key)
     return summary, rows
 
 

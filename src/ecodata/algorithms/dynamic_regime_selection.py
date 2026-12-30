@@ -1612,7 +1612,9 @@ def run_dynamic_regime_workflow(
         # No fitted offsets are needed to count support. Do not move a
         # split requested by a user, or one with graph trials already bound.
         support_adjustments = []
-        if station_search and station_calibration is not None and graph_trials is None:
+        if (station_search and station_calibration is not None
+                and (graph_trials is None or getattr(graph_trials, "local_only", False))):
+            # Leaf-only trials are dispatched below, after support is fixed.
             from .pm25_local import balance_terminal_support
             fitted_tree, support_adjustments = balance_terminal_support(
                 fitted_tree, X_obs, blocks, disc_mask, val_mask, budget)

@@ -101,7 +101,7 @@ def prepare(source, *, year=2023, exclude=(), identities=None, allow_empty=False
         paired_days=sum(len(f) for _, _, f, _ in selected))
 
 
-def evaluate(frame, *, difference=False, trace=None, site_table=None):
+def evaluate(frame, *, difference=False, trace=None, site_table=None, replay_trace=None):
     from ecodata.algorithms.dynamic_regime_selection import apply_frozen_policy
     from ecodata.algorithms.group_optimization import materialize
     from ecodata.algorithms.paired_station_search import correction_coefficients
@@ -124,7 +124,14 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
             series = xr.DataArray(front[column].to_numpy(), dims=["time"],
                                   coords={"time": front.grid_time.to_numpy()},
                                   attrs=dict(units=unit, physical_variable=variable, temporal_semantics="mean"))
-            series.to_dataset(name=variable).to_netcdf(root / path, engine="h5netcdf")
+            dataset = series.to_dataset(name=variable)
+            if site_table is not None:
+                dataset["time_bounds"] = (("time", "bounds"), front[["interval_start", "interval_end"]].to_numpy())
+                dataset.time.attrs["bounds"] = "time_bounds"
+                dataset.time.encoding["units"] = f"days since {front.grid_time.iloc[0]:%Y-%m-%d}"
+                dataset.attrs.update(time_basis="EPA local standard time",
+                                     gmt_offset_hours=frame.attrs["epa_gmt_offset_hours"])
+            dataset.to_netcdf(root / path, engine="h5netcdf")
         protocol = dict(train_times=list(train.grid_time), test_times=list(held.grid_time))
         if site_table is not None:
             protocol.update(intervals_verified=True, temporal_semantics="mean")
@@ -167,9 +174,13 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
                     raise ValueError("Replay changed the resolved station graph")
                 return values.reindex(index).to_numpy(float)
             future_rejected = set()
-            for key, graph in report["candidate_graphs"].items():
-                support = report["graph_support"][key]
+            # A replay starts from the serialized plan, not live fit objects.
+            graphs, evidence = json.loads(json.dumps(
+                [report["candidate_graphs"], report["graph_support"]], allow_nan=False))
+            for key, graph in graphs.items():
+                support = evidence[key]
                 if (graph_signature(graph) != key or support["added_pairs"]
+                        or support["training_pairs"] != len(train)
                         or support["fit_background_rows"] != len(train)
                         or support["application_rows"] != len(query) - 60):
                     raise ValueError("Unexpected graph or supplemental history")
@@ -194,7 +205,8 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
             from ecodata.algorithms.pm25_local import extend
             extend(report["pm25_state"], preds)
         materialize(preds, local["recipes"], local["recipes"])
-        features = paired.observable_features(frame, pd.DatetimeIndex(frame.grid_time), bg, variable, unit)
+        features = paired.observable_features(frame.drop(columns="observed"), pd.DatetimeIndex(frame.grid_time),
+                                              bg, variable, unit)
         if report.get("pm25_state"):
             from ecodata.algorithms.pm25_local import add_features
             add_features(report["pm25_state"], features, preds)
@@ -207,16 +219,19 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
         if state.get("calibration_version") == 2 or state.get("local_specialists"):
             # Also exercise the public replay path with only source values
             # and a sorted JSON round trip. No held-out measurements are passed.
-            import json
             frozen = {k: report[k] for k in ("pm25_state", "frozen_tree",
                       "pollutant_candidate_contrast") if k in report}
             frozen["group_optimization"] = {"recipes": local["recipes"]}
             clock = pd.DatetimeIndex(frame.grid_time)
             inputs = features.drop(columns=["pm25_source_delta", "pm25_source_gap", "abs_diff"], errors="ignore")
-            replay, routes = paired.apply_delivery_policy(
-                json.loads(json.dumps(frozen, sort_keys=True)), inputs, raw_predictors, clock)
-            np.testing.assert_array_equal(replay, candidate)
-            np.testing.assert_array_equal(routes, assignments)
+            policy = json.loads(json.dumps(frozen, sort_keys=True))
+            blocks = (slice(None, -60), slice(-60, None)) if site_table is not None else (slice(None),)
+            for block in blocks:
+                replay, routes = paired.apply_delivery_policy(
+                    policy, inputs.iloc[block].reset_index(drop=True),
+                    {k: v[block] for k, v in raw_predictors.items()}, clock[block])
+                np.testing.assert_array_equal(replay, candidate[block])
+                np.testing.assert_array_equal(routes, assignments[block])
         uniform_available = True
         if site_table is not None:
             review = report["three_way_confirmation"]
@@ -246,6 +261,13 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
             assert not (trial and product)
             with xr.open_dataset(product or root / trial) as artifact:
                 np.testing.assert_array_equal(artifact.time.values, front.grid_time.to_numpy())
+                if site_table is not None:
+                    if (artifact.time.attrs.get("bounds") != "time_bounds"
+                            or artifact.attrs.get("time_basis") != "EPA local standard time"
+                            or artifact.attrs.get("gmt_offset_hours") != frame.attrs["epa_gmt_offset_hours"]):
+                        raise ValueError("Changed EPA local time metadata")
+                    np.testing.assert_array_equal(artifact.time_bounds.values,
+                                                  front[["interval_start", "interval_end"]].to_numpy())
                 np.testing.assert_allclose(artifact[variable].values, candidate[:-60])
                 if trial:
                     assert artifact.attrs["delivery_status"] == "TRIAL_ONLY"
@@ -279,6 +301,10 @@ def evaluate(frame, *, difference=False, trace=None, site_table=None):
                             audit_reason=audit.get("reason", ""),
                             audit_count=audit.get("inspected", 0),
                             root_gain=bool(report["freeze_review"].get("verified_root")))
+        if replay_trace is not None:
+            # Keep the artifact alive for an independent policy replay. These
+            # are raw source values, before guarded transforms and blends.
+            replay_trace(frame, report, product, station, root, raw_predictors=raw_predictors)
         if trace is not None:
             # Post-selection diagnostics only. Never pass the future observations to the optimiser.
             trace(frame.iloc[-60:], candidate[-60:], assignments[-60:], report["frozen_tree"], bool(product))

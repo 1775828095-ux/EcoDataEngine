@@ -90,6 +90,7 @@ class GraphTrials:
         self.protocol = dict(variable=variable,unit=unit,source_count=count,resources=list(resources))
         self.execute = execute
         self.result_prefix = ""
+        self.local_only = False
         self.include_controls = None
         self.seeds = list(seeds)
         self.positive = positive
@@ -249,6 +250,14 @@ def development_feedback(features, predictions, truth, base, sample, budget, tri
     count = int(bad.sum())
     entry = dict(group="development",failures=count,inspected=len(sample),
                  graph_rmse={k:v["RMSE"] for k,v in scores.items()},compared=best)
+    if getattr(trials, "local_only", False):
+        # No new uniform comparator, even when errors are widespread.
+        # The order of discovery rows need not match the boolean mask.
+        if not allow_local:
+            return dict(entry, action="keep")
+        trials.focus_mask = np.zeros_like(mask)
+        trials.focus_mask[mask] = bad
+        return dict(entry, action="local_search", scope="verified_station_intervals")
     if trials.prior_action:
         entry["prior_action"] = trials.prior_action
     if rejected:

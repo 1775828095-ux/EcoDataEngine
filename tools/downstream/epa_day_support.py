@@ -10,6 +10,10 @@ import numpy as np
 import pandas as pd
 
 
+class IncompatibleLocalDay(ValueError):
+    """Validated stations whose local daily intervals do not coincide."""
+
+
 def read_sites(path):
     """Read EPA AirData aqs_sites.zip, preserving leading zeros and blank close dates."""
     widths = {"State Code": 2, "County Code": 3, "Site Number": 4}
@@ -39,6 +43,8 @@ def utc_offset(frame, sites):
     if ("grid_time" not in frame or frame.empty
             or not pd.api.types.is_datetime64_any_dtype(frame["grid_time"])):
         raise ValueError("Missing local EPA dates")
+    if "station" in frame and (frame.station.isna().any() or frame.station.nunique() != 1):
+        raise ValueError("Expected one EPA target across all paired dates")
     dates = pd.DatetimeIndex(frame["grid_time"])
     if (dates.tz is not None or dates.hasnans or not dates.is_unique
             or not dates.is_monotonic_increasing or not dates.equals(dates.normalize())):
@@ -78,14 +84,17 @@ def utc_offset(frame, sites):
         except (KeyError, TypeError, OverflowError) as error:
             raise ValueError(f"Incomplete EPA metadata at position {position}") from error
     if len(set(offsets.values())) != 1:
-        raise ValueError(f"EPA local days differ across GMT offsets {offsets}")
+        raise IncompatibleLocalDay(f"EPA local days differ across GMT offsets {offsets}")
     return next(iter(offsets.values()))
 
 
 def add_bounds(frame, sites):
     """Add half-open local-standard intervals without relabelling local dates as UTC."""
-    utc_offset(frame, sites)
+    offset = utc_offset(frame, sites)
+    if frame.attrs.get("epa_gmt_offset_hours", offset) != offset:
+        raise ValueError("Conflicting EPA GMT offset")
     result = frame.copy()
+    result.attrs["epa_gmt_offset_hours"] = offset
     start = frame["grid_time"]
     for name, value in (("interval_start", start), ("interval_end", start + pd.Timedelta(days=1)),
                         ("temporal_semantics", "mean")):

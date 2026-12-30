@@ -235,7 +235,7 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
     global_id, _ = _best_candidate_on_mask(preds, truth, discovery, original, baseline_id=base)
     recipes, trials = {}, []
     repair = False
-    veto_only = False
+    veto_plan = None
     at_risk = set()
     trial_keys = {}
     trial_logs = {}
@@ -296,12 +296,22 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
             failures = int(np.count_nonzero(problem))
             screen = train | (scope & probes)
             unsafe = peak_limit is not None and not risk_on(preds[winner][screen], screen)["safe"]
+            if station_guard and getattr(graph_trials, "local_only", False):
+                # Also offer a replacement if an apparent gain depends on a
+                # single part of the development period. No validation losses.
+                dates = np.unique(blocks[train])
+                if len(dates) < 2 * budget.min_independent_units:
+                    continue
+                for part in np.array_split(dates, 2):
+                    m = train & np.isin(blocks, part)
+                    if winner != base and np.sum((preds[winner][m]-truth[m])**2) >= np.sum((preds[base][m]-truth[m])**2):
+                        focused = True
             if not (focused or unsafe or (winner == base and scores[base]["RMSE"] > 1e-6)):
                 continue
             entry = dict(group=leaf.node_id, failures=failures, compared=compared,
                          graph_rmse={k: v["RMSE"] for k,v in scores.items()})
-            jobs.append((not focused, index, train, entry))
-        for _, index, train, request in sorted(jobs, key=lambda item: item[:2]):
+            jobs.append((not focused, index, train, entry, scope & probes))
+        for _, index, train, request, probe_scope in sorted(jobs, key=lambda item: item[:2]):
             extra = graph_trials(request, features, train.copy(), np.where(train, truth, np.nan),
                                  list(original), budget) or {}
             for key, values in extra.items():
@@ -310,6 +320,12 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 if np.shape(values) != truth.shape:
                     raise ValueError("Group trial predictions must align with the full application data")
                 preds[key] = values
+            if station_guard and getattr(graph_trials, "local_only", False):
+                from .pm25_graph_offers import screen_offers
+                # A cached prediction can be reused, its eligibility cannot.
+                extra = screen_offers(index, request, extra, preds, recipes, base, train,
+                                      probe_scope, truth, blocks,
+                                      peak_limit, margin, win_fraction, population_rmse)
             trial_keys[index] = list(extra)
             trial_logs[index] = {k: request[k] for k in ("graph_trials", "trial_limit", "recommendation_error")
                                  if k in request}
@@ -439,8 +455,12 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 trials.append(previous)
                 return node
             entry["replaces"] = previous["selected"]
+        if veto_plan is not None and len(trials) in veto_plan:
+            kept = veto_plan[len(trials)]
+            trials.append(kept)
+            return node.model_copy(update=dict(candidate_id=kept["selected"], reason=kept["reason"]))
         trials.append(entry)
-        if veto_only:
+        if veto_plan is not None:
             return no_substitute("repair_rejected")
         if repair and not substitute:
             return no_substitute("substitution_disabled_for_ablation")
@@ -575,6 +595,12 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
             # with the original input, not a graph known to fail the peak guard.
             if best != base and safe(best, val) and improves(
                     preds[best][val], preds[base][val], val, entry):
+                if (rain or station_guard) and allow_rollback:
+                    # Freeze an independent veto for this same substitute before
+                    # the pooled decision. A gain over the source alone need
+                    # not be a gain over the graph this leaf would replace.
+                    local = entry["independent_comparison"] = {}
+                    local["passed"] = improves(preds[best][val], preds[entry["replaces"]][val], val, local)
                 return choose(best, "verified_safe_substitute")
             return no_substitute("unverified_substitute")
         if best==global_id or incumbent >= loss*(1-margin):
@@ -648,28 +674,45 @@ def _optimize(tree, features, preds, truth, blocks, discovery, validation, base,
                 comparison["veto"] = "aggregate_risk" if not risk["safe"] else "insufficient_validation_gain"
                 comparison["attempted_groups"] = [trials[i] for i in sorted(at_risk)]
                 if (rain or station_guard) and allow_rollback:
-                    # A rejected replacement must not revive a risky parent when
-                    # siblings share its ID. Only withdraw the affected branches.
-                    # No graph is re-ranked or fitted on validation here.
-                    veto_only, repair, trials = True, True, []
-                    fallback = visit(chosen, discovery, validation, probes)
-                    output, keys, _ = _policy_predictions(fallback, features, preds, validation)
-                    review = risk_on(output[validation], validation)
-                    gain = improves(output[validation], baseline, validation, review)
-                    # A vetoed region has exactly the baseline error. Keep the
-                    # original margin, support and win tests on the remaining
-                    # region and require strict improvement across the panel.
-                    active = validation & (keys != base)
-                    if not gain and review["safe"] and supported(active) and np.any(validation & ~active):
-                        local = risk_on(output[active], active)
-                        gain = (local["safe"] and improves(output[active], preds[base][active], active, local)
-                                and review["validation_rmse"] < review["comparator_rmse"])
-                        review["active_gain"] = dict(rows=int(active.sum()), passed=bool(gain), **local)
-                    repair = bool(review["safe"] and (gain or all(t["selected"] == base for t in trials)))
-                    comparison["rollback_review"] = review
-                    if repair:
-                        comparison["decision"] = "local_veto"
-                        chosen = fallback
+                    # The two fixed rollback policies share the same checks.
+                    # Keep independently verified siblings together, or, if
+                    # that policy is unsafe, withdraw all risky routes as before.
+                    # Never try subsets, refit graphs or restore a risky parent.
+                    retained = {i: trials[i] for i in at_risk
+                                if trials[i].get("independent_comparison", {}).get("passed")}
+                    if len(retained) == len(at_risk):
+                        # Do not retest an unchanged rejection against an easier comparator.
+                        retained = {}
+                    for veto_plan in ([retained, {}] if retained else [{}]):
+                        repair, trials = True, []
+                        fallback = visit(chosen, discovery, validation, probes)
+                        values, keys, _ = _policy_predictions(fallback, features, preds, validation)
+                        if veto_plan and np.array_equal(values[validation], candidate):
+                            # A sibling may already have fallen back to the source.
+                            # Changing its label alone is not a new rollback policy.
+                            comparison["independent_review"] = dict(
+                                indices=sorted(veto_plan), passed=False, reason="unchanged_rejection")
+                            continue
+                        review = risk_on(values[validation], validation)
+                        gain = improves(values[validation], baseline, validation, review)
+                        # Baseline rows may dilute the margin. Require the same
+                        # gain and wins on active routes, plus a strict pooled gain.
+                        active = validation & (keys != base)
+                        if not gain and review["safe"] and supported(active) and np.any(validation & ~active):
+                            local = risk_on(values[active], active)
+                            gain = (local["safe"] and improves(values[active], preds[base][active], active, local)
+                                    and review["validation_rmse"] < review["comparator_rmse"])
+                            review["active_gain"] = dict(rows=int(active.sum()), passed=bool(gain), **local)
+                        repair = bool(review["safe"] and (gain or all(t["selected"] == base for t in trials)))
+                        if veto_plan:
+                            comparison["independent_review"] = dict(review, passed=repair, indices=sorted(veto_plan))
+                        comparison["rollback_review"] = review
+                        if repair:
+                            comparison["decision"] = "local_veto"
+                            comparison["attempted_groups"] = [entry for i, entry in zip(
+                                sorted(at_risk), comparison["attempted_groups"]) if i not in veto_plan]
+                            chosen = fallback
+                            break
                 if not repair and station_guard:
                     # The local veto failed its pooled test too. Do not reintroduce
                     # the unsafe graph. There is no further search on validation.

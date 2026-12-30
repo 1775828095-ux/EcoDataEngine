@@ -99,8 +99,25 @@ def read_frame(cache, row):
     return frame
 
 
-def evaluate(row, frame):
-    info, _, daily = one(frame, int(row["year"]), int(row["index"]), "auto", "combined")
+def evaluate(row, frame, *, site_table=None):
+    evidence = {}
+    if site_table is not None:
+        from downstream.epa_day_support import IncompatibleLocalDay, utc_offset
+        try:
+            offset = utc_offset(frame, site_table)
+        except IncompatibleLocalDay as error:
+            # Retain the original date-only benchmark for non-coincident
+            # days. This is not a verified interval or an extra graph trial.
+            evidence.update(verified_day=False, offset="", restriction=str(error))
+            site_table = None
+        else:
+            evidence.update(verified_day=True, offset=offset, restriction="")
+    info, _, daily = one(frame, int(row["year"]), int(row["index"]), "auto", "combined",
+                         site_table=site_table)
+    if evidence and not evidence["verified_day"] and info["product"]:
+        raise ValueError("Unverified daily support cannot certify an enhanced product")
+    if evidence:
+        evidence.update(info["graph_audit"])
     test = frame.iloc[-60:]
     np.testing.assert_array_equal(pd.to_datetime(daily.day), test.grid_time)
     np.testing.assert_array_equal(daily.observed, test.observed)
@@ -115,7 +132,7 @@ def evaluate(row, frame):
     severe = delta > .2 * np.maximum(base, np.sqrt(np.mean(base**2)))
     extra = {} if row["category"] in {"seasonal", "stress", "fresh"} else dict(
         idw_days=int(info["idw_changed"]), three_way=info["three_way"])
-    return dict(key=row["key"], product=bool(info["product"]), verdict=info["verdict"], **extra,
+    return dict(key=row["key"], product=bool(info["product"]), verdict=info["verdict"], **extra, **evidence,
                 trial=bool(info["trial"]), checked=int(info["checked_rows"]),
                 confirm=info["key"], output=sha256(np.asarray(pred, dtype="<f8").tobytes()).hexdigest(),
                 background_sse=float(base @ base), sse=float(err @ err), sae=float(err.sum()),
@@ -132,7 +149,14 @@ def main():
     batches = ("pm25main", "pm25mid", "pm25reserve", "back1", "earlier", "back3", "older", "back5", "back6")
     parser.add_argument("--panel", choices=["seasonal", "stress", "fresh", *batches], required=True)
     parser.add_argument("--window", help="Single window key within this panel")
+    parser.add_argument("--epa-sites", type=Path, help="Verify local daily intervals for station graph trials")
     args = parser.parse_args()
+    table = None
+    if args.epa_sites:
+        from downstream.epa_day_support import read_sites
+        if sha256(args.epa_sites.read_bytes()).hexdigest() != "56b322f6a3d5368d055bce53d0988275c0b27fbcced3d57a6ce8f2e2b539e15a":
+            parser.error("EPA station inventory changed")
+        table = read_sites(args.epa_sites)
     if os.getenv("ECODATA_PM25_STUDY_POLICY") != "stable" or os.getenv("ECODATA_DS_MAX_CALLS") != "0":
         parser.error("Requires stable offline protocol")
     rows, expected = cases(BASE.with_name("pm24") if args.panel in batches else BASE)
@@ -150,7 +174,7 @@ def main():
             if not keys.isdisjoint(used):
                 raise ValueError("Repeated target day")
             used.update(keys)
-            record = evaluate(row, frame)
+            record = evaluate(row, frame, site_table=table)
             if i == 0:
                 writer = csv.DictWriter(output, fieldnames=list(record))
                 writer.writeheader()

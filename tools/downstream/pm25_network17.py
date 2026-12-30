@@ -4,13 +4,12 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from check_pm25_transfer import PLANS
-from pm25_replay8 import (diagnostic, evaluate_arm, group_trace, local_trace,
+from pm25_replay8 import (catalogue_trace, diagnostic, evaluate_arm, group_trace, local_trace,
                           paired_regimes, verify_seal)
 from pm25_targets17 import DEST, REVISIONS, digest, panel, unchanged
 from pm25_temporal_audit import aggregate, measure
@@ -20,38 +19,36 @@ def records(table):
     return [{k: str(v) for k, v in row.items()} for row in table.to_dict("records")]
 
 
-def one(frame, year, site, mode, arm):
+def one(frame, year, site, mode, arm, *, site_table=None):
     reports, daily, receipts = [], [], []
     station = frame.attrs["sites"][0][0]
-    original = paired_regimes.evaluate
 
-    def capture(*args, **kwargs):
-        report, product = original(*args, **kwargs)
+    def capture(bounded, report, product, station_info, folder, *, raw_predictors):
         if report["three_way_confirmation"]["equal_sample_count"] != 60:
             raise ValueError("Unexpected review support")
         reports.append(report)
-        _, receipt = local_trace(frame, report, product, args[1], args[3])
+        _, receipt = local_trace(bounded, report, product, station_info, folder,
+                                 raw_predictors=raw_predictors)
         if receipt:
             receipts.append(receipt)
-        return report, product
 
     def post(held, values, assignments, tree, delivered):
         block = diagnostic(frame, year, site, held, values, assignments)
         block["delivered"] = block.candidate if delivered else block.background
         daily.append(block.assign(product=delivered))
 
-    with patch.object(paired_regimes, "evaluate", capture):
-        _, (r,) = evaluate_arm([frame], mode, arm, trace=post)
+    _, (r,) = evaluate_arm([frame], mode, arm, trace=post, site_table=site_table, replay_trace=capture)
     (report,), (data,) = reports, daily
     if mode == "auto" and arm == "combined":
-        verify_seal(frame, report)
+        verify_seal(frame, report, site_table=site_table)
     if len(receipts) != int(r["product"]) + int(r["trial"]):
         raise ValueError("Unaccounted artifact")
     stage = group_trace(year, site, station, report)
     review = report["three_way_confirmation"]
     info = dict(stage, mode=mode, arm=arm, product=r["product"], trial=r["trial"], pilot=r["pilot"],
                 classifier=report["initial_partition"]["origin"], key=report["confirmation_fingerprint"],
-                base_rmse=r["base"]["rmse"], idw_rmse=r["idw"]["rmse"], uniform_rmse=r["uniform"]["rmse"],
+                base_rmse=r["base"]["rmse"], idw_rmse=r["idw"]["rmse"],
+                uniform_rmse=r["uniform"]["rmse"] if r["uniform"] is not None else None,
                 candidate_rmse=r["candidate"]["rmse"], default_rule_rmse=r["default_rule"]["rmse"],
                 checked_rows=sum(t["checked_rows"] for t in receipts),
                 idw_changed=receipts[0]["idw_impact"] if r["product"] else 0,
@@ -60,6 +57,8 @@ def one(frame, year, site, mode, arm):
                 audit=r["audit_reason"], last_fit=str(frame.grid_time.iloc[59].date()),
                 confirm=str(frame.grid_time.iloc[-120].date()), first_test=str(frame.grid_time.iloc[-60].date()),
                 last_test=str(frame.grid_time.iloc[-1].date()))
+    if mode == "auto" and arm == "combined":
+        info["graph_audit"] = catalogue_trace(report)
     stats = measure(stage["aqs"], {k: str(v) for k, v in info.items()}, records(data))
     for name, key in (("candidate", "candidate"), ("delivery", "default_rule")):
         if (stats[name+"_high_severe"] + stats[name+"_ordinary_severe"] != r[key]["severe"]
