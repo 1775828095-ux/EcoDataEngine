@@ -319,7 +319,7 @@ def guard_no_double_correction(records, key):
         pending.extend(row['parents'])
 
 
-def compile_prefix(records, key):
+def compile_prefix(records, key, *, paired_station=False):
     """Keep just B's actual unary application ancestry, as resolved on this attempt."""
     row = records[key]
     from . import native_metpy_daily
@@ -379,6 +379,15 @@ def compile_prefix(records, key):
     checked_spike_ratio = spike_ratio.internal_prefix(records,key)
     if checked_spike_ratio and row['parameters'].get(OPT_IN) is False:
         raise ValueError('MAD station ratio cannot skip its required same-prefix earlier replay')
+    if (paired_station and row['operation'] in {STATION_MONTHLY_RATIO, STATION_AFFINE, BIAS_ALGORITHM,
+                                               _DAILY_LINEAR_EQM, _DAILY_QDM}
+            and len(row['parents']) == 1 and (mad := records[row['parents'][0]])['operation'] == spike_ratio.A
+            and len(mad['parents']) == 1 and (root := records[mad['parents'][0]])['operation'] == 'source'
+            and root['parameters'].get('source') == 'source0'):
+        if row['parameters'].get(OPT_IN) is False:
+            raise ValueError('Paired station calibration cannot skip actual earlier MAD replay')
+        return dict(records={row['parents'][0]: mad, mad['parents'][0]: root},
+                    root_index=0, sink=row['parents'][0], algorithm=row['operation'], paired_station_mad=True)
     if not checked_spike_ratio and spike_ratio.has_ancestor(records, row['parents'], operation_key="operation"):
         raise ValueError('History replay needs a supported deterministic single-source upstream chain; '
                          'MAD ratio needs the actual reviewed same-prefix earlier replacement and independent measured rain')
@@ -1115,6 +1124,19 @@ def bind_replayed_prior(context, executor, prefix):
     cutoff = min(cutoff, _clock(_field(raw, variable))[0])
     for role, dataset in zip(ROLES, (reference, historical)):
         validate_replay_binding(role, dataset, raw, variable, cutoff)
+    if prefix.get('paired_station_mad'):
+        station = raw.attrs.get('paired_station_id')
+        if (not station or not str(raw.attrs['source_id']).startswith('paired-background:')
+                or reference.attrs.get('ecodata_resource_for') != raw.attrs['source_id']
+                or not str(reference.attrs['source_id']).startswith('paired-observed:')
+                or any(ds.attrs.get('paired_station_id') != station or ds.attrs.get('time_basis') != 'paired_grid_time'
+                       or ds[variable].attrs.get('spatial_semantics') != 'point'
+                       or any(size != 1 for dim, size in ds[variable].sizes.items() if dim != 'time')
+                       for ds in (raw, application, historical, reference))):
+            raise ValueError('Paired MAD replay requires the original matched training columns for the same station')
+        # The original state came from unfiltered training. Never pass it
+        # through this path, even when MAD leaves application values intact.
+        params = {key: value for key, value in params.items() if key != 'fitted_state'}
     if prefix.get('checked_spike_ratio'):
         from .station_series import _same_station
 
@@ -1545,7 +1567,33 @@ def bind_replayed_prior(context, executor, prefix):
             clipped_historical_values=int((history_window[variable].values < 0).sum()),
             clipped_application_values=int((raw_window[variable].values < 0).sum()),
             measured_reference_unmodified=True)
-    if prefix['algorithm'] in SERIES_BIAS_ALGORITHMS:
+    if prefix.get('paired_station_mad'):
+        # The identical registered MAD kernel ran on each period in isolation.
+        # No application value is used to decide which training pairs to keep.
+        from .paired_station_search import fitted_prior
+
+        earlier = trace[-1]['outputs']['field']['metadata']['report']
+        current = context.sources[0].history[-1]
+        if (current.method != spike_ratio.A or not earlier.get('uncertainty_recipe_fingerprint')
+                or earlier['uncertainty_recipe_fingerprint'] != current.parameters.get('uncertainty_recipe_fingerprint')):
+            raise ValueError('Paired station history must replay the same MAD parameters')
+        if not np.isfinite(hist.values).all() or not np.isfinite(obs.values).all():
+            raise ValueError('Paired MAD calibration requires complete retained training pairs after screening')
+        receipts['prior_graph_replay'].update(paired_station_id=station,
+            historical_quarantined=int(earlier['quarantined']), application_quarantined=int(current.parameters['quarantined']))
+        if prefix['algorithm'] in SERIES_BIAS_ALGORITHMS:
+            pairs = pd.DataFrame(dict(grid_time=training_time, background=hist.values.reshape(-1),
+                                      observed=obs.values.reshape(-1)))
+            if prefix['algorithm'] == STATION_MONTHLY_RATIO:
+                if len(training_time) < 24 or np.bincount(training_time.month, minlength=13)[1:].min() < 2:
+                    raise ValueError('Monthly ratio needs at least two matched dates in every calendar month')
+                if (pairs[['background','observed']] < 0).any().any():
+                    raise ValueError('Monthly ratio requires nonnegative historical pairs')
+            state = fitted_prior(pairs, source_id=raw.attrs['source_id'], unit=hist.attrs['units'], station=station)
+            state.attrs.update(replay_prefix_sha256=lineage, split='train')
+            bindings['fitted_state'] = state
+            receipts['prior_graph_replay']['new_coefficients'] = sorted(state.data_vars)
+    elif prefix['algorithm'] in SERIES_BIAS_ALGORITHMS:
         selected_station=prefix.get('selected_station_affine')
         state = _fit_series_state(prefix['algorithm'], transformed, reference_window if selected_station else reference,
                                   application, variable, training_time if selected_station else historical_time, lineage,

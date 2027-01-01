@@ -459,8 +459,10 @@ def _run(scan, summary, cache, mock, key, progress, feedback, tools):
     classifications = dict(api_receipts=receipts, failures=[], reused_batches=0)
     kinds = classify(scan, summary, cache, mock, key, progress, feedback, classifications,
                      request=dict(stage="file_classification", target_model=summary["target_model"], files=sampled))
+    # Missing classifications leave the cards uncertain. The inspection
+    # tools can still read real headers; keep all batch failures in the audit.
     if files and not kinds and classifications["failures"]:
-        raise ValueError("DeepSeek 文件类型判断未完成：" + classifications["failures"][0]["reason"])
+        progress("文件类型暂未确定，继续按需核对原始文件。")
     tools.request_stage = "file_tools"
     scope = dict(indexed=len(files), requested=len(sampled), returned=len(kinds),
                  deferred=len(files)-len(sampled), failed_batches=len(classifications["failures"]),

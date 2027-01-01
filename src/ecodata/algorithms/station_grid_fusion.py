@@ -188,6 +188,32 @@ class StationGridFusion:
                    'as the two parents. Provide prior station training_reference and matching historical_simulation '
                    'as task resources. Fits strictly on prior paired dates; does not establish exact support equivalence.'))
 
+    @staticmethod
+    def ordered_roots(roots, states, context):
+        # An unrelated grid listed first must not spend the entire first round.
+        # Order by declared identities and geometry only. Keep every permutation
+        # eligible for normal compatibility checks, including derived inputs.
+        prior=context.parameters.get('prior_resources',{})
+        target=prior.get('training_reference')
+        history=prior.get('historical_simulation')
+        if target is None or history is None or len(roots)<=2:
+            return roots
+
+        def matches(key,resource):
+            ds=states[key]
+            variable=context.variable
+            return (ds.attrs.get('source_id') and ds.attrs.get('source_id')==resource.attrs.get('source_id')
+                    and variable in ds and variable in resource
+                    and ds[variable].attrs.get('spatial_semantics')==resource[variable].attrs.get('spatial_semantics')
+                    and all(axis in ds.coords and axis in resource.coords and
+                            np.array_equal(ds[axis].values,resource[axis].values) for axis in ('lat','lon')))
+
+        station=next((key for key in roots if matches(key,target)),None)
+        grid=next((key for key in roots if key!=station and matches(key,history)),None)
+        if station is None or grid is None:
+            return roots
+        return [station,grid]+[key for key in roots if key not in (station,grid)]
+
     def parameter_proposals(self,context,rng):
         if any(context.variable not in source.dataset for source in context.sources):
             return []
@@ -245,8 +271,10 @@ class StationGridFusion:
         for a,b in [(point,grid),(target,history)]:
             if not np.array_equal(a.time,b.time) or not np.array_equal(a.time_bounds,b.time_bounds):
                 raise ValueError('Source daily intervals differ; align using an explicit temporal operator')
+        from .resource_preparation import is_training_history
         for d in [target,history]:
-            if any(str(v.attrs.get('split','')).casefold() in _RESERVED for v in [d,*d.variables.values()]):
+            if ('split' in d and not is_training_history(d,d[variable])) or any(
+                    str(v.attrs.get('split','')).strip().casefold() in _RESERVED for v in [d,*d.variables.values()]):
                 raise ValueError('Fitting resources cannot be validation/test labels')
             end=d.attrs.get('training_end')
             if (end is None or pd.Timestamp(end)<pd.Timestamp(d.time_bounds.values[-1,0]) or

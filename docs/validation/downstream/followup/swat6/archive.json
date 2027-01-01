@@ -1,0 +1,16 @@
+{
+  "doi": "10.6084/m9.figshare.35018494.v9",
+  "huc": "07140103",
+  "sim_first": 1997,
+  "sim_last": 2025,
+  "first": 1960,
+  "last": 2019,
+  "stations": 20,
+  "trailing_equal": 80,
+  "trailing": 80,
+  "published_basins": 2121,
+  "atmo_files": 2121,
+  "routed_updates": 0,
+  "original_basins": 132,
+  "matched": 132
+}

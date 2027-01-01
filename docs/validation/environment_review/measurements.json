@@ -1,0 +1,597 @@
+{
+  "base": {
+    "controlled": {
+      "routes": [
+        {
+          "origin": "sliceline_discovery",
+          "normal": "DYNAMIC_VALIDATED",
+          "shifted": "GROUP_AUDIT_FAILED",
+          "tree_unchanged": true
+        },
+        {
+          "origin": "local_observable_tree",
+          "normal": "DYNAMIC_VALIDATED",
+          "shifted": "GROUP_AUDIT_FAILED",
+          "tree_unchanged": true
+        }
+      ],
+      "mechanism": [
+        {
+          "alternative": false,
+          "stable": "all",
+          "risk": "local",
+          "severe_region_days": 6,
+          "rmse": 0.5862593282839941,
+          "repaired": false
+        },
+        {
+          "alternative": true,
+          "stable": "all",
+          "risk": "local",
+          "severe_region_days": 6,
+          "rmse": 0.5862593282839941,
+          "repaired": false
+        }
+      ]
+    },
+    "auto": {
+      "origins": {
+        "local_observable_tree": 48
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 48
+      },
+      "products": 0,
+      "repairs": 4,
+      "discovery_rows": 520,
+      "transfer_origin": {
+        "local_observable_tree": 4
+      },
+      "transfer_verdicts": {
+        "PRUNED_TO_GLOBAL": 4
+      },
+      "same_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.71852,
+          "severe": 242,
+          "worse_quarters": 2
+        },
+        "grouped": {
+          "rmse": 3.899701,
+          "severe": 207,
+          "worse_quarters": 2
+        }
+      },
+      "other_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.635293,
+          "severe": 271,
+          "worse_quarters": 1
+        },
+        "grouped": {
+          "rmse": 3.681969,
+          "severe": 254,
+          "worse_quarters": 1
+        }
+      },
+      "2021": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.99113,
+          "severe": 42,
+          "changed": 222
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 5.759159,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "2024": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.825387,
+          "severe": 38,
+          "changed": 212
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 2.354903,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "all": {
+        "candidate": {
+          "records": 2880,
+          "rmse": 3.909137,
+          "severe": 80,
+          "changed": 434
+        },
+        "baseline": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 2880,
+          "rmse": 4.399629,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        }
+      }
+    },
+    "tree": {
+      "origins": {
+        "local_observable_tree": 48
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 48
+      },
+      "products": 0,
+      "repairs": 4,
+      "discovery_rows": 520,
+      "transfer_origin": {
+        "local_observable_tree": 4
+      },
+      "transfer_verdicts": {
+        "PRUNED_TO_GLOBAL": 4
+      },
+      "same_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.71852,
+          "severe": 242,
+          "worse_quarters": 2
+        },
+        "grouped": {
+          "rmse": 3.899701,
+          "severe": 207,
+          "worse_quarters": 2
+        }
+      },
+      "other_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.635293,
+          "severe": 271,
+          "worse_quarters": 1
+        },
+        "grouped": {
+          "rmse": 3.681969,
+          "severe": 254,
+          "worse_quarters": 1
+        }
+      },
+      "2021": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.99113,
+          "severe": 42,
+          "changed": 222
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 5.759159,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "2024": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.825387,
+          "severe": 38,
+          "changed": 212
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 2.354903,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "all": {
+        "candidate": {
+          "records": 2880,
+          "rmse": 3.909137,
+          "severe": 80,
+          "changed": 434
+        },
+        "baseline": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 2880,
+          "rmse": 4.399629,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        }
+      }
+    }
+  },
+  "revised": {
+    "controlled": {
+      "routes": [
+        {
+          "origin": "sliceline_discovery",
+          "normal": "DYNAMIC_VALIDATED",
+          "shifted": "GROUP_AUDIT_FAILED",
+          "tree_unchanged": true
+        },
+        {
+          "origin": "local_observable_tree",
+          "normal": "DYNAMIC_VALIDATED",
+          "shifted": "GROUP_AUDIT_FAILED",
+          "tree_unchanged": true
+        }
+      ],
+      "mechanism": [
+        {
+          "alternative": false,
+          "stable": "all",
+          "risk": "base",
+          "severe_region_days": 0,
+          "rmse": 0.46690470119715005,
+          "repaired": true
+        },
+        {
+          "alternative": true,
+          "stable": "all",
+          "risk": "safe",
+          "severe_region_days": 0,
+          "rmse": 0.44553338819890925,
+          "repaired": true
+        }
+      ]
+    },
+    "auto": {
+      "origins": {
+        "local_observable_tree": 48
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 47,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "products": 0,
+      "repairs": 4,
+      "discovery_rows": 560,
+      "transfer_origin": {
+        "local_observable_tree": 3,
+        "sliceline_discovery": 1
+      },
+      "transfer_verdicts": {
+        "PRUNED_TO_GLOBAL": 4
+      },
+      "same_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.607211,
+          "severe": 291,
+          "worse_quarters": 2
+        },
+        "grouped": {
+          "rmse": 3.624158,
+          "severe": 286,
+          "worse_quarters": 2
+        }
+      },
+      "other_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.607211,
+          "severe": 291,
+          "worse_quarters": 2
+        },
+        "grouped": {
+          "rmse": 3.606671,
+          "severe": 285,
+          "worse_quarters": 1
+        }
+      },
+      "2021": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.617127,
+          "severe": 47,
+          "changed": 266
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 5.759159,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "2024": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.794007,
+          "severe": 47,
+          "changed": 235
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 2.354903,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "all": {
+        "candidate": {
+          "records": 2880,
+          "rmse": 3.706622,
+          "severe": 94,
+          "changed": 501
+        },
+        "baseline": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 2880,
+          "rmse": 4.399629,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        }
+      }
+    },
+    "tree": {
+      "origins": {
+        "local_observable_tree": 48
+      },
+      "verdicts": {
+        "PRUNED_TO_GLOBAL": 47,
+        "GROUP_AUDIT_FAILED": 1
+      },
+      "products": 0,
+      "repairs": 4,
+      "discovery_rows": 560,
+      "transfer_origin": {
+        "local_observable_tree": 4
+      },
+      "transfer_verdicts": {
+        "PRUNED_TO_GLOBAL": 4
+      },
+      "same_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.607211,
+          "severe": 291,
+          "worse_quarters": 2
+        },
+        "grouped": {
+          "rmse": 3.624158,
+          "severe": 286,
+          "worse_quarters": 2
+        }
+      },
+      "other_region": {
+        "n": 7562,
+        "baseline_rmse": 4.252222,
+        "uniform": {
+          "rmse": 3.607211,
+          "severe": 291,
+          "worse_quarters": 2
+        },
+        "grouped": {
+          "rmse": 3.606671,
+          "severe": 285,
+          "worse_quarters": 1
+        }
+      },
+      "2021": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.617127,
+          "severe": 47,
+          "changed": 266
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 5.759159,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.849399,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "2024": {
+        "candidate": {
+          "records": 1440,
+          "rmse": 3.794007,
+          "severe": 47,
+          "changed": 235
+        },
+        "baseline": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 1440,
+          "rmse": 2.354903,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 1440,
+          "rmse": 3.935496,
+          "severe": 0,
+          "changed": 0
+        }
+      },
+      "all": {
+        "candidate": {
+          "records": 2880,
+          "rmse": 3.706622,
+          "severe": 94,
+          "changed": 501
+        },
+        "baseline": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        },
+        "delivered": {
+          "records": 2880,
+          "rmse": 4.399629,
+          "severe": 0,
+          "changed": 0
+        },
+        "future": {
+          "records": 2880,
+          "rmse": 3.892685,
+          "severe": 0,
+          "changed": 0
+        }
+      }
+    }
+  },
+  "stream": [
+    {
+      "frames": 32,
+      "oracle": "exact",
+      "peak_working_set_bytes": 636813312,
+      "assignment_counts": {
+        "missing_input_fallback": 0,
+        "blend": 425984,
+        "a": 7962624
+      },
+      "values_read_back": 8388608,
+      "sha256_numeric": "1ec2354eae4e001d18ff5312fa24eff97e2217e2223802a9c1220c9aca73d562",
+      "wall_seconds": 7.348408699996071
+    },
+    {
+      "frames": 512,
+      "oracle": "exact",
+      "peak_working_set_bytes": 940621824,
+      "assignment_counts": {
+        "missing_input_fallback": 0,
+        "blend": 6815744,
+        "a": 127401984
+      },
+      "values_read_back": 134217728,
+      "sha256_numeric": "1d15934eafae3fc56ea61e4a1ec22809911d5cae81d7a9f26745049a483f60dd",
+      "wall_seconds": 127.08027229999425
+    }
+  ]
+}

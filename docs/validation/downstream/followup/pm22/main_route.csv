@@ -1,0 +1,13 @@
+routing,comparison,release,delivered,stations
+local_degradation,DYNAMIC_VALIDATED,RECOMMENDED_WITHIN_OBSERVED_WINDOWS,True,2
+local_degradation,DYNAMIC_VALIDATED,TRIAL_AVAILABLE,False,1
+local_degradation,FIXED_STRATUM_BETTER,,False,2
+local_degradation,GROUP_AUDIT_FAILED,,False,1
+local_degradation,KEEP_GLOBAL_DEFAULT,,False,16
+local_degradation,PRUNED_TO_GLOBAL,,False,43
+local_degradation,UNIFORM_VALIDATED,RECOMMENDED_WITHIN_OBSERVED_WINDOWS,True,2
+no_uniform_gain,PRUNED_TO_GLOBAL,,False,8
+uniform_first,GROUP_AUDIT_FAILED,,False,2
+uniform_first,PRUNED_TO_GLOBAL,,False,15
+uniform_first,UNIFORM_VALIDATED,RECOMMENDED_WITHIN_OBSERVED_WINDOWS,True,10
+uniform_first,UNIFORM_VALIDATED,TRIAL_AVAILABLE,False,2

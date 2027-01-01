@@ -4,7 +4,7 @@ cd /d "%~dp0"
 if exist ".venv\Scripts\python.exe" goto run
 py -3.12 -m venv .venv
 if errorlevel 1 goto failed
-".venv\Scripts\python.exe" -m pip install --no-cache-dir -e ".[test,terrain-components,composition-search]" PySide6-Essentials "netCDF4>=1.6,<2" certifi
+".venv\Scripts\python.exe" -m pip install --no-cache-dir -e ".[test,terrain-components,composition-search,pnc]" PySide6-Essentials "netCDF4>=1.6,<2" certifi
 if errorlevel 1 goto failed
 :run
 if not defined OPENBLAS_NUM_THREADS set OPENBLAS_NUM_THREADS=1

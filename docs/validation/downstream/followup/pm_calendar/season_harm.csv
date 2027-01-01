@@ -1,0 +1,4 @@
+window,year,aqs,route,verdict,trigger,severe,high_severe,lower,upper,opposed,max_excess
+q3,2023,311770002,station_repair_2,DYNAMIC_VALIDATED,local_degradation,1,1,1,0,1,0.3884905125511775
+q9,2014,060550003,pm25_quiet/pm25.robust/idw,UNIFORM_VALIDATED,uniform_first,5,0,0,5,5,0.4285714285714286
+calendar,2016,060010009,pm25_quiet/pm25.robust/bias.prior_series_ratio,UNIFORM_VALIDATED,uniform_first,1,0,1,0,1,0.4114285714285715

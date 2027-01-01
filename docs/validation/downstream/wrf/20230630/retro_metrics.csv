@@ -1,0 +1,10 @@
+case,qc,stations,paired,planned,unpaired,rmse_C,rmse_m_s
+W23_0630_GFS,blank,0,0,6,6,,
+W23_0630_GFS,passed,6,6,6,0,2.10152,1.51861
+W23_0630_GFS,additional_good,4,4,6,2,1.44196,1.69048
+W23_0630_fixed,blank,0,0,6,6,,
+W23_0630_fixed,passed,6,6,6,0,2.10152,1.51861
+W23_0630_fixed,additional_good,4,4,6,2,1.44196,1.69048
+W23_0630_replacement,blank,0,0,6,6,,
+W23_0630_replacement,passed,6,6,6,0,2.10152,1.51861
+W23_0630_replacement,additional_good,4,4,6,2,1.44196,1.69048

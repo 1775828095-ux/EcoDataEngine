@@ -1068,9 +1068,13 @@ def execute_frozen_graph(inputs,request,graph,folder):
     parsed,audit=parse_inputs(inputs)
     from ecodata.algorithms.spatial_fusion_task import applies,execute_graph,COMPONENTS
     if applies(parsed,request):
-        from ecodata.algorithms.spatial_registry_binding import operations
+        from ecodata.algorithms.spatial_registry_binding import field_operations, operations
         root_operation=graph['records'][graph['key']]['operation']
-        registered=operations(platform_registry()) if request.get('registry_expansion',True) else {}
+        # Replay uses the same station and field adapters as spatial search.
+        registered = {}
+        if request.get('registry_expansion', True):
+            registry = platform_registry()
+            registered = {**operations(registry), **field_operations(registry)}
         if root_operation in COMPONENTS or root_operation in registered:
             return execute_graph(parsed,request,audit,graph,folder)
     from ecodata.algorithms.profile_matching import prepare_model_request

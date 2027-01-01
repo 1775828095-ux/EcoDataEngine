@@ -36,6 +36,11 @@ class CmaqIOAPIReader:
         # Native libraries may emit locale-encoded diagnostics. Keep stderr
         # readable even on failure without letting a decoder thread mask it.
         diagnostics = result.stderr.decode("utf-8", errors="replace")
+        if result.returncode and "module 'unittest' has no attribute 'makeSuite'" in diagnostics:
+            raise SchemaError(
+                "PseudoNetCDF 与当前 Python 不兼容。请在读取器环境安装 "
+                "PseudoNetCDF==3.5.0，或将 ECODATA_PNC_PYTHON 指向已配置的解释器。"
+            )
         if result.returncode:
             raise SchemaError("PseudoNetCDF 读取失败：" + diagnostics[-1500:])
         try:

@@ -15,10 +15,12 @@ def _span(values):
 
 
 def _summary(row):
+    if row.get("exported_key"):
+        return row["field"] + " · " + row["review"]["reason"]
     result = "融合" if row["default"]=="fusion" else (
         "单源最近邻补缺" if row["original_gaps"] else "保留主源")
-    names = {"fusion.series_missing_fallback":"辅助源补缺","fusion.primary_weighted_mean":"主辅源加权平均"}
-    steps = " → ".join(names.get(n["algorithm"],n["algorithm"]) for n in row.get("selected_graph",{}).get("nodes",[]))
+    from .modflow6_choices import _methods
+    steps = _methods(row["selected_graph"]) if row.get("selected_graph") else ""
     check = row["review"]
     line = (f"{row['field']} · {result} · 配对 {row['pairs_before']} → {row['pairs_after']}。"
             f"最优候选 {steps or '无'}。")
@@ -39,13 +41,14 @@ def _summary(row):
     return line + check.get("reason","已通过分块复核。" if check.get("recommended") else "双源未通过复核。")
 
 
-def prepare(scan, progress, *, provider=None):
+def prepare(scan, progress, *, provider=None, replay=None, enable_dynamic_regime=True):
     assert_current(scan)
     grids = [r for r in scan["rows"] if r["format"] in {"NetCDF", "HDF5", "HDF5-NetCDF"}]
     if not grids:
         raise ValueError("MODFLOW 6 需要含地下水字段的 NetCDF")
     from .modflow6_advanced import prepare_if_advanced
-    advanced = prepare_if_advanced(grids,progress,provider)
+    advanced = prepare_if_advanced(grids,progress,provider,replay=replay,
+                                   enable_dynamic_regime=enable_dynamic_regime)
     if advanced is not None:
         assert_current(scan)
         return advanced
@@ -67,11 +70,15 @@ def prepare(scan, progress, *, provider=None):
                 account_error = str(exc)
                 progress(account_error + " 后续使用本地候选。")
                 raise OSError(account_error) from exc
+        if replay and replay.bindings != bindings:
+            raise ValueError("MODFLOW 6 输入文件已变化")
         for key, job in jobs.items():
-            values, report = fuse(ds,job,guarded if provider and not account_error else None,progress)
+            values, report = fuse(ds,job,guarded if provider and not account_error else None,progress,
+                                  replay=replay.for_scope(key, None) if replay else None,
+                                  enable_dynamic_regime=enable_dynamic_regime)
             if account_error:
                 report["provider_error"] = account_error
-            if report["original_gaps"] and report["default"]=="single" and not report.get("confirmation"):
+            if replay is None and report["original_gaps"] and report["default"]=="single" and not report.get("confirmation"):
                 raise ValueError(f"{key} 原始缺口缺少可核验的恢复证据，停止生成工程。"+_summary(report))
             ds[key] = values.assign_attrs(modflow_delivery=report["default"])
             reports.append(report)

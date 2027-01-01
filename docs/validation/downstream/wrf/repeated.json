@@ -1,0 +1,24 @@
+{
+  "single": {
+    "namelist.input": true,
+    "namelist.wps": true,
+    "geo_em.d01.nc": true,
+    "met_em.d01.2023-03-31_00:00:00.nc": true,
+    "met_em.d01.2023-03-31_03:00:00.nc": true,
+    "wrfbdy_d01": true,
+    "wrfinput_d01": true,
+    "wrfout_d01_2023-03-31_00:00:00": true
+  },
+  "fixed": {
+    "namelist.input": true,
+    "wrfbdy_d01": true,
+    "wrfinput_d01": true,
+    "wrfout_d01_2023-03-31_00:00:00": true
+  },
+  "replacement": {
+    "namelist.input": true,
+    "wrfbdy_d01": true,
+    "wrfinput_d01": true,
+    "wrfout_d01_2023-03-31_00:00:00": true
+  }
+}

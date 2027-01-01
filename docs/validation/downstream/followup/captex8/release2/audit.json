@@ -1,0 +1,269 @@
+{
+  "release": 2,
+  "start_utc": "1983-09-25 17:00:00",
+  "end_utc": "1983-09-26 17:00:00",
+  "actual_release_utc": "1983-09-25 17:05:00",
+  "source_kg": 201,
+  "hour_factors": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.9166666666666666,
+    1.0,
+    1.0,
+    0.08333333333333333,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "upper": [
+    "74570",
+    "72520",
+    "72528"
+  ],
+  "profile_sha256": null,
+  "surface": [
+    "745700-13840",
+    "724210-93814",
+    "724280-14821",
+    "725200-94823",
+    "725280-14733"
+  ],
+  "met_hours": 37,
+  "hours": 24,
+  "surface_flags": [
+    {
+      "site": "724210-93814",
+      "utc": "198309260100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198309260500",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198309260600",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724280-14821",
+      "utc": "198309260300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198309260700",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198309260800",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198309260900",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198309261000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198309260500",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198309260600",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198309260700",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198309260800",
+      "sky": 10,
+      "precip": 1
+    }
+  ],
+  "sounding_utc": [
+    "1983-09-25 00:00:00",
+    "1983-09-25 12:00:00",
+    "1983-09-26 00:00:00",
+    "1983-09-26 12:00:00",
+    "1983-09-27 00:00:00"
+  ],
+  "radiosonde_levels": 197,
+  "observed_sha256": "4522ab72353de41d9e49361c348b1dfcd71a6db079e42a08b3be2f803ffe1a59",
+  "policy_sha256": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+  "archive_sha256": {
+    "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+    "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+    "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+    "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+    "745700-13840-1983.gz": "6cec694a26128ff49e98be97ed4d0e65a356aa4c8d46d905056e5d4a6b85aa7b",
+    "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+    "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+    "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+    "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff",
+    "USM00074570-data.txt.zip": "cdb6e25673e3b8f1bc2373b028c512a463c83a2f5f3138c3c38b8e670ec6b674"
+  },
+  "awrf_sha256": {
+    "1983-09-25T17:00:00Z": "659bc3b491e2a338f7ee1bc6fee9a71a3029500ad535a433b5a952f233f4319b",
+    "1983-09-25T18:00:00Z": "c5b4df77180ce95d42c5bbd399d59384852a04054496c9214a38c2435e681c26",
+    "1983-09-25T19:00:00Z": "b6235b9022adb111d811660969619a992d0adc09f26aedd2da7c2c2546660c40",
+    "1983-09-25T20:00:00Z": "2b20327cf66757b79fcec6df89489f96a8cfb5a3eea4509eb31f16ff7d85aa15",
+    "1983-09-25T21:00:00Z": "9fb51af659eecd0a225656a1ccd76658b5502e3951aa5d57f16b2ab8575fd5c9",
+    "1983-09-25T22:00:00Z": "9577fae6591794a0a1322c926471de4074207cf8881c520fe1e47b83e83a742b",
+    "1983-09-25T23:00:00Z": "72cdc0e14fcf34ad324a82fc4d375cd09b3bfe30c8fc047e282636283e7f173f",
+    "1983-09-26T00:00:00Z": "6b2f83826d9d07783dfcfa86169888c46883d0a8bfc9c96bb698c661c3b52406",
+    "1983-09-26T01:00:00Z": "55671fe9e866db37ce8f3fdb496826d78798caab1446f92fbbd65c231043c1ea",
+    "1983-09-26T02:00:00Z": "f8a81a88ec56384cc7056a7a45e58e378f20e3150aaa1b380add2d21e40f3580",
+    "1983-09-26T03:00:00Z": "45d65cba7b4421c0de3b0d190fc2887f997fecca19bb9eb8536a938547077db4",
+    "1983-09-26T04:00:00Z": "1dc3cdfee60a9903763c54b6450f2647de62eb446b7c8e6809b7cd077bbdbdda",
+    "1983-09-26T05:00:00Z": "50ca68fe3c72224a267c7ab11a319c0409597e67ac598b5b32c238f5561403a5",
+    "1983-09-26T06:00:00Z": "06345a858d1fde3024d9827845ffd5e66bfd74c42d8890d924c406c599e3647c",
+    "1983-09-26T07:00:00Z": "df999315ddacdda460008a1607173c6db7e00e26cf091e0fd0f75a4aa13f7b92",
+    "1983-09-26T08:00:00Z": "91817467096a71a97911638a91afff2d8c6101d9740884fab20ca1f7ca87352a",
+    "1983-09-26T09:00:00Z": "d905af9bc01ad52cabb19e0425551ebec3621432f5300f1fd259922a645c9d82",
+    "1983-09-26T10:00:00Z": "91ce390b0933a731b5a5396fefa5986ca4c715fd018b5ac1590f22c703f98136",
+    "1983-09-26T11:00:00Z": "c56c106782ae2b87778b6aa77d7a923bc84e7d6c22b4e47708f265ac1613869e",
+    "1983-09-26T12:00:00Z": "da915617a48f724b720bfd23eab5485090faa6bd159647f814d67cf82f0a55f6",
+    "1983-09-26T13:00:00Z": "74c57e5bca2d0cf6b6e2c3ff70aebd0d0f9977d9eb575baa60a5eba3b754219a",
+    "1983-09-26T14:00:00Z": "a63f9ef4a7a0ece5805df74515d44ed546aaa6d9154a64fe1dfb70b8fa6be1f3",
+    "1983-09-26T15:00:00Z": "c9e2c5cfa294ce7b7ae9817be9cfbe510a80c945d1ccad09a44e81f102b1dd8f",
+    "1983-09-26T16:00:00Z": "69cac60175cb1f901cb05e2ef0d45c2e49f4e902bbb52d9a6312493496501774",
+    "1983-09-26T17:00:00Z": "c398ee9a4822b4242d2d4f21be68c7d26039e57d76ab802fa1ef59c848a3d044"
+  },
+  "runs": [
+    {
+      "case": "grid",
+      "sha256": {
+        "CALMET.EXE": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CALPUFF.EXE": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CMET.DAT": "ff848ea9db747d51ab75a9561496cfb94df7fd86e1eea074d1577c4bc8c6b60d",
+        "CMET.INP": "f0c6782bdef706c4aa4dfb3fff47a2a1f7dcf9f5d94180aaef56d0038b02b50a",
+        "CPUF.CON": "52aaed513b1b432015e4a4d35a2f67c73b5ca02018685b977884f8d6cbe19f4c",
+        "CPUF.INP": "dbffbe67b1f0b25977fe19c1159f91770a1125556a97ed5df3132603b6274362",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "QARECD.DAT": "726482357018f3c90ec44adb2dd235c8965d6e5eee4f2a45eea466aec3b56b0e",
+        "QAVOLS.DAT": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+        "SURF.DAT": "c224ab69ec56ccc973efceab1ac4564193f7723a2378fef1cee645fc7f3b1580",
+        "U72520.DAT": "6e79effbd6dd3b7ee15d225efeeeab681846d13e17ffdb9ece862ebf5d6de355",
+        "U72528.DAT": "159c6723490b8968122c8fa7c7e8942b413134c4691e2c4582016280099d2b4c",
+        "U74570.DAT": "eeb11f8a4d2c3cae7dae015f0538635d378e729c80671953da5fd4d2b9a7394f"
+      },
+      "solver_kg": 200.99999556000003,
+      "metrics": {
+        "stations": 49,
+        "windows": 127,
+        "measured_positive": 41,
+        "modeled_positive": 24,
+        "matched_positive": 19,
+        "rmse": 4476.590635236744,
+        "mae": 1418.9300078740157
+      },
+      "warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ]
+    },
+    {
+      "case": "blend",
+      "sha256": {
+        "CALMET.EXE": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CALPUFF.EXE": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CMET.DAT": "a0bf98667fd8d097ddb6205ee89e96c4fd64e79e265965607db3a2529687ad3c",
+        "CMET.INP": "f0c6782bdef706c4aa4dfb3fff47a2a1f7dcf9f5d94180aaef56d0038b02b50a",
+        "CPUF.CON": "55b17fe0dd6543aba914611e412f68e200b2c5d5407857e8b4839e8c8cb6ef37",
+        "CPUF.INP": "dbffbe67b1f0b25977fe19c1159f91770a1125556a97ed5df3132603b6274362",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "QARECD.DAT": "726482357018f3c90ec44adb2dd235c8965d6e5eee4f2a45eea466aec3b56b0e",
+        "QAVOLS.DAT": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+        "SURF.DAT": "dfee48fae332fc2a264e16885cc17a45af7367343027453fbdd0a9e387bee824",
+        "U72520.DAT": "6e79effbd6dd3b7ee15d225efeeeab681846d13e17ffdb9ece862ebf5d6de355",
+        "U72528.DAT": "159c6723490b8968122c8fa7c7e8942b413134c4691e2c4582016280099d2b4c",
+        "U74570.DAT": "eeb11f8a4d2c3cae7dae015f0538635d378e729c80671953da5fd4d2b9a7394f"
+      },
+      "solver_kg": 200.99999556000003,
+      "metrics": {
+        "stations": 49,
+        "windows": 127,
+        "measured_positive": 41,
+        "modeled_positive": 24,
+        "matched_positive": 18,
+        "rmse": 4755.2769526105085,
+        "mae": 1489.1863687664043
+      },
+      "warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ]
+    },
+    {
+      "case": "reviewed",
+      "sha256": {
+        "CALMET.EXE": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CALPUFF.EXE": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CMET.DAT": "82eab9352d57d2130eb18b05128b9edbd4c4f34ba71986cfd552641559f65580",
+        "CMET.INP": "f0c6782bdef706c4aa4dfb3fff47a2a1f7dcf9f5d94180aaef56d0038b02b50a",
+        "CPUF.CON": "0a9e2d611a184c27d6c6eca42a6e0369dff16ece50128a1476089e9efa777b1a",
+        "CPUF.INP": "dbffbe67b1f0b25977fe19c1159f91770a1125556a97ed5df3132603b6274362",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "QARECD.DAT": "726482357018f3c90ec44adb2dd235c8965d6e5eee4f2a45eea466aec3b56b0e",
+        "QAVOLS.DAT": "ada6bf5fa0d5f5d1f33a04802d2a31e13fa137db004f8d8ae6b8fceb05a6d94e",
+        "SURF.DAT": "5ad0cf343ceda714d6f2a7b229ca8674e4e1c339ede9954a8765eb96305f4c28",
+        "U72520.DAT": "6e79effbd6dd3b7ee15d225efeeeab681846d13e17ffdb9ece862ebf5d6de355",
+        "U72528.DAT": "159c6723490b8968122c8fa7c7e8942b413134c4691e2c4582016280099d2b4c",
+        "U74570.DAT": "eeb11f8a4d2c3cae7dae015f0538635d378e729c80671953da5fd4d2b9a7394f"
+      },
+      "solver_kg": 200.99999556000003,
+      "metrics": {
+        "stations": 49,
+        "windows": 127,
+        "measured_positive": 41,
+        "modeled_positive": 24,
+        "matched_positive": 19,
+        "rmse": 4476.129519397704,
+        "mae": 1418.8076653543308
+      },
+      "warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ]
+    }
+  ]
+}

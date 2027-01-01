@@ -17,6 +17,7 @@ from ecodata.core.exceptions import EcoDataError
 from ecodata.core.schemas import EcoDataBundle
 from ecodata.evaluation.blocked_confirmation import review, unavailable
 from ecodata.evaluation.quality_gates import ResultQualityGate
+from . import modflow6_groups as spatial
 
 ERRORS = (ValueError, KeyError, TypeError, RuntimeError, EcoDataError, ArithmeticError)
 FILL = "fusion.series_missing_fallback"
@@ -87,7 +88,7 @@ def _metrics(score):
                 block_rmse=score["objective"], sufficient=score["block_support"]["sufficient"])
 
 
-def fuse(grid, job, provider, progress, *, centers=None, scope=None):
+def fuse(grid, job, provider, progress, *, centers=None, scope=None, replay=None, enable_dynamic_regime=True):
     base, peer, ref, _ = job
     name = base.name
     unit = base.values.attrs["units"]
@@ -105,6 +106,95 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
                 default="single", candidates=[], provider="configured" if provider else "offline")
     progress(f"{name} 配对补样 {before} → {task['pairs_after']}，正在预留空间复核位置")
     baseline = _nearest(a, xy)
+    registry = platform_registry()
+    concentration = name.startswith("initial_concentration")
+    nonnegative = concentration or name in {"hydraulic_conductivity","recharge"}
+    attrs = dict(physical_variable=name, units=unit, data_kind="continuous",
+                 spatial_semantics=a.attrs.get("spatial_semantics","grid_estimate"),
+                 temporal_semantics=a.attrs.get("temporal_semantics","steady_state"))
+    if scope and "period_origin" in scope:
+        attrs.update(temporal_semantics="instantaneous", period_origin=scope["period_origin"])
+        if concentration:
+            attrs["solute_name"] = scope["solute_name"]
+    def data(v):
+        if centers is not None:
+            return xr.Dataset({name:(("cell",),v.values,attrs)},
+                              coords={"cell":a.cell,"x":("cell",x),"y":("cell",y)},
+                              attrs=dict(crs=grid.attrs["crs"],structure="mesh"))
+        return xr.Dataset({name:(("y","x"),v.values,attrs)},coords={"x":x[0],"y":y[:,0]},
+                          attrs=dict(crs=grid.attrs["crs"], structure="grid"))
+    def context(left, right):
+        return AlgorithmContext(tuple(EcoDataBundle(data(v)) for v in (left,right)),name,"continuous",
+                                parameters=dict(grid_gap_recovery=bool(gap.any())),
+                                model_constraints=dict(unit=unit,nonnegative=nonnegative))
+
+    def apply(graph, left, right, *, frozen=False):
+        if frozen and spatial.is_grouped(graph):
+            single = _nearest(left if graph["baseline"]=="primary" else right, xy)
+            out = spatial.replay(graph, xy, single, lambda g: apply(g, left, right, frozen=True)[0])
+            if not ref:
+                out = left.where(left.notnull(), out)
+            _check(out, name)
+            gate = ResultQualityGate().validate(data(left), data(out), variable=name, expected_output_unit=unit)
+            if gate["status"] == "BLOCK":
+                raise ValueError("空间分组结果未通过平台质量检查")
+            return out, graph, "spatial_groups"
+        ds, trace = execute_field_graph(graph, registry, context(left,right),
+                                        auto_bridge=not frozen, prebridged=frozen, delivery_unit=unit)
+        resolved = trace[-1].get("resolved_graph",graph)
+        ancestry = {"source:0":{0}, "source:1":{1}}
+        for node in resolved["nodes"]:
+            ancestry[node["id"]] = set().union(*(ancestry[p] for p in node["parents"]))
+        if ancestry[resolved["output"]] != {0,1}:
+            raise ValueError("融合输出必须绑定主源和辅助源")
+        out = ds[name]
+        source = data(left)[name]
+        if (out.dims != a.dims or not all(k in out.coords and out[k].equals(source[k]) for k in source.coords)
+                or out.attrs.get("physical_variable") != name or ds.attrs.get("crs") != grid.attrs["crs"]):
+            raise ValueError("图输出的网格、物理量或坐标系不匹配")
+        check = ResultQualityGate().validate(data(left),ds,variable=name,expected_output_unit=unit)
+        if check["status"]=="BLOCK":
+            raise ValueError("算法输出未通过平台质量检查")
+        _check(out,name)
+        if not ref:
+            # Preserve observed primary cells. Interpolate only after the donor has acted.
+            usable = left.isnull() & right.notnull() & out.notnull()
+            out = _nearest(left.where(~usable,out),xy)
+        if not np.isfinite(out.values).all():
+            raise ValueError("融合结果未覆盖全部模型单元")
+        return out, resolved, trace[-1]["connection"]["route"]
+
+    if replay is not None:
+        row, choice = replay
+        if (row["field"] != name or row.get("scope") != scope or
+                any(row[k] != task[k] for k in ("unit", "original_gaps", "pairs_after", "basis"))):
+            raise ValueError("MODFLOW 6 候选的输入或范围已变化")
+        if choice is None:
+            graph = row.get("selected_graph") if row["default"] == "fusion" else None
+            single = "primary"
+        else:
+            graph = choice["graph"]
+            single = choice["single_source"]
+        if graph:
+            values, _, _ = apply(graph, a, b, frozen=True)
+        else:
+            values = baseline if single == "primary" else _nearest(b, xy)
+        _check(values, name)
+        if not np.isfinite(values.values).all():
+            raise ValueError("候选未覆盖全部模型单元")
+        if choice is None or choice["selected"]:
+            return original.copy(data=values.values), row
+        # Keep automatic acceptance evidence separate from a user-directed export.
+        copy = dict(row, automatic_default=row["default"], automatic_review=row["review"],
+                    automatic_graph=row.get("selected_graph"), exported_key=choice["key"],
+                    default="fusion" if graph else "single", selected_graph=graph or {},
+                    single_source=single, selected_origin="user",
+                    review=dict(recommended=False, status="USER_SELECTED", reason="用户另存，未替换默认工程。"))
+        for k in ("confirmation", "confirmation_baseline", "changed_cells"):
+            copy.pop(k, None)
+        copy["changed_cells"] = int(np.count_nonzero(values.values != baseline.values))
+        return original.copy(data=values.values), copy
+
     if gap.any() and not ref and not (gap & np.isfinite(b.values)).any():
         task["review"] = unavailable("原缺口无辅助源覆盖，未采用双源融合")
         return baseline,task
@@ -138,6 +228,7 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
     dev = a if ref else a.where(~(select | final))
     control = _nearest(dev, xy)
     comparator = score(control, selection, select)
+    task["primary_baseline"] = _metrics(comparator)
     comparator_source = "primary"
     if ref:
         alternate = _nearest(b,xy)
@@ -148,54 +239,24 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
             comparator = peer_score
     task["comparison_source"] = comparator_source
     task["baseline"] = _metrics(comparator)
-    registry = platform_registry()
-    concentration = name.startswith("initial_concentration")
-    nonnegative = concentration or name in {"hydraulic_conductivity","recharge"}
-    attrs = dict(physical_variable=name, units=unit, data_kind="continuous",
-                 spatial_semantics=a.attrs.get("spatial_semantics","grid_estimate"),
-                 temporal_semantics=a.attrs.get("temporal_semantics","steady_state"))
-    if scope and "period_origin" in scope:
-        attrs.update(temporal_semantics="instantaneous", period_origin=scope["period_origin"])
-        if concentration:
-            attrs["solute_name"] = scope["solute_name"]
-    def data(v):
-        if centers is not None:
-            return xr.Dataset({name:(("cell",),v.values,attrs)},
-                              coords={"cell":a.cell,"x":("cell",x),"y":("cell",y)},
-                              attrs=dict(crs=grid.attrs["crs"],structure="mesh"))
-        return xr.Dataset({name:(("y","x"),v.values,attrs)},coords={"x":x[0],"y":y[:,0]},
-                          attrs=dict(crs=grid.attrs["crs"], structure="grid"))
-    def context(left, right):
-        return AlgorithmContext(tuple(EcoDataBundle(data(v)) for v in (left,right)),name,"continuous",
-                                parameters=dict(grid_gap_recovery=bool(gap.any())),
-                                model_constraints=dict(unit=unit,nonnegative=nonnegative))
-
-    def apply(graph, left, right, *, frozen=False):
-        ds, trace = execute_field_graph(graph, registry, context(left,right),
-                                        auto_bridge=not frozen, prebridged=frozen, delivery_unit=unit)
-        resolved = trace[-1].get("resolved_graph",graph)
-        ancestry = {"source:0":{0}, "source:1":{1}}
-        for node in resolved["nodes"]:
-            ancestry[node["id"]] = set().union(*(ancestry[p] for p in node["parents"]))
-        if ancestry[resolved["output"]] != {0,1}:
-            raise ValueError("融合输出必须绑定主源和辅助源")
-        out = ds[name]
-        source = data(left)[name]
-        if (out.dims != a.dims or not all(k in out.coords and out[k].equals(source[k]) for k in source.coords)
-                or out.attrs.get("physical_variable") != name or ds.attrs.get("crs") != grid.attrs["crs"]):
-            raise ValueError("图输出的网格、物理量或坐标系不匹配")
-        check = ResultQualityGate().validate(data(left),ds,variable=name,expected_output_unit=unit)
-        if check["status"]=="BLOCK":
-            raise ValueError("算法输出未通过平台质量检查")
-        _check(out,name)
-        if not ref:
-            # Preserve observed primary cells. Interpolate only after the donor has acted.
-            usable = left.isnull() & right.notnull() & out.notnull()
-            out = _nearest(left.where(~usable,out),xy)
-        if not np.isfinite(out.values).all():
-            raise ValueError("融合结果未覆盖全部模型单元")
-        return out, resolved, trace[-1]["connection"]["route"]
-
+    task["uniform_routing"] = routing = dict(launch_groups=False, reason="no_candidate")
+    graphs = {}
+    groups_enabled = enable_dynamic_regime is not False
+    if groups_enabled:
+        # Isolate local validation blocks from both the donor comparison and
+        # adaptive provider feedback. Full-queue ranking and final review stay intact.
+        support = comparator["block_support"]
+        selected_truth = truth.values[select]
+        singles = {"primary": control.values[select]}
+        if ref:
+            singles["support"] = alternate.values[select]
+        discovery_scores = {k: spatial.discovery_metrics(v, selected_truth, support) for k, v in singles.items()}
+        local_base = min(singles, key=lambda k: discovery_scores[k]["block_rmse"])
+        local_score = discovery_scores[local_base]
+        predictions = {local_base: singles[local_base]}
+    else:
+        routing.update(reason="disabled")
+        local_score = task["baseline"]
     best = None
     seen = set()
     def trial(option, origin="provider"):
@@ -211,11 +272,18 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
             field, resolved, route = apply(graph,dev,b)
             metrics = score(field, selection, select)
             row.update(status="PASS", scores=_metrics(metrics), resolved=resolved, route=route)
+            if groups_enabled:
+                key = graph_signature(resolved)
+                graphs[key] = resolved
+                predictions[key] = field.values[select]
             if best is None or metrics["objective"] < best[0]["objective"]:
                 best = metrics, resolved, origin
             progress(f"{name} 已试跑 " + " → ".join(n["algorithm"] for n in resolved["nodes"]))
-            return dict(status="PASS", scores=row["scores"], baseline=task["baseline"],
-                        improved=metrics["objective"] < comparator["objective"])
+            if origin == "provider":
+                feedback = (spatial.discovery_metrics(predictions[key], selected_truth, support)
+                            if groups_enabled else row["scores"])
+                return dict(status="PASS", scores=feedback, baseline=local_score,
+                            improved=feedback["block_rmse"] < local_score["block_rmse"])
         except ERRORS as exc:
             row.update(status="REJECTED", error=str(exc)[:500])
             return dict(status="REJECTED",error=row["error"])
@@ -237,7 +305,7 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
         with TemporaryDirectory() as folder, recommendation_session(propose):
             receipt=run_evidence_agent(registry,context(dev.where(exposed),b.where(exposed)),
                 dict(task="spatial",unit=unit),Path(folder),evidence=samples,trial=trial,
-                baseline=task["baseline"],components={},resources=(),on_wait=lambda _:None)
+                baseline=local_score,components={},resources=(),on_wait=lambda _:None)
         task["agent"] = dict(stop=receipt["stop_reason"],development_samples=receipt["sample_count"],
                              registered=len(registry.specs()),confirmation_sent=False,
                              turns=[{k:r[k] for k in ("turn","action","request_sha256","error") if k in r}
@@ -261,6 +329,25 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
     if best is None:
         task["review"]=unavailable("无通过实际试跑的双源图")
         return baseline,task
+    # A spatial alternative is eligible only after the discovery-only alarm.
+    # Rank it against the uniform winner on exactly the same complete queue.
+    try:
+        policy = None
+        if groups_enabled:
+            policy = spatial.propose(xy[select.ravel()], selected_truth, support, local_base,
+                                     graphs, predictions, routing)
+        if policy:
+            field, _, route = apply(policy, dev, b, frozen=True)
+            metrics = score(field, selection, select)
+            task["candidates"].append(dict(origin="spatial", graph=policy, status="PASS",
+                                           scores=_metrics(metrics), resolved=policy, route=route))
+            if metrics["objective"] < min(best[0]["objective"], comparator["objective"]):
+                best = metrics, policy, "spatial"
+                routing["outcome"] = "selected_for_confirmation"
+            else:
+                routing["outcome"] = "no_blocked_gain"
+    except ERRORS as exc:
+        routing.update(outcome="retained_uniform", error=str(exc)[:500])
     metrics, frozen, origin = best
     task.update(selected_graph=frozen, selected_origin=origin)
     try:
@@ -281,7 +368,7 @@ def fuse(grid, job, provider, progress, *, centers=None, scope=None):
             output, _, _ = apply(frozen,a,b,frozen=True)
             # Confirm the delivered field actually depends on the donor. Keep the control local.
             mask = np.isfinite(b.values) & (gap if not ref else True)
-            if len(frozen["nodes"])==1 and frozen["nodes"][0]["algorithm"]==FILL:
+            if not spatial.is_grouped(frozen) and len(frozen["nodes"])==1 and frozen["nodes"][0]["algorithm"]==FILL:
                 depends = mask & (output.values == b.values)
             else:
                 control_peer = b.where(~mask,baseline)

@@ -1,0 +1,18 @@
+{
+  "archive": "thickness_shallow_aquifers_250.map.zip",
+  "sha256": "a7ca998b0ecc9e904587b900355a4b22f26fd8f3d3cd0841df3f69f86dde8b95",
+  "rows": 18852,
+  "cols": 36760,
+  "count": 692999520,
+  "output_sha256": "89979493f00ec8a3bf692aa3332b87b4b0947610f52eeae114d99736ad8055ba",
+  "bytes": 2771998080,
+  "valid": 176456142,
+  "blend": 103400272,
+  "changed": 103400175,
+  "max_abs": 1.52587890625e-05,
+  "beyond_2ulp": 0,
+  "mask_mismatch": 0,
+  "production_rows": 32,
+  "oracle_rows": 47,
+  "halo": 1
+}

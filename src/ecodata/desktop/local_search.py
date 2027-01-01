@@ -71,7 +71,7 @@ def pareto_comparison(rankings):
 
 
 def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *, source_indices, regime_key=None,
-               include_native=True, digest_cache=None, persist_scores=True):
+               include_native=True, digest_cache=None, persist_scores=True, group_history=None):
     """Common real paired-series mutation and product export, no selection policy."""
     from pathlib import Path
     import json
@@ -95,20 +95,30 @@ def run_paired(scan, task_id, task, frame, request, folder, progress, queues, *,
                 and station.get('delivery_status') != 'BASELINE_RETAINED'):
             raise ValueError('变异产物未获最终验收，且没有可交付的质量基线')
         product=station.get('product')
-        if product and regime_key is not False and not station.get("enhancement_failure"):
+        if (product and regime_key is not False and task.get("enable_dynamic_regime") is not False
+                and not station.get("enhancement_failure")):
             from .paired_regimes import evaluate
             from ecodata.core.exceptions import EcoDataError
             local = folder / "mutation" / f"station-{index}"
             try:
-                report, grouped = evaluate(frame, station, request, local, api_key=regime_key, progress=progress)
+                report, grouped = evaluate(frame, station, request, local, api_key=regime_key, progress=progress,
+                                           **({"history":group_history} if group_history else {}))
             except (ValueError, OSError, KeyError, EcoDataError) as exc:
                 report, grouped = dict(verdict="UNAVAILABLE", reason=str(exc)), None
             station["regime_decision"] = report["verdict"]
+            station["group_delivery_status"] = report.get("group_delivery_status", report["verdict"])
+            if not grouped and report.get("trial_artifact") == "regime_trial.nc":
+                # Never route a trial file to default products or native writes.
+                name = f"station-{index}-group-trial.nc"
+                files.append((name, (local / "regime_trial.nc").read_bytes()))
+                report["trial_artifact"] = station["group_trial_artifact"] = name
             files.append((f"station-{index}-group-review.json", json.dumps(
                 report, ensure_ascii=False, default=str).encode()))
             if grouped:
+                from .result_summary import station_group_delivery
                 product = grouped
                 station.update(product=grouped, delivery_status="GROUP_POLICY_ACCEPTED",
+                               group_delivery=station_group_delivery(report, station, f"station-{index}-product.nc"),
                                previous_delivery=station.get("product"))
         if product:
             path=Path(product);name=f'station-{index}-product.nc';files.append((name,path.read_bytes()))

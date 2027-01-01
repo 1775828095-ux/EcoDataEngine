@@ -1,0 +1,73 @@
+{
+  "doi": "10.15139/S3/F2KJSK",
+  "version": "5.9",
+  "file": "EQUATES_CMAQv5321_12US1_bld.zip",
+  "source": "https://dataverse.unc.edu/api/access/datafile/7519825",
+  "bytes": 3435847,
+  "sha256": "43cbb1f7403a28cfb81ae4d90b204147738b65ea02f16f2b0ee21880fefbd764",
+  "checksum": {
+    "type": "MD5",
+    "value": "350b0e4f0ad3d7180c9b621b485d5f17"
+  },
+  "description": "Build directory for EQUATES CMAQv5.3.2.1 12US1 Simulations",
+  "directory": "BLD_CCTM_v532_intel18.0_STAGE/",
+  "members": 294,
+  "checked_members_sha256": {
+    "CCTM_v532.cfg": "d16b2895625bcc2127ee6b37b5a5d6d0a36ca886e88ebb36385c75baf64f329c",
+    "Makefile": "085c9a36d6b471cc0edfaa6c8215f4c4320c58a296d33ddc0da8f4c270331d3d",
+    "Makefile.intel18.0": "085c9a36d6b471cc0edfaa6c8215f4c4320c58a296d33ddc0da8f4c270331d3d",
+    "AE_cb6r3_ae7_aq.nml": "d443399c1fd573935b2ddedffd203de1236dda98fa0ade8de7ea279fd5340a14",
+    "GC_cb6r3_ae7_aq.nml": "aed3ebda0d8401b1ebc1e788597762659f0d9c732c98c82452515b0de59fef7f",
+    "EmissCtrl_cb6r3_ae7_aq.nml": "62ab18cdb94074d41f15b3b8db9c3b6d2008d3254a8d2cbdb914988651897785",
+    "mech_cb6r3_ae7_aq.def": "f1171b1cec212f2acc36d93692a5c0f5a55562d0bd3fba83788f0d1488e3212b",
+    "STAGE_DATA.F": "be91b68f379bf50c1c326ada42fe09503931dc7cebff36ae0733c2bc3fcc5866",
+    "STAGE_MOD.F": "31283cd4f78302a7c099cb3503ad516ad7f62dd1bd6bdf1850c307b40975db75"
+  },
+  "cfg": [
+    "mechanism cb6r3_ae7_aq;",
+    "Module vdiff/acm2_stage;",
+    "Module depv/stage;",
+    "f_compiler mpiifort;",
+    "c_compiler icc;"
+  ],
+  "compiled": false,
+  "native_runs": 0,
+  "cgrid": {
+    "source": "https://drive.google.com/drive/folders/1H9Nw88ZXGwCm2Iegx5UAI1V_17wApeJx",
+    "visible_file_dates": [
+      "20180101",
+      "20180115",
+      "20180201",
+      "20180215",
+      "20180301",
+      "20180315",
+      "20180401",
+      "20180415",
+      "20180501",
+      "20180515",
+      "20180601",
+      "20180615",
+      "20180701",
+      "20180715",
+      "20180801",
+      "20180815",
+      "20180901",
+      "20180915",
+      "20181001",
+      "20181015",
+      "20181101",
+      "20181115",
+      "20181201",
+      "20181215"
+    ]
+  },
+  "benchmark": {
+    "source": "https://drive.google.com/drive/folders/1jAKw1EeEzxLSsmalMplNwYtUv08pwUYk",
+    "names": [
+      "CMAQv5.3.2_Benchmark_2Day_Input.tar.gz",
+      "CMAQv5.3.2_Benchmark_2Day_Output_Debug.tar.gz",
+      "CMAQv5.3.2_Benchmark_2Day_Output_Optimized.tar.gz"
+    ],
+    "downloaded": false
+  }
+}

@@ -562,8 +562,8 @@ class DynamicRegimeCalibrationPlugin:
         return Compatibility(not reasons, tuple(reasons))
 
     def run(self, context: AlgorithmContext) -> AlgorithmResult:
-        from ecodata.algorithms.dynamic_regime_selection import (apply_frozen_policy, run_dynamic_regime_workflow,
-                                                                split_honest_blocks)
+        from .dynamic_regime_selection import (apply_frozen_policy, resolve_scale_budget,
+                                               run_dynamic_regime_workflow, split_honest_blocks)
         from .primary_dynamic_prior import active as primary_prior
 
         check = self.compatibility(context)
@@ -589,10 +589,13 @@ class DynamicRegimeCalibrationPlugin:
             bg_at_obs = _sample_2d_at(bg_field, "lon", "lat", ox, oy)
             lon_grid = np.asarray(ds["lon"].values, dtype=float)
             lat_grid = np.asarray(ds["lat"].values, dtype=float)
-            glon, glat = np.meshgrid(lon_grid, lat_grid)
+            # Keep the original axis order when mapping the frozen spatial
+            # rule back to a field with a nonstandard dimension order.
+            spatial_dims = tuple(dim for dim in dims if dim != "time")
+            glon, glat = np.meshgrid(lon_grid, lat_grid, indexing="ij" if spatial_dims[0] == "lon" else "xy")
             all_lon = glon.ravel()
             all_lat = glat.ravel()
-            all_bg = np.asarray(bg_field.transpose("lat", "lon").values, dtype=float).ravel()
+            all_bg = np.asarray(bg_field.transpose(*spatial_dims).values, dtype=float).ravel()
         elif "point" in ds.dims and "lat" in ds and "lon" in ds:
             bg_field = field.mean(dim="time", skipna=True) if "time" in dims else field
             bg_at_obs = _sample_spatial_points(
@@ -613,21 +616,23 @@ class DynamicRegimeCalibrationPlugin:
             raise SchemaError("有效训练配对样本不足或背景场恒定，无法执行动态状态选择")
         bg_tr, y_tr, lon_tr, lat_tr = bg_at_obs[ok], ovals[ok], ox[ok], oy[ok]
 
-        n = len(bg_tr)
+        from .uniform_routing import PEAK_LIMIT, uniform_first
+
+        # Hold out physical locations, not arbitrary adjacent rows. Repeated
+        # measurements at one location must stay together across all stages.
         if prior is not None:
             block_ids = prior.block_ids[ok]
-            conf_mask = None
-            discovery = split_honest_blocks(block_ids,seed=20261205)
-            disc_mask = discovery["discovery"]
-            if np.count_nonzero(disc_mask)<8 or np.std(bg_tr[disc_mask])<1e-9:
-                raise SchemaError("Earlier surveyed discovery groups do not support a varying primary background fit")
-            fit = disc_mask
         else:
-            block_ids = (np.arange(n) // max(1, n // 8)).astype(int)
-            disc_mask = block_ids < max(2, int(0.5 * (int(block_ids.max()) + 1)))
-            conf_mask = block_ids >= max(3, int(0.66 * (int(block_ids.max()) + 1)))
-            fit = np.ones(n,dtype=bool)
-        thr_bg = float(np.median(bg_tr[fit]))
+            _, block_ids = np.unique(np.column_stack((lon_tr, lat_tr)), axis=0, return_inverse=True)
+            block_ids = block_ids.ravel()
+            if np.unique(block_ids).size < 3:
+                raise SchemaError("动态订正需要至少 3 个独立位置进行拟合、验证和确认")
+        discovery = split_honest_blocks(block_ids)
+        fit = discovery["discovery"]
+        if prior is not None and (fit.sum() < 8 or np.std(bg_tr[fit]) < 1e-9):
+            raise SchemaError("Earlier surveyed discovery groups do not support a varying primary background fit")
+        if fit.sum() < 2 or np.std(bg_tr[fit]) < 1e-9:
+            raise SchemaError("拟合样本的背景场恒定或有效样本不足，无法执行统一订正")
         sl_g, ic_g = np.polyfit(bg_tr[fit], y_tr[fit], 1)
 
         def _checked_slope(slope):
@@ -638,54 +643,65 @@ class DynamicRegimeCalibrationPlugin:
         if optical is not None and optical.toa:
             _checked_slope(sl_g)
 
-        def _fit_sub(mask: np.ndarray) -> np.ndarray:
-            idx = np.where(disc_mask & mask)[0]
-            if len(idx) >= 5 and np.std(bg_tr[idx]) > 1e-9:
-                sl, ic = np.polyfit(bg_tr[idx], y_tr[idx], 1)
-                return _checked_slope(sl) * bg_tr + ic
-            return sl_g * bg_tr + ic_g
-
-        preds_tr = {
-            "Global_LR": sl_g * bg_tr + ic_g,
-            "Regime_High": _fit_sub(bg_tr >= thr_bg),
-            "Regime_Low": _fit_sub(bg_tr < thr_bg),
-        }
         x_obs = pd.DataFrame({"bg_val": bg_tr, "longitude": lon_tr, "latitude": lat_tr})
-        rules = [
-            {"name": "hi", "when": {"feature": "bg_val", "op": ">=", "threshold": thr_bg}, "candidate": "Regime_High"},
-            {"name": "lo", "when": {"feature": "bg_val", "op": "<", "threshold": thr_bg}, "candidate": "Regime_Low"},
-        ]
-        res = run_dynamic_regime_workflow(
-            X_obs=x_obs,
-            predictions=preds_tr,
-            y_true=y_tr,
-            block_ids=block_ids,
-            proposed_rules=rules,
-            observable_features=["bg_val", "longitude", "latitude"],
-            baseline_id="Global_LR",
-            confirmation_mask=conf_mask,
-            min_relative_gain=float(context.parameters.get("min_relative_gain", 0.01)),
-            min_block_win_fraction=float(context.parameters.get("min_block_win_fraction", 0.5)),
-            respect_explicit_leaves=True,
-            fallback_to_honest_sklearn_on_collapse=True,
-        )
+        margin = float(context.parameters.get("min_relative_gain", 0.01))
+        wins = float(context.parameters.get("min_block_win_fraction", 0.5))
+        global_pred = sl_g * bg_tr + ic_g
+        budget = resolve_scale_budget(len(bg_tr), block_ids)
+        routing = uniform_first(
+            x_obs.loc[fit], {"background": bg_tr[fit], "Global_LR": global_pred[fit]},
+            y_tr[fit], block_ids[fit], "background", budget,
+            margin, wins, PEAK_LIMIT)
+        # This plugin proposes a calibration for the outer pipeline to score.
+        # A locally fitted tree may replace that calibration only on validation.
+        cal_spatial = sl_g * all_bg + ic_g
+        res = {"verdict": "PRUNED_TO_GLOBAL"}
+        threshold = axis = None
+        decision = "Global_LR"
+        if routing["launch_groups"]:
+            from sklearn.tree import DecisionTreeRegressor
+            from .dynamic_regime_selection import RegimeCondition, RegimeNode
 
-        # Apply frozen regime policy coherently over full target field.
-        def _fit_params(mask: np.ndarray) -> tuple[float, float]:
-            idx = np.where(disc_mask & mask)[0]
-            if len(idx) >= 5 and np.std(bg_tr[idx]) > 1e-9:
-                sl, ic = np.polyfit(bg_tr[idx], y_tr[idx], 1)
-                return float(_checked_slope(sl)), float(ic)
-            return float(sl_g), float(ic_g)
+            # Learn one observable split on development residuals. A fixed
+            # median of background values can miss a localized spatial bias.
+            stump = DecisionTreeRegressor(max_depth=1, min_samples_leaf=budget.min_leaf_samples,
+                                          random_state=20261205)
+            stump.fit(x_obs.loc[fit], y_tr[fit] - global_pred[fit])
+            if stump.tree_.node_count > 1:
+                axis = x_obs.columns[stump.tree_.feature[0]]
+                threshold = float(stump.tree_.threshold[0])
 
-        p_hi, p_lo = _fit_params(bg_tr >= thr_bg), _fit_params(bg_tr < thr_bg)
-        x_all = pd.DataFrame({"bg_val": all_bg, "longitude": all_lon, "latitude": all_lat})
-        preds_all = {
-            "Global_LR": sl_g * all_bg + ic_g,
-            "Regime_High": p_hi[0] * all_bg + p_hi[1],
-            "Regime_Low": p_lo[0] * all_bg + p_lo[1],
-        }
-        cal_spatial, _ = apply_frozen_policy(res["frozen_tree"], x_all, preds_all)
+        if threshold is not None:
+            upper = x_obs[axis].to_numpy() > threshold
+
+            def _params(mask):
+                idx = fit & mask
+                if (idx.sum() >= budget.min_leaf_samples and np.std(bg_tr[idx]) > 1e-9
+                        and np.unique(block_ids[idx]).size >= budget.min_independent_units):
+                    sl, ic = np.polyfit(bg_tr[idx], y_tr[idx], 1)
+                    return float(_checked_slope(sl)), float(ic)
+                return float(sl_g), float(ic_g)
+
+            params = {"Global_LR": (sl_g, ic_g), "Regime_High": _params(upper),
+                      "Regime_Low": _params(~upper)}
+
+            def _predictions(bg):
+                return {k: sl * bg + ic for k, (sl, ic) in params.items()}
+
+            tree = RegimeNode(
+                node_id="root", candidate_id="Global_LR",
+                condition=RegimeCondition(feature=axis, op=">", threshold=threshold),
+                left=RegimeNode(node_id="hi", candidate_id="Regime_High"),
+                right=RegimeNode(node_id="lo", candidate_id="Regime_Low"))
+            res = run_dynamic_regime_workflow(
+                X_obs=x_obs, predictions=_predictions(bg_tr), y_true=y_tr, block_ids=block_ids,
+                proposed_tree=tree, observable_features=list(x_obs), baseline_id="Global_LR",
+                min_relative_gain=margin, min_block_win_fraction=wins, respect_explicit_leaves=True,
+                fallback_to_honest_sklearn_on_collapse=True)
+            if res["verdict"] == "DYNAMIC_VALIDATED":
+                x_all = pd.DataFrame({"bg_val": all_bg, "longitude": all_lon, "latitude": all_lat})
+                cal_spatial, _ = apply_frozen_policy(res["frozen_tree"], x_all, _predictions(all_bg))
+                decision = "dynamic"
         cal_spatial = np.asarray(cal_spatial, dtype=float)
         if "time" in dims:
             spatial_shape = tuple(ds.sizes[d] for d in dims if d != "time")
@@ -702,7 +718,7 @@ class DynamicRegimeCalibrationPlugin:
                     raise SchemaError("Earlier declared-weighted Kelvin calibration cannot apply an undefined or clipped factor")
             else:
                 ratio_2d = np.where(np.isfinite(base_2d), np.clip(cal_2d / base_2d, 0.1, 10.0), 1.0)
-            out_arr = np.asarray(field.values, dtype=float) * ratio_2d[None, ...]
+            out_arr = np.asarray(field.values, dtype=float) * np.expand_dims(ratio_2d, dims.index("time"))
         else:
             out_arr = cal_spatial.reshape(arr.shape)
         if optical is not None:
@@ -723,8 +739,9 @@ class DynamicRegimeCalibrationPlugin:
             # an uncertainty to propagate through this nonlinear fit.
             ds.attrs.pop("uncertainty_covariance_assumption",None)
         ds.attrs["bias_adjustment_applied"] = self.spec.id
-        report = {"decision": res.get("decision"), "verdict": res.get("verdict"), "threshold": thr_bg,
-                  "bias_adjustment_applied": self.spec.id}
+        report = {"decision": decision, "verdict": res["verdict"], "threshold": threshold,
+                  "initial_split_feature": axis, "uniform_routing": routing, "fit_rows": int(fit.sum()),
+                  "split_blocks": discovery["block_counts"], "bias_adjustment_applied": self.spec.id}
         if optical is not None:
             report.update(verified_same_band_S2_native_sample_UTC=list(optical.native_utc),S2_output_is_modeled_reflectance=True)
             if optical.toa:

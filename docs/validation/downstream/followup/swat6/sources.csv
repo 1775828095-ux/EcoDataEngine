@@ -1,0 +1,9 @@
+file,url,sha256,bytes
+nh4_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nh4_dw/nh4_dw-2020.zip,4c9aa62699ff8e9cdb8b0ae89c7fc804adfc4f86d5cc41108d45a95aa2e4a0dc,2797091
+nh4_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nh4_ww/nh4_ww-2020.zip,a5ccbd29f47caa486d32ee95d526dd399e55f91502326429b57178f5015e1289,2623061
+no3_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/no3_dw/no3_dw-2020.zip,3137811272d1d1444093ffdad73a156448c3407a0ff55ad78209820a76101a24,2803499
+no3_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/no3_ww/no3_ww-2020.zip,160765757b4569419dba1f3aad74dc835750975d630a4cbf10b2bbce810f1f8e,5188010
+precip_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/precip_ww/precip_ww-2020.zip,d3b0489f20e3484ce58db3cccb7a35c9d16e04aea731f4d34677e8553f544c7e,4997676
+07140103.wbd.json,https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer/6/query?where=huc12+LIKE+%2707140103%25%27&outFields=huc12&returnGeometry=true&outSR=5070&f=json,369f3c1bf84e27a07f89bfd34e74ca7f2367162af597b158386c5b419cfc38de,1243339
+nred_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nred_dw/nred_dw-2020.zip,1c487c81f39a31c2bca75e83514619597b4172bf377e585ec0b40a1009d3450d,2813875
+noxi_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/noxi_dw/noxi_dw-2020.zip,08f2f43fc879b10a71cc9dc87a8a20e4db382ab3e910d89f92a3e951caddcafd,2790855

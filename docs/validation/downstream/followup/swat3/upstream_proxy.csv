@@ -1,0 +1,4 @@
+huc,linked,with_reference,zone_days,proxy_rmse_single,proxy_rmse_fixed,proxy_rmse_uniform,proxy_rmse_candidate,proxy_rmse_delivered
+07050004,16,2,538,3.157183,2.929295,3.090715,3.105607,3.145696
+07080203,6,6,2184,3.319372,3.785218,3.331219,3.328187,3.319372
+07110002,12,12,3210,3.974865,3.918126,4.159710,3.976145,3.974865

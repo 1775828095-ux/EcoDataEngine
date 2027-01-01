@@ -1,0 +1,7 @@
+case,qc,stations,paired,planned,unpaired,rmse_C,rmse_m_s
+W00,blank,0,0,48,48,,
+W00,passed,5,40,48,8,1.63838,1.75256
+W00,additional_good,6,33,48,15,1.6717,2.47744
+W23,blank,0,0,48,48,,
+W23,passed,6,48,48,0,1.9902,1.70351
+W23,additional_good,6,40,48,8,2.08345,1.72688

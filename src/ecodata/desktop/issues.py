@@ -108,9 +108,9 @@ def recommendation_checks(rows):
         elif release.get("blockers"):
             action = ("此推荐不放行；可勾选同任务的合法候选变异，最终仍须复检。"
                       if has_search_continuation(rows, row["task"]) else
-                      "工作台会在抽检驳回后自动提交全量扰动副本，完成后查看复验状态。"
+                      "抽检未通过。请查看检查详情，核对未通过的原因。"
                       if eligible(row) and release["status"] == "failed" else
-                      "在方案卡片补充证据或提供新的独立数据。" if eligible(row) else
+                      "请在检查详情中查看补样选项，核对授权范围后再决定是否发送。" if eligible(row) else
                       "在方案卡片查看数据依据与检查前提。")
             result.append(item("算法验收", row["task"], explanation(release), action))
     return result

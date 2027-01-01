@@ -1,0 +1,8 @@
+arm,reference,sites,peak_improved,peak_tied,peak_worse,timing_improved,timing_tied,timing_worse,delta_peak_mae_ppb,delta_timing_mae_h,timing_cost_h,timing_gain_h,better_peak_worse_timing,worse_timing_at_edge,worse_timing_with_ties,worse_timing_at_unique_interior
+fixed,original,162,108,0,54,5,154,3,-0.30672722107466355,0.06172839506172839,30,20,3,3,0,0
+full,original,162,107,1,54,7,149,6,-0.46036213958336986,0.12962962962962962,46,25,5,4,0,2
+full,fixed,162,107,0,55,2,157,3,-0.15363491850870628,0.06790123456790123,16,5,2,1,0,2
+trial,original,162,108,0,54,6,152,4,-0.38668861120571324,0.08641975308641975,38,24,3,3,0,1
+trial,fixed,162,107,0,55,1,160,1,-0.07996139013104969,0.024691358024691357,8,4,0,0,0,1
+default,original,162,0,162,0,0,162,0,0.0,0.0,0,0,0,0,0,0
+default,fixed,162,54,0,108,3,154,5,0.30672722107466355,-0.06172839506172839,20,30,3,1,2,2

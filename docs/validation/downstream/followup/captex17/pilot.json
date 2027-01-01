@@ -1,0 +1,23 @@
+{
+  "event": 2,
+  "arm": "grid",
+  "hours": 24,
+  "receptors": 49,
+  "matched": 1176,
+  "max_delta": 0,
+  "source": "c58c411b86c0f7f0f6904e965b80748c18d7d6dac560ef7504d461fe81ff03a7",
+  "parts": [
+    {
+      "CPUF.INP": "1cc02297aa1398aa2b38902509711282dabae1fcaa5e61a0e2c9c0438956bffd",
+      "CPUF.LST": "08a24fbb6c827449308f66f6508328bdf8aa14b2ba73abcd145d4cd3d3437750",
+      "CMET.DAT": "ff848ea9db747d51ab75a9561496cfb94df7fd86e1eea074d1577c4bc8c6b60d",
+      "CONT.DAT": "ab591c07b13a24fb52e118be1c4cd4e4a1e15261b2a8590b6c0c21e2f79f6fc6"
+    },
+    {
+      "CPUF.INP": "d75591ce0df6de457df568aafa15966dfdb64957184d641e8814714a0ac73dc7",
+      "CPUF.LST": "13362be702ddc7640d019e803e1709cd8ea7f212b5bd14b27bc5d3d09b347eb8",
+      "CMET.DAT": "ff848ea9db747d51ab75a9561496cfb94df7fd86e1eea074d1577c4bc8c6b60d",
+      "CONT.DAT": "ab591c07b13a24fb52e118be1c4cd4e4a1e15261b2a8590b6c0c21e2f79f6fc6"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+huc,site,exposure,zones,approved,unsupported,written,upstream,upstream_auxiliary,changed_flow_days,eligible,eligible_flow_changes,months_better,months_tie,months_worse,months_no_observations
+07010207,05286000,outside_gauge_network,40,1,12,126,0,0,0,243,0,0,9,0,3
+07020002,05294000,upstream_auxiliary_amount,24,1,6,126,126,67,269,264,254,5,1,4,2
+07020003,05300000,upstream_without_direct_amount,33,1,0,138,138,0,357,138,138,6,0,1,5

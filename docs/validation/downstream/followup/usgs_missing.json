@@ -1,0 +1,26 @@
+[
+  {
+    "site": "05355092",
+    "source": "https://api.waterdata.usgs.gov/ogcapi/v1/collections/daily/items?f=json&monitoring_location_id=USGS-05355092&parameter_code=00060&statistic_id=00003&datetime=2014-01-01%2F2014-12-31&limit=10000",
+    "returned": 0,
+    "sha256": "aabe7e5c5ec465b0a4ff0b04410ad1531d43b9c0b54c9402520f9ca8c2eddb65"
+  },
+  {
+    "site": "07017260",
+    "source": "https://api.waterdata.usgs.gov/ogcapi/v1/collections/daily/items?f=json&monitoring_location_id=USGS-07017260&parameter_code=00060&statistic_id=00003&datetime=2014-01-01%2F2014-12-31&limit=10000",
+    "returned": 0,
+    "sha256": "dfd952a84d5b85939674d33177a4b4ff860a06604f5b768e19de3e3a37d0568f"
+  },
+  {
+    "site": "05586745",
+    "source": "https://api.waterdata.usgs.gov/ogcapi/v1/collections/daily/items?f=json&monitoring_location_id=USGS-05586745&parameter_code=00060&statistic_id=00003&datetime=2014-01-01%2F2014-12-31&limit=10000",
+    "returned": 0,
+    "sha256": "51d8e7d2e077eb6d5f958e7ce43d8f60de45a2144a92e9c49bd23f1c589094b5"
+  },
+  {
+    "site": "05359500",
+    "source": "https://api.waterdata.usgs.gov/ogcapi/v1/collections/daily/items?f=json&monitoring_location_id=USGS-05359500&parameter_code=00060&statistic_id=00003&datetime=2014-01-01%2F2014-12-31&limit=10000",
+    "returned": 0,
+    "sha256": "147adfec2d3bdbce2ce2597b8205cc86a5ef3177eb7de6f080ee2513e456f8f1"
+  }
+]

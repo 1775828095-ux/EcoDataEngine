@@ -1,6 +1,7 @@
 """Desktop trigger and live timeline for the existing workflow log events."""
 
 from html import escape
+from .i18n import Language
 
 from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextCursor
@@ -14,8 +15,9 @@ class LogTrigger(QPushButton):
         'ready': '查看实时推演日志',
     }
 
-    def __init__(self):
+    def __init__(self, ui=None):
         super().__init__()
+        self.ui = ui or Language()
         self.setObjectName('liveLogTrigger')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setIconSize(QSize(16, 16))
@@ -33,7 +35,7 @@ class LogTrigger(QPushButton):
             return
         self.pulse.stop()
         self.setProperty('logState', state)
-        self.setText(self.LABELS[state])
+        self.ui.text(self, self.LABELS[state])
         self.style().unpolish(self)
         self.style().polish(self)
         self.draw_icon(1.0)
@@ -70,8 +72,10 @@ class LogTrigger(QPushButton):
 
 
 class LiveTimeline(QTextBrowser):
-    def __init__(self):
+    def __init__(self, ui=None):
         super().__init__()
+        self.ui = ui or Language()
+        self.entries = []
         self.setObjectName('liveTimeline')
         self.setAccessibleName('实时推演日志时间线')
         self.setPlaceholderText('任务开始后，处理步骤和日志会按时间显示在这里。')
@@ -86,7 +90,24 @@ class LiveTimeline(QTextBrowser):
         self.follow.timeout.connect(self.scroll_to_latest)
         bar.rangeChanged.connect(lambda *_: self.queue_follow())
 
+    def clear(self):
+        self.entries.clear()
+        super().clear()
+
+    def retranslate(self):
+        if self.entries:
+            super().clear()
+            for entry in self.entries:
+                self._render(*entry)
+
     def append_entry(self, timestamp, message, category):
+        self.entries.append((timestamp, message, category))
+        limit = self.document().maximumBlockCount()
+        if limit and len(self.entries) > limit:
+            del self.entries[:-limit]
+        self._render(timestamp, message, category)
+
+    def _render(self, timestamp, message, category):
         cursor = QTextCursor(self.document())
         cursor.movePosition(QTextCursor.MoveOperation.End)
         if not self.document().isEmpty():
@@ -96,8 +117,9 @@ class LiveTimeline(QTextBrowser):
             'algorithm': '算法执行',
             'system': '',
         }[category]
+        name = self.ui.tr(name)
         tag = f'&nbsp; <span style="color:#000000;font-weight:600">[{name}]</span>' if name else ''
-        body = escape(message).replace('\n', '<br>')
+        body = escape(self.ui.tr(message)).replace('\n', '<br>')
         cursor.insertHtml(
             f'<div style="margin-bottom:11px">'
             f'<span style="color:#000000;font-size:9pt">{escape(timestamp)}</span>{tag}<br>'

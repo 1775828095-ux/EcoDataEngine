@@ -1,0 +1,52 @@
+{
+  "archive": "https://aqs.epa.gov/aqsweb/airdata/hourly_44201_2018.zip",
+  "sha256": "870f107861858a64e4b9d329304eb4f0ab5659e6bb08132385d57839d7ed6b9d",
+  "input_rows": 9386374,
+  "texas_rows": 618320,
+  "eligible": 470472,
+  "coverage": {
+    "windows": [
+      {
+        "start": "2018-01-15T00:00:00+00:00",
+        "previous_hour_development": 34,
+        "review_complete": 11,
+        "holdout_sites": 9,
+        "holdout_with_hours": 7,
+        "holdout_hours": 168,
+        "holdout_complete": 7
+      },
+      {
+        "start": "2018-04-15T00:00:00+00:00",
+        "previous_hour_development": 33,
+        "review_complete": 0,
+        "holdout_sites": 9,
+        "holdout_with_hours": 9,
+        "holdout_hours": 208,
+        "holdout_complete": 1
+      },
+      {
+        "start": "2018-07-15T00:00:00+00:00",
+        "previous_hour_development": 33,
+        "review_complete": 0,
+        "holdout_sites": 9,
+        "holdout_with_hours": 9,
+        "holdout_hours": 207,
+        "holdout_complete": 1
+      },
+      {
+        "start": "2018-10-15T00:00:00+00:00",
+        "previous_hour_development": 33,
+        "review_complete": 11,
+        "holdout_sites": 9,
+        "holdout_with_hours": 9,
+        "holdout_hours": 215,
+        "holdout_complete": 8
+      }
+    ],
+    "unique_sites": 56,
+    "holdout_sites": 9,
+    "all_four_complete": 0,
+    "complete_station_days": 17,
+    "holdout_hours": 798
+  }
+}

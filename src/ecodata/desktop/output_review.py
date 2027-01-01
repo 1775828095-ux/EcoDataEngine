@@ -37,11 +37,26 @@ PUBLIC_AXES = {
 def plan_name(steps, family=None):
     from .recommendations import ALGORITHM_NAMES
 
+    local_names = {"rain.occurrence_gated_blend": "降水干湿判别融合",
+                  "pm25.robust": "PM2.5 稳健局部订正",
+                  "pm10.robust": "PM10 稳健局部订正",
+                  "pm25.robust/spatial_clip": "PM10 空间订正限幅",
+                  "pm25.station_transfer": "PM2.5 邻站误差自适应融合",
+                  "pm25.donor_consensus": "PM2.5 分时段核验的邻站融合",
+                  "pm25.quiet_limit": "平稳时段订正保护",
+                  "pm25.robust/supported_idw": "历史偏差与邻站同向的 IDW 订正",
+                  "pm25.robust/supported_ratio": "邻站支持的历史比例订正",
+                  "pm25.agreement": "同向订正取较小幅度",
+                  "source_affine": "历史实测线性偏差订正",
+                  "station.source_unverified": "来源待核验",
+                  "fusion.idw": "反距离权重插值（IDW）",
+                  "rain.disagreement_shrinkage": "降水分歧收缩融合",
+                  "rain.common_wet_shrinkage": "共同湿日降水融合"}
     single_names = {
         "spatial.residual_idw": "残差反距离权重校正",
         "spatial.blend": "同源估计加权组合",
     } if family == "SINGLE_SOURCE" else {}
-    return " + ".join(single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
+    return " + ".join(local_names.get(step) or single_names.get(step) or ALGORITHM_NAMES.get(step) or METHODS.get(step, (step,))[0]
                       for step in steps)
 
 
@@ -388,7 +403,8 @@ def cards(result, check):
             title = manifest["title"] + (" · 已求解" if result["local"]["native_ready"] else " · 已生成工程并回读")
         if "fusion_fields" in manifest:
             title += " · " + ("融合" if manifest["fusion_fields"] else "单源或分字段组装")
-        return [dict(task="MODFLOW 6", title=title, selected=False,
+        from .modflow6_choices import cards as project_cards
+        return [*project_cards(result), dict(task="MODFLOW 6", title=title, selected=False,
                      performed=True, methods=[], parameters="", metrics={}, proxy=False,
                      format_line="NetCDF → " + result["target_format"], reason=result["local"]["reason"])]
     format_line = " / ".join(check["source_formats"])
@@ -560,7 +576,20 @@ def cards(result, check):
                     baseline=mutation.get('baseline_final') or {}
                     review=mutation.get('recommendation_review')
                     has_product=bool(mutation.get('product'))
-                    recommended=bool(best) and has_product and (review is None or review['recommended'])
+                    delivered = (mutation.get("group_delivery") if has_product
+                                 and mutation.get("delivery_status") == "GROUP_POLICY_ACCEPTED" else None)
+                    if delivered:
+                        steps = delivered["steps"]
+                        family = delivered["family"]
+                        label = {"dynamic":"动态分组", "uniform":"统一方案", "fixed":"固定分层"}[delivered["kind"]]
+                        items.append(dict(task=entry["task"], title=f"{label} · {plan_name(steps, family)} · {mutation['station']}",
+                            source_type=FAMILY_NAMES.get(family, "来源待核验"), family=label, rank=1,
+                            selected=True, metrics=delivered["metrics"], methods=steps, steps=steps,
+                            parameters="", proxy=False, format_line=format_line, performed=True,
+                            selection_label="默认交付", selection_reference="独立确认期站点观测",
+                            selection_reason="分组规则与算法在确认前固定，已通过独立确认和交付复核。",
+                            reason="本次默认下载使用该方案。", audit=[f"默认文件 {delivered['default_file']}"]))
+                    recommended=not delivered and bool(best) and has_product and (review is None or review['recommended'])
                     retained=has_product and mutation.get('delivery_status')=='BASELINE_RETAINED'
                     confirmation=(f"后段复核 RMSE {final['RMSE']:.4g}；背景对照 {baseline['RMSE']:.4g}；样本 {final['denominator']}（不参与选型）"
                         if 'RMSE' in final and 'RMSE' in baseline else '后段复核未完成')
@@ -596,7 +625,7 @@ def cards(result, check):
                     algorithm = plan_name(operations, source_family) if operations else "未取得算法记录"
                     items.append(dict(task=entry['task'],title=f"{algorithm} · {mutation.get('station', '')}".strip(' ·'),
                         source_type=source_type if best else "",
-                        family='实际数值变异',rank=1,selected=recommended,metrics=metrics,methods=operations,steps=operations,
+                        family='实际数值变异',rank=2 if delivered else 1,selected=recommended,metrics=metrics,methods=operations,steps=operations,
                         parameters='',proxy=False,format_line=format_line,performed=bool(mutation.get('product')),audit=audit,
                         selection_reason='从已注册且契约相容的算法生成图，以真实验证误差选型；不是全局最优保证。',
                         selection_reference='隔离的中段验证观测',reason=reason))
@@ -678,7 +707,14 @@ def cards(result, check):
         records = (outcome.get("selected_graph") or {}).get("records", {})
         review = outcome.get("recommendation_review") or {}
         baseline_retained = outcome.get("delivery_status") == "BASELINE_RETAINED"
-        candidate = outcome.get("candidate_product") or outcome.get("product")
+        candidate = outcome.get("candidate_product")
+        if not baseline_retained:
+            candidate = candidate or outcome.get("product")
+        elif not candidate or candidate == outcome.get("product"):
+            # product.nc is the retained baseline, never the missing fusion file.
+            candidate = None
+            status = "默认交付 · 单源背景"
+            reason = "独立验收尚未推荐融合产物，默认交付单源背景 product.nc。"
         best = outcome.get("best") or {}
         all_background = bool(fallback) and fallback["time_count"] == fallback.get("total_time_count")
         if (row.get("tool") == "platform_search" and best.get("source_family") == "MULTISOURCE"
@@ -698,7 +734,10 @@ def cards(result, check):
                 total = fallback.get("total_time_count")
                 coverage = f"共 {total} 个时刻，{total - count} 个采用融合计算。" if total else "具备条件的时刻采用融合计算。"
                 detail += f" {coverage}{count} 个时刻缺同期站点观测，使用原背景，逐时标记。"
-            items.append(dict(task=row["label"], title=plan_name(methods or steps, "MULTISOURCE"), source_type="融合",
+            title = plan_name(methods or steps, "MULTISOURCE")
+            if baseline_retained:
+                title = "融合产物 · " + title
+            items.append(dict(task=row["label"], title=title, source_type="融合",
                               selected=False, performed=True, metrics={}, methods=steps,
                               parameters="", proxy=False, format_line=format_line, reason=detail))
             if baseline_retained:
@@ -762,6 +801,61 @@ def preparation_summaries(result):
     return summaries
 
 
+def _uniform_summary(regime, routing):
+    """The third comparison column holds the frozen policy even without a split."""
+    verdict = regime["verdict"]
+    delivery = regime.get("group_delivery_status")
+    if verdict == "PRUNED_TO_GLOBAL":
+        reason = {
+            "insufficient_support": "开发样本不足，保留背景。",
+            "no_uniform_gain": "统一方案未显示稳定收益，保留背景。",
+        }.get(routing.get("reason"), "统一方案未通过开发复核，保留背景。")
+    elif verdict == "UNIFORM_VALIDATED":
+        reason = f"统一方案通过独立复核（{verdict}）。"
+    else:
+        reason = f"统一方案未通过独立复核（{verdict}）。"
+    if delivery:
+        outcome = {
+            "RECOMMENDED_WITHIN_OBSERVED_WINDOWS": "默认交付统一方案",
+            "TRIAL_AVAILABLE": "统一方案仅供试用",
+            "COMPARISON_ONLY": "统一方案仅供对照",
+        }.get(delivery, "统一方案未获默认交付")
+        reason += f"{outcome}（{delivery}）。"
+    scores = regime.get("three_way_confirmation") or {}
+    for field, name in (("global_best", "全局"), ("fixed_stratum", "固定分层"),
+                        ("dynamic_regime", "冻结方案")):
+        rmse = (scores.get(field) or {}).get("RMSE")
+        if isinstance(rmse, (int, float)) and isfinite(rmse):
+            reason += f"{name} RMSE={rmse:.4g}。"
+    return dict(task=regime.get("task", "regime:partition"), title="统一方案复核 · 未启动动态分组",
+                performed=True, steps=["regime.uniform_review"], reason=reason)
+
+
+def _grid_proxy_summary(review, files):
+    """A proxy artifact is separate from the default and from observation-based skill."""
+    verdict = review["verdict"]
+    label = {"UNIFORM_VALIDATED": "统一方案通过网格重建复核",
+             "FIXED_VALIDATED": "固定分层方案通过网格重建复核",
+             "DYNAMIC_VALIDATED": "动态分组方案通过网格重建复核"}.get(verdict, "网格重建复核未选出增强方案")
+    reason = f"{label}（{verdict}）。该复核仅检验网格重建能力，未验证独立实测精度。"
+    if files.get("default_product"):
+        reason += f"默认文件 {files['default_product']}。"
+    if files.get("group_product"):
+        reason += f"对照文件 {files['group_product']}。对照文件未替换默认文件。"
+    else:
+        reason += "未记录网格对照文件。"
+    scores = review.get("three_way_confirmation") or {}
+    for key, name in (("global_best", "全局"), ("fixed_stratum", "固定分层"),
+                      ("dynamic_regime", "冻结方案")):
+        rmse = (scores.get(key) or {}).get("RMSE")
+        if isinstance(rmse, (int, float)) and isfinite(rmse):
+            reason += f"{name} RMSE={rmse:.4g}。"
+    direct = (review.get("uniform_routing") or {}).get("launch_groups") is False
+    return dict(task=files.get("task") or review.get("task", "windowed_grid_fusion"),
+                title="网格重建复核 · 代理评价", reason=reason, performed=True, proxy=True,
+                steps=["regime.uniform_review" if direct else "regime.dynamic_partition"])
+
+
 def selection_summaries(items, failures, recommendations, *, result=None):
     """Summarize recorded outcomes without treating AI recommendations as winners."""
     from .recommendations import recipe_name
@@ -781,18 +875,41 @@ def selection_summaries(items, failures, recommendations, *, result=None):
                 summaries.append(summary)
     result=result or {}
     regime=result.get('dynamic_regime_report')
-    if isinstance(regime, dict) and regime.get('verdict'):
+    routing = regime.get('uniform_routing') if isinstance(regime, dict) else None
+    grid_rows = []
+    for item in result.get("original_report") or ():
+        if not isinstance(item, dict):
+            continue
+        entries = item.get("report", [item])
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            review = entry.get("group_review") if isinstance(entry, dict) else None
+            if (isinstance(review, dict) and review.get("verdict")
+                    and review.get("reference_basis") == "reduced_scale_grid_proxy"):
+                grid_rows.append(_grid_proxy_summary(review, entry))
+    summaries.extend(grid_rows)
+    if (isinstance(regime, dict) and regime.get("verdict")
+            and regime.get("reference_basis") == "reduced_scale_grid_proxy"):
+        if not grid_rows:
+            summaries.append(_grid_proxy_summary(regime, regime))
+    elif isinstance(routing, dict) and routing.get("launch_groups") is False and regime.get("verdict"):
+        summaries.append(_uniform_summary(regime, routing))
+    elif isinstance(regime, dict) and regime.get('verdict'):
         three_way=regime.get('three_way_confirmation') or {}
         g_rmse=(three_way.get('global_best') or {}).get('RMSE')
         f_rmse=(three_way.get('fixed_stratum') or {}).get('RMSE')
         d_rmse=(three_way.get('dynamic_regime') or {}).get('RMSE')
-        verdict=regime.get('verdict')
+        verdict=regime.get('three_way_verdict', regime.get('verdict'))
         reason=(
             f"判定 {verdict}（规则来源 {regime.get('rule_origin', 'unknown')}）。"
             f"全局 RMSE={g_rmse:.4g}" if isinstance(g_rmse, (int, float)) else f"判定 {verdict}。"
         )
         if isinstance(f_rmse, (int, float)) and isinstance(d_rmse, (int, float)):
             reason += f"，固定分层 RMSE={f_rmse:.4g}，动态条件分群 RMSE={d_rmse:.4g}。"
+        if "daily_delivery" in regime:
+            verdict_status = regime.get("group_delivery_status", regime.get("verdict"))
+            reason += f" 三方比较仅用于对照，独立交付复核结果为 {verdict_status}。"
         wins=three_way.get('dynamic_block_wins_vs_global')
         if wins:
             reason += f" 独立分块胜率（vs全局）{wins}。"

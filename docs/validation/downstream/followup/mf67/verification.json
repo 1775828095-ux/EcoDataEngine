@@ -1,0 +1,408 @@
+{
+  "archive": {
+    "locations.json": {
+      "url": "https://api.waterdata.usgs.gov/ogcapi/v0/collections/monitoring-locations/items?f=json&limit=1000&bbox=-82.65,35.47,-82.63,35.5",
+      "sha256": "22f609cb053d8f6aed623203c369238bdf2b72f117c1617b91d7020de8be8e70"
+    },
+    "2S.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4816666667&lon=-82.6350000000&orthoHt=667.722312&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "9eaf42fbab18cd997083831e733ea8ab08284b6ebb41039cc5247b7f25eaddba"
+    },
+    "3S.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4825000000&lon=-82.6366666667&orthoHt=673.644576&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "15e59036f843f08b8b4c5748f1ea8caad07c2247c6c49e3d1c24ee3750580f20"
+    },
+    "4S.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4855555556&lon=-82.6408333333&orthoHt=688.744368&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "2fff3973e407c8f24c86de359d9759c27f29c1cf0b8fd2df3e9a3f8ac54033b5"
+    },
+    "5S.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4861111111&lon=-82.6430555556&orthoHt=701.036952&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "eb59770de3dceccbac0156de97eaf7de9b59c5f1eac8f8731c70eb73f94a6290"
+    },
+    "7S.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4908333333&lon=-82.6441666667&orthoHt=721.836504&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "da527975ddc752cdab30f3fbfc0712ca5de1c16fa3f415fb46a6cf3f7d6a51b2"
+    },
+    "1S.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4775000000&lon=-82.6361111111&orthoHt=670.861752&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "43deb67ced6fa9fc2eafb5442135e95ffefa63d7e078c2270edbe39867135308"
+    },
+    "1I.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4777777778&lon=-82.6361111111&orthoHt=671.328096&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "289193868629acb639c86aaf4a4612d68f51b6d5a3dc2e0fc2190e6d2cd44c41"
+    },
+    "2I.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4816666667&lon=-82.6347222222&orthoHt=668.036256&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "b573fe1bcfc3d060481de6676054a9312e397a4d38516d43ee0f3f90e4e9a800"
+    },
+    "3I.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4825000000&lon=-82.6366666667&orthoHt=673.44036&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "74395451484d2f54fffe222273b7d2cb333a04bd04da22f5d057b7d563c2cd51"
+    },
+    "5I.json": {
+      "url": "https://geodesy.noaa.gov/api/ncat/llh?lat=35.4863888889&lon=-82.6430555556&orthoHt=701.707512&inDatum=NAD83(2011)&outDatum=NAD83(2011)&inVertDatum=NGVD29&outVertDatum=NAVD88",
+      "sha256": "36ed9926ce36d0b9c800b7744f13c50f8ee0b729bfba093617b9f1301dbba581"
+    }
+  },
+  "inputs": [
+    {
+      "position_uncertainty_m": 39.81570666842534,
+      "well": "USGS-352854082380501",
+      "label": "BC-2S",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "saprolite",
+      "aquifer": "100RGLT",
+      "k": 3.0,
+      "unit": "ft/d",
+      "latitude": 35.4816666666667,
+      "longitude": -82.635,
+      "position_difference_m": 13.39960746234555,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 666.178,
+      "screen_bottom_m": 661.606,
+      "uncertainty_m": 0.06148000000000001,
+      "distance_to_nc144_m": 19856.563436435496
+    },
+    {
+      "position_uncertainty_m": 39.81554524081181,
+      "well": "USGS-352856082381201",
+      "label": "BC-3S",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "saprolite",
+      "aquifer": "100RGLT",
+      "k": 0.5,
+      "unit": "ft/d",
+      "latitude": 35.4825,
+      "longitude": -82.6366666666667,
+      "position_difference_m": 12.389390647620013,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 669.052,
+      "screen_bottom_m": 664.48,
+      "uncertainty_m": 0.060480000000000006,
+      "distance_to_nc144_m": 19954.14946255304
+    },
+    {
+      "position_uncertainty_m": 39.814953319225914,
+      "well": "USGS-352808082382601",
+      "label": "BC-4S",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "saprolite",
+      "aquifer": "100RGLT",
+      "k": 2.0,
+      "unit": "ft/d",
+      "latitude": 35.4855555555556,
+      "longitude": -82.6408333333333,
+      "position_difference_m": 9.79505808484414,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 686.5894,
+      "screen_bottom_m": 682.0174,
+      "uncertainty_m": 0.059480000000000005,
+      "distance_to_nc144_m": 20310.565946943756
+    },
+    {
+      "position_uncertainty_m": 39.81484569282216,
+      "well": "USGS-352810082383501",
+      "label": "BC-5S",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "saprolite",
+      "aquifer": "100RGLT",
+      "k": 2.0,
+      "unit": "ft/d",
+      "latitude": 35.4861111111111,
+      "longitude": -82.6430555555556,
+      "position_difference_m": 17.587048703407067,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 698.2718,
+      "screen_bottom_m": 693.6998,
+      "uncertainty_m": 0.059480000000000005,
+      "distance_to_nc144_m": 20384.3584252386
+    },
+    {
+      "position_uncertainty_m": 39.813930833117446,
+      "well": "USGS-352827082383901",
+      "label": "BC-7S",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "saprolite",
+      "aquifer": "110SPRL",
+      "k": 0.2,
+      "unit": "ft/d",
+      "latitude": 35.4908333333333,
+      "longitude": -82.6441666666667,
+      "position_difference_m": 4.06104654920705,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 718.763,
+      "screen_bottom_m": 714.191,
+      "uncertainty_m": 0.059480000000000005,
+      "distance_to_nc144_m": 20913.883324746806
+    },
+    {
+      "position_uncertainty_m": 39.816513774039734,
+      "well": "USGS-352840082381001",
+      "label": "BC-1S",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "transition",
+      "aquifer": "100RGLT",
+      "k": 30.0,
+      "unit": "ft/d",
+      "latitude": 35.4775,
+      "longitude": -82.6361111111111,
+      "position_difference_m": 10.868295369171136,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 668.4066,
+      "screen_bottom_m": 664.1394,
+      "uncertainty_m": 0.06148000000000001,
+      "distance_to_nc144_m": 19397.91002811739
+    },
+    {
+      "position_uncertainty_m": 39.816459968596355,
+      "well": "USGS-352840082381002",
+      "label": "BC-1I",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "transition",
+      "aquifer": "100TRNS",
+      "k": 10.0,
+      "unit": "ft/d",
+      "latitude": 35.4777777777778,
+      "longitude": -82.6361111111111,
+      "position_difference_m": 8.680491111023736,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 659.7286,
+      "screen_bottom_m": 655.1566,
+      "uncertainty_m": 0.06148000000000001,
+      "distance_to_nc144_m": 19428.708823912486
+    },
+    {
+      "position_uncertainty_m": 39.81570666842534,
+      "well": "USGS-352854082380502",
+      "label": "BC-2I",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "transition",
+      "aquifer": "100TRNS",
+      "k": 5.0,
+      "unit": "ft/d",
+      "latitude": 35.4816666666667,
+      "longitude": -82.6347222222222,
+      "position_difference_m": 12.948085509639899,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 661.6152,
+      "screen_bottom_m": 657.0432,
+      "uncertainty_m": 0.06148000000000001,
+      "distance_to_nc144_m": 19855.8096990355
+    },
+    {
+      "position_uncertainty_m": 39.81554524081181,
+      "well": "USGS-352856082381202",
+      "label": "BC-3I",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "transition",
+      "aquifer": "100TRNS",
+      "k": 5.0,
+      "unit": "ft/d",
+      "latitude": 35.4825,
+      "longitude": -82.6366666666667,
+      "position_difference_m": 4.991168374928549,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 662.752,
+      "screen_bottom_m": 658.18,
+      "uncertainty_m": 0.060480000000000006,
+      "distance_to_nc144_m": 19954.14946255304
+    },
+    {
+      "position_uncertainty_m": 39.814791878912295,
+      "well": "USGS-352810082383502",
+      "label": "BC-5I",
+      "source": "https://www.ncwater.org/Reports_and_Publications/GWMS_Reports/Quality/Hydrogeology_and_Water_Quality_at_Bent_Creek_Research_Station%2C_Buncombe_County%2C_North_Carolina%2C_2002_-_2009.pdf#page=47",
+      "method": "slug_test",
+      "material": "transition",
+      "aquifer": "100TRNS",
+      "k": 10.0,
+      "unit": "ft/d",
+      "latitude": 35.4863888888889,
+      "longitude": -82.6430555555556,
+      "position_difference_m": 16.229111593024655,
+      "vertical_datum": "NAVD88",
+      "screen_top_m": 691.9324,
+      "screen_bottom_m": 687.3604,
+      "uncertainty_m": 0.059480000000000005,
+      "distance_to_nc144_m": 20415.111270620717
+    }
+  ],
+  "checks": {
+    "records": [
+      {
+        "well": "USGS-352854082380501",
+        "row0": 830,
+        "col0": 2213,
+        "reasons": [
+          "ambiguous_cell",
+          "point_scale_only"
+        ],
+        "k_m_day": 0.9144000000000001,
+        "top_m": 671.539001,
+        "bottom_m": 651.539001,
+        "model_k_m_day": 1.4049823,
+        "point_match": true,
+        "edge_distance_m": 17.246324352687225
+      },
+      {
+        "well": "USGS-352856082381201",
+        "row0": 830,
+        "col0": 2212,
+        "reasons": [
+          "point_scale_only"
+        ],
+        "k_m_day": 0.1524,
+        "top_m": 677.127075,
+        "bottom_m": 657.127075,
+        "model_k_m_day": 1.4049823,
+        "point_match": true,
+        "edge_distance_m": 105.73599476809613
+      },
+      {
+        "well": "USGS-352808082382601",
+        "row0": 829,
+        "col0": 2210,
+        "reasons": [
+          "screen_not_contained",
+          "point_scale_only"
+        ],
+        "k_m_day": 0.6096,
+        "top_m": 702.001099,
+        "bottom_m": 682.001099,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 63.27521890378557
+      },
+      {
+        "well": "USGS-352810082383501",
+        "row0": 829,
+        "col0": 2209,
+        "reasons": [
+          "screen_not_contained",
+          "ambiguous_cell",
+          "point_scale_only"
+        ],
+        "k_m_day": 0.6096,
+        "top_m": 729.081848,
+        "bottom_m": 709.081848,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 19.89416889543645
+      },
+      {
+        "well": "USGS-352827082383901",
+        "row0": 827,
+        "col0": 2209,
+        "reasons": [
+          "wrong_or_unknown_aquifer",
+          "ambiguous_cell",
+          "point_scale_only"
+        ],
+        "k_m_day": 0.06096000000000001,
+        "top_m": 719.836121,
+        "bottom_m": 699.836121,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 34.5697497932706
+      },
+      {
+        "well": "USGS-352840082381001",
+        "row0": 832,
+        "col0": 2212,
+        "reasons": [
+          "wrong_or_unknown_aquifer",
+          "screen_not_contained",
+          "ambiguous_cell",
+          "point_scale_only"
+        ],
+        "k_m_day": 9.144,
+        "top_m": 688.818848,
+        "bottom_m": 668.818848,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 16.340605155332014
+      },
+      {
+        "well": "USGS-352840082381002",
+        "row0": 832,
+        "col0": 2212,
+        "reasons": [
+          "wrong_or_unknown_aquifer",
+          "screen_not_contained",
+          "ambiguous_cell",
+          "point_scale_only"
+        ],
+        "k_m_day": 3.048,
+        "top_m": 688.818848,
+        "bottom_m": 668.818848,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 20.698652055114508
+      },
+      {
+        "well": "USGS-352854082380502",
+        "row0": 830,
+        "col0": 2213,
+        "reasons": [
+          "wrong_or_unknown_aquifer",
+          "point_scale_only"
+        ],
+        "k_m_day": 1.524,
+        "top_m": 671.539001,
+        "bottom_m": 651.539001,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 41.98573484830558
+      },
+      {
+        "well": "USGS-352856082381202",
+        "row0": 830,
+        "col0": 2212,
+        "reasons": [
+          "wrong_or_unknown_aquifer",
+          "point_scale_only"
+        ],
+        "k_m_day": 1.524,
+        "top_m": 677.127075,
+        "bottom_m": 657.127075,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 105.73599476809613
+      },
+      {
+        "well": "USGS-352810082383502",
+        "row0": 829,
+        "col0": 2209,
+        "reasons": [
+          "wrong_or_unknown_aquifer",
+          "screen_not_contained",
+          "ambiguous_cell",
+          "point_scale_only"
+        ],
+        "k_m_day": 3.048,
+        "top_m": 729.081848,
+        "bottom_m": 709.081848,
+        "model_k_m_day": 1.4049823,
+        "point_match": false,
+        "edge_distance_m": 13.162643561605364
+      }
+    ],
+    "accepted": [],
+    "status": "no_verified_auxiliary"
+  },
+  "native_head_m": 644.3152895667824,
+  "reference_m": 645.2135330019611,
+  "rmse_m": 0.8982434351786424,
+  "confirmed_effective_cells": 0,
+  "point_matches": 2
+}

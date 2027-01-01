@@ -1,0 +1,58 @@
+{
+  "validation_site": "https://www.ncei.noaa.gov/pub/data/noaa/1983/724290-93815-1983.gz",
+  "source_site": "https://www.ncei.noaa.gov/pub/data/noaa/1983/745700-13840-1983.gz",
+  "split_utc": "1983-09-19T00:00:00Z",
+  "selection_count": 7,
+  "confirmation_count": 7,
+  "blocks_order": "selection blend, selection grid, confirmation blend, confirmation grid",
+  "gates": {
+    "eastward_wind": {
+      "unit": "m/s",
+      "quality": "PASS",
+      "status": "NO_STABLE_SELECTION_GAIN",
+      "recommended": false,
+      "evidence": "SUFFICIENT_ENGINEERING_SUPPORT",
+      "version": "blocked_confirmation_v2_aggregate_risk",
+      "blocks": [
+        1.6046302378341435,
+        1.55895772190988,
+        0.7598315250479816,
+        1.1325172195834192
+      ]
+    },
+    "northward_wind": {
+      "unit": "m/s",
+      "quality": "PASS",
+      "status": "NO_STABLE_SELECTION_GAIN",
+      "recommended": false,
+      "evidence": "SUFFICIENT_ENGINEERING_SUPPORT",
+      "version": "blocked_confirmation_v2_aggregate_risk",
+      "blocks": [
+        1.5538984351439875,
+        1.1244980117367884,
+        1.3797577437668263,
+        0.6370279271993012
+      ]
+    },
+    "air_temperature": {
+      "unit": "K",
+      "quality": "PASS",
+      "status": "RECOMMENDED_WITHIN_OBSERVED_WINDOWS",
+      "recommended": true,
+      "evidence": "SUFFICIENT_ENGINEERING_SUPPORT",
+      "version": "blocked_confirmation_v2_aggregate_risk",
+      "blocks": [
+        0.4638387618709177,
+        0.6111732862078214,
+        0.9761994547137184,
+        1.5913718602599485
+      ]
+    }
+  },
+  "delivered": "reviewed",
+  "wind_blend": false,
+  "temperature_blend": true,
+  "reused_solver": false,
+  "output_sha256": "debe2e1290300aac90d1b081e6e90a22ad79141e78db237aa3ddd85939315696",
+  "new_solver_runs": 1
+}

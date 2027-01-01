@@ -1,0 +1,11 @@
+url,objects,bytes
+https://cmas-cmaq.s3.amazonaws.com/CMAQv5.4_2018_12US1_Benchmark_2Day_Input_uncompressed/,153,70071690184
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/met/WRFv4.3.3_LTNG_MCIP5.3.3_compressed/,3381,3025126817035
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/icbc/,57,1420473861004
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/emis/cb6r3_ae6_20200131_MYR/,5258,358083834672
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/epic/,380,11705893989
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/surface/,27,729789096
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/misc/,14,3788858387
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/CMAQ_v54+_cb6r5_scripts/,4,595232
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/emis/emis_dates/,14,34871
+https://cmas-cmaq-modeling-platform-2018.s3.amazonaws.com/2018_12US1/nldn/,806,5467444376

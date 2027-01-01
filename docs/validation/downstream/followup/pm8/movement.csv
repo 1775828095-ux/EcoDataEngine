@@ -1,0 +1,5 @@
+first,second,band,days,changed_before,changed_after,removed,retained,added
+pm6,pm7,high,860,62,403,12,2,0
+pm6,pm7,other,5380,443,2908,35,2,46
+pm7,pm8,high,860,403,516,2,0,0
+pm7,pm8,other,5380,2908,3691,40,8,16

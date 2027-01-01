@@ -1,0 +1,19 @@
+{
+  "year": 2015,
+  "historical_diagnostic": true,
+  "refitted": false,
+  "ghcn_sha256": "97aee17e2d0008bc93f3b36a959c3f5298db8430fda2032cefe3782e164b1bce",
+  "source_year": 2014,
+  "zone_sha256": "4e7e714d63623b4e2ecc0c655923a75e0db96ab9f50d5977456a9191878ca20b",
+  "roster_sha256": "27c643ad27d03fdf599468b08084d2627f09456c618646ab267cdbb412ebe7bc",
+  "prior_policy_sha256": {
+    "07020003": "f2ca2dfa5a87db6663ebabd311f27db74c33221c9ee3b7d27fd1b9492236d68b",
+    "07130006": "92960dca0eab686ea39b4a47dd4d0876ee72fc1479958374fde0721a04b04e64",
+    "07130002": "22af93daa77a0dbb298e9f3344467f0e495e8ea16638a07920ded5b4be77bd62"
+  },
+  "policy_sha256": {
+    "07020003": "5103c2c370e63bea55afabb9bb8f388d43516fbcad8e36abe6c284a15fe03b3e",
+    "07130006": "9c9666f5c3889bdeb81ab11e8e945ef1d25ca5c6d9fff18411d96c816aa06c1f",
+    "07130002": "65166fb59e345dad568772daa86260748179d7dbdddd8fe8aaf4cda59eef75d3"
+  }
+}

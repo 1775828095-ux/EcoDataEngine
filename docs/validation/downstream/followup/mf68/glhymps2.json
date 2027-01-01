@@ -1,0 +1,40 @@
+{
+  "dataset": "https://doi.org/10.5683/SP2/TTJNIU",
+  "sources": {
+    "glreadme": {
+      "url": "https://borealisdata.ca/api/access/datafile/71773",
+      "byte_range": null,
+      "sha256": "769f35d8695da03467aad5351a6708ee63a8dbd81cece6766bfc3335dd3088d8"
+    },
+    "gldbfrange": {
+      "url": "https://borealisdata.ca/api/access/datafile/71909",
+      "byte_range": "0-94662266",
+      "sha256": "f4898ee58af13b5ecd510efcab6460e1fafc73f49f7550c929fc6446a1d2a7fe"
+    },
+    "glheaders": {
+      "url": "https://borealisdata.ca/api/access/datafile/71909",
+      "byte_range": "-65536",
+      "sha256": "d7f3942e754d53b37749a428d85c7f8e2468bad850d0641a6e4c23f6de16cb35"
+    }
+  },
+  "records": 1803242,
+  "dbf_crc32": "0xd5c0ee48",
+  "original_identity": "USA_NC770",
+  "matches": [
+    {
+      "index0": 893277,
+      "OBJECTID_1": "1793308",
+      "IDENTITY_": "USA_NC770",
+      "GUM_K": "1",
+      "logK_Ferr_": "-1410",
+      "K_stdev_x1": "150",
+      "MEAN": "0.00000000000",
+      "DD": "",
+      "log10_permeability_m2": -14.1,
+      "matches_old_log_after_rounding": true,
+      "inherited": true
+    }
+  ],
+  "geometry_checked": false,
+  "evidence": "attribute_lineage_only"
+}

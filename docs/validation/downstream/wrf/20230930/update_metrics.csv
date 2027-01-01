@@ -1,0 +1,10 @@
+case,qc,stations,paired,planned,unpaired,rmse_C,rmse_m_s
+W23_0930_update_single,blank,0,0,6,6,,
+W23_0930_update_single,passed,6,6,6,0,1.91541,1.23959
+W23_0930_update_single,additional_good,4,4,6,2,2.16764,1.22975
+W23_0930_update_fixed,blank,0,0,6,6,,
+W23_0930_update_fixed,passed,6,6,6,0,1.91618,1.23975
+W23_0930_update_fixed,additional_good,4,4,6,2,2.16875,1.23043
+W23_0930_update_replacement,blank,0,0,6,6,,
+W23_0930_update_replacement,passed,6,6,6,0,1.91716,1.24004
+W23_0930_update_replacement,additional_good,4,4,6,2,2.17009,1.23119

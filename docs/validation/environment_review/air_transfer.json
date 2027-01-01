@@ -1,0 +1,867 @@
+{
+  "manifest": {
+    "raw": 188412,
+    "filtered": 114376,
+    "eligible_sites": 248,
+    "targets": 16,
+    "states": 13,
+    "donors": 32,
+    "max_radius_km": 85.974,
+    "paired_days": 5288,
+    "excluded_2023": 48,
+    "previous_sha256": "1a4a374b6cc80c899c4d4e1cbb2b6c1d8fdd7b67206118e821c449265990b42d",
+    "source_sha256": "0796751cf04faa14271a5658097e7aeb3c21a9ebcd01854fa19ce6c2d68a1355",
+    "identity_overlap": 0,
+    "coordinate_overlap": 0
+  },
+  "code_sha256": {
+    "dynamic_regime_selection": "a038fc8b91fad20d5f173105cdf0a2b2e0402e7b71907b3ca890b68dde2d1263",
+    "paired_regimes": "b62420be913f3b938eb01561186205107bd0153602066d4c95b92b8ae9b89656",
+    "group_optimization": "9eaa0211891892305502d2d1c67e31ac0446d4c550284ff7bb4bdf0afa69ca93"
+  },
+  "runs": {
+    "auto_neither": {
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 4,
+        "month": 5,
+        "pollutant_rise": 2,
+        "pollutant_level": 1,
+        "change_per_hour": 3,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.71391,
+        "severe": 0,
+        "changed": 97
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_neither": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 6,
+        "month": 6,
+        "pollutant_rise": 1,
+        "change_per_hour": 2,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.716473,
+        "severe": 0,
+        "changed": 39
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "auto_replacement": {
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "retained_for_ablation": 2,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 4,
+        "month": 5,
+        "pollutant_rise": 2,
+        "pollutant_level": 1,
+        "change_per_hour": 3,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.71391,
+        "severe": 0,
+        "changed": 97
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_replacement": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "retained_for_ablation": 2,
+        "verified_safe_substitute": 1
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 6,
+        "month": 6,
+        "pollutant_rise": 1,
+        "change_per_hour": 2,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.716473,
+        "severe": 0,
+        "changed": 39
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "auto_rollback": {
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "local_baseline_fallback": 6
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 4,
+        "month": 5,
+        "pollutant_rise": 2,
+        "pollutant_level": 1,
+        "change_per_hour": 3,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.71391,
+        "severe": 0,
+        "changed": 97
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_rollback": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "local_baseline_fallback": 7
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 6,
+        "month": 6,
+        "pollutant_rise": 1,
+        "change_per_hour": 2,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.716473,
+        "severe": 0,
+        "changed": 39
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "auto_combined": {
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "local_baseline_fallback": 6
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 4,
+        "month": 5,
+        "pollutant_rise": 2,
+        "pollutant_level": 1,
+        "change_per_hour": 3,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.71391,
+        "severe": 0,
+        "changed": 97
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_combined": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "local_baseline_fallback": 7
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "background": 6,
+        "month": 6,
+        "pollutant_rise": 1,
+        "change_per_hour": 2,
+        "temporal_change": 1
+      },
+      "fit": 1369,
+      "repairs": 3,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.716473,
+        "severe": 0,
+        "changed": 39
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "auto_random": {
+      "origins": {
+        "local_observable_tree": 11,
+        "sliceline_discovery": 5
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 384,
+      "first_splits": {
+        "background": 2,
+        "month": 5,
+        "temporal_change": 2,
+        "pollutant_rise": 3,
+        "change_per_hour": 3,
+        "pollutant_level": 1
+      },
+      "fit": 384,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_random": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {},
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 384,
+      "first_splits": {
+        "background": 2,
+        "month": 8,
+        "temporal_change": 1,
+        "pollutant_rise": 2,
+        "change_per_hour": 2,
+        "pollutant_level": 1
+      },
+      "fit": 384,
+      "repairs": 0,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "auto_balanced": {
+      "origins": {
+        "local_observable_tree": 11,
+        "sliceline_discovery": 5
+      },
+      "actions": {
+        "local_baseline_fallback": 3
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 384,
+      "first_splits": {
+        "background": 5,
+        "temporal_change": 1,
+        "month": 6,
+        "change_per_hour": 2,
+        "pollutant_rise": 2
+      },
+      "fit": 384,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.06529,
+        "severe": 102,
+        "changed": 667
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_balanced": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "local_baseline_fallback": 3
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 16
+      },
+      "pilot": 384,
+      "first_splits": {
+        "background": 8,
+        "month": 5,
+        "change_per_hour": 2,
+        "temporal_change": 1
+      },
+      "fit": 384,
+      "repairs": 1,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.06529,
+        "severe": 102,
+        "changed": 667
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "auto_contrast": {
+      "origins": {
+        "local_observable_tree": 12,
+        "sliceline_discovery": 4
+      },
+      "actions": {
+        "local_baseline_fallback": 5
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "pollutant_level": 2,
+        "month": 4,
+        "change_per_hour": 3,
+        "abs_diff": 5,
+        "temporal_change": 1,
+        "pollutant_rise": 1
+      },
+      "fit": 1369,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.71391,
+        "severe": 0,
+        "changed": 97
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    },
+    "tree_contrast": {
+      "origins": {
+        "local_observable_tree": 16
+      },
+      "actions": {
+        "local_baseline_fallback": 6
+      },
+      "decisions": {
+        "PRUNED_TO_GLOBAL": 15,
+        "KEEP_GLOBAL_DEFAULT": 1
+      },
+      "pilot": 1369,
+      "first_splits": {
+        "pollutant_level": 2,
+        "month": 5,
+        "change_per_hour": 3,
+        "abs_diff": 5,
+        "background": 1
+      },
+      "fit": 1369,
+      "repairs": 2,
+      "trial_files": 0,
+      "products": 0,
+      "base": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      },
+      "idw": {
+        "records": 960,
+        "rmse": 11.83784,
+        "severe": 114,
+        "changed": 860
+      },
+      "uniform": {
+        "records": 960,
+        "rmse": 10.072251,
+        "severe": 102,
+        "changed": 608
+      },
+      "candidate": {
+        "records": 960,
+        "rmse": 11.716473,
+        "severe": 0,
+        "changed": 39
+      },
+      "confirmation": {
+        "records": 960,
+        "rmse": 10.830609,
+        "severe": 0,
+        "changed": 0
+      },
+      "default_rule": {
+        "records": 960,
+        "rmse": 11.747961,
+        "severe": 0,
+        "changed": 0
+      }
+    }
+  }
+}

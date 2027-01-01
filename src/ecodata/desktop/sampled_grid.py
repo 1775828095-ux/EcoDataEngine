@@ -18,8 +18,9 @@ from ecodata.core.schemas import EcoDataBundle
 from ecodata.evaluation import blocked_confirmation as confirmation
 from ecodata.spatial.regridding import reconstruction_grid_input
 from . import recipe_trials
+from .grid_resume import checkpoint_root
 from .scan import local_member
-from .windowed_grid_recipe import BLOCK, held_grid
+from .windowed_grid_recipe import BLOCK, disabled_group_review, grid_delivery_tree, held_grid
 
 
 def _graph(index, nonnegative, share=None):
@@ -69,19 +70,27 @@ def _summaries(scores, unit):
 
 
 def _groups(panels, predictions, task, key, progress, geo=None):
+    disabled = disabled_group_review(task, key)
+    if disabled:
+        return disabled
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from .recommendations import recommend_regime_plan
     days = pd.DatetimeIndex([p[0].split('/')[0] for p in panels]).normalize()
     unique = days.unique().sort_values()
     if len(unique) < 6:
-        return dict(verdict='UNAVAILABLE', development_days=len(unique))
+        return dict(verdict='UNAVAILABLE', development_days=len(unique),
+                    uniform_routing=dict(candidate=None, launch_groups=False, reason='insufficient_support'))
+    from ecodata.algorithms.environment_features import discovery_frames, panel_positions, grid_signals
+    discover = discovery_frames(days, days >= unique[-len(unique)//3])
     rows, dates, truth = [], [], []
     preds = {k: [] for k in predictions}
     for i, (_, inputs, reference) in enumerate(panels):
         valid = np.flatnonzero(np.isfinite(reference))
         pos = valid[np.linspace(0, len(valid)-1, min(64,len(valid)), dtype=int)]
-        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs],
-            extra=geo(panels[i][0],reference.shape,pos) if geo else None))
+        pos = panel_positions(inputs, reference, pos, discover[i], task["quantity"], task.get("unit"))
+        extra = geo(panels[i][0],reference.shape,pos) if geo else {}
+        extra.update(grid_signals(*inputs, pos, task["quantity"], task.get("unit")))
+        rows.append(build_observable_pair_frame(*[x.flat[pos] for x in inputs], extra=extra))
         dates.extend([days[i]] * len(pos))
         truth.extend(reference.flat[pos])
         for name, values in predictions.items():
@@ -91,7 +100,18 @@ def _groups(panels, predictions, task, key, progress, geo=None):
         truth, dates.astype(str).tolist(), confirmation_mask=dates >= unique[-len(unique)//3],
         fixed_strata=dates.quarter, variable=task['quantity'], baseline_id='primary_grid',
         task_id='windowed_grid_fusion', candidate_descriptions={k:[k] for k in preds},
-        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key, progress=progress)
+        task_goal='网格缩尺度重建，以开发日期学习分组，另用封存日期复核', refine_groups=True, api_key=key,
+        allow_verified_root=True, review_unit=task.get("unit"), progress=progress)
+
+
+def _reviewed_graph(grouping, graphs, task):
+    """Existing uniform branches are already ranked. Only add a new frozen composite."""
+    tree = grid_delivery_tree(grouping)
+    if tree is None or (tree.condition is None and tree.candidate_id in graphs):
+        return None
+    return dict(graphs["primary_grid"], regime=tree.model_dump(), branches=dict(graphs), grid_features=True,
+                environment=dict(variable=task["quantity"], unit=task.get("unit")),
+                mixes=grouping.get("group_optimization", {}).get("recipes", {}))
 
 
 def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times, method, regime_key):
@@ -224,6 +244,7 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         return recipe_trials.audit_feedback(dict(failed=len(failures),failures=failures,
             scored=len(panels),status="failed" if failures else "checked"),scores[key])
     action = feedback(uniform)
+    initial_review = dict(candidate=uniform, **action)
     # Widespread development failures get one bounded global restart using
     # registry pointwise graphs on the same panels. Never use sealed scores.
     if action["action"]=="global_search":
@@ -244,21 +265,30 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
                         raise ValueError(reason)
                     scores[key].append(dict(unit=name,issue=reason,**metrics))
                     predictions[key].append(values)
+        # Screen the actual winning uniform candidate after the bounded restart.
+        uniform = min(scores, key=lambda k: np.mean([s['candidate']['RMSE'] for s in scores[k]]))
+        action = feedback(uniform)
     try:
         grouping = _groups(panels,predictions,task,regime_key,progress,geo)
+        composite = _reviewed_graph(grouping, graphs, task)
     except (ValueError,KeyError,OSError) as exc:
         grouping = dict(verdict="UNAVAILABLE",reason=str(exc))
+        composite = None
     grouping["uniform_feedback"] = dict(candidate=uniform,**action)
-    if grouping.get('verdict') == 'DYNAMIC_VALIDATED':
-        graphs['dynamic'] = dict(graphs['primary_grid'],regime=grouping['frozen_tree'],branches=dict(graphs),grid_features=True,
-                                 mixes=grouping.get('group_optimization',{}).get('recipes',{}))
-        scores['dynamic'] = []
+    if initial_review['action'] == 'global_search':
+        grouping['before_uniform_restart'] = initial_review
+    route = grouping.get('uniform_routing', {})
+    # Use the same ranking and independent outer dates as every graph.
+    if composite is not None:
+        key = grouping["verdict"].removesuffix("_VALIDATED").lower()
+        graphs[key] = composite
+        scores[key] = []
         for name, inputs, truth in panels:
-            values = predict(context(inputs),graphs['dynamic'],name)
+            values = predict(context(inputs),graphs[key],name)
             metrics, reason = score(values,inputs,truth)
             if not metrics:
                 raise ValueError(reason)
-            scores['dynamic'].append(dict(unit=name,**metrics))
+            scores[key].append(dict(unit=name,**metrics))
     ranking = {k:float(np.mean([s['candidate']['RMSE'] for s in rows])) for k,rows in scores.items()}
     chosen = min(ranking,key=ranking.get)
     freeze = dict(seed=seed,development_units=[p[0] for p in panels],graphs=graphs,
@@ -272,7 +302,8 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
         name, inputs, truth = panel(sealed,index)
         return name, *score(predict(context(inputs),graphs[chosen],name),inputs,truth,sampling=True)
 
-    audit = recipe_trials.audit(len(sealed)*area,'withheld_time_and_spatial_block',trial,seed=seed)
+    audit = recipe_trials.audit(len(sealed)*area, 'withheld_time_and_spatial_block',
+                                trial, seed=seed, paired=True)
     checked = audit['sampled_scores']
     if not checked:
         raise ValueError('确认样本无有效参考')
@@ -286,9 +317,12 @@ def try_stream(stack, scan, task_id, task, folder, progress, a, b, window, times
     deployed = chosen if gate['recommended'] else 'primary_grid'
     status = 'BASELINE_RETAINED' if deployed == 'primary_grid' else 'PROXY_CONFIRMED'
     output = folder/'grid.nc'
+    cache = checkpoint_root(ref, frames, output)
     receipt = stream_frozen_graph(paths,variable,graphs[deployed],output,block_frames=frames,
-        model_constraints=constraints,registry=registry,progress=progress)
+        model_constraints=constraints, registry=registry if cache is None else None,
+        checkpoint_dir=cache, progress=progress)
     report = dict(task=task_id,status=status,deployed=deployed,selected=chosen,accuracy_established=False,
+                  uniform_candidate=uniform, uniform_routing=route, group_verdict=grouping.get('verdict'),
                   assignment_counts=receipt.get('assignment_counts',{}),
                   confirmation_status=gate['status'],working_budget_bytes=budget,values_read_back=receipt['values_read_back'])
     details = dict(report=report,gate=gate,accuracy=recipe_trials.require_external_reference(audit),

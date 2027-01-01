@@ -1,0 +1,3 @@
+band,days,common,added,removed,opposite,exact_background,overshot,output_changed,improved_vs_old,worsened_vs_old,severe_added,severe_removed,severe_common,added_above,added_below
+high,860,5,0,0,0,0,0,0,0,0,0,0,0,0,0
+ordinary,5380,41,0,0,0,0,0,0,0,0,0,0,0,0,0

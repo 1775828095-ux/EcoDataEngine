@@ -7,13 +7,15 @@ from pathlib import Path
 import json,re,hashlib,shutil,threading,uuid,subprocess
 
 
+_PROCESS_KEYS = {'PATH', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONPATH', 'HOME', 'SHELL', 'BASH_ENV', 'ENV'}
+
+
 def launcher_contract(script):
     active='\n'.join(line for line in script.splitlines() if not line.lstrip().startswith('#'))
     keys=sorted(set(re.findall(r'\bsetenv\s+([A-Za-z_][A-Za-z0-9_]*)\b',active)))
-    forbidden={'PATH','LD_LIBRARY_PATH','LD_PRELOAD','PYTHONPATH','HOME','SHELL','BASH_ENV','ENV'}
-    keys=[k for k in keys if k not in forbidden]
+    keys=[k for k in keys if k not in _PROCESS_KEYS]
     outputs=sorted(set(re.findall(r'\bsetenv\s+([A-Za-z_][A-Za-z0-9_]*)\s+[^\n]*?\$\{?OUTDIR\b',active)))
-    return dict(keys=keys,output_keys=outputs)
+    return dict(keys=keys,output_keys=sorted(set(outputs).intersection(keys)))
 
 
 def instrument(script,folder):
@@ -129,10 +131,25 @@ def inspect_manifest(manifest,preserve_original_vertical_headers=False):
     from ecodata.interface import cmaq_runner as runner
     if manifest.get('schema')!='ecodata.cmaq.local-project.v1' or manifest.get('engine_sha256')!=runner.PIN or manifest.get('mechanism')!='cb6r5_ae7_aq_m3dry':
         raise ValueError('当前仅支持受控CMAQ5.5 CB6R5/AE7/m3dry工程清单')
-    contract=launcher_contract((runner.CASE/'native_platform_01/run.csh').read_text())
-    env=manifest['environment']
-    if not isinstance(env,dict) or set(env)-set(contract['keys']):raise ValueError('含非模型配置或不支持的环境键；不接受命令、动态库或解释器配置')
-    if any(not isinstance(v,str) or '\0' in v or len(v)>32768 or '$' in v or '\n' in v for v in env.values()):raise ValueError('环境值必须为已解析的单行原文')
+    env = manifest.get('environment')
+    invalid_keys = '含非模型配置或不支持的环境键；不接受命令、动态库或解释器配置'
+    if not isinstance(env, dict) or any(
+        not isinstance(key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key)
+        or key in _PROCESS_KEYS for key in env
+    ):
+        raise ValueError(invalid_keys)
+    if any(not isinstance(v, str) or len(v) > 32768 or any(c in v for c in '\0$\n\r') for v in env.values()):
+        raise ValueError('环境值必须为已解析的单行原文')
+    # Basic checks do not need a local installation. The reviewed launcher
+    # remains mandatory for the exact list of acceptable model keys.
+    launcher = runner.CASE / 'native_platform_01/run.csh'
+    try:
+        script = launcher.read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f'无法读取受控 CMAQ 启动文件 {launcher}，请检查本机基线工程和文件编码') from exc
+    contract = launcher_contract(script)
+    if set(env) - set(contract['keys']):
+        raise ValueError(invalid_keys)
     from ecodata.interface.engineering_completeness import cmaq,require
     completeness=cmaq(manifest);require(completeness)
     required={'CTM_STDATE','CTM_STTIME','CTM_RUNLEN','CTM_TSTEP','GRID_NAME','INIT_CONC_1','BNDY_CONC_1','GRIDDESC','S_CGRID','MET_CRO_3D','gc_matrix_nml','ae_matrix_nml','nr_matrix_nml','tr_matrix_nml','CSQY_DATA','DESID_CTRL_NML','DESID_CHEM_CTRL_NML'}

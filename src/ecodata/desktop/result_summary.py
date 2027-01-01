@@ -71,8 +71,85 @@ def station_method(best, *, paired=False):
     return steps, family
 
 
+def station_group_delivery(report, station, filename):
+    """Only describe algorithms contributing to the approved file, not the initial graph."""
+    from ecodata.algorithms.rain_regimes import GATED, SHRUNK, WET_ONLY
+    from ecodata.algorithms import pm25_local
+    steps = []
+    recipes = report.get("group_optimization", {}).get("recipes", {})
+    graphs = report.get("candidate_graphs", {})
+    counts = report["deployed_candidate_counts"]
+    source_key = report.get("candidate_graph_key")
+    state = report.get("pm25_state") or {}
+    best = station.get("best") or {}
+    if best.get("key", source_key) != source_key:
+        best = {}
+    source_steps, source_family = station_method(best, paired=True)
+    verified_idw = (state.get("verified_idw_source"), state.get("live"))
+    family = None
+    seen = set()
+
+    def visit(key):
+        nonlocal family
+        if not key or key == pm25_local.BASE or key in seen:
+            return
+        seen.add(key)
+        if key == source_key and family is None:
+            family = source_family
+        if key in recipes:
+            for parent in recipes[key]["parents"]:
+                visit(parent)
+            steps.append(recipes[key].get("operation", "spatial.blend"))
+        elif key in (pm25_local.SUPPORTED_IDW, pm25_local.SUPPORTED_RATIO):
+            visit(state.get("verified_idw_source"))
+            if key == pm25_local.SUPPORTED_RATIO:
+                visit(pm25_local.RATIO)
+            steps.append(key)
+        elif key == pm25_local.SPATIAL_CLIP:
+            # This is a transform of the frozen input, not a predictor named
+            # "spatial_clip". Never substitute an unrelated winning graph.
+            visit(state.get("spatial_source"))
+            steps.append(key)
+        elif key.startswith(pm25_local.PREFIX):
+            visit(key[len(pm25_local.PREFIX):])
+            steps.append("pm10.robust" if "spatial_source" in state else pm25_local.METHOD)
+        elif key in (GATED, SHRUNK, WET_ONLY):
+            visit(source_key)
+            steps.append(key)
+            family = "MULTISOURCE"
+        elif key in graphs:
+            steps.extend(n["algorithm"] for n in graphs[key]["nodes"])
+        elif key == source_key:
+            methods = report.get("candidate_steps") or source_steps or best.get("steps")
+            if not methods and key in verified_idw:
+                methods = ["spatial.idw"]
+            steps.extend(methods or ["station.source_unverified"])
+        elif key in state.get("repair_sources", {}):
+            # These regressions use both the background and historical observations.
+            steps.append(key)
+            family = "MULTISOURCE"
+        else:
+            steps.append(key)
+        if key in verified_idw and family is None:
+            family = "MULTISOURCE"
+
+    for key, count in counts.items():
+        if count > 0:
+            visit(key)
+    if any(s.startswith("bias.prior_series_") or s.startswith("bias.xsdba_") for s in steps):
+        family = "MULTISOURCE"
+    return dict(default_file=filename, status="GROUP_POLICY_ACCEPTED",
+                kind=report.get("delivery_policy", {}).get(
+                      "kind", "uniform" if report.get("verdict") == "UNIFORM_VALIDATED" else "dynamic"),
+                metrics=report["confirmation_metrics"], steps=list(dict.fromkeys(steps)), family=family,
+                counts=counts, basis=report["reference_basis"])
+
+
 def candidate_options(result):
     """List scored candidates with a saved path for deploying the exact graph."""
+    if result.get("mode") == "modflow6":
+        from .modflow6_choices import choices
+        return choices(result)
     from .output_review import search_alignment, searches
     options = []
     for task, search in searches(result).items():
@@ -102,7 +179,19 @@ def candidate_options(result):
             run = detail.get("mutation_search") or {}
             best = run.get("best") or {}
             default = run.get("product")
+            delivered = run.get("group_delivery")
+            if (delivered and default and Path(default).is_file() and scored_metrics(delivered.get("metrics", {}))
+                    and run.get("delivery_status") == "GROUP_POLICY_ACCEPTED"):
+                steps = delivered["steps"]
+                family = delivered["family"]
+                options.append(dict(task=f"{group['task']} · 站点 {run['station']}", key="approved_station_policy",
+                    rank=1, metrics=delivered["metrics"], steps=steps, title=plan_name(steps, family),
+                    source_type=FAMILY_NAMES.get(family, "来源待核验"), parameters={"counts":delivered["counts"]},
+                    selected=True, phase="station", reference_basis="HELD_STATION_OBSERVATIONS",
+                    product=default, default_product=default, trace=[dict(operation=op) for op in steps], trial=False))
             chosen = run.get("candidate_product") or default
+            if delivered and chosen == default:
+                continue
             review = run.get("recommendation_review") or {}
             if (not default or not chosen or not Path(chosen).is_file() or not Path(default).is_file()
                     or not scored_metrics(best.get("metrics") or {})
@@ -116,7 +205,7 @@ def candidate_options(result):
             if not steps:
                 continue
             options.append(dict(task=f"{group['task']} · 站点 {run['station']}", key=best["key"],
-                rank=1, metrics=score, steps=steps, title=plan_name(steps, family),
+                rank=2 if delivered else 1, metrics=score, steps=steps, title=plan_name(steps, family),
                 source_type=FAMILY_NAMES.get(family, "来源待核验"), parameters={},
                 selected=default == chosen, phase="station", reference_basis="HELD_STATION_OBSERVATIONS",
                 product=chosen, default_product=default, trace=best.get("trace", []),

@@ -1,0 +1,5 @@
+year,site,aqs,day,route_old,delivered_old,high,route_new,delivered_new
+2017,3,250250043,2017-06-10,pm25_quiet/pm25.robust/bias.prior_series_ratio,13.729652199683878,True,pm25_quiet/pm25.robust/bias.prior_series_ratio,13.6
+2017,3,250250043,2017-06-26,pm25_quiet/pm25.robust/bias.prior_series_ratio,7.960664451827243,False,pm25_quiet/pm25.robust/bias.prior_series_ratio,7.8
+2017,3,250250043,2017-06-29,pm25_quiet/pm25.robust/bias.prior_series_ratio,10.864791580906594,False,pm25_quiet/pm25.robust/bias.prior_series_ratio,10.7
+2023,12,060731008,2023-05-02,pm25_quiet/pm25.robust/bias.prior_series_ratio,2.541884498480243,False,pm25_quiet/pm25.robust/bias.prior_series_ratio,2.5500796588404557

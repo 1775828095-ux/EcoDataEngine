@@ -1,0 +1,11 @@
+file,url,sha256,bytes
+nh4_dw-2019.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nh4_dw/nh4_dw-2019.zip,a7b554a27701c7b1fda2cb80f4468c0a4e96027a34e1026c87809f7f014b5819,2795205
+nh4_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nh4_dw/nh4_dw-2020.zip,4c9aa62699ff8e9cdb8b0ae89c7fc804adfc4f86d5cc41108d45a95aa2e4a0dc,2797091
+nh4_ww-2019.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nh4_ww/nh4_ww-2019.zip,2438b271bc228631651545da1dcb6789e5d9d1df18d86b6f56beddab6c09723e,2613215
+nh4_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/nh4_ww/nh4_ww-2020.zip,a5ccbd29f47caa486d32ee95d526dd399e55f91502326429b57178f5015e1289,2623061
+no3_dw-2019.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/no3_dw/no3_dw-2019.zip,eea68678244b885d203ea031a5ee83019282dfdaac50888298c838e464f0cdad,2802520
+no3_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/no3_dw/no3_dw-2020.zip,3137811272d1d1444093ffdad73a156448c3407a0ff55ad78209820a76101a24,2803499
+no3_ww-2019.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/no3_ww/no3_ww-2019.zip,ba02a491c30b0c893745d24df70ca87cd3ffb1c0c458d2df135f16cc12dca340,5180525
+no3_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/no3_ww/no3_ww-2020.zip,160765757b4569419dba1f3aad74dc835750975d630a4cbf10b2bbce810f1f8e,5188010
+precip_ww-2019.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/precip_ww/precip_ww-2019.zip,eb0d1685333f6d3546bef8aa3a32b695f64ddd3a2fcd7d23bd19568a5a9f7ac4,4994318
+precip_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/CURRENT_grids/precip_ww/precip_ww-2020.zip,d3b0489f20e3484ce58db3cccb7a35c9d16e04aea731f4d34677e8553f544c7e,4997676

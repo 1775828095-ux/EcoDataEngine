@@ -414,13 +414,59 @@ def review(scan, task, steps, *, independent=False):
             return group, metrics, failure
 
         unit = "withheld_spatial_block" if a.times is None else "withheld_time_and_spatial_block"
-        report=recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,seed=task.get('window_trial_seed'))
+        report = recipe_trials.audit(len(times) * rows * cols, unit, trial, scope=scope,
+                                     seed=task.get("window_trial_seed"), paired=True)
         if graph is not None:report.update(evaluated_graph=graph,graph_execution=traces)
         return report
 
 
-def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *, api_key, progress, deployment=None):
+def disabled_group_review(task, key):
+    """An explicit opt-out differs from local offline processing without a key."""
+    if task.get("enable_dynamic_regime", True) is False or key is False:
+        return dict(verdict="DISABLED", uniform_routing=dict(
+            candidate=None, launch_groups=False, reason="disabled_by_user"))
+    if task.get("action", "fusion") != "fusion":
+        return dict(verdict="UNAVAILABLE", uniform_routing=dict(
+            candidate=None, launch_groups=False, reason="not_grid_fusion"))
+    return None
+
+
+def grid_delivery_tree(report):
+    """Render only the policy cleared by the embedded grid review."""
+    from ecodata.algorithms.dynamic_regime_selection import RegimeNode
+    from ecodata.algorithms.rain_delivery import quarter_policy_tree
+
+    kind = {"UNIFORM_VALIDATED": "uniform", "DYNAMIC_VALIDATED": "dynamic",
+            "FIXED_VALIDATED": "fixed"}.get(report.get("verdict"))
+    if not kind or report.get("task", "windowed_grid_fusion") != "windowed_grid_fusion":
+        return None
+    if "batch_review" in report and (report.get("batch_review") or {}).get("status") != "checked":
+        return None
+    if kind != "uniform" and not report.get("uniform_routing", {}).get("launch_groups", True):
+        return None
+    policy = report.get("delivery_policy")
+    if policy is not None and policy["kind"] != kind:
+        raise ValueError("复核结论和冻结交付策略不一致")
+    if kind == "fixed":
+        # The three-way research comparator is not a deployable fixed policy.
+        return quarter_policy_tree(policy) if policy is not None else None
+    if kind == "dynamic":
+        return RegimeNode(**(policy["tree"] if policy else report["frozen_tree"]))
+    if policy:
+        return RegimeNode(node_id="uniform", candidate_id=policy["default"])
+    tree = RegimeNode(**report["frozen_tree"])
+    if (tree.condition is not None or not tree.candidate_id
+            or tree.candidate_id != report.get("frozen_uniform_candidate", tree.candidate_id)):
+        raise ValueError("统一方案与已确认的单叶不一致")
+    return tree
+
+
+def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, method, *,
+                           api_key, progress, deployment=None, steps=()):
     """Use the previously reserved dates and the existing reduced-scale evaluator."""
+    disabled = disabled_group_review(task, api_key)
+    if disabled:
+        return disabled, None
     import pandas as pd
     from ecodata.algorithms.dynamic_regime_selection import build_observable_pair_frame
     from ecodata.algorithms.group_racing import WindowPrediction
@@ -440,14 +486,25 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
     if (len(set(days[~sealed])) < 4 or len(set(days[sealed])) < 2 or
             set(days[~sealed]) & set(days[sealed])):
         raise ValueError("需要互不重叠的开发日期与封存日期，不能用同一天的像元代替")
-    candidates = {graph_signature(o["graph"]): o["graph"] for o in graphs}
+    candidates = {} if task.get("search_after_rejection") else {
+        graph_signature(o["graph"]): o["graph"] for o in graphs}
+    # Explicit blend recipes have no recommended graph. Compare the actual
+    # recipe, not just the two inputs. Do not resurrect a filtered-out step.
+    if not graphs and not task.get('search_after_rejection') and recipe_trials.BLEND in steps:
+        candidates["recipe_blend"] = dict(nodes=[dict(id="blend", algorithm=recipe_trials.BLEND,
+            parents=["source:0", "source:1"], parameters=dict(weight=.5))], output="blend")
+
     def predict(t, left, right, needed, frame_affine=affine):
         outputs = {"primary_grid": left, "secondary_grid": right}
         for key, graph in candidates.items():
-            if key in needed:
+            if key == "recipe_blend" and key in needed:
+                outputs[key] = combine(left, right, task, steps, a.temporal)
+            elif key in needed:
                 outputs[key], _ = window_algorithm_graph(
                     registry, graph, task, a, frame_affine, t, left, right, other_grid=b)
         return outputs
+    from ecodata.algorithms.environment_features import discovery_frames, panel_positions, grid_signals
+    discover = discovery_frames(days, sealed)
     rows, references, dates, seals, pixels = [], [], [], [], []
     for index, ((t, _), (left, right)) in enumerate(zip(times, pairs, strict=True)):
         inputs = [reconstruction_grid_input(x, affine, a.crs, method) for x in (left, right)]
@@ -455,13 +512,13 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         rng = np.random.default_rng(index)
         size = min(64, left.size)
         positions = rng.integers(np.arange(size)*left.size//size, np.arange(1,size+1)*left.size//size)
-        selected = np.isfinite(left.flat[positions])
-        positions = positions[selected]
+        positions = panel_positions(inputs, left, positions, discover[index], task["quantity"], task["unit"])
         if not len(positions):
             raise ValueError("缩尺度参考样本不足")
         first, second = inputs
         rows.append(build_observable_pair_frame(first.flat[positions],second.flat[positions],
-            extra=grid_features(positions,left.shape,a.times[t],affine)))
+            extra={**grid_features(positions,left.shape,a.times[t],affine),
+                   **grid_signals(first, second, positions, task["quantity"], task["unit"])}))
         references.extend(left.flat[positions])
         dates.extend([days[index].isoformat()] * len(positions))
         seals.extend([sealed[index]] * len(positions))
@@ -483,15 +540,15 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         variable=task["quantity"], baseline_id="primary_grid", task_id="windowed_grid_fusion",
         candidate_descriptions={k:[n["algorithm"] for n in g["nodes"]] for k,g in candidates.items()},
         task_goal="在共同网格上恢复原始产品空间结构，评价为缩尺度重建代理误差",
-        refine_groups=True, api_key=api_key, progress=progress, review_unit=task["unit"])
+        refine_groups=True, allow_verified_root=True, api_key=api_key, progress=progress, review_unit=task["unit"])
     report["reference_basis"] = "reduced_scale_grid_proxy"
     report["candidate_frames"] = {k:len(preds[k].done) for k in candidates}
     report["available_frames"] = len(times)
     report["candidate_graphs"] = candidates
-    if report["verdict"] != "DYNAMIC_VALIDATED":
+    tree = grid_delivery_tree(report)
+    if tree is None or template is None:
         return report, None
-    from ecodata.algorithms.dynamic_regime_selection import RegimeNode, assign_tree_candidates
-    tree = RegimeNode(**report["frozen_tree"])
+    from ecodata.algorithms.dynamic_regime_selection import assign_tree_candidates
     from ecodata.algorithms.group_optimization import materialize
     mixes = report.get("group_optimization",{}).get("recipes",{})
     counts = {}
@@ -512,7 +569,8 @@ def grouped_window_product(task, graphs, a, b, affine, times, pairs, template, m
         for start in range(0,len(valid),65536):
             pos = valid[start:start+65536]
             features = build_observable_pair_frame(left.flat[pos],right.flat[pos],
-                extra=grid_features(pos,left.shape,a.times[t],current_affine))
+                extra={**grid_features(pos,left.shape,a.times[t],current_affine),
+                       **grid_signals(left, right, pos, task["quantity"], task["unit"])})
             assigned, _ = assign_tree_candidates(tree, features)
             needed = set(assigned)-vals.keys()
             parents = {p for k in needed if k in mixes for p in mixes[k]["parents"]}
@@ -676,12 +734,17 @@ def run(scan, task_id, task, folder, model_id, progress, *, regime_key=None):
                         yield pair_time[0], *read_pair(a,b,window,pair_time,method)
                 review, grouped = grouped_window_product(task, graphs, a, b, transform(search_window,a.transform),
                     valid_times, shared_fields, ds, method, api_key=regime_key, progress=progress,
-                    deployment=all_frames())
+                    deployment=all_frames(), steps=steps)
                 if grouped is not None:
                     grouped_file, grouped_details = artifact(grouped, "grouped-proxy-fusion.nc", variable)
+                    review["group_delivery_status"] = "COMPARISON_ONLY"
             except (ValueError, KeyError, OSError, EcoDataError) as exc:
                 review = dict(verdict="UNAVAILABLE", reason=str(exc))
             execution["group_review"] = review
+            # A proxy comparison must not overwrite a separately accepted
+            # uniform product or claim it was the default delivery.
+            execution["group_product"] = "grouped-proxy-fusion.nc" if grouped_file else None
+            execution["default_product"] = "aligned-filled-fusion.nc"
         file, details = artifact(ds, "aligned-filled-fusion.nc", variable)
     files=[file,('joint-grid-coverage.json',json.dumps({
         'by_time':execution['joint_grid_coverage'],

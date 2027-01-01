@@ -1,0 +1,2134 @@
+{
+  "20230417": {
+    "cycle": "20230417",
+    "role": "paired_diagnostic",
+    "protocol_sha256": "5a9a58114b0c569a0ef03ccf9a2737f6912a25854c4121ba65e9d00097d23dca",
+    "decision_sha256": "d8d61e6370b0d928080ec36f9862802d119e83cad5cb13057f023cf351e80790",
+    "default": "original_GFS",
+    "adopted": false,
+    "gfs_fraction": 0.75,
+    "archive_sha256": "952ef052074d8c7b8f4ede9f924b9cda2a9a05255b31068206dd008d3e315207",
+    "project_sha256": "6fce394959f5a7a10af651ca444ee2ecd8d813db046767cd4cfecbf47647545b",
+    "trial_only_sha256": "181d37ffed4346b585292b1fec29e2ecb319cb01d158e29f109a8f5e65f1a2f7",
+    "origin": {
+      "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202304/oisst-avhrr-v02r01.20230401.nc",
+      "sha256": "e3cb0741b8727c62e5ba0b4f7def4b5a2054d005f4fbbca7e9bb7a1a0fcd547f",
+      "bytes": 1505572,
+      "server_last_modified": "2023-04-16T15:18:08+00:00"
+    },
+    "dates": {
+      "time_coverage_start": "2023-04-01T00:00:00+00:00",
+      "time_coverage_end": "2023-04-01T23:59:59+00:00",
+      "date_created": "2023-04-16T09:13:00+00:00",
+      "date_modified": "2023-04-16T09:13:00+00:00"
+    },
+    "seed_sha256": "8612b00e696953a6886dacaac28fbbafe3fd6966edbe10ab39e4f19f00e8c357",
+    "guests": [
+      {
+        "mode": "single",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "2d5eb76cbe1f66b58f0e86d7aee239264f228669112c7b6793cca20db1edc63a",
+        "solver_script_sha256": "bafaf8d0dab8fc76307a6a39d0a96e84b3e5ff734925b4932a650c0af8723a80",
+        "run_sha256": "952ef052074d8c7b8f4ede9f924b9cda2a9a05255b31068206dd008d3e315207"
+      },
+      {
+        "mode": "review",
+        "real_wrf_runs": 3,
+        "guest_exit": 0,
+        "log_sha256": "cafbdfc8f4ad90e2d5fed8486c2d2a4f9d8800e25a662d14ae6dbbdc45a09605",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "53f1172e89eba0ffea9d5b89487c591d6c85cff8528386fa8bd2988a3b9225ac"
+      },
+      {
+        "mode": "trial",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "82af69154fee6a7e4a49d41963d42f2c718b30c19e458db08e3b46073099ef7e",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "c0788c2b46131ef8c2ded0f0cc9444c5533a7d28e0976d72fb86526e019898d0"
+      }
+    ],
+    "GHCNh_sha256": {
+      "USW00003822": "0318901fb444f38c51552b59bee7056780ec5262b4e44b0ae73396f4e445ef8a",
+      "USW00013737": "6686c00a77d953947b85fb078a68c2bb626eb373ea1ab37fc2f9e57817753666",
+      "USW00013748": "53c9171f099b3afc92a000746a496cc27d3473bc3c6c9677deea76fe6772c1ea",
+      "USW00013880": "d64406caa55b1e19a5452eb4943b0d259c40a8cd9f07c0efe164b53cf5b21d30",
+      "USW00013889": "6930954cc52b8b9946d29a228cdec34c323ae1cdcf293e1e00ab14770a3980ac",
+      "USW00013894": "64d847a040d97d904d233844ebe41ba0f4bad89b6f2be84710df35956668cda9"
+    },
+    "GFS": [
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230417/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+        "lead_hours": 0,
+        "index_sha256": "1a0510e4ad93a3efbebce7ed9023810aaf1aebde0ca914266000be6c2dbf79dc",
+        "selected_bytes": 132421574,
+        "selected_sha256": "92ef9ff542a3485a18bd8c4ff9f15c0415a8df127e57645ba192f3eb973a7556"
+      },
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230417/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+        "lead_hours": 3,
+        "index_sha256": "fa4501362b052fe508a79b24e94efda432d191f25a76483820dede21fff972d9",
+        "selected_bytes": 131476887,
+        "selected_sha256": "2695879d648a2df0881f74dc92d4ddbb8d53c37b8fb9feccd501d81b0f51ad0c"
+      }
+    ],
+    "program": "OUTPUT FROM WRF V4.3.3 MODEL",
+    "support": 2234,
+    "new_solver_runs": 1,
+    "buoy_count": 24,
+    "sha256": {
+      "sst_pairs.csv": "2a18296df44af020e424504cd5c20627b2372e6997e29bfbe35f96420102264f",
+      "update.json": "34fc1769e05b042a02fbd8dcf8951a1076114c305c2ec890b1fe76a6f1f34ab4",
+      "update_metrics.csv": "9964152574c0666c8d72dd05a76b5bb604713ffa5736a0900106ba009cc837ad",
+      "update_pairs.csv": "6bf91b3f02e86b792673efa3049ff3ca7caa6147485ece01ff09c4b19af2d8c2"
+    },
+    "cases": {
+      "single": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-04-17_00:00:00.nc": "b51615997b8ddeaa852c990fa198854042920f1015ad71b98663516d47388ba8",
+          "met_em.d01.2023-04-17_03:00:00.nc": "fdcd93ee525544b9b6dde7da9b71faed6f4867867d4295317b785cd921969413",
+          "namelist.input": "761606eb0490a7cb48362b3931f63ac122b2fe13bebb7fbc77882c80a5e2f789",
+          "namelist.output": "168296d4fba595a9b2bb7320348c251bcb567b14e4a2a7e5cc8b97c20284527e",
+          "namelist.wps": "78e3a8c898d28c8168610e3c5a8743345904233cdebe97f0e724c44d9b0eb9d0",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "d31fabc01c1a7305ea8b90a0ecc4c190da1a407155ea6be9937f637cf459fa84",
+          "real.out.log": "71359af7fef70e2aeaaccd46d4b89edc8f37b3bb1a531d9ad920e1370cfc4232",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "f7184cb086aa8645be15d82785a57a4d0c8f24c680f1f89505b9259657ddeccb",
+          "wrf.out.log": "f7a8b097dbb88b1e5b02b4cbefb1b48a5da514862464c8c40aba6109287a94e4",
+          "wrfbdy_d01": "bb7c21fbf0cff947d46c5f08649cc761b3e85db203d0cff0249f203412101c16",
+          "wrfinput_d01": "eff8d7e541a4210027959115ab086a52c7807e210c03bf48c90b790b36934601",
+          "wrflowinp_d01": "d7c48cfc02f1239266cfe3358d65fde3f8c2720b72ddbc5c5cfd3f9ebe6890b7",
+          "wrfout_d01_2023-04-17_00:00:00": "c4bf955ac449b334d8cc5f45d815dc042da30cf20486500828ee52da7eceb5c8"
+        }
+      },
+      "fixed": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.135406494140625
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 3.135406494140625
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.135406494140625
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 3.135406494140625
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.135406494140625
+            },
+            "TSK": {
+              "nonzero": 3559,
+              "max_abs": 3.135406494140625
+            },
+            "T2": {
+              "nonzero": 3558,
+              "max_abs": 2.230072021484375
+            },
+            "U10": {
+              "nonzero": 3598,
+              "max_abs": 1.0785503387451172
+            },
+            "V10": {
+              "nonzero": 3599,
+              "max_abs": 1.3726458549499512
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-04-17_00:00:00.nc": "b728a8d47ea5fb7bef75e589dac2c5c64625183e694a1e57f359f3dcdde57891",
+          "met_em.d01.2023-04-17_03:00:00.nc": "b292cfa20f6f4ba3d730ebecdbbe1b2246e0992c0c72960720ed1319910370fd",
+          "namelist.input": "761606eb0490a7cb48362b3931f63ac122b2fe13bebb7fbc77882c80a5e2f789",
+          "namelist.output": "168296d4fba595a9b2bb7320348c251bcb567b14e4a2a7e5cc8b97c20284527e",
+          "namelist.wps": "78e3a8c898d28c8168610e3c5a8743345904233cdebe97f0e724c44d9b0eb9d0",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "fbaf7371b95f6160a7df4032a66b963f0d3c950e1d8d9404e0299c28e20c0526",
+          "real.out.log": "164dbf6500f18930c06d88762da322afff2406e59eaba63b584a34432b4f3c6c",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "824d87fea10cc814de50b873148387e28aab66dfaab4390aaf74e4dd3f2b7873",
+          "wrf.out.log": "9e59477d4cea09084cbca9eed132deb6b5a1267fe5d8cf491cba1cfdbf365549",
+          "wrfbdy_d01": "bb7c21fbf0cff947d46c5f08649cc761b3e85db203d0cff0249f203412101c16",
+          "wrfinput_d01": "1255f3d4af9697a44104b9077146c5b35ba0318883904639113cbb6091a426fb",
+          "wrflowinp_d01": "b1e0a08b9c839c7af40f40eda2318e5cc43e3c496d7fe98080ae89581c13564d",
+          "wrfout_d01_2023-04-17_00:00:00": "9cd9e3c0f9c3b61706a91445ce9ff5ea62ee2b98df40f808630497daa0931cd9"
+        }
+      },
+      "platform": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-04-17_00:00:00.nc": "b51615997b8ddeaa852c990fa198854042920f1015ad71b98663516d47388ba8",
+          "met_em.d01.2023-04-17_03:00:00.nc": "fdcd93ee525544b9b6dde7da9b71faed6f4867867d4295317b785cd921969413",
+          "namelist.input": "761606eb0490a7cb48362b3931f63ac122b2fe13bebb7fbc77882c80a5e2f789",
+          "namelist.output": "168296d4fba595a9b2bb7320348c251bcb567b14e4a2a7e5cc8b97c20284527e",
+          "namelist.wps": "78e3a8c898d28c8168610e3c5a8743345904233cdebe97f0e724c44d9b0eb9d0",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "fbaf7371b95f6160a7df4032a66b963f0d3c950e1d8d9404e0299c28e20c0526",
+          "real.out.log": "164dbf6500f18930c06d88762da322afff2406e59eaba63b584a34432b4f3c6c",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "578f5ba12b020334c081ccf6a5307d393cef268ee2262c1d1494e638fbde0a57",
+          "wrf.out.log": "4cdefb6512975f5a20c8b461c7bdc207a24ca676ed9b1d70ef5d238f1d620858",
+          "wrfbdy_d01": "bb7c21fbf0cff947d46c5f08649cc761b3e85db203d0cff0249f203412101c16",
+          "wrfinput_d01": "eff8d7e541a4210027959115ab086a52c7807e210c03bf48c90b790b36934601",
+          "wrflowinp_d01": "d7c48cfc02f1239266cfe3358d65fde3f8c2720b72ddbc5c5cfd3f9ebe6890b7",
+          "wrfout_d01_2023-04-17_00:00:00": "c4bf955ac449b334d8cc5f45d815dc042da30cf20486500828ee52da7eceb5c8"
+        }
+      },
+      "trial": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.56768798828125
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 1.56768798828125
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.56768798828125
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 1.56768798828125
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.56768798828125
+            },
+            "TSK": {
+              "nonzero": 3540,
+              "max_abs": 1.56768798828125
+            },
+            "T2": {
+              "nonzero": 3552,
+              "max_abs": 1.148651123046875
+            },
+            "U10": {
+              "nonzero": 3596,
+              "max_abs": 0.7532768249511719
+            },
+            "V10": {
+              "nonzero": 3598,
+              "max_abs": 0.8420376777648926
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-04-17_00:00:00.nc": "eaf92d8ec287dd55df1d57d5228810e81314fcafe7cdf3c6d40d4aba9a1ba281",
+          "met_em.d01.2023-04-17_03:00:00.nc": "990c3252e3818d02d432005bb4ea721415baa4faa09aea9f62017f6182a35f12",
+          "namelist.input": "761606eb0490a7cb48362b3931f63ac122b2fe13bebb7fbc77882c80a5e2f789",
+          "namelist.output": "168296d4fba595a9b2bb7320348c251bcb567b14e4a2a7e5cc8b97c20284527e",
+          "namelist.wps": "78e3a8c898d28c8168610e3c5a8743345904233cdebe97f0e724c44d9b0eb9d0",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "d31fabc01c1a7305ea8b90a0ecc4c190da1a407155ea6be9937f637cf459fa84",
+          "real.out.log": "71359af7fef70e2aeaaccd46d4b89edc8f37b3bb1a531d9ad920e1370cfc4232",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "7c89dd2c9605768d296dc7d22af2ef48d1a0ab685958e717ae7f5317b3ff185f",
+          "wrf.out.log": "f6cabd48de5df6be1f9dae0abac467aad548b5aed4648d9e69b51a804d3d0451",
+          "wrfbdy_d01": "bb7c21fbf0cff947d46c5f08649cc761b3e85db203d0cff0249f203412101c16",
+          "wrfinput_d01": "9d3c92f083b80bf46b0cdc1622e73dadd21b4eb4b8e6c138cb74ac8fe8b4edd0",
+          "wrflowinp_d01": "13574a477ba29d02b57f30ea818cb94cddf3f31a2a1e4f06b535d9aa1bd75f14",
+          "wrfout_d01_2023-04-17_00:00:00": "984e18a2b94b9ae9c7e783aacd078d2972999b86c2776c9570b69afd19a9beef"
+        }
+      }
+    }
+  },
+  "20231017": {
+    "cycle": "20231017",
+    "role": "paired_diagnostic",
+    "protocol_sha256": "5a9a58114b0c569a0ef03ccf9a2737f6912a25854c4121ba65e9d00097d23dca",
+    "decision_sha256": "d8d61e6370b0d928080ec36f9862802d119e83cad5cb13057f023cf351e80790",
+    "default": "original_GFS",
+    "adopted": false,
+    "gfs_fraction": 0.75,
+    "archive_sha256": "6e46be2f0cb0a41e5f5a47e7aa110c331ceeb9ad4dc4ae441963f19e5bffcb51",
+    "project_sha256": "023b4da812128de30af866c9d628982b56bfe5733d4bbdd79b3b52e3588a53f0",
+    "trial_only_sha256": "1089ab42de0b6d821962df397b7f6cb034e1d48aaa7f6b23ba4ba593759300f9",
+    "origin": {
+      "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202310/oisst-avhrr-v02r01.20231001.nc",
+      "sha256": "98c6e61d2fa2e56a5340014b831926c02fb76f176bfb3469d9e2a7c06d6de6bc",
+      "bytes": 1514941,
+      "server_last_modified": "2023-10-16T16:18:09+00:00"
+    },
+    "dates": {
+      "time_coverage_start": "2023-10-01T00:00:00+00:00",
+      "time_coverage_end": "2023-10-01T23:59:59+00:00",
+      "date_created": "2023-10-16T09:14:00+00:00",
+      "date_modified": "2023-10-16T09:14:00+00:00"
+    },
+    "seed_sha256": "3e13affabb9aa1c2ff6ab4826cdb6782da35a20c782138ae5590c35a9f885152",
+    "guests": [
+      {
+        "mode": "single",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "96d8bcca70436d188dcf4a59b57d141c6ebde539c229ce8d94e7a25c3a7b0496",
+        "solver_script_sha256": "bafaf8d0dab8fc76307a6a39d0a96e84b3e5ff734925b4932a650c0af8723a80",
+        "run_sha256": "6e46be2f0cb0a41e5f5a47e7aa110c331ceeb9ad4dc4ae441963f19e5bffcb51"
+      },
+      {
+        "mode": "review",
+        "real_wrf_runs": 3,
+        "guest_exit": 0,
+        "log_sha256": "e1775a3f8952f41ac3f3c921a452ca0bf23a11449d843fe6e327626b8aca4c5d",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "a74c2c2583b058dd81e63a6f2cc238c4117c336f4303c0295d5af536b9ac5951"
+      },
+      {
+        "mode": "trial",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "1063fa4ce6c5cf07a08c1de0b99fb9372bdb79a23587982ec9ace345512e9c9a",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "6f71312b0464686614db1dc32a73057f0f6e65948fc887e6d299e5490e6f35a8"
+      }
+    ],
+    "GHCNh_sha256": {
+      "USW00003822": "0318901fb444f38c51552b59bee7056780ec5262b4e44b0ae73396f4e445ef8a",
+      "USW00013737": "6686c00a77d953947b85fb078a68c2bb626eb373ea1ab37fc2f9e57817753666",
+      "USW00013748": "53c9171f099b3afc92a000746a496cc27d3473bc3c6c9677deea76fe6772c1ea",
+      "USW00013880": "d64406caa55b1e19a5452eb4943b0d259c40a8cd9f07c0efe164b53cf5b21d30",
+      "USW00013889": "6930954cc52b8b9946d29a228cdec34c323ae1cdcf293e1e00ab14770a3980ac",
+      "USW00013894": "64d847a040d97d904d233844ebe41ba0f4bad89b6f2be84710df35956668cda9"
+    },
+    "GFS": [
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20231017/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+        "lead_hours": 0,
+        "index_sha256": "bc54b616b035f20287d0a230b868bc9fce4420e348543089729b8d47d5d7f689",
+        "selected_bytes": 130691379,
+        "selected_sha256": "bd740b3c39cc02427b599428d8267b016e89e726c8036a0b635f3b1d861ba99a"
+      },
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20231017/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+        "lead_hours": 3,
+        "index_sha256": "03935839731c570e8a86a074bf87ae210ba45749223926cab0d8ad0327c5bbc0",
+        "selected_bytes": 131903861,
+        "selected_sha256": "064dee0a95db04f44c8dfc4980b06dfea8746cfe826ce9d71ac497529dcedafd"
+      }
+    ],
+    "program": "OUTPUT FROM WRF V4.3.3 MODEL",
+    "support": 2234,
+    "new_solver_runs": 1,
+    "buoy_count": 22,
+    "sha256": {
+      "sst_pairs.csv": "24c76eee44b209e60dfa01ef34a1a4d19044e4d5c62da53cbd9047f3df2b476f",
+      "update.json": "648ad5c8e5d5ecd27a7f52ded51d87b20f71b7474ff974d3be2f704772c6e5cd",
+      "update_metrics.csv": "1d70ca24b0ad872d683693ac26f9e3e509d9325c58fb75f2cb66dc0f310aba92",
+      "update_pairs.csv": "fbf0595a136490b9c8d8aae3dd1531c552290b04316750d9d658da28aa173a25"
+    },
+    "cases": {
+      "single": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-10-17_00:00:00.nc": "6241d0511ed4712872fe0d24198fdd88dd38a1db56716cb59c59e47f09a05e07",
+          "met_em.d01.2023-10-17_03:00:00.nc": "f20225d0f78ecb2b9f3951ce9b578dbf3e3ea033fc0d744238f3e4cf2f42452f",
+          "namelist.input": "ed49641545cb661b6ee5f67173a882efcd3be119fbd6b291ae13a51a0ec10f2f",
+          "namelist.output": "95841967bf94c65fb36a001de92b1c35854a8166b89a2dc12bc8594c77028538",
+          "namelist.wps": "fcd754e2e24575888b9a25084f7b6810dbc8757ca78e953c91528313237cca74",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "12190d9f8e9b84f44f5646620b6e17a6155205db0518337e5920fb4dd7ed0b70",
+          "real.out.log": "013d3ab72daec804aca064d6626e7ca7a205c10c56a1eb01661343f380ae7f34",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "8ac10389905d47562bb87e45c423effc5be0858e9189cb4927c1f11fbdd58579",
+          "wrf.out.log": "4669417a6c88a362f605a4427747b8e556ecce1d7e51301a55c961f2ba397d75",
+          "wrfbdy_d01": "15bb6817f5c8dc44051d472ec8b514eafd3cdb198f3352b49b9e89319dbd6125",
+          "wrfinput_d01": "d4e8882bcac8db2bc7f0dceeca6139f15370ae0d9b51de19dd7738e5460f95d9",
+          "wrflowinp_d01": "17ce243178d3db5e36b3e29f4c7f11b4ccb0cf7db4f5f2713f8de26b97e619c1",
+          "wrfout_d01_2023-10-17_00:00:00": "89f49970e57c9ea922b645449dda17956567674dd855ac5145e889224f96b958"
+        }
+      },
+      "fixed": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.424072265625
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 3.424072265625
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.424072265625
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 3.424072265625
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.424072265625
+            },
+            "TSK": {
+              "nonzero": 3559,
+              "max_abs": 3.424072265625
+            },
+            "T2": {
+              "nonzero": 3572,
+              "max_abs": 0.701171875
+            },
+            "U10": {
+              "nonzero": 3599,
+              "max_abs": 0.5879056602716446
+            },
+            "V10": {
+              "nonzero": 3599,
+              "max_abs": 0.9137816429138184
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-10-17_00:00:00.nc": "c4d4d614cc4bcae9c9f2656dfc094e2f050264857a71c542ea209f6fbad121d9",
+          "met_em.d01.2023-10-17_03:00:00.nc": "0697b5e4b5f123da78b979c0b5c50514c6121f85e9f9e40d8ece2d13bf3aeea2",
+          "namelist.input": "ed49641545cb661b6ee5f67173a882efcd3be119fbd6b291ae13a51a0ec10f2f",
+          "namelist.output": "95841967bf94c65fb36a001de92b1c35854a8166b89a2dc12bc8594c77028538",
+          "namelist.wps": "fcd754e2e24575888b9a25084f7b6810dbc8757ca78e953c91528313237cca74",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "12190d9f8e9b84f44f5646620b6e17a6155205db0518337e5920fb4dd7ed0b70",
+          "real.out.log": "013d3ab72daec804aca064d6626e7ca7a205c10c56a1eb01661343f380ae7f34",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "19aad6b9ad97a867d2bc72d29cca2d24936421d53ed702a012f08b6b11862cfb",
+          "wrf.out.log": "b181d48b8529181ee9106848068f77b362a0a369adfda760d95dd9d6ab105d73",
+          "wrfbdy_d01": "15bb6817f5c8dc44051d472ec8b514eafd3cdb198f3352b49b9e89319dbd6125",
+          "wrfinput_d01": "23ab8c439d5d6a811237bbbce50b54438491b505c6f83939bb8d5d612337a0d1",
+          "wrflowinp_d01": "c4ed038015afd066d3118baf520d44e5346e525b4751adb59c9f35a163db9404",
+          "wrfout_d01_2023-10-17_00:00:00": "fe868bd1ac2f98a4e40ddff3f2221107808e72b3fdf31085933070867bdea9f7"
+        }
+      },
+      "platform": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-10-17_00:00:00.nc": "6241d0511ed4712872fe0d24198fdd88dd38a1db56716cb59c59e47f09a05e07",
+          "met_em.d01.2023-10-17_03:00:00.nc": "f20225d0f78ecb2b9f3951ce9b578dbf3e3ea033fc0d744238f3e4cf2f42452f",
+          "namelist.input": "ed49641545cb661b6ee5f67173a882efcd3be119fbd6b291ae13a51a0ec10f2f",
+          "namelist.output": "95841967bf94c65fb36a001de92b1c35854a8166b89a2dc12bc8594c77028538",
+          "namelist.wps": "fcd754e2e24575888b9a25084f7b6810dbc8757ca78e953c91528313237cca74",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "12190d9f8e9b84f44f5646620b6e17a6155205db0518337e5920fb4dd7ed0b70",
+          "real.out.log": "013d3ab72daec804aca064d6626e7ca7a205c10c56a1eb01661343f380ae7f34",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "406eb04fe942fa4e0d8ba2a905110e64450ed774d492d659051085b3d05e1f8b",
+          "wrf.out.log": "039cae21c99c06cc7b6375cf57950fca041040cd11c9ab10ed25e08341939a49",
+          "wrfbdy_d01": "15bb6817f5c8dc44051d472ec8b514eafd3cdb198f3352b49b9e89319dbd6125",
+          "wrfinput_d01": "d4e8882bcac8db2bc7f0dceeca6139f15370ae0d9b51de19dd7738e5460f95d9",
+          "wrflowinp_d01": "17ce243178d3db5e36b3e29f4c7f11b4ccb0cf7db4f5f2713f8de26b97e619c1",
+          "wrfout_d01_2023-10-17_00:00:00": "89f49970e57c9ea922b645449dda17956567674dd855ac5145e889224f96b958"
+        }
+      },
+      "trial": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.7120361328125
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 1.7120361328125
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.7120361328125
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 1.7120361328125
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.7120361328125
+            },
+            "TSK": {
+              "nonzero": 3541,
+              "max_abs": 1.7120361328125
+            },
+            "T2": {
+              "nonzero": 3545,
+              "max_abs": 0.495025634765625
+            },
+            "U10": {
+              "nonzero": 3599,
+              "max_abs": 0.33400022983551025
+            },
+            "V10": {
+              "nonzero": 3599,
+              "max_abs": 0.4989767074584961
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-10-17_00:00:00.nc": "a0df2f4702ecd8c4938417ca904a04f579057a278e729ec03507f630f7c6b7eb",
+          "met_em.d01.2023-10-17_03:00:00.nc": "574811bd7a76a0bd7d06cb68896360a1e6147fb2a32728a49b0ccbca3386ddd0",
+          "namelist.input": "ed49641545cb661b6ee5f67173a882efcd3be119fbd6b291ae13a51a0ec10f2f",
+          "namelist.output": "95841967bf94c65fb36a001de92b1c35854a8166b89a2dc12bc8594c77028538",
+          "namelist.wps": "fcd754e2e24575888b9a25084f7b6810dbc8757ca78e953c91528313237cca74",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "12190d9f8e9b84f44f5646620b6e17a6155205db0518337e5920fb4dd7ed0b70",
+          "real.out.log": "013d3ab72daec804aca064d6626e7ca7a205c10c56a1eb01661343f380ae7f34",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "60d89519da51ce87349921628c77cb1a2c1df339954d230998dc2f6ef6b48f7d",
+          "wrf.out.log": "0d20d983c093431cfafb51c14f95a4e96ac9c01a041cc15d7e47efc15b230bdd",
+          "wrfbdy_d01": "15bb6817f5c8dc44051d472ec8b514eafd3cdb198f3352b49b9e89319dbd6125",
+          "wrfinput_d01": "e26ed54941ca3902dfc24bf496f69a073bc26ebb9f595bbcfcd9802879e5e058",
+          "wrflowinp_d01": "22827e1317e29ecbb27f8581746fe182e48e6906bae314cd3c646cc3063c6600",
+          "wrfout_d01_2023-10-17_00:00:00": "1d029ded0470cd68086401242677cc3c1c16454bf3fa250ed55babe9985f286e"
+        }
+      }
+    }
+  },
+  "20231117": {
+    "cycle": "20231117",
+    "role": "paired_diagnostic",
+    "protocol_sha256": "5a9a58114b0c569a0ef03ccf9a2737f6912a25854c4121ba65e9d00097d23dca",
+    "decision_sha256": "d8d61e6370b0d928080ec36f9862802d119e83cad5cb13057f023cf351e80790",
+    "default": "original_GFS",
+    "adopted": false,
+    "gfs_fraction": 0.75,
+    "archive_sha256": "f447c670068a4b7ec5a7782ada4cdb8414fb14f9d01670b350fcc9dd42abf971",
+    "project_sha256": "0f2e2ce06c39f82aca0ec4381f63f1a645db5a3ed46d9eb4a18d861a5f07a2be",
+    "trial_only_sha256": "d1639c285592bc50ab8f6c2b95e6860e91718c0ca982ea1116de4dc2ff999a7e",
+    "origin": {
+      "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202311/oisst-avhrr-v02r01.20231101.nc",
+      "sha256": "3018a1c11c51f2d67c7fbbcdd02b62040b62d917f9278f5bad8f904984bcbdfb",
+      "bytes": 1498516,
+      "server_last_modified": "2023-11-16T16:17:17+00:00"
+    },
+    "dates": {
+      "time_coverage_start": "2023-11-01T00:00:00+00:00",
+      "time_coverage_end": "2023-11-01T23:59:59+00:00",
+      "date_created": "2023-11-16T09:14:00+00:00",
+      "date_modified": "2023-11-16T09:14:00+00:00"
+    },
+    "seed_sha256": "bd275110d47ec5e1bd9145f79604449b62e79c961f255224de3cad56e46c13ff",
+    "guests": [
+      {
+        "mode": "single",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "336f5838f82b005635568ad0e440c50d207c01a7e42d3e962b1ffc361e6f4d07",
+        "solver_script_sha256": "bafaf8d0dab8fc76307a6a39d0a96e84b3e5ff734925b4932a650c0af8723a80",
+        "run_sha256": "f447c670068a4b7ec5a7782ada4cdb8414fb14f9d01670b350fcc9dd42abf971"
+      },
+      {
+        "mode": "review",
+        "real_wrf_runs": 3,
+        "guest_exit": 0,
+        "log_sha256": "2b0231d5801a86bac15545c468f0781fec5d2974cb822c2b5f2fe9f6f1b21695",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "3887ae17fd0ab821597dd56432aecf0196af31236064e7dbbdc6dc44ddc5be5d"
+      },
+      {
+        "mode": "trial",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "e2a97bbf29f1a9970d1d13a157ac5fb6e463a00c70715ff02a9615d23d5b9042",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "3a7a1f6fd2716764dc5f6b1237a73a7e249b6892b9abeb2c96b3888b1d6a2dfb"
+      }
+    ],
+    "GHCNh_sha256": {
+      "USW00003822": "0318901fb444f38c51552b59bee7056780ec5262b4e44b0ae73396f4e445ef8a",
+      "USW00013737": "6686c00a77d953947b85fb078a68c2bb626eb373ea1ab37fc2f9e57817753666",
+      "USW00013748": "53c9171f099b3afc92a000746a496cc27d3473bc3c6c9677deea76fe6772c1ea",
+      "USW00013880": "d64406caa55b1e19a5452eb4943b0d259c40a8cd9f07c0efe164b53cf5b21d30",
+      "USW00013889": "6930954cc52b8b9946d29a228cdec34c323ae1cdcf293e1e00ab14770a3980ac",
+      "USW00013894": "64d847a040d97d904d233844ebe41ba0f4bad89b6f2be84710df35956668cda9"
+    },
+    "GFS": [
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20231117/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+        "lead_hours": 0,
+        "index_sha256": "dafb320ad2d339ea78d9c48c6bdc34bc008662a9cec2db3f6f8483a9e7bf480a",
+        "selected_bytes": 132742746,
+        "selected_sha256": "488c276088d2f68bc7713fcfb3b7199d1a3be9e4fac073e91ce2c0ef0f4b1cc9"
+      },
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20231117/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+        "lead_hours": 3,
+        "index_sha256": "d9db37431405cedc8fdf944237cb59149805dd7435fcb894650fc8138e0c6aa4",
+        "selected_bytes": 132450530,
+        "selected_sha256": "ad0cd171ae0eb45ff51390219657366d2a07551dbd9bc98bbf5d07cfbb7e75a9"
+      }
+    ],
+    "program": "OUTPUT FROM WRF V4.3.3 MODEL",
+    "support": 2234,
+    "new_solver_runs": 1,
+    "buoy_count": 23,
+    "sha256": {
+      "sst_pairs.csv": "45c3f1759f2d005d71bcfc32492d585e7fcf5e49450a485f78a928df41e84143",
+      "update.json": "567f4ab4724d5a3736b30fe1b2714bf5b2dc8a91bae5e136764673d3671b0701",
+      "update_metrics.csv": "04de8b6f1cd8237b796569579e860692e4b5044f88fd235fdd568c8597cae6f0",
+      "update_pairs.csv": "b9d6d9dd7d617a1bc219afafeb77774c8d5f6f1b24a50d5311297bc8e71f0b5d"
+    },
+    "cases": {
+      "single": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-11-17_00:00:00.nc": "114ba8bcd3ef1f7a87d0f675144060c5ff5e0959d8d0b12778ee7188b4b0c3cf",
+          "met_em.d01.2023-11-17_03:00:00.nc": "4b5b116e1697c278e0e438bef981b8658d3a607726df653f53871a89dda4223c",
+          "namelist.input": "294b7b7fb22657b80c1088dc73f69b8f9b72a2d074d8f8658d5a6a4746f2c303",
+          "namelist.output": "cc73cda6536228dc6bbebb860473623c73eb46186202fa1761c3ec5474670645",
+          "namelist.wps": "32fdeb8c6af3792bb610374e500ebbfefb03d2441606d1cce39e018d935282db",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "f704461a54a1899ffc6bfb7cb662575f10d1fce9dd17531a9c95ac5de79eca37",
+          "real.out.log": "07c5f7e3d31e6e3002e6f8f16452cf6315a6ca87b2d89d2b4e5420ef4a1826e9",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "635decbfd4120fcc09d0e0df224196ece5904f1deedcfc44e8dea3d0d6f40774",
+          "wrf.out.log": "6103d8f35a21940c77300ff51271a7f2e66ab14121695e09e6990fa720c2ebd5",
+          "wrfbdy_d01": "082ce688c51191a2578df275c0baae1a63e985b3c4e742b0d996e0b7872e5d17",
+          "wrfinput_d01": "de9f5ae44c5560966f1063ea1ff439b14acf1b2a7880a41f727234a16cf35221",
+          "wrflowinp_d01": "ec6ae08a5a114915b99d39496be2ebd46e48e208e5f107d4203dbab9594e92bc",
+          "wrfout_d01_2023-11-17_00:00:00": "424a9f7dc670d6bb76fce24dbc87abe8c0491b55402fb135089c7d0587b25004"
+        }
+      },
+      "fixed": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.933013916015625
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 3.933013916015625
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.933013916015625
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 3.933013916015625
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 3.933013916015625
+            },
+            "TSK": {
+              "nonzero": 3553,
+              "max_abs": 3.933013916015625
+            },
+            "T2": {
+              "nonzero": 3561,
+              "max_abs": 1.814727783203125
+            },
+            "U10": {
+              "nonzero": 3599,
+              "max_abs": 1.8019256591796875
+            },
+            "V10": {
+              "nonzero": 3597,
+              "max_abs": 1.9787561893463135
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-11-17_00:00:00.nc": "06ce887638f67294f6df410ea644c72d245916b5292d7e6935532392c0e76162",
+          "met_em.d01.2023-11-17_03:00:00.nc": "18a8e08f1ab92925a8f1a95345023a5b05b807107401189aad3c3f1166e4d1e4",
+          "namelist.input": "294b7b7fb22657b80c1088dc73f69b8f9b72a2d074d8f8658d5a6a4746f2c303",
+          "namelist.output": "cc73cda6536228dc6bbebb860473623c73eb46186202fa1761c3ec5474670645",
+          "namelist.wps": "32fdeb8c6af3792bb610374e500ebbfefb03d2441606d1cce39e018d935282db",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "77e7b3c632bf239aa5b0cb4029d0d93ff6f177f6a3e7037b6336564bed7bf5d8",
+          "real.out.log": "5363ee0c6137880fca9d5a59082b417b1db936f098785f58b7d34ec2bf5de2a3",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "92281215dceee9cd33894625188cf83c2a0cb9d60ca7aa2d7fa9a4c42b4e104a",
+          "wrf.out.log": "ba3ab5a02d3c9d35d21fc7823a482534dc8dd9b63f055bce596c71e046ad2748",
+          "wrfbdy_d01": "082ce688c51191a2578df275c0baae1a63e985b3c4e742b0d996e0b7872e5d17",
+          "wrfinput_d01": "6023f22fb7c1d28a5f65ac5d9d37c2f2c0b48ca446ac40422680bc4a36a6317c",
+          "wrflowinp_d01": "2a4d92503c10b7e221371d6f66ab4e326e9c5e50a6d96ab872a4d00d00a0a2a2",
+          "wrfout_d01_2023-11-17_00:00:00": "480ea10550a1b345a22206fdbf4fa39be75a7a501ab5edafe987caa0c3970578"
+        }
+      },
+      "platform": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-11-17_00:00:00.nc": "114ba8bcd3ef1f7a87d0f675144060c5ff5e0959d8d0b12778ee7188b4b0c3cf",
+          "met_em.d01.2023-11-17_03:00:00.nc": "4b5b116e1697c278e0e438bef981b8658d3a607726df653f53871a89dda4223c",
+          "namelist.input": "294b7b7fb22657b80c1088dc73f69b8f9b72a2d074d8f8658d5a6a4746f2c303",
+          "namelist.output": "cc73cda6536228dc6bbebb860473623c73eb46186202fa1761c3ec5474670645",
+          "namelist.wps": "32fdeb8c6af3792bb610374e500ebbfefb03d2441606d1cce39e018d935282db",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "1eddb419303668ce00cdef68ba2cd3cbb366e66929063c942e36395de0fa4f1a",
+          "real.out.log": "0691460d6747e776da5c3acdbf68bb82c7965090ad5a3849e96915cd983ab51e",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "e4f85678cff616708e9433acff2f2e5da54c4e4370ff1860266811d3ebb2b8e3",
+          "wrf.out.log": "8378c42a15aed573153cf521a6a9174d6463217465688a65fa8b3ede91fba3ec",
+          "wrfbdy_d01": "082ce688c51191a2578df275c0baae1a63e985b3c4e742b0d996e0b7872e5d17",
+          "wrfinput_d01": "de9f5ae44c5560966f1063ea1ff439b14acf1b2a7880a41f727234a16cf35221",
+          "wrflowinp_d01": "ec6ae08a5a114915b99d39496be2ebd46e48e208e5f107d4203dbab9594e92bc",
+          "wrfout_d01_2023-11-17_00:00:00": "424a9f7dc670d6bb76fce24dbc87abe8c0491b55402fb135089c7d0587b25004"
+        }
+      },
+      "trial": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.96649169921875
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 1.96649169921875
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.96649169921875
+            },
+            "TSK": {
+              "nonzero": 2234,
+              "max_abs": 1.96649169921875
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2234,
+              "max_abs": 1.96649169921875
+            },
+            "TSK": {
+              "nonzero": 3536,
+              "max_abs": 1.96649169921875
+            },
+            "T2": {
+              "nonzero": 3543,
+              "max_abs": 1.028961181640625
+            },
+            "U10": {
+              "nonzero": 3599,
+              "max_abs": 0.9898271560668945
+            },
+            "V10": {
+              "nonzero": 3598,
+              "max_abs": 1.656459093093872
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-11-17_00:00:00.nc": "28d6f57dc0abc3296b834078af6e9e3236e0b58682face7535f4dc8d34fef11d",
+          "met_em.d01.2023-11-17_03:00:00.nc": "031def304a136e1f1b8b2da9e33d089061280be94cbea5cafc0ec0156554d25a",
+          "namelist.input": "294b7b7fb22657b80c1088dc73f69b8f9b72a2d074d8f8658d5a6a4746f2c303",
+          "namelist.output": "cc73cda6536228dc6bbebb860473623c73eb46186202fa1761c3ec5474670645",
+          "namelist.wps": "32fdeb8c6af3792bb610374e500ebbfefb03d2441606d1cce39e018d935282db",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "1319b6a8d179d53a53373426b28232e15ad4ed5f32f448612cff2cf84926f863",
+          "real.out.log": "604044957ba4f47d3edd7a9cc12f27b611212f96cac8447b951fb56edc9c2d6e",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "768a59aacabf5457963203ecc87ba47ccea3f68855cf4ddf527f203ccb7accba",
+          "wrf.out.log": "189495957f3e0aede656318f2c10ef334c78b97e7ff6fee2cedb1aa6693d791f",
+          "wrfbdy_d01": "082ce688c51191a2578df275c0baae1a63e985b3c4e742b0d996e0b7872e5d17",
+          "wrfinput_d01": "3fbc5da39e5d151b9f35f49981e5e5f6d6a61a169ace6b9548cb8258902144df",
+          "wrflowinp_d01": "508af5b4d0f0d4e7ab2dc883b9715cbde3ada23ab00ba04dd1c2248913a0e4fa",
+          "wrfout_d01_2023-11-17_00:00:00": "c1ae803141f6f9b92aa92167cf44929108159d92a62327436cecc91876584b00"
+        }
+      }
+    }
+  },
+  "20230517": {
+    "cycle": "20230517",
+    "role": "new_weather_process",
+    "protocol_sha256": "5a9a58114b0c569a0ef03ccf9a2737f6912a25854c4121ba65e9d00097d23dca",
+    "decision_sha256": "d8d61e6370b0d928080ec36f9862802d119e83cad5cb13057f023cf351e80790",
+    "default": "original_GFS",
+    "adopted": false,
+    "gfs_fraction": 0.75,
+    "archive_sha256": "d5a04db1c39e7e72e68b66df17c69c1ac2779ae698ddf9655cb01386fa0d42c9",
+    "project_sha256": "01bdb5545823e28b2ca1b7a8479df57b2df4e579299159e21ba037558471ffe6",
+    "trial_only_sha256": "084cb56c19dc0815396eb6659c52c87a1ccb26ecbd882acaf46b507903d4dd27",
+    "origin": {
+      "source": "https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/202305/oisst-avhrr-v02r01.20230501.nc",
+      "sha256": "5e8a70f5f20f2f517d8d8daa0f01176cfa913aba97e85dd428637a3972d61a63",
+      "server_last_modified": "2023-05-16T16:18:28+00:00",
+      "bytes": 1509738
+    },
+    "dates": {
+      "time_coverage_start": "2023-05-01T00:00:00+00:00",
+      "time_coverage_end": "2023-05-01T23:59:59+00:00",
+      "date_created": "2023-05-16T09:13:00+00:00",
+      "date_modified": "2023-05-16T09:13:00+00:00"
+    },
+    "seed_sha256": "d580c0b035bb0e23268319866f59eb2e6420a2b537a387a4bd27f85290f61d32",
+    "guests": [
+      {
+        "mode": "single",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "8343470785ec2da5a3e8237dc3768a374312ee98af16b9abbc1a155dd6c7275f",
+        "solver_script_sha256": "a99203eac3475b7e7fd4e665ecc2225f1b4cb5019c6272201f7cbce8fc856067",
+        "run_sha256": "d5a04db1c39e7e72e68b66df17c69c1ac2779ae698ddf9655cb01386fa0d42c9"
+      },
+      {
+        "mode": "review",
+        "real_wrf_runs": 3,
+        "guest_exit": 0,
+        "log_sha256": "d46636bca0fd285478d97c884592d1621df64db86b65308a2757cf8eddf7fed1",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "cff7a8bc58b774e14d47a9efacbdf80be5ba39c01d73334b2ff1d3426178f76b"
+      },
+      {
+        "mode": "trial",
+        "real_wrf_runs": 1,
+        "guest_exit": 0,
+        "log_sha256": "feb52dc083b9158404ae9d51f8f598d9b304d84e7a07d3a612098e1d1db0835d",
+        "solver_script_sha256": "52df450b24219836d628f5d0a224e2c52b33004c9fd1413c1fdb5f361f556181",
+        "run_sha256": "e5bc9ca608e509f6c84ac18b6205f7dbd4a72304c00c1e009ee1279fcbffe58d"
+      }
+    ],
+    "GHCNh_sha256": {
+      "USW00003822": "0318901fb444f38c51552b59bee7056780ec5262b4e44b0ae73396f4e445ef8a",
+      "USW00013737": "6686c00a77d953947b85fb078a68c2bb626eb373ea1ab37fc2f9e57817753666",
+      "USW00013748": "53c9171f099b3afc92a000746a496cc27d3473bc3c6c9677deea76fe6772c1ea",
+      "USW00013880": "d64406caa55b1e19a5452eb4943b0d259c40a8cd9f07c0efe164b53cf5b21d30",
+      "USW00013889": "6930954cc52b8b9946d29a228cdec34c323ae1cdcf293e1e00ab14770a3980ac",
+      "USW00013894": "64d847a040d97d904d233844ebe41ba0f4bad89b6f2be84710df35956668cda9"
+    },
+    "GFS": [
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230517/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+        "lead_hours": 0,
+        "index_sha256": "d088271e267b7d837ad1f44982dc45f88d7acb5c62ee0fbf32e7872f0e08d410",
+        "selected_bytes": 129687366,
+        "selected_sha256": "26439d1fa018d222659d4c372518d78fe4768753931510434a17e9109eb7383d"
+      },
+      {
+        "url": "https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.20230517/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+        "lead_hours": 3,
+        "index_sha256": "220d921698f144a37a13b46fc1fe5b0b8191d18085a84edc33092d4f60f1ecb4",
+        "selected_bytes": 129594049,
+        "selected_sha256": "3aade3689783777232ef849903a27423c0f25af936d03d1cdf34fbae7a5be5ce"
+      }
+    ],
+    "program": "OUTPUT FROM WRF V4.3.3 MODEL",
+    "support": 2233,
+    "new_solver_runs": 5,
+    "buoy_count": 23,
+    "sha256": {
+      "sst_pairs.csv": "ece4a9528eb24e87ae6f70989a85042c1fa97059435f0301f4fca82f0b116ff2",
+      "update.json": "56865ebfc33bc2243a0534cd9cf3e0853402292e4043a9f667bd16551d3f1eee",
+      "update_metrics.csv": "9d409a79f92315dda7d0953f4f9f6791243d8c92e0429f0182e0e8742437fff2",
+      "update_pairs.csv": "ac227d966168d7092bb9fab8770b5e3aceafaf6d6660908244b06feb68eb9a25"
+    },
+    "cases": {
+      "single": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-05-17_00:00:00.nc": "0bfee73bbcd00c3667a2049135a18537d0e6d140565916ea6ec0ef3481921a7f",
+          "met_em.d01.2023-05-17_03:00:00.nc": "412c35f412085ab2b9ccd6ca00ef474a29a6948539e1d21e24d8658d00a3e034",
+          "namelist.input": "09b88d3a3af990cc789747c90dcbc402539d8e88450f9ec90108cca416907805",
+          "namelist.output": "4d3cd9af7bcd1c9b07e91476fd299df6c52f629c288c7b09040b963563fcf86f",
+          "namelist.wps": "51caf8172902b41d35921a6800d5854e6e07fb6c53c4996bd80f021adb4720d4",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "c2029960657794c2d5c7c7d561f0d0f26412fb1b3792ae223082e0c00831e66d",
+          "real.out.log": "2170ed6370fbf8e39d42f9e8a37e75e5b65732aef2b58ea56de8ae8df94cbb6f",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "7d879c988c65e4ac42cd57bd0f7ed4772e455afab81e86019e3f81c312f48561",
+          "wrf.out.log": "aa545128a1d38fa528e85c043206b92c29b2238cc91dd55f25e56a7771352647",
+          "wrfbdy_d01": "dad8c9fcd00c8c674729ad4d3a6a50365671aa06a692c52dc5a9a3a260489330",
+          "wrfinput_d01": "c1021ad3c039a53d67a86858cd5948898079c6f891899d1d7c8595ef3f9a3300",
+          "wrflowinp_d01": "1e3ec66b4dd1c4847a39a149dc63d693af31dc60e0a6f5890c016bcf57de5a74",
+          "wrfout_d01_2023-05-17_00:00:00": "ca6b999e9bd221f7e4ba7edf7075bdbd190b9f2110ceafe1c682f535ec8c1c44"
+        }
+      },
+      "fixed": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2233,
+              "max_abs": 2.9183349609375
+            },
+            "TSK": {
+              "nonzero": 2233,
+              "max_abs": 2.9183349609375
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2233,
+              "max_abs": 2.9183349609375
+            },
+            "TSK": {
+              "nonzero": 2233,
+              "max_abs": 2.9183349609375
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2233,
+              "max_abs": 2.9183349609375
+            },
+            "TSK": {
+              "nonzero": 3525,
+              "max_abs": 2.9183349609375
+            },
+            "T2": {
+              "nonzero": 3511,
+              "max_abs": 1.593841552734375
+            },
+            "U10": {
+              "nonzero": 3599,
+              "max_abs": 2.103577136993408
+            },
+            "V10": {
+              "nonzero": 3598,
+              "max_abs": 1.4848918914794922
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-05-17_00:00:00.nc": "76fb1d14e94dea93d4ff537a517d9e2351dcc87c117c6bd756afcd974e9d2284",
+          "met_em.d01.2023-05-17_03:00:00.nc": "7cabec3e090bf44781d0f366ab4b52b9120388282ebbe2c70dad1a89cc4e299d",
+          "namelist.input": "09b88d3a3af990cc789747c90dcbc402539d8e88450f9ec90108cca416907805",
+          "namelist.output": "4d3cd9af7bcd1c9b07e91476fd299df6c52f629c288c7b09040b963563fcf86f",
+          "namelist.wps": "51caf8172902b41d35921a6800d5854e6e07fb6c53c4996bd80f021adb4720d4",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "c2029960657794c2d5c7c7d561f0d0f26412fb1b3792ae223082e0c00831e66d",
+          "real.out.log": "2170ed6370fbf8e39d42f9e8a37e75e5b65732aef2b58ea56de8ae8df94cbb6f",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "f5583d7b51ac150d46260a12f52502d015716d410df72c0097a79e242b77c1cc",
+          "wrf.out.log": "98064e3a9f33d0d33ad387ae0ff79953d64e58f26c0b373058af522c07a89472",
+          "wrfbdy_d01": "dad8c9fcd00c8c674729ad4d3a6a50365671aa06a692c52dc5a9a3a260489330",
+          "wrfinput_d01": "1319d7607935c3497ec461062cedb4bd3452c331dbdfe19c7560890bcac4951c",
+          "wrflowinp_d01": "aca3d7a6dc2c92cf27e57946231f37ca2b990261d344e4d6712ba6f0910ec33a",
+          "wrfout_d01_2023-05-17_00:00:00": "708bfd55c08d83d80105cce9900ab0825ee5ad9917804f584ee4c7c6be2c9568"
+        }
+      },
+      "platform": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [],
+        "real_changes": [],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "TSK": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-05-17_00:00:00.nc": "0bfee73bbcd00c3667a2049135a18537d0e6d140565916ea6ec0ef3481921a7f",
+          "met_em.d01.2023-05-17_03:00:00.nc": "412c35f412085ab2b9ccd6ca00ef474a29a6948539e1d21e24d8658d00a3e034",
+          "namelist.input": "09b88d3a3af990cc789747c90dcbc402539d8e88450f9ec90108cca416907805",
+          "namelist.output": "4d3cd9af7bcd1c9b07e91476fd299df6c52f629c288c7b09040b963563fcf86f",
+          "namelist.wps": "51caf8172902b41d35921a6800d5854e6e07fb6c53c4996bd80f021adb4720d4",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "c2029960657794c2d5c7c7d561f0d0f26412fb1b3792ae223082e0c00831e66d",
+          "real.out.log": "2170ed6370fbf8e39d42f9e8a37e75e5b65732aef2b58ea56de8ae8df94cbb6f",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "fd34a8a005302f40b9ba03c8b033cbbb46358864942374d4e6a37a20f0be948a",
+          "wrf.out.log": "6ee879f97e3d57d126ea266adc0dd245e49d84e969cd388d28f98d73baee196a",
+          "wrfbdy_d01": "dad8c9fcd00c8c674729ad4d3a6a50365671aa06a692c52dc5a9a3a260489330",
+          "wrfinput_d01": "c1021ad3c039a53d67a86858cd5948898079c6f891899d1d7c8595ef3f9a3300",
+          "wrflowinp_d01": "1e3ec66b4dd1c4847a39a149dc63d693af31dc60e0a6f5890c016bcf57de5a74",
+          "wrfout_d01_2023-05-17_00:00:00": "ca6b999e9bd221f7e4ba7edf7075bdbd190b9f2110ceafe1c682f535ec8c1c44"
+        }
+      },
+      "trial": {
+        "effective": {
+          "SST_UPDATE": 1,
+          "SST_SKIN": 0
+        },
+        "wrfbdy_changes": [],
+        "wrflowinp_changes": [
+          "SST"
+        ],
+        "real_changes": [
+          "SST",
+          "TMN",
+          "TSK",
+          "TSLB"
+        ],
+        "wrflowinp_residual_K": [
+          0.0,
+          0.0
+        ],
+        "vs_single": {
+          "real": {
+            "SST": {
+              "nonzero": 2233,
+              "max_abs": 1.45916748046875
+            },
+            "TSK": {
+              "nonzero": 2233,
+              "max_abs": 1.45916748046875
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "start": {
+            "SST": {
+              "nonzero": 2233,
+              "max_abs": 1.45916748046875
+            },
+            "TSK": {
+              "nonzero": 2233,
+              "max_abs": 1.45916748046875
+            },
+            "T2": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "U10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            },
+            "V10": {
+              "nonzero": 0,
+              "max_abs": 0.0
+            }
+          },
+          "end": {
+            "SST": {
+              "nonzero": 2233,
+              "max_abs": 1.45916748046875
+            },
+            "TSK": {
+              "nonzero": 3523,
+              "max_abs": 1.45916748046875
+            },
+            "T2": {
+              "nonzero": 3530,
+              "max_abs": 0.8544921875
+            },
+            "U10": {
+              "nonzero": 3597,
+              "max_abs": 1.217179775238037
+            },
+            "V10": {
+              "nonzero": 3593,
+              "max_abs": 1.1724023818969727
+            }
+          }
+        },
+        "real_wrf_exits": [
+          "real.exe 0",
+          "wrf.exe 0"
+        ],
+        "sst_transfer_max_K": {
+          "real": 0.0,
+          "start": 0.0,
+          "end": 0.0
+        },
+        "sha256": {
+          "exits.txt": "91c2a014bb03ac6aa9a60719fb17cbfc7105eeb6ae48e61e1a96b83304f982b4",
+          "met_em.d01.2023-05-17_00:00:00.nc": "ea96e6ddf5f0733ad5ec1ccfc7f047e130ca21ecfefc93bec2b3529b77dcea30",
+          "met_em.d01.2023-05-17_03:00:00.nc": "c3ce68697e87b381d7cddb24e1932f62d807ad7098aa8de838563a32be96371c",
+          "namelist.input": "09b88d3a3af990cc789747c90dcbc402539d8e88450f9ec90108cca416907805",
+          "namelist.output": "4d3cd9af7bcd1c9b07e91476fd299df6c52f629c288c7b09040b963563fcf86f",
+          "namelist.wps": "51caf8172902b41d35921a6800d5854e6e07fb6c53c4996bd80f021adb4720d4",
+          "real.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "real.error.log": "c2029960657794c2d5c7c7d561f0d0f26412fb1b3792ae223082e0c00831e66d",
+          "real.out.log": "2170ed6370fbf8e39d42f9e8a37e75e5b65732aef2b58ea56de8ae8df94cbb6f",
+          "wrf.console": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "wrf.error.log": "f9784e1367ce4aca8e8c915f6daabb82a47655548fcbb952be7eb8b1accbfef9",
+          "wrf.out.log": "6aec3d500f73f032c1d2e1413e975ddcf239ff71c3bf14d7a03cebf1871b9f8d",
+          "wrfbdy_d01": "dad8c9fcd00c8c674729ad4d3a6a50365671aa06a692c52dc5a9a3a260489330",
+          "wrfinput_d01": "4914ff6b868181c8053289313938a8065fcfd52c71bec2a77ea409abe8764fbc",
+          "wrflowinp_d01": "3ddf170c74166e0f22d5233390af6ad8a77971e92d6e247deed30e7aa1736d0b",
+          "wrfout_d01_2023-05-17_00:00:00": "c3044f7c29355f15e235274e7942cacd5873a4f4b3ff8dec73dafe0884c2f0dc"
+        }
+      }
+    }
+  }
+}

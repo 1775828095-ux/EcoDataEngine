@@ -1,0 +1,9 @@
+method,attempts,REJECTED,eligible,no_discovery_gain,no_repeatable_direction
+bias.prior_series_affine,433,0,185,22,226
+bias.prior_series_affine + constraint.series_nonnegative,433,0,185,22,226
+bias.prior_series_monthly_ratio,433,433,0,0,0
+bias.prior_series_ratio,433,0,183,27,223
+bias.xsdba_dqm,433,100,144,20,169
+bias.xsdba_eqm,433,84,149,21,179
+bias.xsdba_qdm,433,91,149,23,170
+bias.xsdba_scaling,433,117,138,17,161

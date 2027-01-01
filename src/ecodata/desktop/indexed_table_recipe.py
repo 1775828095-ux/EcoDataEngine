@@ -422,7 +422,7 @@ def review(scan, task, steps, *, independent=False):
             failure = next((reason for reason in failures if reason not in recipe_trials.UNSCORED), None)
             return group, scores, failure or (failures[0] if failures else None)
 
-        result=recipe_trials.audit(len(groups), f"withheld_{primary.category}", trial, scope=scope)
+        result=recipe_trials.audit(len(groups), f"withheld_{primary.category}", trial, scope=scope, paired=True)
         if task.get('trial_graph') is not None and result.get('sampled_scores'):
             result['graph_execution']=True
         return result
@@ -507,4 +507,4 @@ def run_search(scan, task_id, task, folder, progress, *, regime_key=None):
                       dict(excluded_recommendation_groups=[] if reused_development else sorted(held),
                            recommendation_groups_reused_for_development=reused_development, paired_records=len(frame),
                            reference="primary-series proxy, not independent measurement truth"),
-                      source_indices=[index for index, _ in task["fields"]], **({"regime_key":regime_key} if regime_key else {}))
+                      source_indices=[index for index, _ in task["fields"]], **({"regime_key":regime_key} if regime_key is not None else {}))

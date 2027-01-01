@@ -1,0 +1,45 @@
+{
+  "weather_source": "GHCN_precipitation_2007_2024.parquet",
+  "sha256": "97aee17e2d0008bc93f3b36a959c3f5298db8430fda2032cefe3782e164b1bce",
+  "date": "reporter local 07:00",
+  "cohort": "8aecebab38ec3e6f53e45f952baeaac4c8795a19b94569176eb5467020c32f9a",
+  "screening": "Previous distances, counts, QC, frozen algorithm gates. No reference in application data. Daily precipitation census when full confirmation work already budgeted. Balance development and validation dates before scoring using only training-derived observable rain features and availability.",
+  "blind_2014": {
+    "training": 2010,
+    "development": [
+      2011,
+      2012
+    ],
+    "confirmation": 2013,
+    "application": 2014,
+    "arms": [
+      "single",
+      "fixed",
+      "uniform",
+      "candidate",
+      "delivered"
+    ],
+    "downstream": "Only on verified project periods"
+  },
+  "replay_2019": {
+    "training": 2015,
+    "development": [
+      2016,
+      2017
+    ],
+    "confirmation": 2018,
+    "application": 2019,
+    "note": "Previously reported replay only"
+  },
+  "transfer_2020": {
+    "training": 2015,
+    "development": [
+      2016,
+      2017
+    ],
+    "confirmation": 2018,
+    "application": 2020,
+    "downstream": "Not permitted, deposition absent. Frozen 2019 mapping, fixed stations. No retraining."
+  },
+  "outcome_usage": "Application precipitation and discharge never used for fitting, choosing stations, choosing methods, or tuning weights."
+}

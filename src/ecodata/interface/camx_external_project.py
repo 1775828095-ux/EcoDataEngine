@@ -54,11 +54,20 @@ def inspect(control_path):
     chemistry=next(i for i in inputs if i['key']=='Chemistry_Parameters')
     header=Path(chemistry['path']).open(encoding='ascii').readline().strip()
     if not re.fullmatch(r'CAMx Version\s*\|VERSION7\.4',header):raise ValueError('化学参数不是当前VERSION7.4，不改版本头强接引擎')
-    return dict(control=str(path),control_sha256=runner.sha(path),inputs=inputs,inactive_references=ignored,completeness=completeness,
+    from ecodata.interface.camx_initial_contract import inspect_ozone
+    initial = next(i['path'] for i in inputs if i['key'] == 'Initial_Conditions')
+    ozone = inspect_ozone(initial, stamp('Start_Date_Hour'), values.get('Time_Zone'))
+    return dict(initial_ozone=ozone,control=str(path),control_sha256=runner.sha(path),inputs=inputs,inactive_references=ignored,completeness=completeness,
                 minutes=minutes,grids=int(values['Number_of_Grids']),start=stamp('Start_Date_Hour').isoformat(),end=stamp('End_Date_Hour').isoformat(),
                 original_assignments=rows,scientific_settings_preserved=True,native_executed=False,
                 duplicate_output_species_indexes=[k for k,v in rows if sum(k==a for a,b in rows)>1],
                 scope='Pinned CAMx7.40 local resolved namelist, copied dependencies; version/physics compatibility ultimately requires native acceptance')
+
+
+def require_verified_ozone(report):
+    check = report['initial_ozone']
+    if not check['allow_ozone_change']:
+        raise ValueError('CAMx INITIAL O3 replacement blocked. ' + ' / '.join(check['issues']))
 
 
 def start(control_path,converted_zip=None,target_key=None,member_name=None):
@@ -72,6 +81,8 @@ def start(control_path,converted_zip=None,target_key=None,member_name=None):
         if target_key.startswith('Emiss_Grid('):
             report['replacement']=emission_subset(converted_zip,Path(target['path']),report)
         else:report['replacement']=compatible_netcdf(member(converted_zip,member_name),Path(target['path']))
+        if target_key == 'Initial_Conditions' and 'O3' in report['replacement']['changed_fields']:
+            require_verified_ozone(report)
     if not runner.LOCK.acquire(blocking=False):raise ValueError('已有CAMx任务运行中')
     ident=uuid.uuid4().hex
     try:
@@ -245,6 +256,8 @@ def render(converted_zip=None,mode=None):
     if report:
         from ecodata.interface.engineering_completeness import render as render_completeness
         ready=render_completeness(report['completeness'],'camx')
+        if report.get('initial_ozone', {}).get('issues'):
+            st.warning('原始工程可继续核验。臭氧初始场暂不可替换。' + ' / '.join(report['initial_ozone']['issues']))
         with st.expander('实际依赖、原设置及重复输出索引'):st.json(report)
         st.download_button('下载CAMx工程依赖检查报告',json.dumps(report,ensure_ascii=False,indent=2).encode('utf8'),'CAMx_import_report.json',key='camx_external_report_download')
         if converted_zip is not None:

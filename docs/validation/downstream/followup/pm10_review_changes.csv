@@ -1,0 +1,5 @@
+year,mode,arm,site,frozen,verdict,previous_verdict
+2022,auto,balanced,7,bias.prior_series_ratio,GROUP_AUDIT_FAILED,PRUNED_TO_GLOBAL
+2022,auto,combined,7,bias.prior_series_ratio,GROUP_AUDIT_FAILED,PRUNED_TO_GLOBAL
+2022,tree,combined,7,bias.prior_series_ratio,GROUP_AUDIT_FAILED,PRUNED_TO_GLOBAL
+2024,auto,combined,10,idw,GROUP_AUDIT_FAILED,PRUNED_TO_GLOBAL

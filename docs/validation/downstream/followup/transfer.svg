@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="534" viewBox="0 0 1260 534">
+<title>同一处理方法在不同站点和年份的误差变化方向</title>
+<rect width="1260" height="534" fill="white"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<text x="34" y="44" text-anchor="start" font-size="26" fill="#23415b" font-weight="700">换一组站点或年份，误差变化方向是否一致？</text>
+<text x="34" y="77" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">每格为案例数。行看第一组，列看第二组。改善、持平和退化均按相对单源的 RMSE 判断。</text>
+<text x="34" y="132" text-anchor="start" font-size="20" fill="#23415b" font-weight="700">WRF  ·  2 米气温</text>
+<text x="34" y="169" text-anchor="start" font-size="15" fill="#23415b" font-weight="400">原站 ↓</text>
+<text x="146" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">新站 改善</text>
+<text x="34" y="217" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">改善</text>
+<text x="244" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">新站 持平</text>
+<text x="34" y="287" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">持平</text>
+<text x="342" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">新站 退化</text>
+<text x="34" y="357" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">退化</text>
+<rect x="99" y="181" width="94" height="66" rx="4" fill="#086655"/>
+<text x="146" y="223" text-anchor="middle" font-size="24" fill="#ffffff" font-weight="700">7</text>
+<rect x="197" y="181" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="244" y="223" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="295" y="181" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="342" y="223" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">3</text>
+<rect x="99" y="251" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="146" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="197" y="251" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="244" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="295" y="251" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="342" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="99" y="321" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="146" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">7</text>
+<rect x="197" y="321" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="244" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="295" y="321" width="94" height="66" rx="4" fill="#8b3e30"/>
+<text x="342" y="363" text-anchor="middle" font-size="24" fill="#ffffff" font-weight="700">10</text>
+<text x="34" y="426" text-anchor="start" font-size="18" fill="#086655" font-weight="700">两组都改善  7 / 27</text>
+<text x="444" y="132" text-anchor="start" font-size="20" fill="#23415b" font-weight="700">WRF  ·  10 米风速</text>
+<text x="444" y="169" text-anchor="start" font-size="15" fill="#23415b" font-weight="400">原站 ↓</text>
+<text x="556" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">新站 改善</text>
+<text x="444" y="217" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">改善</text>
+<text x="654" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">新站 持平</text>
+<text x="444" y="287" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">持平</text>
+<text x="752" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">新站 退化</text>
+<text x="444" y="357" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">退化</text>
+<rect x="509" y="181" width="94" height="66" rx="4" fill="#086655"/>
+<text x="556" y="223" text-anchor="middle" font-size="24" fill="#ffffff" font-weight="700">6</text>
+<rect x="607" y="181" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="654" y="223" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">2</text>
+<rect x="705" y="181" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="752" y="223" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">6</text>
+<rect x="509" y="251" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="556" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="607" y="251" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="654" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="705" y="251" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="752" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="509" y="321" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="556" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">5</text>
+<rect x="607" y="321" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="654" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="705" y="321" width="94" height="66" rx="4" fill="#8b3e30"/>
+<text x="752" y="363" text-anchor="middle" font-size="24" fill="#ffffff" font-weight="700">8</text>
+<text x="444" y="426" text-anchor="start" font-size="18" fill="#086655" font-weight="700">两组都改善  6 / 27</text>
+<text x="854" y="132" text-anchor="start" font-size="20" fill="#23415b" font-weight="700">SWAT+  ·  出口流量</text>
+<text x="854" y="169" text-anchor="start" font-size="15" fill="#23415b" font-weight="400">2014 ↓</text>
+<text x="966" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">2019 改善</text>
+<text x="854" y="217" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">改善</text>
+<text x="1064" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">2019 持平</text>
+<text x="854" y="287" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">持平</text>
+<text x="1162" y="169" text-anchor="middle" font-size="15" fill="#23415b" font-weight="400">2019 退化</text>
+<text x="854" y="357" text-anchor="start" font-size="16" fill="#23415b" font-weight="400">退化</text>
+<rect x="919" y="181" width="94" height="66" rx="4" fill="#086655"/>
+<text x="966" y="223" text-anchor="middle" font-size="24" fill="#ffffff" font-weight="700">5</text>
+<rect x="1017" y="181" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="1064" y="223" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">3</text>
+<rect x="1115" y="181" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="1162" y="223" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<rect x="919" y="251" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="966" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">4</text>
+<rect x="1017" y="251" width="94" height="66" rx="4" fill="#c0d5df"/>
+<text x="1064" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">9</text>
+<rect x="1115" y="251" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="1162" y="293" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">1</text>
+<rect x="919" y="321" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="966" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">2</text>
+<rect x="1017" y="321" width="94" height="66" rx="4" fill="#e1eaf0"/>
+<text x="1064" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">2</text>
+<rect x="1115" y="321" width="94" height="66" rx="4" fill="#eef3f6"/>
+<text x="1162" y="363" text-anchor="middle" font-size="24" fill="#264562" font-weight="700">0</text>
+<text x="854" y="426" text-anchor="start" font-size="18" fill="#086655" font-weight="700">两组都改善  5 / 26</text>
+<path d="M34 452 H1226" stroke="#c0d5df"/>
+<text x="34" y="483" text-anchor="start" font-size="15" fill="#23415b" font-weight="400">WRF 比较相同 27 个天气过程在两批站点的试用海温效果。默认方案保留单源。3 个历史诊断过程未计入。</text>
+<text x="34" y="511" text-anchor="start" font-size="15" fill="#23415b" font-weight="400">SWAT+ 比较两个年份都有合格实测的 26 个流域，按实际交付计分。两个年份分别选型，不能视为同一套参数的迁移。</text>
+</g></svg>

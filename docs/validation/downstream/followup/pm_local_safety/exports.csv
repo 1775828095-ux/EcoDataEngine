@@ -1,0 +1,8 @@
+aqs,artifact,checked_rows,replayed_rows,future_dates,changed,idw_impact,steps
+230010011,regime_trial.nc,288,348,60,6,6,
+410390059,regime_product.nc,281,341,60,47,9,station.bias.holdout|pm25.robust|spatial.idw|bias.prior_series_ratio|pm25.robust/supported_ratio|spatial.blend|pm25.quiet_limit
+480131090,regime_product.nc,249,309,60,45,45,spatial.idw|pm25.robust|bias.prior_series_ratio|pm25.agreement
+060131004,regime_product.nc,239,299,60,33,0,bias.prior_series_ratio|pm25.robust
+500070014,regime_product.nc,302,362,60,44,42,bias.prior_series_ratio|pm25.robust|spatial.idw|pm25.quiet_limit
+261470005,regime_product.nc,290,350,60,60,60,spatial.idw|pm25.robust|pm25.quiet_limit
+060670006,regime_product.nc,239,299,60,35,8,bias.prior_series_ratio|pm25.robust|spatial.idw|pm25.quiet_limit

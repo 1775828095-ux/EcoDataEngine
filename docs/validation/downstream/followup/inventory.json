@@ -1,0 +1,432 @@
+{
+  "source": "point.camx.othpt.POA_OP.20160611.nc",
+  "sha256": "7cd3913bcdf849b7cc1ba7280cb086816d02cf408a4504422649233903d51afa",
+  "source_bytes": 1968661572,
+  "total_values": 454958784,
+  "fields": [
+    {
+      "field": "NO",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "d3d3bc40123a98bb7f46771e669de88b2d2dfdd3d2cd92685fdbed747fc0bb75",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "NO2",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "e6736eeff17bde978a7de1edaf7757ecafb0bd29c636b884415904a3d30b5a1e",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "OLE",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "3e7d642782abe294c13aca38a2b0d0dfa24af82f8f082ee371db5bda4e81b132",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PAR",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "ec57005cd3a571acf6ec69a28de0e61ec208edda28d177582623ab6402aaae57",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "TOL",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "1809eee5103e0610a9105beadf998d941dc58ea0837e57687e9beeee4f09d4c7",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "XYL",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "d2810dd9e5eba00092d35ed9c51a32fd655279f2c183bbb4f5f876abaa4230a1",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "FORM",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "9fd177ad38e8ea406b6e4363be51da5aa0cf8ccbabb9cd13400774a7fd164628",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ALD2",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "dab02580d33b08024ffdb4a02abbe12439e47dcd9be1eaa2b220a2916ac35f29",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ETH",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "26258c055a7b96491a9cbc124eb754dd10904141d5f98ebd48e47d071a2ea387",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "CO",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "6217de3401152b36bc04f34a4c226c9a12cd83d57c830e5bbedfd84fb9cdd73c",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "HONO",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "4ce95e8a65cec7ca7658e8c10da1feabbc740d8e8ea23bd82adb631a20ccda0d",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ISOP",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "c82b03b15db11b1f52dcced35d78c0a4b07ab5ec969499b6909e18583c0589e5",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "MEOH",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "016a9d4ef4ab29b91b49df69b28d18d61fe4211f639cf352d0d9b9be70328c78",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ETOH",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "a42c1605789b6081ee03153d5ab849bee48c74997d0784d5353ac5b2f2c26e05",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "SO2",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "b84b36bd71999eb59f74d2a45c158c0314cd4914c769e846ab7f33dc13b0e982",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "SULF",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "522dd4d4612582c9b35f84c6491875b610ae429137fd8c08da1e7fcb2167ff51",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ALDX",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "c93dba52faa8bf8a6fb2aa96d5fca811405a908772732032f0601400d08118f8",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ETHA",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "9dc2625694356ced4579b42c501d39de48d15591bcea206a4f148eb9184826e6",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "IOLE",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "d9f6f1c889bc344725fba02f76cf5a0e77057087be80b62ab8c9f33db57320c9",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "TERP",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "1a5320d96471fbeeb09a2a4b4a2d73a5d7323eac165576ba1a652cee6c715397",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "NH3",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "50c8c4b9f4769f45ef9e2d4139ff35f28607cb9de9c0b5e4608cd996e6d89d7d",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "CH4",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "40c9c18b8b0498f86bdabeafebeeec19faa3c3b9caf49052aef294fad3df4149",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "TOLA",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "1809eee5103e0610a9105beadf998d941dc58ea0837e57687e9beeee4f09d4c7",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ISP",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "c82b03b15db11b1f52dcced35d78c0a4b07ab5ec969499b6909e18583c0589e5",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "TRP",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "1a5320d96471fbeeb09a2a4b4a2d73a5d7323eac165576ba1a652cee6c715397",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PSO4",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "e9dad906dd3cf6eb8b20b80ca395b6f2ee96b61456388ae3c8c3fa3af937602a",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PNO3",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "6b9e648c5e77ec396789dc2389bd57caec6e52a0e5374bdff2afcd118c68d25f",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "POA_OP",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "7e72169d8120e984558f28929e5900879dafa1b25925c0e420f7acce9aa68afd",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PEC",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "bfbe5caa06ede3b7e13f0839e1b16782d1833e69c52bdf1ae3e42c849d88c1e8",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PFE",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "fd8fc873a1908e8eada3f8131a6b0446cc467e23713de66372fe2f7781946e98",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PMN",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "4c10c10fb33c877934a5c6880eec5d0284634bfac009a277f56b2123610c7d4c",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PK",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "0e6bb53658c40ec11f3b2a31d95ec701aa64b1fa2a32c9291b53975a51f3c2a0",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PCA",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "db94da3f8584a6cc54f11c9036085f4b660df3ca7eaf31132d082adb51395c9c",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PMG",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "4b9b63c882810bdf96f90c7d4684392a9842874242b017d5f973f18a7fdd0394",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PAL",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "519073ab958f2b79602d89c93153cdb7df3820c59d906c8ca434a2d412005bbf",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PSI",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "7828f542ef99473f9d3b4fb6dd3c3076f330bde178adeee28bdf6b49a9acc878",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PTI",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "91a99e07912cc830b8305982259ef415592a70c3412c46dfee5ec2cae8e2e0bc",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "FPRM",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "51c4c1b0b71ed27fda0f3717fe6e3c4889198fb99b760905a68d82d027681a68",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "CPRM",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "bf10d4671631751fd5a60b400eba7f5346d9f167101d4d1bbc524a8b7a733a01",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PRPA",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "1dec8e787984e9278855d152ce62bb2870f11e6c75b38af0dadc59a0a0fcdb48",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "BENZ",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "819c6a2911d1a41a5ab54abf51573f1a7577f06ee856faa245f2a64cce8633a7",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ETHY",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "5c8a2ce54caccad3dadb8e2dc2f4bff9d13a2d269a50a3880b9acf4a8d072a7e",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ACET",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "268db69e75c1bf511af9158e6df5116412403bb9cc682fe6c375eabf5ce212a7",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "KET",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "9b38290bae045ea118b0e3e3c2dfd5b1a82b61aa2f789548945ee6034b19b3a7",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "ECH4",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "40c9c18b8b0498f86bdabeafebeeec19faa3c3b9caf49052aef294fad3df4149",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "UNR",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "80c22c7fe3a54f1ce92832fabaa040729df54ba69885014c33da48745efba50a",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "NVOL",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "a0b946eb872da12e393dc07cebe1044c699717d2a372a21ecb581999db40d6bc",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PNH4",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "8c83e5143a9dbf65d77c67aca82f7fb33a72636636977a7619bf9ac3b8abd2db",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PCL",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "56bb46eb64d65bca1161c36fe2b3d594a558e9300c4606cf18c30511d131a5a1",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "PH2O",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "4476a1dfac5a68ce5ed6cb16da78565fa503725470faa90c8bceee7b0b938a0e",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "NA",
+      "unit": "g hr-1",
+      "negatives": 0,
+      "sha256_numeric": "2db195478108bdec9a36b402743007d644fe098edf215446cdfafb53b3a44ab6",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "BNZA",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "819c6a2911d1a41a5ab54abf51573f1a7577f06ee856faa245f2a64cce8633a7",
+      "blocks": 6,
+      "values_read_back": 8584128
+    },
+    {
+      "field": "IVOA",
+      "unit": "mol hr-1",
+      "negatives": 0,
+      "sha256_numeric": "f516f7dc23203a49d994cd4ff57509353e19dcc82d0e7e328dd6e62fca00e0dc",
+      "blocks": 6,
+      "values_read_back": 8584128
+    }
+  ]
+}

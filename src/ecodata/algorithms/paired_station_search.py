@@ -122,6 +122,11 @@ def paired_training_datasets(field, train, variable):
     training_end = str(pd.Timestamp(train.grid_time.max()))
     ref = field(train, 'observed')
     hist = field(train, 'background')
+    # These are two columns from the matched training records. Bind the
+    # observation column separately, without claiming external independence.
+    digest = hashlib.sha256(train[['station','grid_time','observed']].to_csv(index=False).encode()).hexdigest()
+    ref.attrs.update(source_id='paired-observed:'+digest, source_role='station_observations',
+                     ecodata_resource_for=hist.attrs['source_id'])
     for ds in (ref, hist):
         ds.attrs['split'] = 'train'
         ds.attrs['training_end'] = training_end
@@ -214,6 +219,7 @@ def paired_bindings(frame,train,variable,unit,*,temporal_semantics='instantaneou
         if unlocated_series:
             ds.attrs.pop('crs',None)
             ds.attrs['support_evidence']='Explicit unlocated series; no geographical coordinates inferred'
+        ds.attrs.update(paired_station_id=str(frame.station.iloc[0]), time_basis='paired_grid_time')
         ds[variable].attrs=attrs.copy()
         if temporal_semantics!='instantaneous':
             ds['time_bounds']=(('time','bounds'),np.column_stack([part.interval_start.to_numpy(dtype='datetime64[ns]'),part.interval_end.to_numpy(dtype='datetime64[ns]')]))
@@ -350,12 +356,34 @@ def partition_context(fit, query, variable, unit, *, nonnegative=None,
             _paired_time_support(frame, temporal_semantics)
         except (ValueError, TypeError) as exc:
             raise ValueError(f'{stage}: {exc}') from exc
-    located={'latitude','longitude'}<=set(query.columns)
+    def normalized(frame):
+        aliases = {}
+        for short, full in [('lat','latitude'), ('lon','longitude')]:
+            if short in frame:
+                if full in frame and not np.array_equal(frame[full], frame[short]):
+                    raise ValueError('Paired station has conflicting coordinate aliases')
+                aliases[full] = frame[short]
+        if 'unit' in frame and not frame.unit.eq(unit).fillna(False).all():
+            raise ValueError('Paired station units conflict with the requested calibration')
+        return frame.assign(**aliases) if aliases else frame
+    fit, query = normalized(fit), normalized(query)
+    if 'split' in fit and not fit['split'].astype(str).str.strip().str.lower().eq('train').all():
+        raise ValueError('Paired station calibration cannot consume protected or unverified training rows')
+    if (fit.station.isna().any() or query.station.isna().any() or fit.station.nunique()!=1
+            or query.station.nunique()!=1 or fit.station.iloc[0]!=query.station.iloc[0]):
+        raise ValueError('Paired station training and application must identify the same station')
+    axes={'latitude','longitude'}
+    located=axes<=set(query.columns)
+    if any(axes & set(frame.columns) for frame in (fit,query)) and not (located and axes<=set(fit.columns)):
+        raise ValueError('Paired station coordinates are incomplete in training or application')
     binding_columns=['station','grid_time','background']+(['latitude','longitude'] if located else [])
     if temporal_semantics!='instantaneous':
         binding_columns+=['interval_start','interval_end']
     identity=pd.concat([fit[binding_columns],query[binding_columns]],ignore_index=True)
     _paired_time_support(identity, temporal_semantics)
+    if located and not (identity.latitude.between(-90,90).fillna(False).all()
+                        and identity.longitude.between(-180,180).fillna(False).all()):
+        raise ValueError('Paired station coordinates must be finite geographic positions')
     if located and any(identity[axis].nunique(dropna=False)!=1 for axis in ['latitude','longitude']):
         raise ValueError('A moving station requires a trajectory contract')
     field,state,source_id=paired_bindings(identity,fit,variable,unit,temporal_semantics=temporal_semantics,unlocated_series=not located)

@@ -1,0 +1,354 @@
+{
+  "status": "PREFLIGHT_ONLY",
+  "plan_sha256": "217e4cd3128b9a9a81e80e39d963594332595ccc6735f2596c13df716c08c669",
+  "new_runs": 0,
+  "overlap_differences": {
+    "Met3D_Grid(1)": {
+      "cloudwater": {
+        "changed": 38368,
+        "masked": 0,
+        "max_abs": 6.643198013305664,
+        "units": "g m-3"
+      },
+      "rainwater": {
+        "changed": 13585,
+        "masked": 0,
+        "max_abs": 0.6037862300872803,
+        "units": "g m-3"
+      },
+      "snowater": {
+        "changed": 1121,
+        "masked": 0,
+        "max_abs": 0.5442883968353271,
+        "units": "g m-3"
+      },
+      "grplwater": {
+        "changed": 2704,
+        "masked": 0,
+        "max_abs": 0.6037861704826355,
+        "units": "g m-3"
+      },
+      "cloudod": {
+        "changed": 38368,
+        "masked": 0,
+        "max_abs": 275.6347961425781,
+        "units": "unitless"
+      }
+    },
+    "Met2D_Grid(1)": {
+      "snowage": {
+        "changed": 69,
+        "masked": 0,
+        "max_abs": 24.0,
+        "units": "hr"
+      },
+      "swsfc": {
+        "changed": 503,
+        "masked": 0,
+        "max_abs": 507.90187072753906,
+        "units": "W m-2"
+      },
+      "preciprate": {
+        "changed": 868,
+        "masked": 0,
+        "max_abs": 9.811188697814941,
+        "units": "mm hr-1"
+      },
+      "tcloudod": {
+        "changed": 10163,
+        "masked": 0,
+        "max_abs": 417.6846923828125,
+        "units": "unitless"
+      },
+      "cloudtop": {
+        "changed": 850,
+        "masked": 0,
+        "max_abs": 14.127950668334961,
+        "units": "km"
+      },
+      "cape": {
+        "changed": 730,
+        "masked": 0,
+        "max_abs": 877.9536743164062,
+        "units": "J kg-1"
+      },
+      "cloudfrac": {
+        "changed": 10176,
+        "masked": 0,
+        "max_abs": 1.0,
+        "units": "unitless"
+      }
+    },
+    "Vdiff_Grid(1)": {}
+  },
+  "drivers": {
+    "Chemistry_Parameters": {
+      "2016162": {
+        "name": "CAMx7.40.chemparam.CB6r5_CF3_COMPLX",
+        "sha256": "281afaab09021fd6c500844254ed683c131e6305c5b0b54a9aec54dceb219f36"
+      },
+      "2016163": {
+        "name": "CAMx7.40.chemparam.CB6r5_CF3_COMPLX",
+        "sha256": "281afaab09021fd6c500844254ed683c131e6305c5b0b54a9aec54dceb219f36"
+      }
+    },
+    "Photolysis_Rates": {
+      "2016162": {
+        "name": "tuv.do_CB6r5.20160610",
+        "sha256": "2998873680a07959ecacc5ebf6e84349db88c488152b508ab883e68f862019ac"
+      },
+      "2016163": {
+        "name": "tuv.do_CB6r5.20160611",
+        "sha256": "41846191bae0fa46251c42001236a177c76c703abda6844545f63a350197e1fa"
+      }
+    },
+    "Ozone_Column": {
+      "2016162": {
+        "name": "o3map.201606.txt",
+        "sha256": "bfca6fc0c7476039f41ddb4f5c728068ec991e60dd7d806aa15c2e5fb80d0ebb"
+      },
+      "2016163": {
+        "name": "o3map.201606.txt",
+        "sha256": "bfca6fc0c7476039f41ddb4f5c728068ec991e60dd7d806aa15c2e5fb80d0ebb"
+      }
+    },
+    "Boundary_Conditions": {
+      "2016162": {
+        "name": "bc.36km.20160610.nc",
+        "sha256": "b7f8d7bfcfbb8cdaf15d44adef08970036632ac2b197fd071220fa06dd204219",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 4
+      },
+      "2016163": {
+        "name": "bc.36km.20160611.nc",
+        "sha256": "1782b5584df21892ced4e594228caacecf5564e53730182b3bf4b4a0e84f629f",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 4
+      }
+    },
+    "Point_Sources(1)": {
+      "2016162": {
+        "name": "point.camx.othpt.POA_OP.20160610.nc",
+        "sha256": "0471626a0d9b9f55c8f8435fac03ccdd9879845e49286fac10ef293f5cea21a5",
+        "first_day": 2016159,
+        "offset_days": -3,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "point.camx.othpt.POA_OP.20160611.nc",
+        "sha256": "7cd3913bcdf849b7cc1ba7280cb086816d02cf408a4504422649233903d51afa",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    },
+    "Point_Sources(2)": {
+      "2016162": {
+        "name": "point.camx.ptnonipm.POA_AV.20160610.nc",
+        "sha256": "ab46c184a547dc961388967daa005f66e188198207c76c33d02a8d2a97cfbac5",
+        "first_day": 2016159,
+        "offset_days": -3,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "point.camx.ptnonipm.POA_AV.20160611.nc",
+        "sha256": "6b23908f1053510a18360ef8fc8ccea8a8821890e919948a8f991b1c68916800",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    },
+    "Point_Sources(3)": {
+      "2016162": {
+        "name": "point.camx.pt_oilgas.20160610.nc",
+        "sha256": "cf3cf2d2a92b3ef53a2d3818bc27d95a5bdac376764cc762cb9290179532c90a",
+        "first_day": 2016163,
+        "offset_days": 1,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "point.camx.pt_oilgas.20160611.nc",
+        "sha256": "9dd4d83f41c0a9705aaf57b9060424620fcfbafb428977ae77a15cdccfbb89b8",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    },
+    "Surface_Grid(1)": {
+      "2016162": {
+        "name": "camx.lu.36km.20160610.nc",
+        "sha256": "dd85113390b1ae9166a3fe5ccd40fe6930235d9ee16d0f1c944c4f6ac1dbb8b6",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 1
+      },
+      "2016163": {
+        "name": "camx.lu.36km.20160611.nc",
+        "sha256": "32cbf05f1d5ee953326e8c9c55de03d0d33792496f6404ec66e7722ed7aaa25c",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 1
+      }
+    },
+    "Met3D_Grid(1)": {
+      "2016162": {
+        "name": "camx.3d.36km.20160610.nc",
+        "sha256": "912fd507dbfe837ef5ec6d3bb2f2016190d9c087b7e0bae02196433395197044",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 25
+      },
+      "2016163": {
+        "name": "camx.3d.36km.20160611.nc",
+        "sha256": "d7e0cae49a308881e3fbc12dbf434ae158547cbc946906b25dcf31e062ddf7ba",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 25
+      }
+    },
+    "Met2D_Grid(1)": {
+      "2016162": {
+        "name": "camx.2d.36km.20160610.nc",
+        "sha256": "5f546b2dbb6f1ec49d60f97397b6f4e44b33c67e1314b3d4ba4fc5fffc5e4981",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 25
+      },
+      "2016163": {
+        "name": "camx.2d.36km.20160611.nc",
+        "sha256": "da8738c43ab99db2041fb68e0f64287510da934a8d020d1f89e556255a1f828e",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 25
+      }
+    },
+    "Vdiff_Grid(1)": {
+      "2016162": {
+        "name": "camx.kv.36km.20160610.YSU.nc",
+        "sha256": "0a5276201a83ff70e2282fa19df021bbd1a610ed4a30a1c7a3fa4c8b08a41288",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 25
+      },
+      "2016163": {
+        "name": "camx.kv.36km.20160611.YSU.nc",
+        "sha256": "465321c07ebb3b5c31d74419d80b90969496a42c29016e0c7fbfd6f482e5cd02",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 25
+      }
+    },
+    "Emiss_Grid(1,1)": {
+      "2016162": {
+        "name": "camx_area.area.POA_OP.20160610.36km.nc",
+        "sha256": "8f34fbc5763488035bdbadd5205567b0aa532c058d75186ee8964317eeaa5ca2",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "camx_area.area.POA_OP.20160611.36km.nc",
+        "sha256": "590a3a1007699ea2c3d0fdc16bba9a8194aebd9a89d7d59fa9f0443c10e7f550",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    },
+    "Emiss_Grid(1,2)": {
+      "2016162": {
+        "name": "camx_area.mobile.POA_IC.20160610.36km.nc",
+        "sha256": "3418576014c6fe6de37446dea0d1d160c15589ca0c36d034c30c60e0cdbb1cee",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "camx_area.mobile.POA_IC.20160611.36km.nc",
+        "sha256": "c34165c246d9933f2ef321b755b5a3c4e531213bc6f44102ddb62741476e5746",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    },
+    "Emiss_Grid(1,3)": {
+      "2016162": {
+        "name": "camx_area.pt.20160610.36km.nc",
+        "sha256": "965c882a6e5ae190e201ce4bf6fabb93fc02b3828a17ec863b130dc2f5a7c07b",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "camx_area.pt.20160611.36km.nc",
+        "sha256": "a5208e72ded231de490fa255b2e364fb63116ce329b89f4fd46c06cb191a4f2c",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    },
+    "Emiss_Grid(1,4)": {
+      "2016162": {
+        "name": "camx_area.natural.POA_BB.20160610.36km.nc",
+        "sha256": "7d9fa7d3ab7afbf512df9d45b795a486f93c43561be1d8e048e9d00e76d80c2c",
+        "first_day": 2016162,
+        "offset_days": 0,
+        "steps": 24
+      },
+      "2016163": {
+        "name": "camx_area.natural.POA_BB.20160611.36km.nc",
+        "sha256": "ceaa0c54fbb88965fd1492e183dfe25c61f8df5bac9a64d966d465ab3667f49b",
+        "first_day": 2016163,
+        "offset_days": 0,
+        "steps": 24
+      }
+    }
+  },
+  "restarts": {
+    "original": {
+      "restart_sha256": "95d8699480420d1a0c5824241154d70b058834cf5877042b414618387450146d",
+      "o3_mol": 294884235235.9033,
+      "final_native_mol": "2.9488E+11",
+      "verified_station_hours": 1782,
+      "duration_seconds": 1058.177629,
+      "min_free_ram_and_commit_mib": [
+        2426,
+        2101
+      ]
+    },
+    "fixed": {
+      "restart_sha256": "6e8a513f6a975e29fd8ee67eb785bb7ca42d1a2aa250957fd25987fb6ae19111",
+      "o3_mol": 294874358273.24335,
+      "final_native_mol": "2.9487E+11",
+      "verified_station_hours": 1782,
+      "duration_seconds": 1247.16519,
+      "min_free_ram_and_commit_mib": [
+        2909,
+        2070
+      ]
+    },
+    "full": {
+      "restart_sha256": "e3e651d73541ed01077c0a2749ade0a4ed6bcd414494e848898c7eedeeafde8f",
+      "o3_mol": 294864489879.1932,
+      "final_native_mol": "2.9486E+11",
+      "verified_station_hours": 1782,
+      "duration_seconds": 971.148455,
+      "min_free_ram_and_commit_mib": [
+        4135,
+        2826
+      ]
+    },
+    "trial": {
+      "restart_sha256": "9eed5fa018014e7325df472760e0b722ab121aa64c210f53e77de447d4aee4b3",
+      "o3_mol": 294869423443.75696,
+      "final_native_mol": "2.9487E+11",
+      "verified_station_hours": 1782,
+      "duration_seconds": 981.429252,
+      "min_free_ram_and_commit_mib": [
+        3885,
+        2159
+      ]
+    }
+  }
+}

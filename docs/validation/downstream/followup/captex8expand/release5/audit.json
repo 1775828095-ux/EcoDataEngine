@@ -1,0 +1,519 @@
+{
+  "release": 5,
+  "start_utc": "1983-10-26 03:00:00",
+  "end_utc": "1983-10-27 03:00:00",
+  "actual_release_utc": "1983-10-26 03:45:00",
+  "source_kg": 180,
+  "hour_factors": [
+    0.0,
+    0.0,
+    0.0,
+    0.25,
+    1.0,
+    1.0,
+    0.75,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "upper": [
+    "72734",
+    "72520",
+    "72528"
+  ],
+  "new_sources": {
+    "USM00072734-data.txt.zip": "d3e948caccf5664842fb8a2dae305f5b660a8d0ee5773e30ad5070b4f7b640a6",
+    "717300-99999-1983.gz": "8cafc7f5881383981500a6562fc36d443c9ea878af8bda141d3fa64a7e744776"
+  },
+  "sudbury_grid": {
+    "lat": 46.57849280649098,
+    "lon": -80.786930448412,
+    "distance_km": 4.39682102325671,
+    "row": 146,
+    "col": 82
+  },
+  "surface": [
+    "717300-99999",
+    "724210-93814",
+    "724280-14821",
+    "725200-94823",
+    "725280-14733"
+  ],
+  "met_hours": 47,
+  "hours": 24,
+  "surface_flags": [
+    {
+      "site": "717300-99999",
+      "utc": "198310251200",
+      "sky": 9999,
+      "precip": 0
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310252000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310252100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310252200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310252300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310260000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310260100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310260200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310260400",
+      "sky": 9,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310261100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310261200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310261300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "717300-99999",
+      "utc": "198310261400",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310250800",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310250900",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310251000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310251100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310251200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310251300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "724210-93814",
+      "utc": "198310270000",
+      "sky": 9,
+      "precip": 1
+    },
+    {
+      "site": "724280-14821",
+      "utc": "198310250900",
+      "sky": 10,
+      "precip": 9999
+    },
+    {
+      "site": "724280-14821",
+      "utc": "198310251600",
+      "sky": 10,
+      "precip": 9999
+    },
+    {
+      "site": "724280-14821",
+      "utc": "198310251700",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310251100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310251200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310251300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310251400",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310251500",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310252300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310260000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310262100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310262200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310262300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310270000",
+      "sky": 10,
+      "precip": 9999
+    },
+    {
+      "site": "725200-94823",
+      "utc": "198310270300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251400",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251500",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251600",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251700",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310251800",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310252000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310252100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310252200",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310252300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310260300",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310260400",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310262000",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310262100",
+      "sky": 8,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310270100",
+      "sky": 10,
+      "precip": 1
+    },
+    {
+      "site": "725280-14733",
+      "utc": "198310270300",
+      "sky": 10,
+      "precip": 1
+    }
+  ],
+  "sounding_utc": [
+    "1983-10-25 00:00:00",
+    "1983-10-25 12:00:00",
+    "1983-10-26 00:00:00",
+    "1983-10-26 12:00:00",
+    "1983-10-27 00:00:00",
+    "1983-10-27 12:00:00",
+    "1983-10-28 00:00:00"
+  ],
+  "radiosonde_levels": 303,
+  "observed_sha256": "ff222e191c7ff5438f245ccfae649984cdc8776645c90754bd1e096b0973c4f9",
+  "policy_sha256": "b83dd1073d6cebf8561bfe3debaa68dbbf6f0905363d8f3b3680b04d30f634f1",
+  "archive_sha256": {
+    "724210-93814-1983.gz": "30cdb15e6b9484250a61ddfa3f95ef05f11034229e89d3dae36fd6c7955b193c",
+    "724280-14821-1983.gz": "c435abbdc9da24862eb8a9298f6cfdf8b1b69dd792c4fc8981071269cb604c54",
+    "725200-94823-1983.gz": "31ced5f5f62f4f0003cc195c35740d5d7bc6623286a87bc814f9bd82cc68607b",
+    "725280-14733-1983.gz": "22dafbef646ad9592cda2c562347509109609de18efe21a742ec15493823e584",
+    "landuse_10m.tar.bz2": "07014bb76644374ee5f6d3eed0369299f450cb4acff34846f5707f68a45832e4",
+    "topo_10m.tar.bz2": "fe530be8dbfcd65acc02b59351d371c7d1e0220ac4fdf1e8448b24796a7dd8a7",
+    "USM00072520-data.txt.zip": "950374b18e1dbaa074d7fbc729efa69859c88fc718acd5366da836f91a96f7d1",
+    "USM00072528-data.txt.zip": "2ea8c9d4485426b40a6531901c5d47bd39c5f9585938adc52b33f065eb8506ff"
+  },
+  "awrf_sha256": {
+    "1983-10-26T03:00:00Z": "f75ec69a06d1ff6dabc607c4a49e3724e9d78a00be6503f80d035413a8d23c3d",
+    "1983-10-26T04:00:00Z": "f21515a057e571ced3a687a420ee48909f32f0abe60ed7c8959915542b9d2a7a",
+    "1983-10-26T05:00:00Z": "d5a7987940060c64f0c426037d6181f26ae93b133c002d471f9b9b0822d4ce57",
+    "1983-10-26T06:00:00Z": "32393a109c666c5832eb2a6ecb3f22f0e3454dc78778af840ad2ca1f8b2d7ce5",
+    "1983-10-26T07:00:00Z": "1f41cd5a57f0714d337237149bd8130dcb0e3a82f310e543aaed32135986b27c",
+    "1983-10-26T08:00:00Z": "d3be6a31b1d263818e9e988e588089ac9490f0020d96975c898efe223429134b",
+    "1983-10-26T09:00:00Z": "ecc599c03dcfa9fbcf1b2464c21cc80360b6859942e2b2095c7dffa185644be6",
+    "1983-10-26T10:00:00Z": "40511da7c172dd103dc7e2a6be0c336ecd75b8716d78b8058b31c93b1cc75346",
+    "1983-10-26T11:00:00Z": "c5a0232c0048d4b64ed2127627ae2115ee6052e5c77b6f374811e8474d1556e2",
+    "1983-10-26T12:00:00Z": "0f8829eeffc638046fa1c1d9591b3656061820cf2d8530c6ddda4343de379d7f",
+    "1983-10-26T13:00:00Z": "569c2e94235d6ff8e8900b1c8e3fbdd27df334d7b3555aef9db3809233bc9afa",
+    "1983-10-26T14:00:00Z": "4215b66dab23cd131c38debf23e701b71db04b451855c5f1abdad6176a5d9299",
+    "1983-10-26T15:00:00Z": "6a2e63bf2c34b61fad12988bfed60c13c872e83f28a635f883cc6ae19b0c89f4",
+    "1983-10-26T16:00:00Z": "550decae3fd4d36ec9d8b87929673653a1580dc90f096ea2de49304c48d0404d",
+    "1983-10-26T17:00:00Z": "3b9eae4b74ab7cff8c67b251324b4c22da17dea2eff2a6255c860632fba3b503",
+    "1983-10-26T18:00:00Z": "f0b74c0df8ad30ac00b2b2a4b0828dca32e2309050492b416eaaff9ecb2ebfc8",
+    "1983-10-26T19:00:00Z": "0f12e854b515bdf2b1e0734930bb62694b237fa1d1c50300fe336e1b96fc3355",
+    "1983-10-26T20:00:00Z": "1f0b2050247f6daef96bbeedccbb019f52e5e083fea92baaaad674e87af567ae",
+    "1983-10-26T21:00:00Z": "530337e590615c295e63e0eff87aeac86f28aa31332dded983e93b3bf3e1e5d7",
+    "1983-10-26T22:00:00Z": "69e365620033684a4c1f134b7f5a189bf13b01ee1fd6813504072424ec5e3a94",
+    "1983-10-26T23:00:00Z": "3cd1b09f85883220ceac047379edce2dd49d0a25b7b163f9c93cf96d3eacf369",
+    "1983-10-27T00:00:00Z": "9f17569a2fe8c4ac703350e6f850d685322bff84508bf2e1307d40ce9e85ad3e",
+    "1983-10-27T01:00:00Z": "f56a72808c4b24db5f16c13404196cb4e74dc194b48252ee156ee896f736f028",
+    "1983-10-27T02:00:00Z": "24e9a8e9b940310d0abd4d2d09924854088ca6c77d9b08280a142aca06b4de45",
+    "1983-10-27T03:00:00Z": "6af78ac0f2a7c9513e395af7d31b2c948136369f42679bf35e3fa57879af7768"
+  },
+  "runs": [
+    {
+      "case": "grid",
+      "sha256": {
+        "CALMET.EXE": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CALPUFF.EXE": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CMET.DAT": "c7890e324cc8a1ce9bff2c3f25f510b32d596ef8dd74c7c856521ce3e95d83fa",
+        "CMET.INP": "36cf8e71dcdfde4ce472f7aeb54510b7be804ae7b3a83f774d7e553dbd9745f4",
+        "CPUF.CON": "5511c27020c16320342d0d4bcc628b51efb9226b6ab1da696086bf8db9daefde",
+        "CPUF.INP": "bcf3cd7303ea348c273453481f9e49a813e0debc17b924d8ae9428b65cb3c3b9",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "QARECD.DAT": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+        "QAVOLS.DAT": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+        "SURF.DAT": "b21f5bd0167bd86b55490fa67f06b38b6e3aef77d3a5c5e0ee9928cfb8cbe208",
+        "U72520.DAT": "21173db0336c4296be0af5e750721ced0d682765887a4951436273f86c2cb9fb",
+        "U72528.DAT": "255a0511ebe6574b5eabaf2be83a80a9c392ccab279f4d4c3f8b0bd30c5c96e9",
+        "U72734.DAT": "cd6b8c73483f34e9b377a50a3f5df3b93fc2dfebb6202e05dc93505b0dc54d7c"
+      },
+      "solver_kg": 179.9999928,
+      "metrics": {
+        "stations": 56,
+        "windows": 100,
+        "measured_positive": 24,
+        "modeled_positive": 20,
+        "matched_positive": 11,
+        "rmse": 1176.030217939804,
+        "mae": 400.37391349999996
+      },
+      "warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ]
+    },
+    {
+      "case": "blend",
+      "sha256": {
+        "CALMET.EXE": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CALPUFF.EXE": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CMET.DAT": "cd91f149c342e6a7b69034e3e1c9c5b817078124aefd7df3b7675688e891483d",
+        "CMET.INP": "36cf8e71dcdfde4ce472f7aeb54510b7be804ae7b3a83f774d7e553dbd9745f4",
+        "CPUF.CON": "09c07ef82928a886b73538678f0aef26e2e01393a0183b7f5ecc93e1cb07d86c",
+        "CPUF.INP": "bcf3cd7303ea348c273453481f9e49a813e0debc17b924d8ae9428b65cb3c3b9",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "QARECD.DAT": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+        "QAVOLS.DAT": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+        "SURF.DAT": "8a4f8ac7e4ce3c2e5f698229ef4667a0c62d43b78678ecd15bc2a7cb2deafae7",
+        "U72520.DAT": "21173db0336c4296be0af5e750721ced0d682765887a4951436273f86c2cb9fb",
+        "U72528.DAT": "255a0511ebe6574b5eabaf2be83a80a9c392ccab279f4d4c3f8b0bd30c5c96e9",
+        "U72734.DAT": "cd6b8c73483f34e9b377a50a3f5df3b93fc2dfebb6202e05dc93505b0dc54d7c"
+      },
+      "solver_kg": 179.9999928,
+      "metrics": {
+        "stations": 56,
+        "windows": 100,
+        "measured_positive": 24,
+        "modeled_positive": 20,
+        "matched_positive": 11,
+        "rmse": 1150.856237869916,
+        "mae": 383.39015066666667
+      },
+      "warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ]
+    },
+    {
+      "case": "reviewed",
+      "sha256": {
+        "CALMET.EXE": "083a426539d18414ada7b7022eed060a03ececa82aee4d231892776f707a335c",
+        "CALPUFF.EXE": "7e9d402def235a73416b93435f3f8908e840f159a22f2f93409a5e404cd31aac",
+        "CMET.DAT": "5f9677f46fee7e1b19fb5a22bd1bd89fb4fdc20bc0278ff240a2e8106c1f54f6",
+        "CMET.INP": "36cf8e71dcdfde4ce472f7aeb54510b7be804ae7b3a83f774d7e553dbd9745f4",
+        "CPUF.CON": "d36d6aee61ad13888662719bb67ba31e18749556177a68033e964391f2e233dc",
+        "CPUF.INP": "bcf3cd7303ea348c273453481f9e49a813e0debc17b924d8ae9428b65cb3c3b9",
+        "GEO1KM.DAT": "fba22f26b0677fb67c566d5056eff1c3a3fbfe795d234f76e75a37ba88f7f504",
+        "QARECD.DAT": "59f4f553030c5543d0c864e4c17d55a68d1a7133ebe0bcfad5c6ec59da82205e",
+        "QAVOLS.DAT": "a8ad14ca4648a646b1a65a322119630c622aee675999ee67bac06d3d29e7e0a2",
+        "SURF.DAT": "664bf6eaf51c23f9c4fb8de34199b357bf80b001c17e051d80af0a2e8d3bea05",
+        "U72520.DAT": "21173db0336c4296be0af5e750721ced0d682765887a4951436273f86c2cb9fb",
+        "U72528.DAT": "255a0511ebe6574b5eabaf2be83a80a9c392ccab279f4d4c3f8b0bd30c5c96e9",
+        "U72734.DAT": "cd6b8c73483f34e9b377a50a3f5df3b93fc2dfebb6202e05dc93505b0dc54d7c"
+      },
+      "solver_kg": 179.9999928,
+      "metrics": {
+        "stations": 56,
+        "windows": 100,
+        "measured_positive": 24,
+        "modeled_positive": 20,
+        "matched_positive": 11,
+        "rmse": 1176.0323472483608,
+        "mae": 400.37477516666667
+      },
+      "warnings": [
+        "BIAS(1) reset to -1. to be consistent with",
+        "BIAS(2)...(NZ) reset to +1. to be consistent with IEXTRP"
+      ]
+    }
+  ]
+}

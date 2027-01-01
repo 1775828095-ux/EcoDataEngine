@@ -106,7 +106,8 @@ def classification_fields(scan, approved):
 
 
 def eligible(recommendation):
-    if recommendation.get("station_two_stage") or recommendation.get("local_holdout_review"):
+    if (recommendation.get("station_two_stage") or recommendation.get("independent_required")
+            or recommendation.get("advisory_only") or recommendation.get("field_workflow")):
         return False
     release = recommendation.get("execution_release", {})
     if release.get("status") != "pending":
@@ -114,8 +115,30 @@ def eligible(recommendation):
     coverage_reasons = {"insufficient_sample_coverage", "no_disjoint_partition", "no_shared_holdout_days",
                         "bounded_reader_unavailable", "holdout_not_reviewed", "station_groups",
                         "calendar_months", "spatial_blocks", "row_blocks", "time_windows"}
+    # A zero-count coverage placeholder is created before any holdout is read.
+    # Actual trial evidence, including a diagnostic or a failed review, stays local.
+    for check in recommendation.get("local_holdout_review", ()):
+        if (check.get("status") != "pending" or check.get("basis") != "insufficient_sample_coverage"
+                or check.get("count") != 0 or check.get("checks") != []
+                or set(check) - {"status", "basis", "count", "checks", "field"}):
+            return False
     return bool(release.get("blockers")) and all(
         row.get("field") and row.get("reason") in coverage_reasons for row in release["blockers"])
+
+
+def available_supplement(scan, fields):
+    """Count unused, pre-reserved development records locally. Never expose a value here."""
+    from .holdout_plan import field_key
+    from .sample_values import SAMPLE_SIZE
+    records = scan.get("source_sampling_records", {})
+    total = 0
+    for index, field in fields:
+        record = records.get(field_key(index, field))
+        if not record:
+            return 0
+        count = sum(value is not None for value in record["values"])
+        total += min(max(0, count - SAMPLE_SIZE), SAMPLE_SIZE)
+    return total
 
 
 def trigger(recommendation):

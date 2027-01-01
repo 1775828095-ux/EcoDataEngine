@@ -1,0 +1,17 @@
+file,url,sha256,bytes
+nred_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/nred_dw-2020.zip,c98836048cf97f20251756a0296428f0c49285bb085a9dacea8f122013bddbc9,1529434
+noxi_dw-2020.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/noxi_dw-2020.zip,4fc7177602ffcdd89aee9655eb85d026c5319c6bc1ecf7f8168e0116f91d2d57,1520459
+nh4_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/nh4_ww-2020.zip,76ff87c28149f8932d7cf788466c37c84bc34d2bcafec496efb1ad24fd3f629b,2737478
+no3_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/no3_ww-2020.zip,2ec0a712325e5948e010509eb23d6ec16686424e8606dc8f3edf50060d7e1da6,2723551
+precip_ww-2020.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/precip_ww-2020.zip,aeef8a7ac1e11ffd3cb48a694025378d533f8034f368682639c67b2960d1cf5b,2608507
+nred_dw-2015.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/nred_dw-2015.zip,11b77048ba4e48295c429379cd38372ee93b552e58396a0490053ae201dea880,1531036
+noxi_dw-2015.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/noxi_dw-2015.zip,7d1a65a088f42eb806e511f5260d9fca7849dca6c204d02849c671795dda068e,1520205
+nh4_ww-2015.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/nh4_ww-2015.zip,9c4270888695146b28a2d7776f9b4aa05166bca91c9e83eb639340c4b48d47e3,2728409
+no3_ww-2015.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/no3_ww-2015.zip,bae281a9649fbfbd4b1acaf836581c8c52e0a6866d4e97fad0bd871820ad58f7,2715698
+precip_ww-2015.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/precip_ww-2015.zip,9bd2d95af86337fac0cd5c49e4a510551852c740e99263167479492c9dce663e,2322385
+nred_dw-2000.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/nred_dw-2000.zip,ac3defd79be11646fe1353454fa22914424ab0b3f68f9c70f9e90538744cdb95,1531300
+noxi_dw-2000.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/noxi_dw-2000.zip,cb334e9ddf263029258f35623b8313be65606ad0feba2a701871c7e4ffe06eea,1519834
+nh4_ww-2000.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/nh4_ww-2000.zip,21c479e642ce244761bc39c0027a0cad0e20516addd461d564020c8b81b0c358,2728915
+no3_ww-2000.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/no3_ww-2000.zip,bdd3e783eefd352920cae77078dc4872f65994dcaf37e09eb7e78fb9ae1e1a3b,2720010
+precip_ww-2000.zip,https://gaftp.epa.gov/castnet/tdep/Archived_grids/2022_02_archive_grids/precip_ww-2000.zip,773c1606ec867f15fe1d231de0a6fcc7a94de91598ba2fac948afb48f3cf775e,2287332
+07140103.wbd.json,https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer/6/query?where=huc12+LIKE+%2707140103%25%27&outFields=huc12&returnGeometry=true&outSR=5070&f=json,369f3c1bf84e27a07f89bfd34e74ca7f2367162af597b158386c5b419cfc38de,1243339

@@ -1,0 +1,64 @@
+[
+  {
+    "model": "CMAQ",
+    "member": "official_inputs/2018_12NE3/icbc/CCTM_ICON_v55_CRACMM2_STAGE_12NE3_20180701.nc",
+    "header_bytes": 196608,
+    "header_sha256": "2df5d8e3f828ae25ec194b4befbe8f327d12cba20af69b0fea80bd476c6b8b49",
+    "file_bytes": 404331256,
+    "metadata": {
+      "SDATE": 2018182,
+      "STIME": 0,
+      "NCOLS": 100,
+      "NROWS": 105,
+      "NLAYS": 35,
+      "records": 1,
+      "fields": "NO NO2 O3 SO2"
+    },
+    "screening": {
+      "2018-01-15T00:00:00+00:00": [
+        "not_12US1_shape",
+        "wrong_start"
+      ],
+      "2018-04-15T00:00:00+00:00": [
+        "not_12US1_shape",
+        "wrong_start"
+      ],
+      "2018-07-15T00:00:00+00:00": [
+        "not_12US1_shape",
+        "wrong_start"
+      ],
+      "2018-10-15T00:00:00+00:00": [
+        "not_12US1_shape",
+        "wrong_start"
+      ]
+    }
+  },
+  {
+    "model": "CAMx",
+    "member": "official_archives/CAMx7-40-test_run-inputs_other-260801.tgz/icbc/ic.36km.20160610.nc",
+    "header_bytes": 196608,
+    "header_sha256": "acc4e8ae152ced84cb2035b072d3d59d8e69e639ed382f92a8031aff187fbe03",
+    "file_bytes": 65868264,
+    "metadata": {
+      "SDATE": 2016162,
+      "STIME": 0,
+      "ITZON": 0,
+      "NCOLS": 158,
+      "NROWS": 91,
+      "NLAYS": 20,
+      "records": 1,
+      "fields": "NO NO2 O3 SO2"
+    },
+    "screening": {
+      "2019-05-15T06:00:00+00:00": [
+        "wrong_start"
+      ],
+      "2019-07-12T06:00:00+00:00": [
+        "wrong_start"
+      ],
+      "2019-09-07T06:00:00+00:00": [
+        "wrong_start"
+      ]
+    }
+  }
+]

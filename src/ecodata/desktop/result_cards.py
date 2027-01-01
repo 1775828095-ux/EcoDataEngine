@@ -21,8 +21,10 @@ def label(text, name=None):
 
 
 class ResultCards(QWidget):
-    def __init__(self):
+    def __init__(self, ui=None):
+        from .i18n import Language
         super().__init__()
+        self.ui = ui or Language()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.pages = QStackedWidget()
@@ -77,8 +79,8 @@ class ResultCards(QWidget):
             widget = self.cards.takeAt(0).widget()
             widget.hide()
             widget.deleteLater()
-        self.empty_title.setText('正在处理' if processing else '等待处理结果')
-        self.status.setText(status)
+        self.ui.text(self.empty_title, '正在处理' if processing else '等待处理结果')
+        self.ui.text(self.status, status)
         self.pages.setCurrentWidget(self.empty_page)
         self.illustration.set_running(processing)
         self.formats.clear()
@@ -90,7 +92,7 @@ class ResultCards(QWidget):
 
     def append_progress(self,message):
         from datetime import datetime
-        self.progress_log.appendPlainText(datetime.now().strftime('%H:%M:%S')+'  '+message)
+        self.ui.append_progress(self.progress_log, message, datetime.now().strftime('%H:%M:%S') + '  ')
 
     def render_selection(self, summaries):
         self.illustration.set_running(False)
@@ -200,6 +202,8 @@ class ResultCards(QWidget):
             layout.addWidget(label(details))
             layout.addWidget(label(row["reason"]))
             self.cards.addWidget(card)
+        if self.ui.en:
+            self.ui.refresh(self)
         self.update_check(check)
 
     def update_check(self, check, review=None, notice=None, *, pending=(), simulated=False):
@@ -211,12 +215,12 @@ class ResultCards(QWidget):
                 message=f"{source}：{explanation['benefit']}\n适用边界：{explanation['limits']}"
             elif plan_id in pending:
                 message='正在生成这项方案的处理收益说明…'
-            note.setText(message)
+            self.ui.text(note, message)
             note.setVisible(bool(message))
         text = availability_text(check, review)
         if review and review.get('conversion_benefit'):
             text += '\n输出用途 · '+review['conversion_benefit']
         if notice:
             text += "\n" + notice
-        self.output_check.setPlainText(text)
+        self.ui.plain(self.output_check, text)
         self.output_check.show()

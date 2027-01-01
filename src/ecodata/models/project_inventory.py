@@ -138,8 +138,67 @@ def _calpuff(files):
     return projects
 
 
+def _camx(files):
+    """Inspect shell-generated CAMx controls without running the submitted job."""
+    from .camx_templates import inspect_template
+    from .project_binding import CAMX_INPUTS
+
+    projects = []
+    limit = 1024 * 1024
+    for control in sorted(files.files):
+        if not control.lower().endswith(('.job', '.csh', '.sh')):
+            continue
+        raw = files.prefix(control, limit + 1)
+        text = raw.decode('utf-8-sig', errors='replace')
+        start = re.search(r'(?im)^[ \t]*cat[ \t]+<<[ \t]*(\w+)[ \t]*>[ \t]*CAMx\.in[ \t]*\r?\n', text)
+        if not start:
+            continue
+        lines = text[start.end():].splitlines()
+        end = next((i for i, line in enumerate(lines) if line.strip() == start[1]), None)
+        block = lines[:end]
+        header = next((i for i, line in enumerate(block)
+                       if re.match(r'\s*&CAMx_Control\b', line, re.I)), None)
+        if header is None:
+            continue
+        try:
+            if len(raw) > limit or end is None:
+                raise ValueError('CAMx 作业模板过大或未闭合，无法确认完整内容')
+            resolved = inspect_template(files, control, text)
+            if resolved is not None:
+                projects.append(resolved)
+                continue
+            error = '不支持的控制模板写法'
+        except (ValueError, KeyError, IndexError) as exc:
+            error = str(exc)
+
+        # A partial template only identifies literal dependencies. Never bind
+        # assignments from the surrounding shell or assume a branch is active.
+        row = dict(control=files.identity(control), bindings=[], unknown=[error],
+                   parser='CAMx declared references in shell heredoc (read-only)',
+                   native_control_generated=False, commands_executed=False)
+        projects.append(row)
+        if end is None or len(raw) > limit:
+            continue
+        first = text.count('\n', 0, start.end()) + header + 2
+        for number, line in enumerate(block[header + 1:], first):
+            if line.lstrip().startswith('/'):
+                break
+            match = re.fullmatch(r"\s*(\w+)(\([^)]*\))?\s*=\s*(['\"])(.*?)\3\s*,?\s*(?:!.*)?", line)
+            if not match or match[1].lower() not in CAMX_INPUTS or not match[4].strip():
+                continue
+            key, reference = match[1] + (match[2] or ''), match[4]
+            if re.search(r'[$`*?]', reference):
+                item = dict(control=control, parameter=key, original=reference, status='UNKNOWN',
+                            reason='作业模板引用含变量或表达式，未执行脚本或猜选文件')
+            else:
+                item = _bind(files, control, key, reference)
+            item.update(line=number, activation='UNKNOWN')
+            row['bindings'].append(item)
+    return projects
+
+
 def inspect_projects(uploads,model_id):
-    reader={'swat_plus':_swat,'cmaq':_cmaq,'calpuff':_calpuff}.get(model_id)
+    reader={'swat_plus':_swat,'cmaq':_cmaq,'calpuff':_calpuff,'camx':_camx}.get(model_id)
     if reader is None:return None
     with ExitStack() as stack:
         files=ProjectFiles(uploads,stack);projects=reader(files)

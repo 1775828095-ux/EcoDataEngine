@@ -160,10 +160,68 @@ def combine_series_reports(reports, outputs):
     return evidence
 
 
+def rename_station_artifacts(station, rename):
+    """Update archive references only, preserving the original execution paths."""
+    if not isinstance(station, dict):
+        return station
+    updated = {}
+    delivery = station.get("group_delivery")
+    if isinstance(delivery, dict) and isinstance(delivery.get("default_file"), str) and delivery["default_file"]:
+        updated["group_delivery"] = dict(delivery, default_file=rename(delivery["default_file"]))
+    trial = station.get("group_trial_artifact")
+    if isinstance(trial, str) and trial:
+        updated["group_trial_artifact"] = rename(trial)
+    return dict(station, **updated) if updated else station
+
+
+def prefix_delivery_files(files, prefix):
+    """Keep station summaries in sync with the delivered names, including converted products."""
+    import json
+    import re
+
+    if not prefix:
+        yield from files
+        return
+    if not isinstance(files, (list, tuple)):
+        files = list(files)
+    # All paired station outputs start as NetCDF. Resolve them against
+    # actual filenames so skipped conversions still reference the .nc.
+    names = {name.rsplit(".", 1)[0] + ".nc": prefix + name for name, _ in files
+             if re.fullmatch(r"(?:search-\d+-)?station-\d+-(?:product|group-trial)\.[^.]+", name)}
+
+    def rename(name):
+        return names.get(name, name)
+
+    for name, raw in files:
+        # Only these two generated summaries carry archive references.
+        # Frozen evidence, graph definitions and signed receipts stay byte-identical.
+        if names and re.fullmatch(r"(?:search-\d+-)?paired-mutation-summary\.json", name):
+            if b'"group_delivery"' in raw or b'"group_trial_artifact"' in raw:
+                record = json.loads(raw)
+                record["stations"] = [rename_station_artifacts(s, rename) for s in record["stations"]]
+                raw = json.dumps(record, ensure_ascii=False, indent=2).encode()
+        elif names and re.fullmatch(r"(?:search-\d+-)?station-\d+-group-review\.json", name):
+            if b'"trial_artifact"' in raw:
+                record = json.loads(raw)
+                trial = record.get("trial_artifact")
+                if trial in names:
+                    record["trial_artifact"] = rename(trial)
+                    raw = json.dumps(record, ensure_ascii=False).encode()
+        yield prefix + name, raw
+
+
 def rename_default_file(reports, rename):
     updated = []
     for report in reports:
         if isinstance(report, dict):
+            if "mutation_search" in report:
+                report = dict(report, mutation_search=rename_station_artifacts(report["mutation_search"], rename))
+            # Grid comparisons and default outputs follow the same format
+            # conversion and per-task filename prefixes as gap products.
+            names = {key: rename(report[key]) for key in ("default_product", "group_product")
+                     if isinstance(report.get(key), str) and report[key]}
+            if names:
+                report = dict(report, **names)
             for key in ("dual_source_gap_trial", "wrf_gap_trial"):
                 if key in report:
                     evidence = report[key]

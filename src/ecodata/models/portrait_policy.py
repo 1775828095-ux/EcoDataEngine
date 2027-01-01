@@ -7,7 +7,7 @@ import re
 import hashlib
 import numpy as np
 
-from ecodata.algorithms.attribute_registry import identifier, digest
+from ecodata.algorithms.attribute_registry import identifier, digest, read_envelope
 
 ROOT=Path(__file__).resolve().parents[3]/"data/model_portraits"
 METRICS={"missing_fraction","negative_fraction","range_excess","peak_loss","roughness","grid_gap","coarse_error","observation_bias","declared_cost","detail_error","expected_error"}
@@ -78,9 +78,12 @@ def publish(version, model_id, scenarios, *, evidence, parent_version=None):
 
 
 def load(version):
-    value=json.loads((ROOT/(identifier(version)+".json")).read_text(encoding="utf-8"))
+    value=read_envelope(ROOT/(identifier(version)+".json"),
+                        packaged=("robit-swatplus-input-v1", "robit-era5-multisource-swatplus-v1"))
     if set(value)!={"snapshot","sha256"} or digest(value["snapshot"])!=value["sha256"]:
         raise ValueError("Model portrait fingerprint mismatch")
+    if value["snapshot"]["version"] != version:
+        raise ValueError("Model portrait version mismatch")
     return dict(value["snapshot"],sha256=value["sha256"])
 
 

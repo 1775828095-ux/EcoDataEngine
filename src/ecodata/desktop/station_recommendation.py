@@ -64,7 +64,11 @@ def training_evidence(task, execution, trial):
     from .sampling_plan import distributed
 
     task = deepcopy(task)
-    training = trial.training.iloc[distributed(range(len(trial.training)), RECOMMENDATION_SAMPLE_LIMIT)]
+    from ecodata.algorithms.environment_features import cover_events, levels
+    pool = trial.training
+    plan = distributed(range(len(pool)), RECOMMENDATION_SAMPLE_LIMIT)
+    signals = levels(pool.background.to_numpy(float), execution.get("quantity"), execution.get("unit"))
+    training = pool.iloc[cover_events(plan, np.arange(len(pool)), signals)]
     for field in task["context"].get("pair_details", ()):
         fid = field["id"]
         if field.get("recommendation_sample_basis") == "shared_development_partition":
@@ -136,7 +140,7 @@ def training_evidence(task, execution, trial):
         fit = trial.training[trial.training.station == station].sort_values('grid_time')
         query = development[development.station == station].sort_values('grid_time')
         if not query.empty and fit.grid_time.max() < query.grid_time.min():
-            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude', 'interval_start', 'interval_end') if axis in query]
+            columns = ['station', 'grid_time', 'background'] + [axis for axis in ('latitude', 'longitude', 'lat', 'lon', 'unit', 'interval_start', 'interval_end') if axis in query]
             context, _ = partition_context(fit, query[columns], execution['quantity'], execution['unit'],
                                           nonnegative=task['graph_protocol'].get('nonnegative'),
                                           temporal_semantics=execution.get('temporal_semantics','instantaneous'))
@@ -228,7 +232,7 @@ class Trial:
             else:return None,'station_graph_outside_locked_partition'
             key=(stage,graph_signature(option['graph']),request['variable'],request['unit'],option.get('time_matching'))
             if key not in self.predictions:
-                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','interval_start','interval_end','temporal_semantics'] if axis in partition]
+                columns=ids+['background']+[axis for axis in ['time','latitude','longitude','lat','lon','unit','interval_start','interval_end','temporal_semantics'] if axis in partition]
                 try:
                     contract = dict(request, recommended_graphs=[option])
                     fit = self.training.loc[self.training.station.isin(partition.station.unique())]
@@ -738,7 +742,7 @@ def formal_review(trial, option, request, *, scope=None):
         score, issue = trial.score(option, trial.formal.iloc[[index]], request, sampling=True)
         return index, score, issue
 
-    report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope)
+    report = recipe_trials.audit(len(trial.formal), "withheld_station_times", evaluate_point, scope=scope, paired=True)
     audit = report["acceptance_sampling"]
     report["unit_scores"] = report["sampled_scores"]
     inspected = trial.formal.iloc[audit["inspected_indices"]]
@@ -1037,36 +1041,9 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
         return [advisory(tasks[key], value) for key, value in outcomes.items()], dict(
             status="STATION_PENDING", api_receipts=receipts, station_request_sha256=digests,
             station_round_catalogues=round_catalogues, catalogue_reviews=coverage)
-    if api_key and not mock:
-        for proposal in proposal_tasks:
-            tid = proposal["id"]
-            training = trials[tid].training
-            from .paired_regimes import observable_features
-
-            clock = pd.DatetimeIndex(training.grid_time)
-            features = observable_features(training, clock, training.background)
-            def request_evidence(requests):
-                scoped = [r for r in requests[:4] if isinstance(r, dict) and r.get('task') == tid]
-                return recommendations.requested_evidence(scan, plan, scoped)
-
-            def spatial_evidence():
-                source = executions[tid]
-                index = source['grid_index']
-                return recommendations.requested_evidence(scan, plan, [
-                    dict(task=tid, kind='numeric_samples', target=f'D{index+1}.F{offset+1}',
-                         sample_profile='spatial_variation')
-                    for offset, field in enumerate(scan['rows'][index]['fields'])
-                    if field['name'] == source['grid_name']
-                ], max_samples=6)
-
-            try:
-                profile = recommendations.classify_development_sample(
-                    features, clock.strftime("%Y-%m-%d"), proposal, send, request_evidence=request_evidence,
-                    spatial_evidence=spatial_evidence)
-                proposal.update(profile)
-                executions[tid]["initial_classification"] = profile["classification"]
-            except (ValueError, KeyError, OSError, TypeError) as exc:
-                proposal["classification_unavailable"] = str(exc)
+    # The first request proposes whole-task candidates, never a partition.
+    # The later station review has real, aligned development predictions and
+    # can ask for group-specific graphs if it detects local degradation.
     outbound = dict(plan, stage="station_proposal", tasks=proposal_tasks, can_request_recommendation_evidence=True)
     if not outbound.get("shared_algorithm_catalogue"):
         outbound["shared_algorithm_catalogue"] = recommendations.shared_algorithm_catalogue()
@@ -1086,6 +1063,26 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                     outbound.pop("can_request_recommendation_evidence")
                     reply = send("proposal_evidence", dict(outbound, recommendation_evidence=evidence))
                 options = proposals(reply, proposal_tasks, mock=mock, rejections=rejections)
+                # Invalid inputs can fail before a numerical trial exists.
+                # Give the same one repair opportunity as the grouped path,
+                # scoped to the rejected task, before adding local controls.
+                for meta in proposal_tasks:
+                    tid = meta["id"]
+                    if mock or options[tid] or not meta.get("graph_protocol"):
+                        continue
+                    proposed = reply.get("proposals")
+                    if (not isinstance(proposed, list) or reply.get("action") == "stop" or
+                            not any(isinstance(c, dict) and c.get("task") == tid for c in proposed)):
+                        continue
+                    reason = "；".join(rejections.get(tid, ())) or "请核对时间匹配方式、订正算法及输入绑定。"
+                    retry = dict(outbound, tasks=[meta], can_request_recommendation_evidence=False,
+                                 repair_feedback=dict(error=reason,
+                                     instruction="请按 graph_protocol 重新绑定统一方案的输入和上游产物。"))
+                    try:
+                        repaired = send("proposal_repair:" + tid, retry)
+                        options[tid] = proposals(repaired, [meta], rejections=rejections)[tid]
+                    except READ_ERRORS as exc:
+                        rejections.setdefault(tid, []).append(str(exc))
             except READ_ERRORS as prop_err:
                 for t in proposal_tasks:
                     rejections.setdefault(t["id"], []).append(str(prop_err))
@@ -1282,11 +1279,11 @@ def recommend(scan, plan, executions, *, mock, api_key, progress, on_request):
                         row.update(
                             allow_grouped_regime_mutation=True,
                             name="遮点恢复分组与融合构图搜索",
-                            description="存在真实遮点恢复误差且具备分组/自主构图能力；进入 paired_regimes 与图变异搜索，禁止直接消极退回全样本单源基线。",
+                            description="根据遮点恢复误差比较统一方案，仅在存在局部退化风险时尝试分组。",
                         )
                         row["reason"] = (
                             str(row.get("reason", ""))
-                            + " 已触发分组与变异搜索入口（paired_regimes/mutation），严格按各分组遮点恢复误差决定是否局部或整体启用融合。"
+                            + " 优先评估统一方案，仅在开发样本中发现局部退化风险时启动动态分组。"
                         ).strip()
                     else:
                         row.update(station_baseline=True, name="保留原网格并补齐站点缺测",

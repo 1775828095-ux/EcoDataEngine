@@ -87,7 +87,7 @@ def test_current_values_cannot_refit_prior_model_and_both_live_sources_affect_ou
     assert changed.report['coefficients']==base.report['coefficients']
 
 
-@pytest.mark.parametrize('problem',['query','identity','overlap','false_end','test_labels','bounds','unit','unknown_support','no_training','geometry','no_pairs'])
+@pytest.mark.parametrize('problem',['query','identity','overlap','false_end','test_labels','held_grid_row','held_station_row','bounds','unit','unknown_support','no_training','geometry','no_pairs'])
 def test_unknown_or_inconsistent_mapping_is_not_silently_fused(problem):
     ctx,_=fixture();point=ctx.sources[0].dataset.copy(deep=True);grid=ctx.sources[1].dataset.copy(deep=True)
     p=deepcopy(ctx.parameters);history=p['prior_resources']['historical_simulation'];target=p['prior_resources']['training_reference']
@@ -96,6 +96,9 @@ def test_unknown_or_inconsistent_mapping_is_not_silently_fused(problem):
     elif problem=='overlap':target.attrs['training_end']='2000-01-01'
     elif problem=='false_end':target.attrs['training_end']='1999-01-01'
     elif problem=='test_labels':history.precipitation.attrs['split']='test'
+    elif problem in ('held_grid_row','held_station_row'):
+        prior=history if problem=='held_grid_row' else target
+        prior['split']=('time',['train']*(prior.sizes['time']-1)+['test'])
     elif problem=='bounds':grid.time_bounds.values[:,1]+=np.timedelta64(1,'D')
     elif problem=='unit':history.precipitation.attrs['units']='mm/hour'
     elif problem=='unknown_support':grid.precipitation.attrs['spatial_semantics']='UNKNOWN'
@@ -180,3 +183,20 @@ def test_same_support_bias_adjustment_cannot_replace_explicit_point_grid_mapping
         historical_simulation=prior['historical_simulation'].precipitation.assign_attrs(split='train'))
     result=XsdbaPlugin('eqm').compatibility(replace(ctx,sources=(ctx.sources[1],),parameters=params))
     assert not result.eligible and any('supports require' in r for r in result.reasons)
+
+
+def test_bound_pair_gets_first_proposal_without_dropping_other_sources():
+    ctx,_=fixture()
+    station,grid=(s.dataset for s in ctx.sources)
+    wrong=grid.assign_coords(lat=[26.34])
+    roots=['wrong','grid','station']
+    states=dict(wrong=wrong,grid=grid,station=station)
+    assert StationGridFusion.ordered_roots(roots,states,ctx)==['station','grid','wrong']
+    assert roots==['wrong','grid','station']
+    unbound=replace(ctx,parameters={})
+    assert StationGridFusion.ordered_roots(roots,states,unbound)==roots
+    del states['grid']
+    states['unknown']=grid.copy(deep=True)
+    states['unknown'].attrs['source_id']='unrelated'
+    roots=['wrong','unknown','station']
+    assert StationGridFusion.ordered_roots(roots,states,ctx)==roots

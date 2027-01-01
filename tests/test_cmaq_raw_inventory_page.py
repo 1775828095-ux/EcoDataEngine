@@ -41,7 +41,7 @@ def test_non_egu_selection_requires_matching_upload():
         page.button(key='cmaq_independent_start').click().run()
     start.assert_not_called()
     assert not page.exception and '不会回退原部门' in page.error[0].value
-    assert any('33条' in warning.value for warning in page.warning)
+    assert any('33个PM10/PM2.5' in warning.value and '整源已隔离' in warning.value for warning in page.warning)
 
 
 def test_non_egu_cannot_be_applied_to_other_routes():

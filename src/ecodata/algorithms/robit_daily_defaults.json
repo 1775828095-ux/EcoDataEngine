@@ -1,0 +1,274 @@
+{
+  "robit-daily-state-v1": {
+    "snapshot": {
+      "schema_version": 1,
+      "version": "robit-daily-state-v1",
+      "parent_sha256": "4a363ba8515a9bd55737b392a3916868730088f410ceec99e448f9d536a7bb6c",
+      "created_at": "2026-12-28T15:59:43.186479+00:00",
+      "evidence": "Explicit daily recovery measurements; no new learned ranker",
+      "attributes": [
+        {
+          "id": "range_preservation",
+          "definition": "Reviewed final-output input-range guarantee",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": true,
+          "provider": "guarantee",
+          "property": "range_preservation",
+          "activation": "variation",
+          "evidence": "Existing finite interior interpolation transfer rules",
+          "history": [
+            "Initial reviewed provider"
+          ]
+        },
+        {
+          "id": "continuity",
+          "definition": "Reviewed spatial continuity guarantee",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": true,
+          "provider": "guarantee",
+          "property": "continuity",
+          "activation": "variation",
+          "evidence": "Existing finite interior interpolation transfer rules",
+          "history": [
+            "Initial reviewed provider"
+          ]
+        },
+        {
+          "id": "no_mixing",
+          "definition": "Reviewed copying of source sample values",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": true,
+          "provider": "guarantee",
+          "property": "no_mixing",
+          "activation": "variation",
+          "evidence": "Nearest selection and existing projection transfer rules",
+          "history": [
+            "Initial reviewed provider"
+          ]
+        },
+        {
+          "id": "nonnegative",
+          "definition": "Reviewed nonnegative output guarantee",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": true,
+          "provider": "guarantee",
+          "property": "nonnegative",
+          "activation": "negative_fraction",
+          "evidence": "Existing interpolation and nonnegative projection transfer rules",
+          "history": [
+            "Initial reviewed provider"
+          ]
+        },
+        {
+          "id": "coarse_consistency",
+          "definition": "Consistency with an explicitly declared coarse observation operator",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": true,
+          "provider": "guarantee",
+          "property": "coarse_consistency",
+          "activation": "constant_one",
+          "evidence": "Existing coarse-observation QP; not a universal mass-conservation claim",
+          "history": [
+            "Initial reviewed provider"
+          ]
+        },
+        {
+          "id": "robit_missing_fraction",
+          "definition": "Daily visible state missing_fraction",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": false,
+          "provider": "state_metric",
+          "property": "missing_fraction",
+          "activation": "constant_one",
+          "evidence": "expected_error is normalized visible-probe absolute mean bias, NOT SWAT output error",
+          "history": [
+            "Robit engineering study"
+          ]
+        },
+        {
+          "id": "robit_negative_fraction",
+          "definition": "Daily visible state negative_fraction",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": false,
+          "provider": "state_metric",
+          "property": "negative_fraction",
+          "activation": "constant_one",
+          "evidence": "expected_error is normalized visible-probe absolute mean bias, NOT SWAT output error",
+          "history": [
+            "Robit engineering study"
+          ]
+        },
+        {
+          "id": "robit_expected_error",
+          "definition": "Daily visible state expected_error",
+          "tables": [
+            "data",
+            "algorithm",
+            "model"
+          ],
+          "unit": "dimensionless",
+          "role": "scoring",
+          "scoring_enabled": true,
+          "hard_allowed": false,
+          "provider": "state_metric",
+          "property": "expected_error",
+          "activation": "constant_one",
+          "evidence": "expected_error is normalized visible-probe absolute mean bias, NOT SWAT output error",
+          "history": [
+            "Robit engineering study"
+          ]
+        }
+      ]
+    },
+    "sha256": "239c33235648eb5910c3692a78d1231e83b9b04f105c2d5cbe0056de1cf55680"
+  },
+  "robit-era5-multisource-swatplus-v1": {
+    "snapshot": {
+      "version": "robit-era5-multisource-swatplus-v1",
+      "model_id": "swat_plus",
+      "model_sha256": "83f4024a9107aba1ed1d5c5f8ec3234ebd377e111f8f8daa0bd89b6081b84e21",
+      "scenarios": [
+        {
+          "id": "daily-recovery",
+          "task": "multisource",
+          "role": "weather",
+          "field": "precipitation",
+          "issues": [
+            {
+              "attribute": "robit_missing_fraction",
+              "metric": "missing_fraction",
+              "acceptable": 0.0,
+              "bad": 1.0,
+              "importance": 1.0,
+              "evidence": "Complete finite nonnegative daily input; normalized probe volume bias is a preparation proxy, not SWAT sensitivity"
+            },
+            {
+              "attribute": "robit_negative_fraction",
+              "metric": "negative_fraction",
+              "acceptable": 0.0,
+              "bad": 1.0,
+              "importance": 1.0,
+              "evidence": "Complete finite nonnegative daily input; normalized probe volume bias is a preparation proxy, not SWAT sensitivity"
+            },
+            {
+              "attribute": "robit_expected_error",
+              "metric": "expected_error",
+              "acceptable": 0.0,
+              "bad": 1.0,
+              "importance": 1.0,
+              "evidence": "Complete finite nonnegative daily input; normalized probe volume bias is a preparation proxy, not SWAT sensitivity"
+            }
+          ],
+          "coupled_constraints": [],
+          "evidence": "SWAT+ daily precipitation preparation contract only; native model response remains unknown"
+        }
+      ],
+      "evidence": "Reuse original Robit preparation issues and equal experimental priorities for multisource recovery; not measured SWAT sensitivity",
+      "parent_sha256": null,
+      "created_at": "2026-12-28T15:59:43.274848+00:00",
+      "sensitivity": null,
+      "sensitivity_status": "UNKNOWN_UNLESS_INDEPENDENT_MODEL_EXPERIMENTS",
+      "native_acceptance": "NOT_ASSESSED"
+    },
+    "sha256": "07ea137445d40bcfc9f620425c4615ffcd54f7562f3923f624d9a1f4108fce9c"
+  },
+  "robit-swatplus-input-v1": {
+    "snapshot": {
+      "version": "robit-swatplus-input-v1",
+      "model_id": "swat_plus",
+      "model_sha256": "83f4024a9107aba1ed1d5c5f8ec3234ebd377e111f8f8daa0bd89b6081b84e21",
+      "scenarios": [
+        {
+          "id": "daily-recovery",
+          "task": "temporal",
+          "role": "weather",
+          "field": "precipitation",
+          "issues": [
+            {
+              "attribute": "robit_missing_fraction",
+              "metric": "missing_fraction",
+              "acceptable": 0.0,
+              "bad": 1.0,
+              "importance": 1.0,
+              "evidence": "Complete finite nonnegative daily input; normalized probe volume bias is a preparation proxy, not SWAT sensitivity"
+            },
+            {
+              "attribute": "robit_negative_fraction",
+              "metric": "negative_fraction",
+              "acceptable": 0.0,
+              "bad": 1.0,
+              "importance": 1.0,
+              "evidence": "Complete finite nonnegative daily input; normalized probe volume bias is a preparation proxy, not SWAT sensitivity"
+            },
+            {
+              "attribute": "robit_expected_error",
+              "metric": "expected_error",
+              "acceptable": 0.0,
+              "bad": 1.0,
+              "importance": 1.0,
+              "evidence": "Complete finite nonnegative daily input; normalized probe volume bias is a preparation proxy, not SWAT sensitivity"
+            }
+          ],
+          "coupled_constraints": [],
+          "evidence": "SWAT+ daily precipitation preparation contract only; native model response remains unknown"
+        }
+      ],
+      "evidence": "Reviewed swat_plus weather profile and explicit experimental input-quality priorities",
+      "parent_sha256": null,
+      "created_at": "2026-12-28T15:59:43.253181+00:00",
+      "sensitivity": null,
+      "sensitivity_status": "UNKNOWN_UNLESS_INDEPENDENT_MODEL_EXPERIMENTS",
+      "native_acceptance": "NOT_ASSESSED"
+    },
+    "sha256": "3c18bed8d4f9013a03071d8d158d994663bd08c29c88d9d2ec1585bf04d9d150"
+  }
+}

@@ -1,0 +1,4 @@
+aqs,day,observed,background,idw,candidate,allowance,excess,high,route,product,delivered
+550790010,2021-05-13,6,5.9,6.509881201,7.850853043,0.5555777773,1.750853043,False,pm25_local_0/pm25.robust/supported_ratio,False,5.9
+550790010,2021-05-21,7.7,7.5,7.82839757,9.979897936,0.5555777773,2.079897936,False,pm25_local_0/pm25.robust/supported_ratio,False,7.5
+550790010,2021-06-03,11.3,11.6,13.10124603,13.52777908,0.5555777773,1.927779082,False,pm25_pooled/pm25.robust/supported_ratio,False,11.6

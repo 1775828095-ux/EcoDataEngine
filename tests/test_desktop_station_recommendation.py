@@ -188,12 +188,7 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
         calls.append(stage)
         messages = json.loads(request.data)["messages"]
         payload = json.loads(messages[1]["content"])
-        if stage == "bayesian_revision":
-            assert expected == "failed"
-            assert payload["bias_evidence"]["failed"] == 6
-            assert payload["bias_evidence"]["candidate_rmse_median"] == 4
-            assert payload["bias_evidence"]["baseline_rmse_median"] == 2
-            return dict(id=f"fixture-{len(calls)}", choices=[dict(message=dict(content='{"recipe": null}'))])
+        assert stage != "bayesian_revision", "The six formal samples cannot confirm a revision twice."
         task, = payload["tasks"]
         assert "formal" not in json.dumps(payload)
         if stage == "station_proposal":
@@ -261,11 +256,20 @@ def test_deepseek_proposes_then_selects_before_independent_station_screen(tmp_pa
         assert row["station_report"]["basis"] == "station_formal_minimum"
         assert row["station_report"]["count"] == 0 and row["station_report"]["available_formal_count"] == 0
     else:
-        assert report_calls == ([6] if expected == "released" else [6, 6])
+        assert report_calls == [6]
         reports = receipt['catalogue_reviews']['proposal_evidence']
         assert all(r['met'] and r['declared_reviewed'] == r['denominator'] for r in reports.values())
         assert calls == ["station_proposal", "station_proposal", "recommendation"] + (
-            ["recommendation"] if expected == "released" else ["bayesian_revision"])
+            ["recommendation"] if expected == "released" else [])
+        if expected == "failed":
+            # A paired revision needs at least one untouched formal unit.
+            audit = row["station_report"]["acceptance_sampling"]
+            assert audit["population"] == audit["failed"] == 6
+            assert sorted(audit["inspected_indices"]) == list(range(6))
+            assert row["bayesian_revision_status"] == "insufficient_untouched_evidence"
+            scores = row["station_report"]["unit_scores"]
+            assert len(scores) == 6
+            assert all(r["candidate"]["RMSE"] == 4 and r["baseline"]["RMSE"] == 2 for r in scores)
         assert row["station_report"]["count"] == 6
         assert row["station_report"]["sampled_scores"][0]["candidate"]["RMSE"] == (0 if expected == "released" else 4)
     if expected == "released":
@@ -330,7 +334,8 @@ def test_early_statistical_rejection_preserves_failure_and_search_admission(monk
                               background=280., observed=282.))
     trial = station_recommendation.Trial(frame, frame, frame, {})
 
-    def early_rejection(population, unit, evaluate, *, scope=None):
+    def early_rejection(population, unit, evaluate, *, scope=None, paired=False):
+        assert paired
         assert population == 8 and unit == "withheld_station_times"
         assert evaluate(0)[1] is not None
         return dict(status="failed", basis="recipe_numeric_rejected", count=2, checks=[],
