@@ -2240,6 +2240,17 @@ def recommend_regime_plan(
         from ecodata.algorithms.group_optimization import Blend
         frozen = dict(predictions)
         frozen.update(station_repairs or {})
+        boundary_features = X_obs
+        transfer = report.get("freeze_review", {}).get("transfer", {})
+        if transfer.get("result") == "frozen":
+            live = np.asarray(station_calibration["series"], float)
+            if "models" in transfer:
+                from ecodata.algorithms.pm25_station_transfer import add_axes
+                X_obs = add_axes(X_obs, frozen[base], live, transfer["models"])
+            else:
+                delta = live - frozen[base]
+                X_obs = X_obs.assign(pm25_source_delta=delta, pm25_source_gap=np.abs(delta))
+            X_obs = X_obs[transfer["columns"]]
         if station_calibration:
             frozen.update(station_calibration["anchors"])
             if station_calibration.get("live"):
@@ -2252,7 +2263,7 @@ def recommend_regime_plan(
                 a, b, *live = spec["parents"]
                 frozen[key] = limit_shift(frozen[a], frozen[b][:], spec, *(frozen[k] for k in live))
                 continue
-            if spec.get("operation") in ("pm25.agreement", "pm25.donor_consensus"):
+            if spec.get("operation") in ("pm25.agreement", "pm25.donor_consensus", "pm25.station_transfer"):
                 from ecodata.algorithms.group_optimization import materialize
                 materialize(frozen, {key: spec}, [key])
                 continue
@@ -2320,7 +2331,7 @@ def recommend_regime_plan(
             from ecodata.algorithms.dynamic_regime_selection import audit_boundary_jumps, _discovery_leaves
             from ecodata.algorithms.pm25_local import review_correction
             repair["boundary"] = audit_boundary_jumps(
-                X_obs, output, leaves, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
+                boundary_features, output, leaves, frozen[base], sealed, max_boundary_jump_ratio=max_boundary_jump_ratio)
             # A changed algorithm may not be shipped for an unconfirmed leaf.
             regions = list(_discovery_leaves(RegimeNode(**report["frozen_tree"]), X_obs, sealed))
             repair["unsupported"] = [item["leaf"] for item in repair["changes"]

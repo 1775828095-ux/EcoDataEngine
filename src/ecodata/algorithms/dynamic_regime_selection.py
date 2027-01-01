@@ -2054,6 +2054,37 @@ def run_dynamic_regime_workflow(
                 screen["withdrawn_after_region_check"] = screen.pop("retained_for_confirmation")
             pruned_tree = RegimeNode(node_id=pruned_tree.node_id, candidate_id=base,
                                      reason="local_baseline_fallback")
+    # Extra routing variables must not change nearest neighbours in any boundary review.
+    boundary_features = X_obs
+    # Only a verified daily paired series with no remaining approved option
+    # may enter the transfer search. Do not reopen a veto or a holdout.
+    if (station_search and diagnostic.any() and station_calibration
+            and station_calibration.get("verified_daily") and station_calibration.get("paired_training")
+            and station_calibration.get("live") and station_calibration.get("direction_fit") is not None
+            and automatic_routing and automatic_routing.get("launch_groups")
+            and independent_groups and not uniform_only and not respect_explicit_leaves
+            and not freeze_review.get("verified_root") and not freeze_review.get("local_vetoes")
+            and all(node.candidate_id == base for node, _ in
+                    _discovery_leaves(pruned_tree, X_obs, disc_mask))):
+        from .pm25_station_transfer import propose
+        log = freeze_review["transfer"] = {}
+        exposed = disc_mask | probes | val_mask | diagnostic
+        option = propose(X_obs, station_controls, station_calibration, np.where(exposed, y_arr, np.nan),
+                         blocks, disc_mask, probes & ~disc_mask, val_mask, diagnostic, budget,
+                         min_relative_gain, min_block_win_fraction, local_peak_limit,
+                         station_audit, max_boundary_jump_ratio, original_partition, log)
+        if option is not None:
+            tree, X_obs, changes, recipes, bank = option
+            if recipes.keys() & (predictions.keys() | controls.keys() | local["recipes"].keys()):
+                raise ValueError("Ambiguous station transfer recipe")
+            predictions = {**predictions, **{k: bank[k] for k in recipes}}
+            local["recipes"].update(recipes)
+            repair_report = dict(diagnostic_dates=[str(x) for x in np.unique(blocks[diagnostic])],
+                                 original_tree=pruned_tree.model_dump(), changes=changes,
+                                 original_fingerprint=conf_fp, previous=repair_report)
+            pruned_tree = tree
+            if tree.condition is None:
+                freeze_review["verified_root"] = tree.candidate_id
     if station_search:
         freeze_review["diagnostic_dates"] = [str(x) for x in np.unique(blocks[diagnostic])]
     # Use only the predeclared inputs here. Even leaves sharing an algorithm
@@ -2080,7 +2111,7 @@ def run_dynamic_regime_workflow(
             values, _, leaves = _policy_predictions(pruned_tree, X_obs, predictions, mask)
             detail = {}
             boundary = audit_boundary_jumps(
-                X_obs, values, leaves, predictions[base], mask,
+                boundary_features, values, leaves, predictions[base], mask,
                 max_boundary_jump_ratio=max_boundary_jump_ratio)
             detail["passed"] = bool(mask.any() and not boundary["excessive"] and station_gain(
                 values[mask], predictions[base][mask], y_arr[mask], blocks[mask],
@@ -2123,7 +2154,7 @@ def run_dynamic_regime_workflow(
         sklearn_metrics = _metrics_from_errors(sk_conf_pred, y_arr, conf_mask)
 
     boundary_audit = audit_boundary_jumps(
-        X_obs,
+        boundary_features,
         dyn_conf_pred,
         dyn_leaves,
         global_conf_pred,
@@ -2159,6 +2190,8 @@ def run_dynamic_regime_workflow(
     active_candidates = sorted({str(c) for c in dyn_cands[conf_mask] if c is not None})
     is_collapsed_to_single = len(active_candidates) <= 1 or pruned_tree.condition is None
     rescue = freeze_review.get("partial_extension") or freeze_review.get("contrast_rescue", {})
+    if freeze_review.get("transfer", {}).get("result") == "frozen":
+        rescue = freeze_review["transfer"]
     if not is_collapsed_to_single and rescue.get("result") == "frozen":
         # Veto a numerically uniform route; never use held labels to pick
         # another tree or to substitute either of the two methods.

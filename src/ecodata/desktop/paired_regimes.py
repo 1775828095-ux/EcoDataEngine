@@ -80,6 +80,23 @@ def _pm_replay_inputs(report, features, predictions, clock):
             if (not live or live not in parents or name != DONOR_CONSENSUS
                     or spec.get("operation") != name or spec["parents"] != [base, live]):
                 raise ValueError("Inconsistent PM2.5 donor recipe")
+        if name.startswith("pm25_transfer/") or spec.get("operation") == "pm25.station_transfer":
+            live = state.get("verified_idw_source")
+            if (not live or live not in parents or not name.startswith("pm25_transfer/")
+                    or spec.get("operation") != "pm25.station_transfer" or spec["parents"] != [base, live]):
+                raise ValueError("Inconsistent PM2.5 transfer source")
+    transfer = state.get("transfer_routing") or report.get("freeze_review", {}).get("transfer", {})
+    feature = (report.get("frozen_tree", {}).get("condition") or {}).get("feature")
+    if feature in ("pm25_relative_gap", "pm25_donor_margin") and (
+            transfer.get("result") != "frozen" or "models" not in transfer
+            or transfer.get("feature") != feature or not state.get("verified_idw_source")):
+        raise ValueError("Missing PM2.5 transfer routing parameters")
+    if transfer.get("result") == "frozen" and "models" in transfer:
+        from ecodata.algorithms.pm25_station_transfer import add_axes
+        restored = add_axes(restored, raw[base], raw[state["verified_idw_source"]], transfer["models"])
+        for name in ("pm25_relative_gap", "pm25_donor_margin"):
+            if name in features and not np.array_equal(restored[name], features[name]):
+                raise ValueError("Inconsistent PM2.5 transfer feature")
     pending = set(recipes)
     while pending:
         ready = [k for k in pending if set(recipes[k]["parents"]).issubset(raw)]
@@ -411,6 +428,14 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
                         # In that case it cannot veto historical corrections.
                         reliable = pm25_local.spatial_evidence(
                             bg[train], pred[train], obs[train], days[train], PEAK_LIMIT)
+                        if (semantics == "mean" and not trial_unavailable
+                                and rows.grid_time.is_unique and len(np.unique(days)) == len(clock)
+                                and rows.grid_time.dt.normalize().eq(rows.grid_time).all()
+                                and ("temporal_semantics" not in rows or rows.temporal_semantics.eq("mean").all())
+                                and training.grid_time.max() < clock[eligible].min()
+                                and rows.interval_start.eq(rows.grid_time).all()
+                                and rows.interval_end.eq(rows.grid_time + pd.Timedelta(days=1)).all()):
+                            station_calibration["verified_daily"] = True
                         station_calibration.update(live=cid, series=controls[cid], reliable_training_idw=reliable,
                                                paired_training=np.unique(days[train]).size >= 20)
                         # Fit dates were removed from every eligible panel above.
@@ -505,6 +530,11 @@ def evaluate(frame, station, request, directory, *, api_key, progress=None, hist
         sampling_absolute_tolerance=request.get("sampling_absolute_tolerance"),
         baseline_id="original_background", review_unit=request["unit"], refine_groups=True, api_key=api_key, progress=progress)
     if pm_state is not None:
+        transfer = report.get("freeze_review", {}).get("transfer", {})
+        if transfer.get("result") == "frozen" and "models" in transfer:
+            # Compact deployment files omit all the discovery and review evidence.
+            pm_state["transfer_routing"] = {
+                key: transfer[key] for key in ("result", "feature", "models")}
         report["pm25_state"] = pm_state
         if early_recipes and report.get("specialist_screen", {}).get("consensus_available"):
             local = report["group_optimization"]
